@@ -390,7 +390,11 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
                        "profiles are tombstoned, and request history is kept. It cannot be restored "
                        "(#294).",
                        "Expire invite {{ inv.name or inv.code }} now?"],
-        "virtual.html": ["Delete profile {{ public }}?"],
+        # #391 wrapped this one too, so the attribute carries the trans block rather than the bare
+        # sentence — the same shape `keys.html` above. The public id still travels with the question,
+        # which is what this guard is for: `Delete profile X?` names the profile being destroyed, and
+        # a locale that reorders the sentence cannot lose the name.
+        "virtual.html": ["{% trans name=public %}Delete profile {{ name }}?{% endtrans %}"],
         # #294 added the tenth: an account erasing itself asks in the attribute and explains on the
         # page, so the question here is short and the consequence is the paragraph above it.
         # #391 wrapped it with `{{ _(...) }}` rather than `{% trans %}` — a one-line sentence with no

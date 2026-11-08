@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 03:08+1100\n"
+"POT-Creation-Date: 2026-11-09 03:39+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -951,6 +951,7 @@ msgstr "Make a key"
 #: packages/router/src/llm_router/templates/tokens.html:46
 #: packages/router/src/llm_router/templates/tokens.html:78
 #: packages/router/src/llm_router/templates/tokens.html:136
+#: packages/router/src/llm_router/templates/virtual.html:50
 msgid "Name"
 msgstr "Name, arrr"
 
@@ -1508,6 +1509,7 @@ msgid "Search model or server"
 msgstr "Search yer model or server"
 
 #: packages/router/src/llm_router/templates/model_costs.html:56
+#: packages/router/src/llm_router/templates/virtual.html:35
 msgid "Search"
 msgstr "Search, matey"
 
@@ -1633,6 +1635,7 @@ msgstr "unset, aye"
 
 #: packages/router/src/llm_router/templates/model_costs.html:146
 #: packages/router/src/llm_router/templates/model_params.html:58
+#: packages/router/src/llm_router/templates/virtual.html:243
 msgid "Save"
 msgstr "Save, matey"
 
@@ -2261,6 +2264,8 @@ msgstr ""
 "order be the ranking (§8), arrr."
 
 #: packages/router/src/llm_router/templates/models.html:248
+#: packages/router/src/llm_router/templates/virtual.html:55
+#: packages/router/src/llm_router/templates/virtual.html:148
 msgid "Strategy"
 msgstr "Strategy, arrr"
 
@@ -3607,6 +3612,265 @@ msgid ""
 msgstr ""
 "Minting a token fer <em>another</em> ship be a quartermaster's action, "
 "offered on the Users page, arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:19
+#: packages/router/src/llm_router/templates/virtual.html:21
+msgid "Virtual Models"
+msgstr "Ye Olde Virtual Models"
+
+#: packages/router/src/llm_router/templates/virtual.html:23
+#, python-format
+msgid ""
+"A virtual model is a pool of concrete model ids plus a strategy that picks "
+"which entry a request gets. Request your own profiles by their namespaced "
+"id <code>%(username)s/name</code>. Sharing one (scope <code>all</code>, or "
+"<code>specific</code> for named users) lets other users request it — over "
+"the pool entries hosted on servers they are allowed to use."
+msgstr ""
+"A virtual model be a pool of concrete model ids plus a strategy dat picks "
+"which entry a request gets. Request yer own profiles by their namespaced id"
+" <code>%(username)s/name</code>. Sharing one (scope <code>all</code>, or "
+"<code>specific</code> fer named users) lets other users request it — over "
+"the pool entries hosted on servers they be allowed to use, arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:32
+#: packages/router/src/llm_router/templates/virtual.html:100
+#: packages/router/src/llm_router/templates/virtual.html:211
+msgid "Search users to share with"
+msgstr "Search users to share wi'"
+
+#: packages/router/src/llm_router/templates/virtual.html:33
+msgid "Search users…"
+msgstr "Search users…, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:40
+#, python-format
+msgid "A search needs at least %(n)s characters."
+msgstr "A search needs at least %(n)s characters, arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:42
+msgid "clear user search"
+msgstr "clear user search, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:47
+msgid "Create a profile"
+msgstr "Create a profile, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:57
+msgid "any (least loaded)"
+msgstr "any (least loaded), arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:58
+msgid "best (pool order)"
+msgstr "best (pool order), arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:59
+msgid "fastest (EWMA tok/s)"
+msgstr "fastest (EWMA tok/s), arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:60
+msgid "custom (pool order)"
+msgstr "custom (pool order), arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:66
+msgid ""
+"Add models below, then drag to reorder — that order is the routing ranking "
+"only for the best and custom strategies."
+msgstr ""
+"Add models below, then drag to reorder — dat order be the routing ranking "
+"on'y fer the best and custom strategies, arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:68
+#: packages/router/src/llm_router/templates/virtual.html:177
+msgid "Add a known model to the pool"
+msgstr "Add a known model to the pool, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:69
+#: packages/router/src/llm_router/templates/virtual.html:178
+msgid "Add a known model…"
+msgstr "Add a known model…, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:74
+#: packages/router/src/llm_router/templates/virtual.html:183
+msgid "or type a model id"
+msgstr "or type a model id, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:75
+#: packages/router/src/llm_router/templates/virtual.html:184
+msgid "Type a model id to add"
+msgstr "Type a model id to add, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:76
+#: packages/router/src/llm_router/templates/virtual.html:185
+msgid "Add to pool"
+msgstr "Add to pool, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:79
+msgid "No models discovered on your servers yet — type an id above."
+msgstr "No models discovered on yer servers yet — type an id above, arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:82
+#: packages/router/src/llm_router/templates/virtual.html:188
+msgid "Share scope"
+msgstr "Share scope, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:84
+msgid "owner (only you)"
+msgstr "owner (on'y ye)"
+
+#: packages/router/src/llm_router/templates/virtual.html:85
+msgid "all (every user)"
+msgstr "all (every user), arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:86
+msgid "specific users"
+msgstr "specific users, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:92
+#: packages/router/src/llm_router/templates/virtual.html:198
+msgid ""
+"Share with <span class=\"muted\">(used when scope = "
+"<code>specific</code>)</span>"
+msgstr ""
+"Share wi' <span class=\"muted\">(used when scope = "
+"<code>specific</code>)</span>"
+
+#: packages/router/src/llm_router/templates/virtual.html:100
+#: packages/router/src/llm_router/templates/virtual.html:211
+msgid "Search users to share with…"
+msgstr "Search users to share wi'…"
+
+#: packages/router/src/llm_router/templates/virtual.html:101
+#: packages/router/src/llm_router/templates/virtual.html:212
+msgid "Currently shared with"
+msgstr "Currently shared wi'"
+
+#: packages/router/src/llm_router/templates/virtual.html:102
+#: packages/router/src/llm_router/templates/virtual.html:213
+msgid "Users you can add"
+msgstr "Users ye can add"
+
+#: packages/router/src/llm_router/templates/virtual.html:109
+#: packages/router/src/llm_router/templates/virtual.html:221
+#: packages/router/src/llm_router/templates/virtual.html:228
+msgid "· admin"
+msgstr "· admin, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:116
+#: packages/router/src/llm_router/templates/virtual.html:232
+#, python-format
+msgid "+%(count)s more user — search to list them"
+msgid_plural "+%(count)s more users — search to list them"
+msgstr[0] "+%(count)s more user — search to list them, arrr"
+msgstr[1] "+%(count)s more users — search to list them, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:116
+#: packages/router/src/llm_router/templates/virtual.html:232
+#, python-format
+msgid "%(count)s other user available — search to list them"
+msgid_plural "%(count)s other users available — search to list them"
+msgstr[0] "%(count)s other user available — search to list them, arrr"
+msgstr[1] "%(count)s other users available — search to list them, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:120
+#: packages/router/src/llm_router/templates/virtual.html:236
+msgid "More matching users — keep typing to narrow"
+msgstr "More matching users — keep typing to narrow, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:120
+#: packages/router/src/llm_router/templates/virtual.html:236
+msgid "Other users available — type a username to search"
+msgstr "Other users available — type a username to search, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:124
+#: packages/router/src/llm_router/templates/virtual.html:240
+msgid "No other users to share with."
+msgstr "No other users to share wi', arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:127
+msgid "Create profile"
+msgstr "Create profile, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:130
+msgid "Profiles"
+msgstr "Ye Olde Profiles"
+
+#: packages/router/src/llm_router/templates/virtual.html:142
+#, python-format
+msgid "· shared by %(name)s"
+msgstr "· shared by %(name)s, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:142
+msgid "· shared by another user"
+msgstr "· shared by another user, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:161
+msgid "Drag to reorder"
+msgstr "Drag to reorder, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:167
+#, python-format
+msgid "Move %(model)s up"
+msgstr "Move %(model)s up, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:168
+#, python-format
+msgid "Move %(model)s down"
+msgstr "Move %(model)s down, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:170
+#, python-format
+msgid "Remove %(model)s"
+msgstr "Remove %(model)s, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:175
+msgid ""
+"Pool order decides the first choice only for the best and custom "
+"strategies. any and fastest re-rank the pool: both prefer a warm model, "
+"then free slots for any and live tokens per second for fastest. Drag to "
+"reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model."
+msgstr ""
+"Pool order decides the first choice on'y fer the best and custom "
+"strategies. any and fastest re-rank the pool: both prefer a warm model, "
+"then free slots fer any and live tokens per second fer fastest. Drag to "
+"reorder, or use ↑ / ↓ where dragging be awkward; ✕ removes just dat model, "
+"arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:246
+#, python-format
+msgid "Delete profile %(name)s?"
+msgstr "Delete profile %(name)s, matey?"
+
+#: packages/router/src/llm_router/templates/virtual.html:248
+msgid "Delete"
+msgstr "Delete, matey"
+
+#: packages/router/src/llm_router/templates/virtual.html:263
+#: packages/router/src/llm_router/templates/virtual.html:294
+msgid "Empty pool."
+msgstr "Empty pool, arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:268
+msgid "No virtual profiles yet. Create one above."
+msgstr "No virtual profiles yet. Create one above, arrr."
+
+#: packages/router/src/llm_router/templates/virtual.html:275
+#, python-format
+msgid "Deleted profiles (%(count)s)"
+msgstr "Deleted profiles (%(count)s), arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:284
+msgid "deleted"
+msgstr "deleted, aye"
+
+#: packages/router/src/llm_router/templates/virtual.html:287
+#, python-format
+msgid "· owner %(name)s"
+msgstr "· owner %(name)s, arrr"
+
+#: packages/router/src/llm_router/templates/virtual.html:287
+msgid "· owner deleted user"
+msgstr "· owner deleted user, arrr"
 
 #~ msgid "No account?"
 #~ msgstr "No ship, matey?"

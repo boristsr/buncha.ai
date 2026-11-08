@@ -187,6 +187,13 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # flourish bolted onto a page title, which is the exact noise #388 opened, and the same reason
     # `Client Config` and `Model Params` were named before it.
     "Model Browser",
+    # `Virtual Models` is that page's title and `<h1>`; `Profiles` is the `<h2>` over its list of
+    # cards (#391, `virtual.html`). Same reasoning as `Snippets` and `Options` above: `Profiles` names
+    # the region a person jumps to — create one above, edit the ones below — and unnamed it arrived
+    # as "Profiles, arrr", the prose flourish on a heading. `Virtual` already sits in this group as
+    # the nav item; naming the page's own two nouns is what stops one object being steered by two
+    # different decorations on two different pages.
+    "Virtual Models", "Profiles",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -335,6 +342,14 @@ CONTROL_VERBS: frozenset[str] = frozenset({
     # button is flavoured only when it is the whole label, and the longer string is reached by its own
     # phrase rule instead. Two ids, one word, no interference.
     "Clear", "Search",
+    # `Delete` is the link that asks the question in `data-confirm` (#391, `virtual.html`'s profile
+    # cards, and the same word on the server and user pages when they come). It belongs here and not
+    # among the field labels for the reason the group exists: the button is an instruction being given,
+    # and `Yer Delete` is not English. The confirm sentence beside it — "Delete profile %(name)s?" — is
+    # reached by the word rules and its own terminal-punctuation flourish, and this entry cannot
+    # interfere with it, because a group entry matches the whole id, never a substring of one. That is
+    # the same property `Search` above was listed for: one word, two ids, no interference.
+    "Delete",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -392,6 +407,14 @@ STATE_WORDS: frozenset[str] = frozenset({
     # the way a renamed state would. `shared` in particular is what an owner reads to know why a
     # column is empty; the decoration is the only thing a locale is allowed to add to it.
     "shared", "single-model",
+    # The tombstone badge (#391, `virtual.html`; `servers.html` and `users.html` wear the same word on
+    # their deleted rows, so naming it here says one badge means one thing on all three pages). A
+    # deleted row is not gone — it is a row in a *condition*, kept visible so a name a client still
+    # addresses can be recognised (#168 gap 2, #294). The collapsed section above it is titled
+    # "Deleted profiles (N)", and the badge inside is the same word in the same sentence's place; had
+    # only one of the two been flavoured, the section would name a state its own rows do not print.
+    # Left unnamed the badge arrived as plain English and the run was refused.
+    "deleted",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language

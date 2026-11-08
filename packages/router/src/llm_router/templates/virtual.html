@@ -1,79 +1,95 @@
 {% extends "base.html" %}
-{% block title %}Virtual Models — LLM Router{% endblock %}
+{# #391: every user-visible string here is a message id, including the ones in `title`,
+   `placeholder` and `aria-label`. Three kinds of thing on this page decided the shape:
+
+   - The `<option>` labels carry a **wire word** (`any`, `best`, `owner`, `specific`) with
+     the page's gloss beside it, and the wire word itself is printed **untranslated** by the
+     enum everywhere else on the card (`{{ p.strategy.value }}`, `{{ sc }}`). So a label that
+     renamed `any` would make one page name one strategy two ways, and the option labels keep
+     their word and take the measurement decoration. The same reasoning already covers
+     `{{ st }}` (`ok` / `offline` / `unknown`) and the tombstone badge `deleted`: they come
+     from Python, out of `babel.cfg`'s reach, exactly like `DISABLE_LABELS`.
+   - The `<label>`s above the selects are field labels, and `Name` and `Strategy` already
+     share their ids with table headers on other pages — so they arrive with that
+     decoration. `Share scope` is named to match its two siblings **on this form** rather
+     than inventing a third decoration for one row of it.
+   - The strategy/scope **counts** use `{% pluralize %}` instead of the page's old inline
+     `'user' if n == 1 else 'users'` predicate. Same rendered English; the difference is that
+     the pair travels as the `(singular, plural)` pair `ngettext` needs. #}
+{% block title %}{% trans %}Virtual Models{% endtrans %} — LLM Router{% endblock %}
 {% block content %}
-  <h1>Virtual Models</h1>
+  <h1>{% trans %}Virtual Models{% endtrans %}</h1>
   <p class="muted">
-    A virtual model is a pool of concrete model ids plus a strategy that picks which entry a request gets.
-    Request your own profiles by their namespaced id <code>{{ user.username }}/name</code>. Sharing one
+    {% trans trimmed username=user.username %}A virtual model is a pool of concrete model ids plus a strategy that picks which entry a request gets.
+    Request your own profiles by their namespaced id <code>{{ username }}/name</code>. Sharing one
     (scope <code>all</code>, or <code>specific</code> for named users) lets other users request it — over
-    the pool entries hosted on servers they are allowed to use.
+    the pool entries hosted on servers they are allowed to use.{% endtrans %}
   </p>
   {# #102: no-JS user search. Page-level (never nested in a profile form — nested forms are
      invalid), it re-renders the ≤5 candidate shortlists for share_q. #}
   <noscript>
     <form method="get" action="/virtual" class="picker-noscript">
-      <label>Search users to share with
-        <input type="search" name="share_q" value="{{ share_q }}" placeholder="Search users…">
+      <label>{% trans %}Search users to share with{% endtrans %}
+        <input type="search" name="share_q" value="{{ share_q }}" placeholder="{% trans %}Search users…{% endtrans %}">
       </label>
-      <button type="submit">Search</button>
+      <button type="submit">{% trans %}Search{% endtrans %}</button>
       {% if share_q %}
         {% if share_q | length < MIN_SEARCH_LEN %}
           {# #241: below MIN_SEARCH_LEN the search lists nobody on purpose — one or two characters
              is a prefix drill, not a search — so say that instead of an empty result. #}
-          <span class="muted">A search needs at least {{ MIN_SEARCH_LEN }} characters.</span>
+          <span class="muted">{% trans n=MIN_SEARCH_LEN %}A search needs at least {{ n }} characters.{% endtrans %}</span>
         {% endif %}
-        <a href="/virtual">clear user search</a>
+        <a href="/virtual">{% trans %}clear user search{% endtrans %}</a>
       {% endif %}
     </form>
   </noscript>
 
-  <h2>Create a profile</h2>
+  <h2>{% trans %}Create a profile{% endtrans %}</h2>
   <form method="post" action="/virtual" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Name
+    <label>{% trans %}Name{% endtrans %} 
       <input name="name" placeholder="fast-chat" required maxlength="80"
              pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
       <small class="hint">{{ SLUG_HINT }}</small>
     </label>
-    <label>Strategy
+    <label>{% trans %}Strategy{% endtrans %} 
       <select name="strategy">
-        <option value="any">any (least loaded)</option>
-        <option value="best">best (pool order)</option>
-        <option value="fastest">fastest (EWMA tok/s)</option>
-        <option value="custom">custom (pool order)</option>
+        <option value="any">{% trans %}any (least loaded){% endtrans %}</option>
+        <option value="best">{% trans %}best (pool order){% endtrans %}</option>
+        <option value="fastest">{% trans %}fastest (EWMA tok/s){% endtrans %}</option>
+        <option value="custom">{% trans %}custom (pool order){% endtrans %}</option>
       </select>
     </label>
     <div class="pool">
       <ol class="pool-list" data-pool-list></ol>
       <textarea name="entries" class="pool-data" hidden></textarea>
-      <small class="hint">Add models below, then drag to reorder — that order is the routing ranking only for the best and custom strategies.</small>
+      <small class="hint">{% trans trimmed %}Add models below, then drag to reorder — that order is the routing ranking only for the best and custom strategies.{% endtrans %}</small>
       <div class="model-picker">
-        <select class="model-add" aria-label="Add a known model to the pool">
-          <option value="">Add a known model…</option>
+        <select class="model-add" aria-label="{% trans %}Add a known model to the pool{% endtrans %}">
+          <option value="">{% trans %}Add a known model…{% endtrans %}</option>
           {% for m in available_models %}
             <option value="{{ m }}">{{ m }}</option>
           {% endfor %}
         </select>
-        <input type="text" class="model-add-custom" placeholder="or type a model id"
-               aria-label="Type a model id to add">
-        <button type="button" class="btn-add-model">Add to pool</button>
+        <input type="text" class="model-add-custom" placeholder="{% trans %}or type a model id{% endtrans %}"
+               aria-label="{% trans %}Type a model id to add{% endtrans %}">
+        <button type="button" class="btn-add-model">{% trans %}Add to pool{% endtrans %}</button>
       </div>
       {% if not available_models %}
-        <small class="muted">No models discovered on your servers yet — type an id above.</small>
+        <small class="muted">{% trans %}No models discovered on your servers yet — type an id above.{% endtrans %}</small>
       {% endif %}
     </div>
-    <label>Share scope
+    <label>{% trans %}Share scope{% endtrans %} 
       <select name="share_scope">
-        <option value="owner" selected>owner (only you)</option>
-        <option value="all">all (every user)</option>
-        <option value="specific">specific users</option>
+        <option value="owner" selected>{% trans %}owner (only you){% endtrans %}</option>
+        <option value="all">{% trans %}all (every user){% endtrans %}</option>
+        <option value="specific">{% trans %}specific users{% endtrans %}</option>
       </select>
     </label>
     <div class="share-users" data-share-picker hidden data-users-endpoint="/users/search"
          data-owner-id="{{ user.id }}" data-remaining="{{ create_remaining if create_remaining is not none else '' }}"
          data-more="{{ 'true' if create_more else 'false' }}">
-      <span class="share-users-label">Share with
-        <span class="muted">(used when scope = <code>specific</code>)</span>
+      <span class="share-users-label">{% trans %}Share with <span class="muted">(used when scope = <code>specific</code>)</span>{% endtrans %}
       </span>
       {% if create_candidates or create_remaining or create_more %}
         {# #102: only a CANDIDATE_LIMIT shortlist is rendered; /users/search supplies further
@@ -81,34 +97,37 @@
            search shorter than MIN_SEARCH_LEN lists nobody on purpose (see the noscript note). #}
         <div class="user-picker">
           <input type="search" class="user-search" autocomplete="off" value="{{ share_q }}"
-                 placeholder="Search users to share with…" aria-label="Search users to share with">
-          <ul class="user-selected" aria-label="Currently shared with"></ul>
-          <ul class="user-candidates" aria-label="Users you can add"></ul>
+                 placeholder="{% trans %}Search users to share with…{% endtrans %}" aria-label="{% trans %}Search users to share with{% endtrans %}">
+          <ul class="user-selected" aria-label="{% trans %}Currently shared with{% endtrans %}"></ul>
+          <ul class="user-candidates" aria-label="{% trans %}Users you can add{% endtrans %}"></ul>
         </div>
         <div class="chip-select user-picker-fallback">
           {% for u in create_candidates %}
             <label class="chip-check">
               <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                      data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
-              {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+              {{ u.username }}{% if u.is_admin %} <span class="muted">{% trans %}· admin{% endtrans %}</span>{% endif %}
             </label>
           {% endfor %}
           {% if create_remaining %}
-            <small class="muted picker-more">{% if share_q %}+{{ create_remaining }} more {{ 'user' if create_remaining == 1 else 'users' }} — search to list them{% else %}{{ create_remaining }} other {{ 'user' if create_remaining == 1 else 'users' }} available — search to list them{% endif %}</small>
+            {# #391: the count and its noun are one message pair. The page used to pick the noun
+               with an inline predicate, which kept the two forms on one side of an `{% if %}` and
+               could never reach a locale that counts differently. #}
+            <small class="muted picker-more">{% if share_q %}{% trans count=create_remaining %}+{{ count }} more user — search to list them{% pluralize %}+{{ count }} more users — search to list them{% endtrans %}{% else %}{% trans count=create_remaining %}{{ count }} other user available — search to list them{% pluralize %}{{ count }} other users available — search to list them{% endtrans %}{% endif %}</small>
           {% elif create_more %}
             {# #241: this viewer may not read the count, so the note says the shortlist is not the
                whole answer without giving a number to count. #}
-            <small class="muted picker-more">{% if share_q %}More matching users — keep typing to narrow{% else %}Other users available — type a username to search{% endif %}</small>
+            <small class="muted picker-more">{% if share_q %}{% trans %}More matching users — keep typing to narrow{% endtrans %}{% else %}{% trans %}Other users available — type a username to search{% endtrans %}{% endif %}</small>
           {% endif %}
         </div>
       {% else %}
-        <small class="muted">No other users to share with.</small>
+        <small class="muted">{% trans %}No other users to share with.{% endtrans %}</small>
       {% endif %}
     </div>
-    <button type="submit">Create profile</button>
+    <button type="submit">{% trans %}Create profile{% endtrans %}</button>
   </form>
 
-  <h2>Profiles</h2>
+  <h2>{% trans %}Profiles{% endtrans %}</h2>
   {% if profiles %}
     {% for p in profiles %}
       {% set editable = p.owner_id == user.id or user.is_admin %}
@@ -119,13 +138,14 @@
           <span class="id-tag">#{{ p.id }}</span>
           <span class="muted">{{ p.strategy.value }}</span>
           {% if p.owner_id != user.id %}
-            <span class="muted">· shared by {{ owner_names.get(p.owner_id, 'another user') }}</span>
+            {% set share_owner = owner_names.get(p.owner_id, None) %}
+            <span class="muted">{% if share_owner %}{% trans name=share_owner %}· shared by {{ name }}{% endtrans %}{% else %}{% trans %}· shared by another user{% endtrans %}{% endif %}</span>
           {% endif %}
         </div>
         {% if editable %}
           <form method="post" action="/virtual/{{ p.id }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <label>Strategy
+            <label>{% trans %}Strategy{% endtrans %} 
               <select name="strategy">
                 {% for st in ['any', 'best', 'fastest', 'custom'] %}
                   <option value="{{ st }}" {% if p.strategy.value == st %}selected{% endif %}>{{ st }}</option>
@@ -138,34 +158,34 @@
                   {% set st = entry_status.get(m, 'unknown') %}
                   <li class="pool-item{% if st == 'offline' %} is-offline{% elif st == 'unknown' %} is-unknown{% endif %}"
                       draggable="true" data-model="{{ m }}">
-                    <span class="pool-handle" aria-hidden="true" title="Drag to reorder">⠿</span>
+                    <span class="pool-handle" aria-hidden="true" title="{% trans %}Drag to reorder{% endtrans %}">⠿</span>
                     <code class="pool-model copyable">{{ m }}</code>
                     {% if st != 'ok' %}
                       <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st }}</span>
                     {% endif %}
                     <span class="pool-move-group">
-                      <button type="button" class="pool-move pool-move-up" title="Move {{ m }} up" aria-label="Move {{ m }} up">↑</button>
-                      <button type="button" class="pool-move pool-move-down" title="Move {{ m }} down" aria-label="Move {{ m }} down">↓</button>
+                      <button type="button" class="pool-move pool-move-up" title="{% trans model=m %}Move {{ model }} up{% endtrans %}" aria-label="{% trans model=m %}Move {{ model }} up{% endtrans %}">↑</button>
+                      <button type="button" class="pool-move pool-move-down" title="{% trans model=m %}Move {{ model }} down{% endtrans %}" aria-label="{% trans model=m %}Move {{ model }} down{% endtrans %}">↓</button>
                     </span>
-                    <button type="button" class="pool-remove" title="Remove {{ m }}" aria-label="Remove {{ m }}">✕</button>
+                    <button type="button" class="pool-remove" title="{% trans model=m %}Remove {{ model }}{% endtrans %}" aria-label="{% trans model=m %}Remove {{ model }}{% endtrans %}">✕</button>
                   </li>
                 {% endfor %}
               </ol>
               <textarea name="entries" class="pool-data" hidden>{{ entries[p.id] | join('\n') }}</textarea>
-              <small class="hint">Pool order decides the first choice only for the best and custom strategies. any and fastest re-rank the pool: both prefer a warm model, then free slots for any and live tokens per second for fastest. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.</small>
+              <small class="hint">{% trans trimmed %}Pool order decides the first choice only for the best and custom strategies. any and fastest re-rank the pool: both prefer a warm model, then free slots for any and live tokens per second for fastest. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.{% endtrans %}</small>
               <div class="model-picker">
-                <select class="model-add" aria-label="Add a known model to the pool">
-                  <option value="">Add a known model…</option>
+                <select class="model-add" aria-label="{% trans %}Add a known model to the pool{% endtrans %}">
+                  <option value="">{% trans %}Add a known model…{% endtrans %}</option>
                   {% for m in available_models %}
                     <option value="{{ m }}">{{ m }}</option>
                   {% endfor %}
                 </select>
-                <input type="text" class="model-add-custom" placeholder="or type a model id"
-                       aria-label="Type a model id to add">
-                <button type="button" class="btn-add-model">Add to pool</button>
+                <input type="text" class="model-add-custom" placeholder="{% trans %}or type a model id{% endtrans %}"
+                       aria-label="{% trans %}Type a model id to add{% endtrans %}">
+                <button type="button" class="btn-add-model">{% trans %}Add to pool{% endtrans %}</button>
               </div>
             </div>
-            <label>Share scope
+            <label>{% trans %}Share scope{% endtrans %} 
               <select name="share_scope">
                 {% for sc in ['owner', 'all', 'specific'] %}
                   <option value="{{ sc }}" {% if p.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
@@ -175,8 +195,7 @@
             <div class="share-users" data-share-picker data-users-endpoint="/users/search"
                  data-owner-id="{{ p.owner_id }}" data-remaining="{{ share_remaining.get(p.id) if share_remaining.get(p.id) is not none else '' }}"
                  data-more="{{ 'true' if share_more.get(p.id, false) else 'false' }}">
-              <span class="share-users-label">Share with
-                <span class="muted">(used when scope = <code>specific</code>)</span>
+              <span class="share-users-label">{% trans %}Share with <span class="muted">(used when scope = <code>specific</code>)</span>{% endtrans %}
               </span>
               {# #102 scale fix: grantees always render (checked); candidates are a
                  CANDIDATE_LIMIT shortlist matching share_q, more on demand. #241: the further-match
@@ -189,9 +208,9 @@
               {% if grant_users or cand_users or cand_more or cand_any %}
                 <div class="user-picker">
                   <input type="search" class="user-search" autocomplete="off" value="{{ share_q }}"
-                         placeholder="Search users to share with…" aria-label="Search users to share with">
-                  <ul class="user-selected" aria-label="Currently shared with"></ul>
-                  <ul class="user-candidates" aria-label="Users you can add"></ul>
+                         placeholder="{% trans %}Search users to share with…{% endtrans %}" aria-label="{% trans %}Search users to share with{% endtrans %}">
+                  <ul class="user-selected" aria-label="{% trans %}Currently shared with{% endtrans %}"></ul>
+                  <ul class="user-candidates" aria-label="{% trans %}Users you can add{% endtrans %}"></ul>
                 </div>
                 <div class="chip-select user-picker-fallback">
                   {% for u in grant_users %}
@@ -199,34 +218,34 @@
                       <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                              data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
                              checked>
-                      {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                      {{ u.username }}{% if u.is_admin %} <span class="muted">{% trans %}· admin{% endtrans %}</span>{% endif %}
                     </label>
                   {% endfor %}
                   {% for u in cand_users %}
                     <label class="chip-check">
                       <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                              data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
-                      {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                      {{ u.username }}{% if u.is_admin %} <span class="muted">{% trans %}· admin{% endtrans %}</span>{% endif %}
                     </label>
                   {% endfor %}
                   {% if cand_more %}
-                    <small class="muted picker-more">{% if share_q %}+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them{% else %}{{ cand_more }} other {{ 'user' if cand_more == 1 else 'users' }} available — search to list them{% endif %}</small>
+                    <small class="muted picker-more">{% if share_q %}{% trans count=cand_more %}+{{ count }} more user — search to list them{% pluralize %}+{{ count }} more users — search to list them{% endtrans %}{% else %}{% trans count=cand_more %}{{ count }} other user available — search to list them{% pluralize %}{{ count }} other users available — search to list them{% endtrans %}{% endif %}</small>
                   {% elif cand_any %}
                     {# #241: this viewer may not read the count, so the note says the shortlist is
                        not the whole answer without giving a number to count. #}
-                    <small class="muted picker-more">{% if share_q %}More matching users — keep typing to narrow{% else %}Other users available — type a username to search{% endif %}</small>
+                    <small class="muted picker-more">{% if share_q %}{% trans %}More matching users — keep typing to narrow{% endtrans %}{% else %}{% trans %}Other users available — type a username to search{% endtrans %}{% endif %}</small>
                   {% endif %}
                 </div>
               {% else %}
-                <small class="muted">No other users to share with.</small>
+                <small class="muted">{% trans %}No other users to share with.{% endtrans %}</small>
               {% endif %}
             </div>
-            <button type="submit">Save</button>
+            <button type="submit">{% trans %}Save{% endtrans %}</button>
           </form>
           <form method="post" action="/virtual/{{ p.id }}/delete" class="inline"
-                data-confirm="Delete profile {{ public }}?">
+                data-confirm="{% trans name=public %}Delete profile {{ name }}?{% endtrans %}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="link danger">Delete</button>
+            <button type="submit" class="link danger">{% trans %}Delete{% endtrans %}</button>
           </form>
         {% else %}
           <ol class="pool-list pool-readonly">
@@ -241,33 +260,38 @@
               </li>
             {% endfor %}
           </ol>
-          {% if not entries[p.id] %}<p class="muted">Empty pool.</p>{% endif %}
+          {% if not entries[p.id] %}<p class="muted">{% trans %}Empty pool.{% endtrans %}</p>{% endif %}
         {% endif %}
       </div>
     {% endfor %}
   {% else %}
-    <p class="muted">No virtual profiles yet. Create one above.</p>
+    <p class="muted">{% trans %}No virtual profiles yet. Create one above.{% endtrans %}</p>
   {% endif %}
   {% if tombstones %}
     {# #168 gap 2: tombstoned profiles live in their own collapsed, badged section below
        (the #95 server-page design), never interspersed. Immutable: no editor, no picker,
        no delete form — only the name, id, and pool stay visible for recognizability. #}
     <details class="deleted-profiles">
-      <summary>Deleted profiles ({{ tombstones | length }})</summary>
+      <summary>{% trans count=tombstones | length %}Deleted profiles ({{ count }}){% endtrans %}</summary>
       {% for p in tombstones %}
         <div class="card server-deleted">
           <div class="server-head">
             <strong>{{ p.name }}</strong> <span class="id-tag">#{{ p.id }}</span>
-            <span class="status status-offline">deleted</span>
+            {# `deleted` is what `status-offline` means on this page and comes from the
+               template's own markup, so unlike `{{ st }}` above it is a message — named in
+               `STATE_WORDS` because a locale renaming it would break the reader's match
+               between the badge and the collapsed section's title. #}
+            <span class="status status-offline">{% trans %}deleted{% endtrans %}</span>
             <span class="muted">{{ p.strategy.value }}</span>
-            <span class="muted">· owner {{ owner_names.get(p.owner_id, 'deleted user') }}</span>
+            {% set tomb_owner = owner_names.get(p.owner_id, None) %}
+            <span class="muted">{% if tomb_owner %}{% trans name=tomb_owner %}· owner {{ name }}{% endtrans %}{% else %}{% trans %}· owner deleted user{% endtrans %}{% endif %}</span>
           </div>
           <ol class="pool-list pool-readonly">
             {% for m in entries[p.id] %}
               <li class="pool-item" data-model="{{ m }}"><code class="pool-model">{{ m }}</code></li>
             {% endfor %}
           </ol>
-          {% if not entries[p.id] %}<p class="muted">Empty pool.</p>{% endif %}
+          {% if not entries[p.id] %}<p class="muted">{% trans %}Empty pool.{% endtrans %}</p>{% endif %}
         </div>
       {% endfor %}
     </details>
