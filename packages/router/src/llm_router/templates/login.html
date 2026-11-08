@@ -1,23 +1,26 @@
 {% extends "base.html" %}
-{% block title %}Sign in — LLM Router{% endblock %}
+{% block title %}{% trans %}Sign in{% endtrans %} — LLM Router{% endblock %}
 {% block content %}
-  <h1>Sign in</h1>
+  <h1>{% trans %}Sign in{% endtrans %}</h1>
   {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
   <form method="post" action="/login" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Username
+    <label>{% trans %}Username{% endtrans %}
       <input name="username" value="{{ username or '' }}" autocomplete="username" required>
     </label>
-    <label>Password
+    <label>{% trans %}Password{% endtrans %}
       <input type="password" name="password" autocomplete="current-password" required>
     </label>
-    <button type="submit">Sign in</button>
+    <button type="submit">{% trans %}Sign in{% endtrans %}</button>
   </form>
-  <p>No account?
-    {% if allow_public_signup %}
-      <a href="/signup">Request an account</a> — an admin approves it before you can sign in.
-    {% else %}
-      <a href="/signup">Sign up with an invite code</a> from an admin.
-    {% endif %}
-  </p>
+  {# #353/#391: each branch is one message with its anchor inside it, as `keys.html` does. Two things
+     force the shape. `trim_blocks` eats the newline after `{% endtrans %}`, so wrapping "No account?"
+     on its own would glue it to the link; and splitting a sentence at a link hands a translator two
+     fragments whose word order only the English fixed. The `{% if %}` sits outside the `<p>` so the
+     English copy starts at the same byte as before, right after the tag. #}
+  {% if allow_public_signup %}
+  <p>{% trans trimmed %}No account? <a href="/signup">Request an account</a> — an admin approves it before you can sign in.{% endtrans %}</p>
+  {% else %}
+  <p>{% trans trimmed %}No account? <a href="/signup">Sign up with an invite code</a> from an admin.{% endtrans %}</p>
+  {% endif %}
 {% endblock %}

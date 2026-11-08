@@ -158,6 +158,12 @@ STATE_WORDS: frozenset[str] = frozenset({
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language
 # nobody can pick.
 LANGUAGE_MODES: frozenset[str] = frozenset({"Automatic"})
+# Form field labels that ask a person for something (#391: reached by wrapping `login.html`). Same
+# argument as the navigation nouns — a field a person types into is still steerable by the word above
+# it, so the word survives and the pirate goes round it. They have their own group rather than riding
+# `NAV_NOUNS` because they are not clickable, and their own decoration so a form label does not read
+# like a page title in a language the reader is only half following.
+AUTH_FIELDS: frozenset[str] = frozenset({"Username", "Password"})
 
 # Each group's decoration, as (prefix, suffix), and deliberately different per group: a nav item, a
 # column header and a filter chip stay distinguishable from one another *in Pirate too*, so a reader
@@ -169,8 +175,9 @@ _KEEP_STYLE: dict[frozenset[str], tuple[str, str]] = {
     MEASURE_LABELS: ("", ", arrr"),
     STATE_WORDS: ("", ", aye"),
     LANGUAGE_MODES: ("", ", aye"),
+    AUTH_FIELDS: ("Yer ", ""),
 }
-KEEP_ENGLISH: frozenset[str] = NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES
+KEEP_ENGLISH: frozenset[str] = NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES | AUTH_FIELDS
 
 # The two things in a message id that must come back byte-identical: gettext interpolation and HTML.
 # The pattern is a capturing group so `split` hands the tokens back to us instead of discarding them:

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-08 21:14+1100\n"
+"POT-Creation-Date: 2026-11-08 22:49+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -107,6 +107,9 @@ msgid "Home"
 msgstr "Home"
 
 #: packages/router/src/llm_router/templates/base.html:112
+#: packages/router/src/llm_router/templates/login.html:2
+#: packages/router/src/llm_router/templates/login.html:4
+#: packages/router/src/llm_router/templates/login.html:14
 msgid "Sign in"
 msgstr "Sign in"
 
@@ -466,4 +469,31 @@ msgid ""
 msgstr ""
 "Revoked keys no longer authenticate requests; they are kept so request "
 "history stays attributed."
+
+#: packages/router/src/llm_router/templates/login.html:8
+msgid "Username"
+msgstr "Username"
+
+#: packages/router/src/llm_router/templates/login.html:11
+msgid "Password"
+msgstr "Password"
+
+#: packages/router/src/llm_router/templates/login.html:22
+msgid ""
+"No account? <a href=\"/signup\">Request an account</a> — an admin approves "
+"it before you can sign in."
+msgstr ""
+"No account? <a href=\"/signup\">Request an account</a> — an admin approves "
+"it before you can sign in."
+
+#: packages/router/src/llm_router/templates/login.html:24
+msgid ""
+"No account? <a href=\"/signup\">Sign up with an invite code</a> from an "
+"admin."
+msgstr ""
+"No account? <a href=\"/signup\">Sign up with an invite code</a> from an "
+"admin."
+
+#~ msgid "No account?"
+#~ msgstr "No account?"
 
