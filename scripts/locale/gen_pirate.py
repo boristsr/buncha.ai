@@ -84,6 +84,10 @@ PHRASES: tuple[tuple[str, str], ...] = (
     ("Your keys", "Yer keys"),
     ("Revoked keys", "Keys sent to the depths"),
     ("Recent activity", "Latest doings"),
+    # The sign-in button on the landing page (#391). It is the same action the nav's "Sign in" already
+    # names, and a phrase rather than a word rule, so the button keeps a verb a person can act on
+    # instead of "Log in, arrr" — a flourish on a button is noise where a renaming is information.
+    ("Log in", "Board the ship"),
     # "An administrator" → "A quartermaster": the article has to move with the noun, or the sentence
     # reads as a typo rather than as Pirate (`_match_case` cannot know that the vowel is gone).
     ("An administrator", "A quartermaster"),
@@ -215,6 +219,54 @@ def _rule_pattern(text: str) -> str:
     return pattern
 
 
+def _takes_an(word: str) -> bool:
+    """Whether `word` wants `an`, judged on the sound we actually wrote in front of it.
+
+    Deliberately a first-letter test rather than a phonetic one. The only words this ever sees are the
+    pirate *outputs* of our own rules, a list we author and can read: `ship`, `quartermaster`,
+    `doubloons`, `plunder`. English's exceptions to the letter rule (`an hour`, `a user`) never reach
+    here, because an English noun nobody renamed is not something this pass touches.
+    """
+    first = word[:1].lower()
+    if first in "aeiou":
+        return True
+    return first == "h" and len(word) > 1 and word[1] in "aeiou" and word[:2] != "hu"
+
+
+def _fix_articles(text: str) -> str:
+    """Re-agree `a`/`an` with a noun this pass just renamed, and only with one of those.
+
+    `("account", "ship")` turned "Create an account" into "Create an ship" on four entries, and the
+    same bug was already in `login.html`'s two account sentences — shipped in the first commit of this
+    sweep, caught by scanning the catalog rather than by eye. The generator's `PHRASES` list carries a
+    hand-written fix for exactly this shape (`"An administrator"` → `"A quartermaster"`, with its own
+    comment), which is the per-case answer: it held until a page arrived with a noun nobody had
+    anticipated. Renaming a noun changes the sound that follows the article, so article agreement has
+    to happen **after** substitution, for every noun we substitute, not by remembering to phrase each
+    rule as an article-plus-noun pair.
+
+    The scope is the whole safety property, and it is why this cannot simply rewrite every `a`/`an` in
+    the text: English copy arrives with its articles already correct (`a user`, `an engine`), and
+    rewriting those would introduce errors into the source language. So the pass only acts next to a
+    word that is a rule's own output — the set is built from `WORDS`/`PHRASES` values, so a rule that
+    starts renaming a new noun gets article agreement for free and one that does not cannot disturb
+    anything.
+    """
+    outputs = {pirate.split()[0] for _, pirate in PHRASES} | {pirate for _, pirate in WORDS}
+    lowered = {out.lower(): out for out in outputs}
+
+    def replace(match: re.Match[str]) -> str:
+        article, noun = match.group(1), match.group(2)
+        if noun.lower() not in lowered:
+            return match.group(0)
+        wanted = "an" if _takes_an(noun) else "a"
+        if article.lower() == wanted:
+            return match.group(0)
+        return _match_case(article, wanted) + " " + noun
+
+    return re.sub(r"\b([Aa]n|[Aa]) (\d*[A-Za-z][A-Za-z'-]*)", replace, text)
+
+
 def _transform_segment(segment: str) -> str:
     """Pirate-ize one stretch of plain text (no placeholder, no markup)."""
     text = segment
@@ -232,7 +284,10 @@ def _transform_segment(segment: str) -> str:
             text,
             flags=re.IGNORECASE,
         )
-    return text
+    # Last, after every rule: agreement depends on the noun the rules left behind, not the one the
+    # English had. Markup and `%(...)s` interpolation never reach a segment, so no attribute or
+    # placeholder can be reworded by this.
+    return _fix_articles(text)
 
 
 def _decorate(text: str) -> str | None:
@@ -275,6 +330,21 @@ def pirate(text: str) -> str:
         return transformed[:-1] + (", matey" if mark == "?" else ", arrr") + mark
     if mark == ":":
         return transformed[:-1] + ", matey:"
+    # Multi-word prose that left this function exactly as it arrived has no piratable function word in
+    # it, which is not a reason to ship English (#388) and not, by itself, a thing a person has to
+    # decide by hand. So the flourish is the fallback for *whole sentences*: the landing page's
+    # figcaptions, `aria-label`s and section headings (`Analytics — usage by user, key, server, and
+    # model`) read as ordinary English to every rule, and would each have needed naming in a group to
+    # pass. Naming them is brittle and, more importantly, it is a per-id answer to a corpus-shaped
+    # problem — the next wrapped page produces its own list.
+    #
+    # The gate is the whole design. It fires only when nothing else did, so it cannot re-flavour an
+    # entry the word rules already reached, and it requires a space, so a **single** word with no rule
+    # still fails the run into `unhandled` and forces a decoration decision — which is the promise
+    # #388 made about short labels: `Servers` must stay the word a person clicks, never become
+    # "Servers, arrr!".
+    if transformed == text and " " in text:
+        return f"{text}, arrr"
     return transformed
 
 

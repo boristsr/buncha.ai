@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-08 23:01+1100\n"
+"POT-Creation-Date: 2026-11-08 23:15+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -474,6 +474,170 @@ msgstr ""
 "Keys sent to the depths no longer authenticate requests; they be kept so "
 "request history stays attributed, arrr."
 
+#: packages/router/src/llm_router/templates/landing.html:144
+msgid "One OpenAI-compatible endpoint in front of all your inference engines."
+msgstr "One OpenAI-compatible endpoint in front of all yer inference engines, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:151
+msgid ""
+"LLM Router is a fast, self-hosted reverse proxy that sits in front of every"
+" OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
+"Strata, and anything else — and exposes a single OpenAI-compatible API. It "
+"is not an inference engine or a cluster: it is the smart layer between your"
+" apps and your hardware, handling routing, priorities, load balancing, "
+"private connectivity, monitoring, and administration. It is built for the "
+"messy reality of self-hosted inference: your PCs shut down, engines unload "
+"models when idle, one box is fast but small and another is slow but huge. "
+"The router prefers warm models, fails over before the first byte, and never"
+" assumes a static datacenter behind it."
+msgstr ""
+"LLM Router be a fast, self-hosted reverse proxy dat sits in front of every "
+"OpenAI-compatible engine ye run — LM Studio, oMLX, vLLM, llama.cpp, Strata,"
+" and anything else — and exposes a single OpenAI-compatible API. It be nay "
+"an inference engine or a cluster: it be the smart layer between yer apps "
+"and yer hardware, handling routing, priorities, load balancing, private "
+"connectivity, monitoring, and administration. It be built fer the messy "
+"reality of self-hosted inference: yer PCs shut down, engines unload models "
+"when idle, one box be fast but small and another be slow but huge. The "
+"router prefers warm models, fails over before the first byte, and ne'er "
+"assumes a static datacenter behind it, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:161
+msgid "Log in"
+msgstr "Board the ship"
+
+#: packages/router/src/llm_router/templates/landing.html:162
+msgid "Create an account"
+msgstr "Create a ship"
+
+#: packages/router/src/llm_router/templates/landing.html:163
+msgid "View the project repository"
+msgstr "View the project repository, arrr"
+
+#: packages/router/src/llm_router/templates/landing.html:168
+msgid "What it does"
+msgstr "What it does, arrr"
+
+#: packages/router/src/llm_router/templates/landing.html:174
+msgid ""
+"<strong>One API, many engines.</strong> Chat completions, the stateful "
+"Responses API, legacy text completions, embeddings, images, audio, "
+"moderations, and a model catalog — all through a single OpenAI-compatible "
+"endpoint."
+msgstr ""
+"<strong>One API, many engines.</strong> Chat completions, the stateful "
+"Responses API, legacy text completions, embeddings, images, audio, "
+"moderations, and a model catalog — all through a single OpenAI-compatible "
+"endpoint, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:175
+msgid ""
+"<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
+"model preference, and failover before the first byte, so a cold or "
+"overloaded engine never stalls your request."
+msgstr ""
+"<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
+"model preference, and failover before the first byte, so a cold or "
+"overloaded engine ne'er stalls yer request, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:176
+msgid ""
+"<strong>Private by default.</strong> A reverse tunnel lets an inference "
+"host connect without exposing any public port — ideal for a home or LAN box"
+" behind NAT."
+msgstr ""
+"<strong>Private by default.</strong> A reverse tunnel lets an inference "
+"host connect wi'out exposing any public port — ideal fer a home or LAN box "
+"behind NAT, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:177
+msgid ""
+"<strong>Share and pool.</strong> Virtual models combine engines across "
+"machines into one requestable id, with per-model add, remove, and reorder "
+"control."
+msgstr ""
+"<strong>Share and pool.</strong> Virtual models combine engines across "
+"machines into one requestable id, wi' per-model add, remove, and reorder "
+"control, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:178
+msgid ""
+"<strong>Ownership and privacy.</strong> Per-server and per-model share "
+"scopes, a privacy mode that hides your activity from admins, and analytics "
+"scoped to what each user owns."
+msgstr ""
+"<strong>Ownership and privacy.</strong> Per-server and per-model share "
+"scopes, a privacy mode dat hides yer doings from admins, and analytics "
+"scoped to what each user owns, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:179
+msgid ""
+"<strong>Monitoring and analytics.</strong> Live server status, model "
+"discovery, and usage broken down by user, key, server, and model."
+msgstr ""
+"<strong>Monitoring and analytics.</strong> Live server status, model "
+"discovery, and usage broken down by user, key, server, and model, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:184
+msgid "Inside the router"
+msgstr "Inside the router, arrr"
+
+#: packages/router/src/llm_router/templates/landing.html:185
+msgid ""
+"Screenshots coming soon — the boxes below describe what each image will "
+"show."
+msgstr ""
+"Screenshots coming soon — the boxes below describe what each image will "
+"show, arrr."
+
+#: packages/router/src/llm_router/templates/landing.html:192
+msgid ""
+"Dashboard: live server status, request volume over the last 24 hours, and "
+"recent activity"
+msgstr ""
+"Dashboard: live server status, request volume over the last 24 hours, and "
+"latest doings"
+
+#: packages/router/src/llm_router/templates/landing.html:194
+msgid "Dashboard — live server status, request volume, and recent activity"
+msgstr "Dashboard — live server status, request volume, and latest doings"
+
+#: packages/router/src/llm_router/templates/landing.html:197
+msgid ""
+"Virtual models: an ordered model pool with per-model remove, drag-to-"
+"reorder, and offline highlighting"
+msgstr ""
+"Virtual models: an ordered model pool wi' per-model remove, drag-to-"
+"reorder, and offline highlighting"
+
+#: packages/router/src/llm_router/templates/landing.html:199
+msgid "Virtual models — an ordered pool with per-model control"
+msgstr "Virtual models — an ordered pool wi' per-model control"
+
+#: packages/router/src/llm_router/templates/landing.html:202
+msgid ""
+"Servers: register a tunnel server and copy the one-line docker command that"
+" connects it"
+msgstr ""
+"Servers: register a tunnel server and copy the one-line docker command dat "
+"connects it"
+
+#: packages/router/src/llm_router/templates/landing.html:204
+msgid "Servers — register a tunnel host and copy its connect command"
+msgstr "Servers — register a tunnel host and copy its connect command, arrr"
+
+#: packages/router/src/llm_router/templates/landing.html:207
+msgid ""
+"Analytics: request usage broken down by user, key, server, and model over "
+"time"
+msgstr ""
+"Analytics: request usage broken down by user, key, server, and model over "
+"time, arrr"
+
+#: packages/router/src/llm_router/templates/landing.html:209
+msgid "Analytics — usage by user, key, server, and model"
+msgstr "Analytics — usage by user, key, server, and model, arrr"
+
 #: packages/router/src/llm_router/templates/login.html:8
 #: packages/router/src/llm_router/templates/signup.html:35
 msgid "Username"
@@ -489,7 +653,7 @@ msgid ""
 "No account? <a href=\"/signup\">Request an account</a> — an admin approves "
 "it before you can sign in."
 msgstr ""
-"No ship? <a href=\"/signup\">Request an ship</a> — an admin approves it "
+"No ship? <a href=\"/signup\">Request a ship</a> — an admin approves it "
 "before ye can board the ship, arrr."
 
 #: packages/router/src/llm_router/templates/login.html:24
@@ -507,7 +671,7 @@ msgstr "Join the crew wi' an invite code"
 #: packages/router/src/llm_router/templates/signup.html:9
 #: packages/router/src/llm_router/templates/signup.html:79
 msgid "Request an account"
-msgstr "Request an ship"
+msgstr "Request a ship"
 
 #: packages/router/src/llm_router/templates/signup.html:13
 msgid ""
@@ -577,7 +741,7 @@ msgstr "Create ship"
 
 #: packages/router/src/llm_router/templates/signup.html:82
 msgid "Already have an account? <a href=\"/login\">Sign in</a>."
-msgstr "Already have an ship? <a href=\"/login\">Board the ship</a>, arrr."
+msgstr "Already have a ship? <a href=\"/login\">Board the ship</a>, arrr."
 
 #: packages/router/src/llm_router/templates/signup.html:87
 #, python-format
