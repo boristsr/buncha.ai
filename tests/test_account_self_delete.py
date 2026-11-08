@@ -712,8 +712,15 @@ def test_the_documented_rules_match_the_code():
 
     # The sign-up page says the same thing in the same words, because that is where an account learns
     # what deleting itself means — and it says it from the handler's constant, not a re-typed copy.
+    #
+    # #391 wrapped the sentence, which moved the interpolation's shape but not the thing this guard
+    # asks. `{{ erase_consequence }}` became `consequence=erase_consequence` on a `{% trans %}`, and
+    # the value is still handed in from the handler rather than typed out again in the template —
+    # which is the promise a privacy-facing sentence cannot break. Anchoring on the trans's own
+    # argument keeps the guard asking the same question through any further copy work.
     signup = (
         root / "packages" / "router" / "src" / "llm_router" / "templates" / "signup.html"
     ).read_text(encoding="utf-8")
-    assert "{{ erase_consequence }}" in signup
+    assert "consequence=erase_consequence" in signup
+    assert "{{ consequence }}" in signup
     assert "delete this account yourself" in signup
