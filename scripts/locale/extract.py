@@ -50,8 +50,49 @@ def directory_filter(path: str) -> bool:
     return entry.is_relative_to(TEMPLATE_ABS) or TEMPLATE_ABS.is_relative_to(entry)
 
 
+def parse_error(source: str) -> str | None:
+    """The Jinja syntax error in `source`, or None if it parses.
+
+    The environment is built the way `admin/web.py` builds the one every page renders through — the
+    i18n extension, and the same block-whitespace settings — so what fails here is what would fail at
+    render, not an approximation of it.
+    """
+    import jinja2
+
+    environment = jinja2.Environment(extensions=["jinja2.ext.i18n"], trim_blocks=True, lstrip_blocks=True)
+    try:
+        environment.parse(source)
+    except jinja2.TemplateSyntaxError as error:  # the template name is the caller's to report
+        return f"line {error.lineno}: {error.message}"
+    return None
+
+
+def corpus_parse_errors() -> list[str]:
+    """Templates in the corpus that Jinja cannot parse, as `name: error` strings.
+
+    #391, learned the hard way: Babel does not raise when it cannot parse a template, it yields no
+    messages from it. A `{% trans name=value trimmed %}` block is a `TemplateSyntaxError` — the flag
+    has to come before the variables — and the file it sat in simply stopped contributing ids while
+    `sync` printed the previous run's total and 100 % filled, green. The sweep's whole point is that
+    the coverage number is a measurement rather than a hope, so the corpus is parsed before it is
+    extracted: a template that does not parse is reported, never silently dropped.
+    """
+    errors = []
+    for path in sorted(TEMPLATE_ABS.glob("*.html")):
+        error = parse_error(path.read_text(encoding="utf-8"))
+        if error:
+            errors.append(f"{path.name}: {error}")
+    return errors
+
+
 def extract() -> Catalog:
     """Every translatable message id in the corpus, with the template lines that asked for it."""
+    errors = corpus_parse_errors()
+    if errors:
+        raise ValueError(
+            "templates in the corpus do not parse, so Babel would extract nothing from them: "
+            + "; ".join(errors)
+        )
     with BABEL_CFG.open("r", encoding="utf-8") as handle:
         method_map, options_map = parse_mapping_cfg(handle, filename=str(BABEL_CFG))
     catalog = Catalog(project=PROJECT, version=VERSION)

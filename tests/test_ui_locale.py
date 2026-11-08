@@ -952,6 +952,33 @@ def test_saving_the_default_language_from_the_dropdown_changes_every_page():
         asyncio.run(set_runtime_setting("ui_locale", "en"))
 
 
+def test_a_template_that_does_not_parse_is_reported_not_dropped_silently():
+    """The coverage number is only a measurement if a template cannot vanish from it in silence.
+
+    #391 found this by being fooled by it. `{% trans name=value trimmed %}` is a
+    `TemplateSyntaxError` — the flag has to precede the variables — and Babel's answer to a template it
+    cannot parse is to yield *no messages from it*, without raising. So `sync` printed the previous
+    run's total (95 ids), reported 100 % filled for both locales, and exited 0, while the page whose
+    block was malformed had just stopped contributing to the corpus. A sweep of the remaining 17
+    templates run against that number would have reported success on nothing.
+
+    So the guard is in both directions: the real corpus parses, and the exact mistake that hid the
+    page is caught rather than swallowed.
+    """
+    assert extract_mod.corpus_parse_errors() == []
+
+    # The order that hid signup.html, and the one that is legal, checked at the granularity the
+    # extractor needs — a reported error is what stops the run, silence is what does not.
+    assert extract_mod.parse_error("{% trans c=x trimmed %}a {{ c }} b{% endtrans %}")
+    assert extract_mod.parse_error("{% trans trimmed c=x %}a {{ c }} b{% endtrans %}") is None
+
+    # The same template rendered through the app's own environment: `parse_error` agrees with the
+    # renderer about what is valid, so the guard cannot drift into rejecting markup pages ship with.
+    from llm_router.admin.web import templates
+
+    templates.env.parse("{% trans trimmed c=x %}a {{ c }} b{% endtrans %}")
+
+
 def generated_by(catalog: Catalog) -> dict[str, str]:
     """A catalog's `msgid → msgstr` pairs, singular form only, header excluded."""
     out: dict[str, str] = {}
