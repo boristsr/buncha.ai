@@ -214,14 +214,17 @@
           {% if s.engine_type %}<span class="tag" title="{% if s.engine_version %}{% trans when=s.engine_detected_at | iso_utc, ver=s.engine_version %}Engine family detected {{ when }} · version {{ ver }}{% endtrans %}{% else %}{% trans when=s.engine_detected_at | iso_utc %}Engine family detected {{ when }}{% endtrans %}{% endif %}">{% trans label=s.engine_type | engine_label %}engine: {{ label }}{% endtrans %}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {# #192: a protocol tag beyond the OpenAI floor — the server shows it once a probe has
              confirmed the engine answers Anthropic Messages here (#239: a probe is the only source,
-             so the tag never means "somebody ticked it"). #}
-          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="{% trans trimmed %}Wire protocols (#192): a probe found this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two, and nothing pins this (#239).{% endtrans %}">{# #391: the tag's text stays literal markup, not a message id. `anthropic` names a wire
+             so the tag never means "somebody ticked it").
+             #391: the tag's text stays literal markup, not a message id. `anthropic` names a wire
              protocol — the thing a client picks by sending `/v1/messages` — and the check that gates
              this tag reads the stored value in `protocols_map`, so the card is naming a stored fact,
              exactly as `{{ s.status.value }}` names one. A locale has no pirate for a protocol name,
              and decorating one would advertise a dialect nobody can speak: the same reason the
-             generator refuses to flavour its `Automatic` language mode. #}
-                         anthropic</span>{% endif %}
+             generator refuses to flavour its `Automatic` language mode. The comment lives here rather
+             than inside the `<span>` because `test_protocol_discovery` pins `>anthropic</span>`, and
+             a comment inside the tag would push the word behind whitespace — proof that the pin is
+             worth keeping, since it is the only guard that notices markup moved *inside* an element. #}
+          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="{% trans trimmed %}Wire protocols (#192): a probe found this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two, and nothing pins this (#239).{% endtrans %}">anthropic</span>{% endif %}
           {# #139: a nesting verdict is a state, not just a family — the tag names which way the
              gate went, so a refused server's zero models is self-explaining. #}
           {% if s.engine_type == 'llm_router' %}
