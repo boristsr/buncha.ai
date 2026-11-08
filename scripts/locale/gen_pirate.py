@@ -334,6 +334,44 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # The `s` glued to the placeholder in `%(seconds)ss` is why the word rules miss it: the id has no
     # word in it at all for a rule to reach, only an interpolation and a unit letter.
     "ID", "Admin", "Uses", "Requested", "Days", "yes", "no", "%(seconds)ss",
+    # `analytics.html`'s five single-word table headers and tile labels (#391): `Judged`, `Held`,
+    # `Capacity` and `Chain` are four columns of the pin-displacement table, and `Re-pinned` is a tile
+    # in the routing-effectiveness row. They are named as one set for the reason every other header set
+    # here was: the columns beside them were *already* arriving flavoured through the prose fallback —
+    # `Would flip, arrr · No peer, arrr · Rebuild (ms), arrr` sit in the same header row as
+    # `Judged · Held · Capacity · Chain` in bare English, and `Pin hits, arrr` beside `Re-pinned`. A
+    # header row that decorates the words a rule could reach and skips the ones it could not is not a
+    # translation, it is a hole, and the reader sees it as one.
+    #
+    # `Judged` carries twice on this page (a tile in each of the two shadow sections, and a column in
+    # each of their tables), which is a point in its favour rather than a problem: one id, so one
+    # decoration, so the tile and the column under it are unmistakably the same figure stated at two
+    # sizes. That is the same property the `Admin` entry above was placed for.
+    #
+    # `now` is here for a different reason, and the distinction is worth keeping: it is the placeholder
+    # in the period form's `To (UTC)` input — what the field *means* when it is left empty. A
+    # placeholder is copy (the request log's and the users page's were wrapped the same way), and this
+    # one is read directly under the two labels above it, both of which arrive as `From (UTC), arrr` /
+    # `To (UTC), arrr`. Naming it against those two makes the whole control one voice. It is the only
+    # refusal on the page that is not a column header, so it is named with its own sentence rather than
+    # folded into the set above it.
+    #
+    # Whole-id matching is what keeps any of this from leaking, and `now` and `Chain` are the two cases
+    # where it matters: the corpus already holds `Requestable now`, `expire now` and prose about "the
+    # previous-response chain", and none of those is reached by an entry that matches only when the id
+    # is nothing but the word.
+    "Judged", "Held", "Capacity", "Chain", "Re-pinned", "now",
+    # Two more `analytics.html` headers, found the hard way: unlike the six above, the word rules did
+    # not *miss* these, they reached in and **renamed the measurement**. `Rebuild cost (ms avg)` came
+    # out as `Rebuild plunder (ms avg)` and `Not idle` as `Nay idle`, while every header in the same
+    # row keeps its words and takes the flourish (`Queue removed (ms avg), arrr`, `Rebuild (ms), arrr`,
+    # `Worth it, arrr`). That is the worst of the three outcomes a header can get: not a missing
+    # decoration, but a column whose own name says a different quantity than the column beside it — a
+    # reader comparing `plunder` against `cost` is being asked to decide whether those are two
+    # measurements. For a header, this group's rule is that the words survive and the pirate goes
+    # round them; the prose on the same page that *speaks* of the rebuild cost keeps going through the
+    # word rules, which is the accepted inversion already documented beside `Tok/s avg` and `cold`.
+    "Rebuild cost (ms avg)", "Not idle",
 })
 # The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
 # control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so

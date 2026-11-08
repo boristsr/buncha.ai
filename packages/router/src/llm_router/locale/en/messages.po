@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 04:09+1100\n"
+"POT-Creation-Date: 2026-11-09 04:34+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -186,6 +186,7 @@ msgstr ""
 "theirs (#206)."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:125
+#: packages/router/src/llm_router/templates/analytics.html:516
 #: packages/router/src/llm_router/templates/dashboard.html:142
 #: packages/router/src/llm_router/templates/dashboard.html:170
 #: packages/router/src/llm_router/templates/models.html:93
@@ -271,6 +272,11 @@ msgstr ""
 " owns that row."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:129
+#: packages/router/src/llm_router/templates/analytics.html:82
+#: packages/router/src/llm_router/templates/analytics.html:183
+#: packages/router/src/llm_router/templates/analytics.html:200
+#: packages/router/src/llm_router/templates/analytics.html:236
+#: packages/router/src/llm_router/templates/analytics.html:382
 #: packages/router/src/llm_router/templates/base.html:96
 msgid "Requests"
 msgstr "Requests"
@@ -295,6 +301,9 @@ msgstr ""
 " column beside it instead (#234)."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:130
+#: packages/router/src/llm_router/templates/analytics.html:83
+#: packages/router/src/llm_router/templates/analytics.html:201
+#: packages/router/src/llm_router/templates/analytics.html:237
 msgid "Errors"
 msgstr "Errors"
 
@@ -320,6 +329,8 @@ msgstr ""
 "speech is a fine server for chat."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:131
+#: packages/router/src/llm_router/templates/analytics.html:202
+#: packages/router/src/llm_router/templates/analytics.html:238
 msgid "Unsupported"
 msgstr "Unsupported"
 
@@ -608,6 +619,1537 @@ msgstr ""
 "there, only the reading order differs; the phone band shows all thirteen "
 "columns in a table that scrolls."
 
+#: packages/router/src/llm_router/templates/analytics.html:30
+#: packages/router/src/llm_router/templates/analytics.html:35
+#: packages/router/src/llm_router/templates/base.html:95
+msgid "Analytics"
+msgstr "Analytics"
+
+#: packages/router/src/llm_router/templates/analytics.html:52
+#, python-format
+msgid ""
+"Period: <strong>%(when)s</strong>. Every figure below covers this fixed "
+"range, not a rolling window, and where a column says &#8220;window&#8221; "
+"it means this period."
+msgstr ""
+"Period: <strong>%(when)s</strong>. Every figure below covers this fixed "
+"range, not a rolling window, and where a column says &#8220;window&#8221; "
+"it means this period."
+
+#: packages/router/src/llm_router/templates/analytics.html:54
+#, python-format
+msgid ""
+"Period: <strong>%(when)s</strong> — your requests and the servers you own. "
+"Every figure below covers this fixed range, not a rolling window, and where"
+" a column says &#8220;window&#8221; it means this period."
+msgstr ""
+"Period: <strong>%(when)s</strong> — your requests and the servers you own. "
+"Every figure below covers this fixed range, not a rolling window, and where"
+" a column says &#8220;window&#8221; it means this period."
+
+#: packages/router/src/llm_router/templates/analytics.html:58
+#, python-format
+msgid "Back to the last %(hours)s hours"
+msgstr "Back to the last %(hours)s hours"
+
+#: packages/router/src/llm_router/templates/analytics.html:59
+msgid "These attempts, one row each"
+msgstr "These attempts, one row each"
+
+#: packages/router/src/llm_router/templates/analytics.html:63
+#: packages/router/src/llm_router/templates/requests.html:27
+msgid "Window:"
+msgstr "Window:"
+
+#: packages/router/src/llm_router/templates/analytics.html:71
+#, python-format
+msgid "— last %(count)s hour."
+msgid_plural "— last %(count)s hours."
+msgstr[0] "— last %(count)s hour."
+msgstr[1] "— last %(count)s hours."
+
+#: packages/router/src/llm_router/templates/analytics.html:73
+#, python-format
+msgid "— last %(count)s hour for your requests and the servers you own."
+msgid_plural "— last %(count)s hours for your requests and the servers you own."
+msgstr[0] "— last %(count)s hour for your requests and the servers you own."
+msgstr[1] "— last %(count)s hours for your requests and the servers you own."
+
+#: packages/router/src/llm_router/templates/analytics.html:77
+msgid ""
+"Click a bar below, or set a period under it, to read one fixed range "
+"instead."
+msgstr ""
+"Click a bar below, or set a period under it, to read one fixed range "
+"instead."
+
+#: packages/router/src/llm_router/templates/analytics.html:86
+msgid ""
+"Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or"
+" 501, or a 200 whose body is an error object (#231). The router failed over"
+" to a server that could answer, and the host is not marked unhealthy for it"
+" (#234). These rows are inside the Requests tile, not on top of it."
+msgstr ""
+"Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or"
+" 501, or a 200 whose body is an error object (#231). The router failed over"
+" to a server that could answer, and the host is not marked unhealthy for it"
+" (#234). These rows are inside the Requests tile, not on top of it."
+
+#: packages/router/src/llm_router/templates/analytics.html:86
+msgid "Unsupported routes"
+msgstr "Unsupported routes"
+
+#: packages/router/src/llm_router/templates/analytics.html:87
+msgid "Refused pre-dispatch"
+msgstr "Refused pre-dispatch"
+
+#: packages/router/src/llm_router/templates/analytics.html:88
+msgid ""
+"Errors over all logged attempts. Route gaps are excluded from the numerator"
+" (#234), so this reads as how often the fleet actually failed."
+msgstr ""
+"Errors over all logged attempts. Route gaps are excluded from the numerator"
+" (#234), so this reads as how often the fleet actually failed."
+
+#: packages/router/src/llm_router/templates/analytics.html:88
+#: packages/router/src/llm_router/templates/dashboard.html:67
+msgid "Error rate"
+msgstr "Error rate"
+
+#: packages/router/src/llm_router/templates/analytics.html:89
+#: packages/router/src/llm_router/templates/analytics.html:208
+#: packages/router/src/llm_router/templates/analytics.html:244
+#: packages/router/src/llm_router/templates/dashboard.html:71
+msgid "Avg latency (ms)"
+msgstr "Avg latency (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:90
+#: packages/router/src/llm_router/templates/dashboard.html:75
+msgid "Avg TTFT (ms)"
+msgstr "Avg TTFT (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:91
+#: packages/router/src/llm_router/templates/analytics.html:203
+#: packages/router/src/llm_router/templates/analytics.html:239
+msgid "Prompt tokens"
+msgstr "Prompt tokens"
+
+#: packages/router/src/llm_router/templates/analytics.html:92
+#: packages/router/src/llm_router/templates/analytics.html:206
+#: packages/router/src/llm_router/templates/analytics.html:242
+msgid "Completion tokens"
+msgstr "Completion tokens"
+
+#: packages/router/src/llm_router/templates/analytics.html:93
+#: packages/router/src/llm_router/templates/analytics.html:204
+#: packages/router/src/llm_router/templates/analytics.html:240
+msgid "Cached input"
+msgstr "Cached input"
+
+#: packages/router/src/llm_router/templates/analytics.html:94
+#: packages/router/src/llm_router/templates/analytics.html:205
+#: packages/router/src/llm_router/templates/analytics.html:241
+msgid "Uncached input"
+msgstr "Uncached input"
+
+#: packages/router/src/llm_router/templates/analytics.html:97
+msgid "Requests over time"
+msgstr "Requests over time"
+
+#: packages/router/src/llm_router/templates/analytics.html:105
+#, python-format
+msgid "%(reqs)s req, %(errs)s err, %(gaps)s no-route"
+msgstr "%(reqs)s req, %(errs)s err, %(gaps)s no-route"
+
+#: packages/router/src/llm_router/templates/analytics.html:123
+#, python-format
+msgid ""
+"Each bar covers one hour (green = served, red = faults, amber = attempts an"
+" engine answered &#8220;no such route&#8221; to — a capability gap the "
+"router failed over, not a failure of that server (#234))."
+msgid_plural ""
+"Each bar covers one %(count)s hours (green = served, red = faults, amber = "
+"attempts an engine answered &#8220;no such route&#8221; to — a capability "
+"gap the router failed over, not a failure of that server (#234))."
+msgstr[0] ""
+"Each bar covers one hour (green = served, red = faults, amber = attempts an"
+" engine answered &#8220;no such route&#8221; to — a capability gap the "
+"router failed over, not a failure of that server (#234))."
+msgstr[1] ""
+"Each bar covers one %(count)s hours (green = served, red = faults, amber = "
+"attempts an engine answered &#8220;no such route&#8221; to — a capability "
+"gap the router failed over, not a failure of that server (#234))."
+
+#: packages/router/src/llm_router/templates/analytics.html:128
+#, python-format
+msgid "Peak: %(peak)s req per hour."
+msgid_plural "Peak: %(peak)s req per %(count)s hours."
+msgstr[0] "Peak: %(peak)s req per hour."
+msgstr[1] "Peak: %(peak)s req per %(count)s hours."
+
+#: packages/router/src/llm_router/templates/analytics.html:129
+#, python-format
+msgid "Click a bar to read this page for that hour alone."
+msgid_plural "Click a bar to read this page for that %(count)s hours alone."
+msgstr[0] "Click a bar to read this page for that hour alone."
+msgstr[1] "Click a bar to read this page for that %(count)s hours alone."
+
+#: packages/router/src/llm_router/templates/analytics.html:134
+#: packages/router/src/llm_router/templates/analytics.html:153
+msgid "From (UTC)"
+msgstr "From (UTC)"
+
+#: packages/router/src/llm_router/templates/analytics.html:138
+#: packages/router/src/llm_router/templates/analytics.html:154
+msgid "To (UTC)"
+msgstr "To (UTC)"
+
+#: packages/router/src/llm_router/templates/analytics.html:139
+#: packages/router/src/llm_router/templates/analytics.html:154
+msgid "now"
+msgstr "now"
+
+#: packages/router/src/llm_router/templates/analytics.html:141
+#: packages/router/src/llm_router/templates/analytics.html:155
+msgid "Apply period"
+msgstr "Apply period"
+
+#: packages/router/src/llm_router/templates/analytics.html:143
+msgid ""
+"Both bounds are UTC instants like <code>2026-11-05T13:00</code> — the "
+"ledger's clock, not your browser's. Leave <code>to</code> empty to run to "
+"now. Widening <code>from</code> to <code>00:00</code> is how you read the "
+"whole day a bar belongs to; a range the router cannot honour falls back to "
+"the window above and says so. A period longer than two days charts one bar "
+"per day instead of per hour, so a week stays legible."
+msgstr ""
+"Both bounds are UTC instants like <code>2026-11-05T13:00</code> — the "
+"ledger's clock, not your browser's. Leave <code>to</code> empty to run to "
+"now. Widening <code>from</code> to <code>00:00</code> is how you read the "
+"whole day a bar belongs to; a range the router cannot honour falls back to "
+"the window above and says so. A period longer than two days charts one bar "
+"per day instead of per hour, so a week stays legible."
+
+#: packages/router/src/llm_router/templates/analytics.html:151
+#: packages/router/src/llm_router/templates/requests.html:151
+#, python-format
+msgid "No requests %(period_in)s."
+msgstr "No requests %(period_in)s."
+
+#: packages/router/src/llm_router/templates/analytics.html:157
+msgid ""
+"Nothing was logged there, which is an answer and not an error. UTC instants"
+" like <code>2026-11-05T00:00</code>; <code>to</code> empty runs to now."
+msgstr ""
+"Nothing was logged there, which is an answer and not an error. UTC instants"
+" like <code>2026-11-05T00:00</code>; <code>to</code> empty runs to now."
+
+#: packages/router/src/llm_router/templates/analytics.html:167
+msgid "Per-server stats"
+msgstr "Per-server stats"
+
+#: packages/router/src/llm_router/templates/analytics.html:175
+msgid "No servers you can access."
+msgstr "No servers you can access."
+
+#: packages/router/src/llm_router/templates/analytics.html:178
+msgid "By model"
+msgstr "By model"
+
+#: packages/router/src/llm_router/templates/analytics.html:182
+msgid ""
+"The model id as clients addressed it, so a virtual profile or an alias is "
+"counted under the name it was called by, not under the engine's own id."
+msgstr ""
+"The model id as clients addressed it, so a virtual profile or an alias is "
+"counted under the name it was called by, not under the engine's own id."
+
+#: packages/router/src/llm_router/templates/analytics.html:182
+#: packages/router/src/llm_router/templates/analytics.html:381
+#: packages/router/src/llm_router/templates/analytics.html:432
+#: packages/router/src/llm_router/templates/dashboard.html:141
+#: packages/router/src/llm_router/templates/dashboard.html:169
+#: packages/router/src/llm_router/templates/model_costs.html:91
+#: packages/router/src/llm_router/templates/requests.html:73
+msgid "Model"
+msgstr "Model"
+
+#: packages/router/src/llm_router/templates/analytics.html:183
+msgid "Logged attempts in the window, failures included."
+msgstr "Logged attempts in the window, failures included."
+
+#: packages/router/src/llm_router/templates/analytics.html:192
+#: packages/router/src/llm_router/templates/analytics.html:228
+#: packages/router/src/llm_router/templates/analytics.html:264
+#: packages/router/src/llm_router/templates/analytics.html:403
+msgid "No data."
+msgstr "No data."
+
+#: packages/router/src/llm_router/templates/analytics.html:195
+msgid "By user"
+msgstr "By user"
+
+#: packages/router/src/llm_router/templates/analytics.html:199
+msgid ""
+"The account behind these requests. An `anonymous` row presented no "
+"credential at all (#208) or was never attributed to an account by an older "
+"router; a masked row is everything other accounts ran on servers you own "
+"(#206), counted rather than named."
+msgstr ""
+"The account behind these requests. An `anonymous` row presented no "
+"credential at all (#208) or was never attributed to an account by an older "
+"router; a masked row is everything other accounts ran on servers you own "
+"(#206), counted rather than named."
+
+#: packages/router/src/llm_router/templates/analytics.html:199
+#: packages/router/src/llm_router/templates/requests.html:72
+msgid "User"
+msgstr "User"
+
+#: packages/router/src/llm_router/templates/analytics.html:200
+msgid ""
+"Logged attempts in the window, failures included. The Errors and "
+"Unsupported columns beside it are slices of this count, never an addition "
+"to it."
+msgstr ""
+"Logged attempts in the window, failures included. The Errors and "
+"Unsupported columns beside it are slices of this count, never an addition "
+"to it."
+
+#: packages/router/src/llm_router/templates/analytics.html:201
+msgid ""
+"Attempts the router logged as a failure on this account's rows: anything "
+"answered 400 or above, or carrying a failure class — an engine's own 4xx or"
+" 5xx, a transport failure where the engine never answered, or a refusal the"
+" router made before picking a server (#133). An engine's &#8220;no such "
+"route&#8221; answer is not here; it is the Unsupported column beside it "
+"(#234). A slice of the Requests column, never an addition to it."
+msgstr ""
+"Attempts the router logged as a failure on this account's rows: anything "
+"answered 400 or above, or carrying a failure class — an engine's own 4xx or"
+" 5xx, a transport failure where the engine never answered, or a refusal the"
+" router made before picking a server (#133). An engine's &#8220;no such "
+"route&#8221; answer is not here; it is the Unsupported column beside it "
+"(#234). A slice of the Requests column, never an addition to it."
+
+#: packages/router/src/llm_router/templates/analytics.html:202
+msgid ""
+"Attempts on this account's rows that an engine answered &#8220;no such "
+"route&#8221; to (#234). The router kept walking to a server that could "
+"answer, so the request usually succeeded anyway; this column says how often"
+" the client asked for something the fleet cannot do."
+msgstr ""
+"Attempts on this account's rows that an engine answered &#8220;no such "
+"route&#8221; to (#234). The router kept walking to a server that could "
+"answer, so the request usually succeeded anyway; this column says how often"
+" the client asked for something the fleet cannot do."
+
+#: packages/router/src/llm_router/templates/analytics.html:203
+msgid ""
+"Prompt tokens as the engines reported them. A group where no engine "
+"reported usage reads 0 rather than an em dash, because the sum has nothing "
+"to add — 0 is therefore 'nothing reported', not a claim that the prompts "
+"were empty (#159)."
+msgstr ""
+"Prompt tokens as the engines reported them. A group where no engine "
+"reported usage reads 0 rather than an em dash, because the sum has nothing "
+"to add — 0 is therefore 'nothing reported', not a claim that the prompts "
+"were empty (#159)."
+
+#: packages/router/src/llm_router/templates/analytics.html:204
+msgid ""
+"Of those prompt tokens, the ones an engine served from its own prompt cache"
+" (#66). A 0 here means no engine on this account's path published a cache "
+"counter, which is unknown rather than 'nothing was cached' (#159)."
+msgstr ""
+"Of those prompt tokens, the ones an engine served from its own prompt cache"
+" (#66). A 0 here means no engine on this account's path published a cache "
+"counter, which is unknown rather than 'nothing was cached' (#159)."
+
+#: packages/router/src/llm_router/templates/analytics.html:205
+#: packages/router/src/llm_router/templates/analytics.html:241
+msgid ""
+"Prompt tokens that had to be computed: the prompt total minus the cached "
+"slice. Where no engine reported a cached count, the whole prompt lands here"
+" (#66)."
+msgstr ""
+"Prompt tokens that had to be computed: the prompt total minus the cached "
+"slice. Where no engine reported a cached count, the whole prompt lands here"
+" (#66)."
+
+#: packages/router/src/llm_router/templates/analytics.html:206
+#: packages/router/src/llm_router/templates/analytics.html:242
+msgid ""
+"Tokens generated in replies, as the engines reported them. A 0 means none "
+"reported, not that the replies were empty (#159)."
+msgstr ""
+"Tokens generated in replies, as the engines reported them. A 0 means none "
+"reported, not that the replies were empty (#159)."
+
+#: packages/router/src/llm_router/templates/analytics.html:207
+msgid ""
+"Prompt plus completion tokens. The cached input column is already a slice "
+"of the prompt total, so nothing is counted twice here."
+msgstr ""
+"Prompt plus completion tokens. The cached input column is already a slice "
+"of the prompt total, so nothing is counted twice here."
+
+#: packages/router/src/llm_router/templates/analytics.html:207
+#: packages/router/src/llm_router/templates/analytics.html:243
+msgid "Total tokens"
+msgstr "Total tokens"
+
+#: packages/router/src/llm_router/templates/analytics.html:208
+msgid ""
+"Mean of the engine-side total time over these rows in the window, failures "
+"included — a failed attempt records the latency it did reach, so a broken "
+"engine can pull the average down without a single slow success. It excludes"
+" the queue wait (#211), which the Requests page lists per attempt."
+msgstr ""
+"Mean of the engine-side total time over these rows in the window, failures "
+"included — a failed attempt records the latency it did reach, so a broken "
+"engine can pull the average down without a single slow success. It excludes"
+" the queue wait (#211), which the Requests page lists per attempt."
+
+#: packages/router/src/llm_router/templates/analytics.html:213
+msgid ""
+"Requests that presented no credential (#208), or that an older router left "
+"unattributed: no account ran them, so there is no name to show. This load "
+"still landed on a server you can see."
+msgstr ""
+"Requests that presented no credential (#208), or that an older router left "
+"unattributed: no account ran them, so there is no name to show. This load "
+"still landed on a server you can see."
+
+#: packages/router/src/llm_router/templates/analytics.html:213
+#: packages/router/src/llm_router/templates/analytics.html:249
+#: packages/router/src/llm_router/templates/requests.html:102
+#: packages/router/src/llm_router/templates/requests.html:111
+msgid "anonymous"
+msgstr "anonymous"
+
+#: packages/router/src/llm_router/templates/analytics.html:213
+msgid ""
+"Everything that ran on your servers from accounts other than yours (#206): "
+"the load is yours to read, the accounts are not."
+msgstr ""
+"Everything that ran on your servers from accounts other than yours (#206): "
+"the load is yours to read, the accounts are not."
+
+#: packages/router/src/llm_router/templates/analytics.html:213
+#, python-format
+msgid "%(name)s · %(accounts)s account(s)"
+msgstr "%(name)s · %(accounts)s account(s)"
+
+#: packages/router/src/llm_router/templates/analytics.html:231
+msgid "By API key"
+msgstr "By API key"
+
+#: packages/router/src/llm_router/templates/analytics.html:235
+msgid ""
+"The client key these requests authenticated with, by label and id. A masked"
+" row is other accounts' keys used on servers you own (#206): their labels "
+"stay theirs. An `anonymous` row carried no key — keyless traffic admitted "
+"under #208, or a row an older router left unattributed."
+msgstr ""
+"The client key these requests authenticated with, by label and id. A masked"
+" row is other accounts' keys used on servers you own (#206): their labels "
+"stay theirs. An `anonymous` row carried no key — keyless traffic admitted "
+"under #208, or a row an older router left unattributed."
+
+#: packages/router/src/llm_router/templates/analytics.html:235
+msgid "API key"
+msgstr "API key"
+
+#: packages/router/src/llm_router/templates/analytics.html:236
+msgid ""
+"Logged attempts in the window, failures included; Errors and Unsupported "
+"beside it are slices of this count."
+msgstr ""
+"Logged attempts in the window, failures included; Errors and Unsupported "
+"beside it are slices of this count."
+
+#: packages/router/src/llm_router/templates/analytics.html:237
+msgid ""
+"Attempts the router logged as a failure on this key's rows: anything "
+"answered 400 or above, or carrying a failure class — an engine's own 4xx or"
+" 5xx, a transport failure where the engine never answered, or a refusal the"
+" router made before picking a server (#133). An engine's &#8220;no such "
+"route&#8221; answer is not here; it is the Unsupported column beside it "
+"(#234). A slice of the Requests column."
+msgstr ""
+"Attempts the router logged as a failure on this key's rows: anything "
+"answered 400 or above, or carrying a failure class — an engine's own 4xx or"
+" 5xx, a transport failure where the engine never answered, or a refusal the"
+" router made before picking a server (#133). An engine's &#8220;no such "
+"route&#8221; answer is not here; it is the Unsupported column beside it "
+"(#234). A slice of the Requests column."
+
+#: packages/router/src/llm_router/templates/analytics.html:238
+msgid ""
+"Attempts on this key's rows that an engine answered &#8220;no such "
+"route&#8221; to (#234): what this client asked for that the fleet cannot "
+"serve."
+msgstr ""
+"Attempts on this key's rows that an engine answered &#8220;no such "
+"route&#8221; to (#234): what this client asked for that the fleet cannot "
+"serve."
+
+#: packages/router/src/llm_router/templates/analytics.html:239
+msgid ""
+"Prompt tokens as the engines reported them. A key whose engines reported no"
+" usage reads 0 rather than an em dash — 0 is 'nothing reported', not a "
+"claim that the prompts were empty (#159)."
+msgstr ""
+"Prompt tokens as the engines reported them. A key whose engines reported no"
+" usage reads 0 rather than an em dash — 0 is 'nothing reported', not a "
+"claim that the prompts were empty (#159)."
+
+#: packages/router/src/llm_router/templates/analytics.html:240
+msgid ""
+"Of those prompt tokens, the ones served from an engine's prompt cache "
+"(#66). A 0 here means no engine on this key's path published a cache "
+"counter, which is unknown rather than 'nothing was cached' (#159)."
+msgstr ""
+"Of those prompt tokens, the ones served from an engine's prompt cache "
+"(#66). A 0 here means no engine on this key's path published a cache "
+"counter, which is unknown rather than 'nothing was cached' (#159)."
+
+#: packages/router/src/llm_router/templates/analytics.html:243
+msgid ""
+"Prompt plus completion tokens. The cached slice is already inside the "
+"prompt total, so nothing is counted twice."
+msgstr ""
+"Prompt plus completion tokens. The cached slice is already inside the "
+"prompt total, so nothing is counted twice."
+
+#: packages/router/src/llm_router/templates/analytics.html:244
+msgid ""
+"Mean of the engine-side total time over these rows in the window, failures "
+"included — a failed attempt records the latency it did reach, so a broken "
+"engine can pull the average down without a single slow success. It excludes"
+" the queue wait (#211)."
+msgstr ""
+"Mean of the engine-side total time over these rows in the window, failures "
+"included — a failed attempt records the latency it did reach, so a broken "
+"engine can pull the average down without a single slow success. It excludes"
+" the queue wait (#211)."
+
+#: packages/router/src/llm_router/templates/analytics.html:249
+msgid ""
+"Requests that presented no key (#208), or that an older router left without"
+" one. There is no key to name, and no key's cap governed this traffic."
+msgstr ""
+"Requests that presented no key (#208), or that an older router left without"
+" one. There is no key to name, and no key's cap governed this traffic."
+
+#: packages/router/src/llm_router/templates/analytics.html:249
+msgid ""
+"Keys other accounts used on your servers (#206): their labels are theirs, "
+"the load they caused on your engine is yours."
+msgstr ""
+"Keys other accounts used on your servers (#206): their labels are theirs, "
+"the load they caused on your engine is yours."
+
+#: packages/router/src/llm_router/templates/analytics.html:249
+#, python-format
+msgid "%(name)s · %(keys)s key(s)"
+msgstr "%(name)s · %(keys)s key(s)"
+
+#: packages/router/src/llm_router/templates/analytics.html:267
+msgid "Errors by class"
+msgstr "Errors by class"
+
+#: packages/router/src/llm_router/templates/analytics.html:269
+msgid ""
+"Failed attempts grouped by <em>why</em> they failed, not just how often: "
+"<code>upstream_5xx</code> (engine answered 5xx), <code>upstream_4xx</code> "
+"(engine rejected the request), <code>transport_error</code> (engine never "
+"answered), <code>warm_probe_failed</code> (the warm-up probe reached that "
+"engine and failed, #103). Admission refusals (#133) appear here too — "
+"<code>queue_full</code>, <code>queue_timeout</code>, "
+"<code>server_offline</code>, <code>model_unavailable</code>, "
+"<code>model_warming</code>, <code>model_load_failed</code> (#312: the "
+"engine failed to load that model, and the machine is inside the window "
+"where that is remembered), <code>model_swap_cooldown</code> (#333: the "
+"router declined to make a single-model machine swap for that request) — as "
+"rows with no server: the router refused them before selecting one, so they "
+"count in the window totals, this table and the hour chart above, but never "
+"in a per-server breakdown. Any other class the router logs appears here as "
+"it is logged, and a row with no class groups under 'other'. The two gap-"
+"shaped classes — <code>unsupported_endpoint</code> and "
+"<code>unsupported_error_body</code> (#231) — are listed here because each "
+"really is a failed attempt, but they are counted in the "
+"<strong>Unsupported</strong> tile and column above rather than in "
+"<strong>Errors</strong>: an engine that has no speech route is not a "
+"failing engine (#234)."
+msgstr ""
+"Failed attempts grouped by <em>why</em> they failed, not just how often: "
+"<code>upstream_5xx</code> (engine answered 5xx), <code>upstream_4xx</code> "
+"(engine rejected the request), <code>transport_error</code> (engine never "
+"answered), <code>warm_probe_failed</code> (the warm-up probe reached that "
+"engine and failed, #103). Admission refusals (#133) appear here too — "
+"<code>queue_full</code>, <code>queue_timeout</code>, "
+"<code>server_offline</code>, <code>model_unavailable</code>, "
+"<code>model_warming</code>, <code>model_load_failed</code> (#312: the "
+"engine failed to load that model, and the machine is inside the window "
+"where that is remembered), <code>model_swap_cooldown</code> (#333: the "
+"router declined to make a single-model machine swap for that request) — as "
+"rows with no server: the router refused them before selecting one, so they "
+"count in the window totals, this table and the hour chart above, but never "
+"in a per-server breakdown. Any other class the router logs appears here as "
+"it is logged, and a row with no class groups under 'other'. The two gap-"
+"shaped classes — <code>unsupported_endpoint</code> and "
+"<code>unsupported_error_body</code> (#231) — are listed here because each "
+"really is a failed attempt, but they are counted in the "
+"<strong>Unsupported</strong> tile and column above rather than in "
+"<strong>Errors</strong>: an engine that has no speech route is not a "
+"failing engine (#234)."
+
+#: packages/router/src/llm_router/templates/analytics.html:290
+msgid ""
+"The router's own name for the failure kind (#125). An engine attempt reads "
+"`upstream_5xx`, `upstream_4xx`, `transport_error` or `warm_probe_failed`, "
+"an abort before dispatch groups under `other`, and a request the router "
+"refused before picking a server carries its admission class — "
+"`model_unavailable`, `model_warming`, `model_load_failed`, "
+"`model_swap_cooldown`, `server_offline`, `queue_full` or `queue_timeout` "
+"(#133). Grouped across every server and key in the window; the Requests "
+"page lists the same rows one by one."
+msgstr ""
+"The router's own name for the failure kind (#125). An engine attempt reads "
+"`upstream_5xx`, `upstream_4xx`, `transport_error` or `warm_probe_failed`, "
+"an abort before dispatch groups under `other`, and a request the router "
+"refused before picking a server carries its admission class — "
+"`model_unavailable`, `model_warming`, `model_load_failed`, "
+"`model_swap_cooldown`, `server_offline`, `queue_full` or `queue_timeout` "
+"(#133). Grouped across every server and key in the window; the Requests "
+"page lists the same rows one by one."
+
+#: packages/router/src/llm_router/templates/analytics.html:290
+#: packages/router/src/llm_router/templates/dashboard.html:172
+#: packages/router/src/llm_router/templates/requests.html:76
+msgid "Error class"
+msgstr "Error class"
+
+#: packages/router/src/llm_router/templates/analytics.html:291
+msgid ""
+"Attempts logged as a failure in this class. A single client request that "
+"failed over appears once per engine attempt (#66), so this can exceed the "
+"number of client requests it came from."
+msgstr ""
+"Attempts logged as a failure in this class. A single client request that "
+"failed over appears once per engine attempt (#66), so this can exceed the "
+"number of client requests it came from."
+
+#: packages/router/src/llm_router/templates/analytics.html:291
+#: packages/router/src/llm_router/templates/users.html:297
+msgid "Failed attempts"
+msgstr "Failed attempts"
+
+#: packages/router/src/llm_router/templates/analytics.html:292
+msgid ""
+"The HTTP statuses these attempts ended with. A `0` in this list is a "
+"transport failure — the engine never answered — not a status a client saw "
+"(#125)."
+msgstr ""
+"The HTTP statuses these attempts ended with. A `0` in this list is a "
+"transport failure — the engine never answered — not a status a client saw "
+"(#125)."
+
+#: packages/router/src/llm_router/templates/analytics.html:292
+msgid "Status codes"
+msgstr "Status codes"
+
+#: packages/router/src/llm_router/templates/analytics.html:293
+msgid ""
+"The most recent attempt in this class, in UTC; your browser shows local "
+"time once JavaScript runs (#40)."
+msgstr ""
+"The most recent attempt in this class, in UTC; your browser shows local "
+"time once JavaScript runs (#40)."
+
+#: packages/router/src/llm_router/templates/analytics.html:293
+#: packages/router/src/llm_router/templates/analytics.html:327
+msgid "Last seen"
+msgstr "Last seen"
+
+#: packages/router/src/llm_router/templates/analytics.html:307
+#: packages/router/src/llm_router/templates/requests.html:149
+#, python-format
+msgid "No failed requests %(period_in)s."
+msgstr "No failed requests %(period_in)s."
+
+#: packages/router/src/llm_router/templates/analytics.html:310
+msgid "Refusals by model"
+msgstr "Refusals by model"
+
+#: packages/router/src/llm_router/templates/analytics.html:312
+msgid ""
+"Requests the router refused before it had picked a server (#133), grouped "
+"by the model or virtual-profile name the client asked for. These are "
+"already inside the error totals above, separated here because they are the "
+"router's admission decision rather than an engine fault: no server owns "
+"them, and during an outage this is the demand that never reached one."
+msgstr ""
+"Requests the router refused before it had picked a server (#133), grouped "
+"by the model or virtual-profile name the client asked for. These are "
+"already inside the error totals above, separated here because they are the "
+"router's admission decision rather than an engine fault: no server owns "
+"them, and during an outage this is the demand that never reached one."
+
+#: packages/router/src/llm_router/templates/analytics.html:320
+msgid ""
+"The model or virtual-profile name the client asked for. The router refused "
+"before choosing a server, so this is the demand that never reached an "
+"engine (#133), named as the client wrote it."
+msgstr ""
+"The model or virtual-profile name the client asked for. The router refused "
+"before choosing a server, so this is the demand that never reached an "
+"engine (#133), named as the client wrote it."
+
+#: packages/router/src/llm_router/templates/analytics.html:320
+msgid "Model / profile"
+msgstr "Model / profile"
+
+#: packages/router/src/llm_router/templates/analytics.html:321
+msgid ""
+"Why the router refused, in its own admission terms: `model_unavailable` (no"
+" eligible server offers that model), `model_warming` (the engine is still "
+"loading it, #103), `model_load_failed` (an engine spent real time failing "
+"to load it, and the router is not asking that machine again yet, #312), "
+"`model_swap_cooldown` (a single-model machine is being kept on the model it"
+" holds rather than swapping for this one, #333), `server_offline` (nothing "
+"reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout`"
+" (a slot never came, §6). Not an engine's error, and no server owns it."
+msgstr ""
+"Why the router refused, in its own admission terms: `model_unavailable` (no"
+" eligible server offers that model), `model_warming` (the engine is still "
+"loading it, #103), `model_load_failed` (an engine spent real time failing "
+"to load it, and the router is not asking that machine again yet, #312), "
+"`model_swap_cooldown` (a single-model machine is being kept on the model it"
+" holds rather than swapping for this one, #333), `server_offline` (nothing "
+"reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout`"
+" (a slot never came, §6). Not an engine's error, and no server owns it."
+
+#: packages/router/src/llm_router/templates/analytics.html:321
+msgid "Refusal class"
+msgstr "Refusal class"
+
+#: packages/router/src/llm_router/templates/analytics.html:322
+msgid ""
+"Requests refused in this class inside the window. They are already counted "
+"in the error totals above, and are separated here only because they are the"
+" router's decision rather than an engine fault."
+msgstr ""
+"Requests refused in this class inside the window. They are already counted "
+"in the error totals above, and are separated here only because they are the"
+" router's decision rather than an engine fault."
+
+#: packages/router/src/llm_router/templates/analytics.html:322
+msgid "Refused requests"
+msgstr "Refused requests"
+
+#: packages/router/src/llm_router/templates/analytics.html:326
+msgid ""
+"Which hosts admission ruled out on the way to this refusal (#341), as "
+"`server_id:reason` pairs, ordered so an identical admission reads the same "
+"and groups together: `capability(flags)` (#64), `route(source)` (#327/#330 "
+"&#8212; `origin-answer` is the engine&#8217;s own answer, `known-by-"
+"version` the shipped support matrix), `gap_memory` (#233), `load_failed` "
+"(#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192), "
+"`not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`,"
+" `queue_full` (#314), `warming` (#103), `queue_timeout`, `server_offline`, "
+"`client_cancelled` (#169). A long list is cut with `(+N more)`. An em dash "
+"means the rows recorded nothing &#8212; history before #341, or an "
+"admission that excluded no host."
+msgstr ""
+"Which hosts admission ruled out on the way to this refusal (#341), as "
+"`server_id:reason` pairs, ordered so an identical admission reads the same "
+"and groups together: `capability(flags)` (#64), `route(source)` (#327/#330 "
+"&#8212; `origin-answer` is the engine&#8217;s own answer, `known-by-"
+"version` the shipped support matrix), `gap_memory` (#233), `load_failed` "
+"(#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192), "
+"`not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`,"
+" `queue_full` (#314), `warming` (#103), `queue_timeout`, `server_offline`, "
+"`client_cancelled` (#169). A long list is cut with `(+N more)`. An em dash "
+"means the rows recorded nothing &#8212; history before #341, or an "
+"admission that excluded no host."
+
+#: packages/router/src/llm_router/templates/analytics.html:326
+msgid "Why nothing could serve it"
+msgstr "Why nothing could serve it"
+
+#: packages/router/src/llm_router/templates/analytics.html:327
+msgid ""
+"The most recent refusal in this class, in UTC; your browser shows local "
+"time once JavaScript runs (#40)."
+msgstr ""
+"The most recent refusal in this class, in UTC; your browser shows local "
+"time once JavaScript runs (#40)."
+
+#: packages/router/src/llm_router/templates/analytics.html:342
+#, python-format
+msgid "No out-of-queue refusals %(period_in)s."
+msgstr "No out-of-queue refusals %(period_in)s."
+
+#: packages/router/src/llm_router/templates/analytics.html:345
+msgid "Routing effectiveness"
+msgstr "Routing effectiveness"
+
+#: packages/router/src/llm_router/templates/analytics.html:347
+msgid ""
+"Two rates, both over served requests, so a failed attempt cannot read as a "
+"hit. Pin hit rate — of the requests that already had a pin, how many went "
+"back to that same server; a first request has none to hit. Warm (ready) "
+"rate — of the requests that recorded a model state, how many found the "
+"model loaded, the other side of the Cold dispatches card. A pinned server "
+"may still have evicted it, so the two cards answer different questions."
+msgstr ""
+"Two rates, both over served requests, so a failed attempt cannot read as a "
+"hit. Pin hit rate — of the requests that already had a pin, how many went "
+"back to that same server; a first request has none to hit. Warm (ready) "
+"rate — of the requests that recorded a model state, how many found the "
+"model loaded, the other side of the Cold dispatches card. A pinned server "
+"may still have evicted it, so the two cards answer different questions."
+
+#: packages/router/src/llm_router/templates/analytics.html:354
+msgid "Pin hit rate"
+msgstr "Pin hit rate"
+
+#: packages/router/src/llm_router/templates/analytics.html:355
+msgid "Pin hits"
+msgstr "Pin hits"
+
+#: packages/router/src/llm_router/templates/analytics.html:356
+msgid "Re-pinned"
+msgstr "Re-pinned"
+
+#: packages/router/src/llm_router/templates/analytics.html:357
+msgid "New pins"
+msgstr "New pins"
+
+#: packages/router/src/llm_router/templates/analytics.html:358
+msgid "Warm (ready) rate"
+msgstr "Warm (ready) rate"
+
+#: packages/router/src/llm_router/templates/analytics.html:359
+msgid "Cold dispatches"
+msgstr "Cold dispatches"
+
+#: packages/router/src/llm_router/templates/analytics.html:362
+msgid "Latency &amp; throughput"
+msgstr "Latency &amp; throughput"
+
+#: packages/router/src/llm_router/templates/analytics.html:364
+msgid "Avg queue wait (ms)"
+msgstr "Avg queue wait (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:365
+msgid "Avg prefill / TTFT (ms)"
+msgstr "Avg prefill / TTFT (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:366
+msgid "Avg decode (ms)"
+msgstr "Avg decode (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:367
+msgid "Avg total (ms)"
+msgstr "Avg total (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:368
+#: packages/router/src/llm_router/templates/analytics.html:386
+msgid ""
+"Mean of each served request's own prefill rate: prompt tokens over the time"
+" to its first token. Measured on the prompt, so how long the reply was does"
+" not affect it."
+msgstr ""
+"Mean of each served request's own prefill rate: prompt tokens over the time"
+" to its first token. Measured on the prompt, so how long the reply was does"
+" not affect it."
+
+#: packages/router/src/llm_router/templates/analytics.html:368
+#: packages/router/src/llm_router/templates/requests.html:83
+msgid "Prefill tok/s"
+msgstr "Prefill tok/s"
+
+#: packages/router/src/llm_router/templates/analytics.html:369
+#, python-format
+msgid ""
+"Mean of each served request's own decode rate: completion tokens over the "
+"time spent generating. A reply shorter than %(tokens)s tokens is left out, "
+"because a one-token answer measures how long the queue took, not how fast "
+"the engine writes (#216)."
+msgstr ""
+"Mean of each served request's own decode rate: completion tokens over the "
+"time spent generating. A reply shorter than %(tokens)s tokens is left out, "
+"because a one-token answer measures how long the queue took, not how fast "
+"the engine writes (#216)."
+
+#: packages/router/src/llm_router/templates/analytics.html:369
+#: packages/router/src/llm_router/templates/requests.html:84
+msgid "Decode tok/s"
+msgstr "Decode tok/s"
+
+#: packages/router/src/llm_router/templates/analytics.html:370
+#: packages/router/src/llm_router/templates/analytics.html:386
+#, python-format
+msgid ""
+"Mean of each served request's own end-to-end rate: completion tokens over "
+"the whole request, prefill included, with the same %(tokens)s-token floor "
+"as decode (#216)."
+msgstr ""
+"Mean of each served request's own end-to-end rate: completion tokens over "
+"the whole request, prefill included, with the same %(tokens)s-token floor "
+"as decode (#216)."
+
+#: packages/router/src/llm_router/templates/analytics.html:370
+msgid "Output tok/s"
+msgstr "Output tok/s"
+
+#: packages/router/src/llm_router/templates/analytics.html:377
+msgid "Routing by model"
+msgstr "Routing by model"
+
+#: packages/router/src/llm_router/templates/analytics.html:381
+msgid ""
+"The model or profile name as clients asked for it, over this window rather "
+"than the last 24 hours the Dashboard quotes. A model on several servers is "
+"one row here: this answers how the fleet served the name, not how one "
+"machine did it."
+msgstr ""
+"The model or profile name as clients asked for it, over this window rather "
+"than the last 24 hours the Dashboard quotes. A model on several servers is "
+"one row here: this answers how the fleet served the name, not how one "
+"machine did it."
+
+#: packages/router/src/llm_router/templates/analytics.html:382
+msgid ""
+"Every attempt logged against this name in the window, failures included. "
+"The two rates beside it are computed over the served ones only, so a window"
+" of failures moves this column and leaves them blank."
+msgstr ""
+"Every attempt logged against this name in the window, failures included. "
+"The two rates beside it are computed over the served ones only, so a window"
+" of failures moves this column and leaves them blank."
+
+#: packages/router/src/llm_router/templates/analytics.html:383
+msgid ""
+"Of the served attempts that already had a connection pin, how many went "
+"back to the server the pin named (§6.4). A first request has no pin to hit,"
+" so it counts in neither side. A dash means no served attempt for this "
+"model had a pin at all."
+msgstr ""
+"Of the served attempts that already had a connection pin, how many went "
+"back to the server the pin named (§6.4). A first request has no pin to hit,"
+" so it counts in neither side. A dash means no served attempt for this "
+"model had a pin at all."
+
+#: packages/router/src/llm_router/templates/analytics.html:383
+msgid "Pin hit"
+msgstr "Pin hit"
+
+#: packages/router/src/llm_router/templates/analytics.html:384
+msgid ""
+"Of the served attempts that recorded a model state, how many found the "
+"model already loaded on the engine. A dash means no engine on this model's "
+"path reported a state to record."
+msgstr ""
+"Of the served attempts that recorded a model state, how many found the "
+"model already loaded on the engine. A dash means no engine on this model's "
+"path reported a state to record."
+
+#: packages/router/src/llm_router/templates/analytics.html:384
+msgid "Warm rate"
+msgstr "Warm rate"
+
+#: packages/router/src/llm_router/templates/analytics.html:385
+msgid ""
+"Mean time to first token over the served attempts that recorded one. Only a"
+" streamed reply has a separate first token, so non-streaming traffic — "
+"whose TTFT is its whole request — pulls this toward the total latency."
+msgstr ""
+"Mean time to first token over the served attempts that recorded one. Only a"
+" streamed reply has a separate first token, so non-streaming traffic — "
+"whose TTFT is its whole request — pulls this toward the total latency."
+
+#: packages/router/src/llm_router/templates/analytics.html:385
+#: packages/router/src/llm_router/templates/requests.html:79
+msgid "TTFT (ms)"
+msgstr "TTFT (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:386
+msgid "Prefill tok/s (avg)"
+msgstr "Prefill tok/s (avg)"
+
+#: packages/router/src/llm_router/templates/analytics.html:386
+#, python-format
+msgid ""
+"Mean of each served request's own decode rate: completion tokens over the "
+"time spent generating only. A request whose reply generated fewer than "
+"%(tokens)s tokens is excluded — a one-token answer measures scheduling, not"
+" generation (#216). A dash means no request for this model generated enough"
+" text to measure."
+msgstr ""
+"Mean of each served request's own decode rate: completion tokens over the "
+"time spent generating only. A request whose reply generated fewer than "
+"%(tokens)s tokens is excluded — a one-token answer measures scheduling, not"
+" generation (#216). A dash means no request for this model generated enough"
+" text to measure."
+
+#: packages/router/src/llm_router/templates/analytics.html:386
+msgid "Decode tok/s (avg)"
+msgstr "Decode tok/s (avg)"
+
+#: packages/router/src/llm_router/templates/analytics.html:386
+msgid "Output tok/s (avg)"
+msgstr "Output tok/s (avg)"
+
+#: packages/router/src/llm_router/templates/analytics.html:411
+msgid "Pin displacement"
+msgstr "Pin displacement"
+
+#: packages/router/src/llm_router/templates/analytics.html:413
+msgid ""
+"A connection pin keeps a client on the server that served it so that "
+"server's cache stays warm. It is a preference, not a guarantee: this "
+"weighs, on each attempt the shadow could judge, whether that preference is "
+"making the client wait behind requests that outrank it while another server"
+" it may use could start the request immediately. <strong>Nothing here "
+"moved, delayed or reordered a request</strong> — the shadow records what it"
+" would have decided, so the trade can be read before anyone's cache is "
+"spent for real."
+msgstr ""
+"A connection pin keeps a client on the server that served it so that "
+"server's cache stays warm. It is a preference, not a guarantee: this "
+"weighs, on each attempt the shadow could judge, whether that preference is "
+"making the client wait behind requests that outrank it while another server"
+" it may use could start the request immediately. <strong>Nothing here "
+"moved, delayed or reordered a request</strong> — the shadow records what it"
+" would have decided, so the trade can be read before anyone's cache is "
+"spent for real."
+
+#: packages/router/src/llm_router/templates/analytics.html:422
+msgid ""
+"Attempts the shadow judged in this window. Attempts it could not judge — no"
+" pin, the pinned server able to start the request at once, or the switch "
+"off — are absent here rather than counted as a verdict."
+msgstr ""
+"Attempts the shadow judged in this window. Attempts it could not judge — no"
+" pin, the pinned server able to start the request at once, or the switch "
+"off — are absent here rather than counted as a verdict."
+
+#: packages/router/src/llm_router/templates/analytics.html:422
+#: packages/router/src/llm_router/templates/analytics.html:434
+#: packages/router/src/llm_router/templates/analytics.html:493
+#: packages/router/src/llm_router/templates/analytics.html:517
+msgid "Judged"
+msgstr "Judged"
+
+#: packages/router/src/llm_router/templates/analytics.html:423
+msgid ""
+"Would move the client: higher-priority requests are queued on the pinned "
+"server while another server this key may use could start the request now. "
+"Moving it rebuilds its prompt — the cost below — to remove a wait like the "
+"one beside it."
+msgstr ""
+"Would move the client: higher-priority requests are queued on the pinned "
+"server while another server this key may use could start the request now. "
+"Moving it rebuilds its prompt — the cost below — to remove a wait like the "
+"one beside it."
+
+#: packages/router/src/llm_router/templates/analytics.html:423
+#: packages/router/src/llm_router/templates/analytics.html:435
+msgid "Would flip"
+msgstr "Would flip"
+
+#: packages/router/src/llm_router/templates/analytics.html:424
+msgid ""
+"The same situation, but this client was moved or weighed recently enough "
+"that the flip window holds it where it is. Rebuilding a prompt every few "
+"seconds is the churn the limit exists to stop."
+msgstr ""
+"The same situation, but this client was moved or weighed recently enough "
+"that the flip window holds it where it is. Rebuilding a prompt every few "
+"seconds is the churn the limit exists to stop."
+
+#: packages/router/src/llm_router/templates/analytics.html:424
+msgid "Held by window"
+msgstr "Held by window"
+
+#: packages/router/src/llm_router/templates/analytics.html:425
+#, python-format
+msgid ""
+"Of the attempts that wanted to move, how many the flip window held back. "
+"Near 0 means the window is never used and could be shorter; near 100%% "
+"means these clients get displaced repeatedly and the window is doing its "
+"job (#352)."
+msgstr ""
+"Of the attempts that wanted to move, how many the flip window held back. "
+"Near 0 means the window is never used and could be shorter; near 100%% "
+"means these clients get displaced repeatedly and the window is doing its "
+"job (#352)."
+
+#: packages/router/src/llm_router/templates/analytics.html:425
+msgid "Flip window used"
+msgstr "Flip window used"
+
+#: packages/router/src/llm_router/templates/analytics.html:426
+msgid ""
+"What rebuilding the prompt would cost on the pinned server, averaged over "
+"the judged attempts: the router's prefill rate applied to the prompt it "
+"measured. This is what a flip spends."
+msgstr ""
+"What rebuilding the prompt would cost on the pinned server, averaged over "
+"the judged attempts: the router's prefill rate applied to the prompt it "
+"measured. This is what a flip spends."
+
+#: packages/router/src/llm_router/templates/analytics.html:426
+#: packages/router/src/llm_router/templates/analytics.html:500
+msgid "Rebuild cost (ms avg)"
+msgstr "Rebuild cost (ms avg)"
+
+#: packages/router/src/llm_router/templates/analytics.html:427
+msgid ""
+"Mean queue wait on the judged attempts that actually waited — what a flip "
+"would remove. Read it against the rebuild cost above: a flip pays when the "
+"wait beats the rebuild."
+msgstr ""
+"Mean queue wait on the judged attempts that actually waited — what a flip "
+"would remove. Read it against the rebuild cost above: a flip pays when the "
+"wait beats the rebuild."
+
+#: packages/router/src/llm_router/templates/analytics.html:427
+msgid "Wait on would-flip (ms)"
+msgstr "Wait on would-flip (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:431
+msgid ""
+"The API key whose requests this row is about. Another account's key reads "
+"'another user's key' — you keep the cost of it, not their identity (#206)."
+msgstr ""
+"The API key whose requests this row is about. Another account's key reads "
+"'another user's key' — you keep the cost of it, not their identity (#206)."
+
+#: packages/router/src/llm_router/templates/analytics.html:431
+#: packages/router/src/llm_router/templates/requests.html:71
+msgid "Key"
+msgstr "Key"
+
+#: packages/router/src/llm_router/templates/analytics.html:432
+msgid ""
+"The model name the client asked for. The flip window counts per key and per"
+" model, which is the pair a pin belongs to."
+msgstr ""
+"The model name the client asked for. The flip window counts per key and per"
+" model, which is the pair a pin belongs to."
+
+#: packages/router/src/llm_router/templates/analytics.html:433
+msgid ""
+"The server the pin pointed at, and the one left under-used when the client "
+"goes elsewhere. Another account's pinned server reads 'another server' "
+"(#206)."
+msgstr ""
+"The server the pin pointed at, and the one left under-used when the client "
+"goes elsewhere. Another account's pinned server reads 'another server' "
+"(#206)."
+
+#: packages/router/src/llm_router/templates/analytics.html:433
+msgid "Pinned server"
+msgstr "Pinned server"
+
+#: packages/router/src/llm_router/templates/analytics.html:434
+msgid "Judged attempts for this key, model and pinned server."
+msgstr "Judged attempts for this key, model and pinned server."
+
+#: packages/router/src/llm_router/templates/analytics.html:435
+msgid "Of those, how many the shadow would have moved."
+msgstr "Of those, how many the shadow would have moved."
+
+#: packages/router/src/llm_router/templates/analytics.html:436
+msgid "Of those, how many the flip window held in place instead."
+msgstr "Of those, how many the flip window held in place instead."
+
+#: packages/router/src/llm_router/templates/analytics.html:436
+msgid "Held"
+msgstr "Held"
+
+#: packages/router/src/llm_router/templates/analytics.html:437
+msgid ""
+"Judged attempts where the client is being moved off its pin with nobody "
+"outranking it: the cache is spent for capacity, not for priority, which the"
+" rule does not endorse."
+msgstr ""
+"Judged attempts where the client is being moved off its pin with nobody "
+"outranking it: the cache is spent for capacity, not for priority, which the"
+" rule does not endorse."
+
+#: packages/router/src/llm_router/templates/analytics.html:437
+msgid "Capacity"
+msgstr "Capacity"
+
+#: packages/router/src/llm_router/templates/analytics.html:438
+msgid ""
+"Judged attempts with nowhere to move: no other server this key may use "
+"could start the request this instant."
+msgstr ""
+"Judged attempts with nowhere to move: no other server this key may use "
+"could start the request this instant."
+
+#: packages/router/src/llm_router/templates/analytics.html:438
+msgid "No peer"
+msgstr "No peer"
+
+#: packages/router/src/llm_router/templates/analytics.html:439
+msgid ""
+"Judged attempts held by the previous-response chain, where the reply's "
+"state lives on that engine and a flip is not an option (#355)."
+msgstr ""
+"Judged attempts held by the previous-response chain, where the reply's "
+"state lives on that engine and a flip is not an option (#355)."
+
+#: packages/router/src/llm_router/templates/analytics.html:439
+msgid "Chain"
+msgstr "Chain"
+
+#: packages/router/src/llm_router/templates/analytics.html:440
+msgid "Total prompt-rebuild cost for these attempts — what moving them would spend."
+msgstr "Total prompt-rebuild cost for these attempts — what moving them would spend."
+
+#: packages/router/src/llm_router/templates/analytics.html:440
+#: packages/router/src/llm_router/templates/analytics.html:526
+msgid "Rebuild (ms)"
+msgstr "Rebuild (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:441
+msgid ""
+"Mean queue wait on these attempts that waited — what moving them would "
+"remove."
+msgstr ""
+"Mean queue wait on these attempts that waited — what moving them would "
+"remove."
+
+#: packages/router/src/llm_router/templates/analytics.html:441
+msgid "Wait (ms avg)"
+msgstr "Wait (ms avg)"
+
+#: packages/router/src/llm_router/templates/analytics.html:463
+msgid ""
+"Another account's row keeps its counts and its timings — that is load and "
+"cost on the machines you can see — and reads \"another user's key\" and "
+"\"another server\" for the pin it held (#206). Which machines a stranger's "
+"requests go back to is theirs, not yours."
+msgstr ""
+"Another account's row keeps its counts and its timings — that is load and "
+"cost on the machines you can see — and reads \"another user's key\" and "
+"\"another server\" for the pin it held (#206). Which machines a stranger's "
+"requests go back to is theirs, not yours."
+
+#: packages/router/src/llm_router/templates/analytics.html:470
+msgid ""
+"Nothing to report: the shadow judged no attempt in this period. That is "
+"\"not measured\", not \"nobody was displaced\". Either Pin displacement "
+"shadow is off on the Settings page, or no request here had a pin to judge —"
+" a pin only exists once a server has served this key for this model, so a "
+"quiet fleet or a fresh start records nothing until a repeat request "
+"arrives."
+msgstr ""
+"Nothing to report: the shadow judged no attempt in this period. That is "
+"\"not measured\", not \"nobody was displaced\". Either Pin displacement "
+"shadow is off on the Settings page, or no request here had a pin to judge —"
+" a pin only exists once a server has served this key for this model, so a "
+"quiet fleet or a fresh start records nothing until a repeat request "
+"arrives."
+
+#: packages/router/src/llm_router/templates/analytics.html:482
+msgid "Resident-model eviction"
+msgstr "Resident-model eviction"
+
+#: packages/router/src/llm_router/templates/analytics.html:484
+msgid ""
+"A single-model machine holds one model resident, so loading the one a "
+"request wants means pushing out the one another conversation is using. This"
+" weighs that trade on each attempt the shadow could judge: the queueing the"
+" swap would end, against what the pushed-out conversation pays re-building "
+"its prompt when it comes back. <strong>Nothing here swapped, delayed or "
+"loaded a model</strong> — the shadow records what it would have decided, so"
+" the machine's cache is spent deliberately or not at all."
+msgstr ""
+"A single-model machine holds one model resident, so loading the one a "
+"request wants means pushing out the one another conversation is using. This"
+" weighs that trade on each attempt the shadow could judge: the queueing the"
+" swap would end, against what the pushed-out conversation pays re-building "
+"its prompt when it comes back. <strong>Nothing here swapped, delayed or "
+"loaded a model</strong> — the shadow records what it would have decided, so"
+" the machine's cache is spent deliberately or not at all."
+
+#: packages/router/src/llm_router/templates/analytics.html:493
+msgid ""
+"Attempts the shadow judged in this window. Attempts it never asked about — "
+"the switch off, a machine that really does hold several models, the wanted "
+"model already loaded, or nothing resident to push out — are absent here "
+"rather than counted as a verdict."
+msgstr ""
+"Attempts the shadow judged in this window. Attempts it never asked about — "
+"the switch off, a machine that really does hold several models, the wanted "
+"model already loaded, or nothing resident to push out — are absent here "
+"rather than counted as a verdict."
+
+#: packages/router/src/llm_router/templates/analytics.html:494
+msgid ""
+"Would push a model out: the queueing a swap ends beat what the pushed-out "
+"conversation pays to come back, by at least the 2× floor below. This is the"
+" traffic an acting eviction would have moved."
+msgstr ""
+"Would push a model out: the queueing a swap ends beat what the pushed-out "
+"conversation pays to come back, by at least the 2× floor below. This is the"
+" traffic an acting eviction would have moved."
+
+#: packages/router/src/llm_router/templates/analytics.html:494
+#: packages/router/src/llm_router/templates/analytics.html:518
+msgid "Would evict"
+msgstr "Would evict"
+
+#: packages/router/src/llm_router/templates/analytics.html:495
+msgid ""
+"The same weighing, failing to clear the floor: the swap pays for itself but"
+" not twice over. These are the machines left alone, which is the majority "
+"of the judgement a threshold has to be chosen against."
+msgstr ""
+"The same weighing, failing to clear the floor: the swap pays for itself but"
+" not twice over. These are the machines left alone, which is the majority "
+"of the judgement a threshold has to be chosen against."
+
+#: packages/router/src/llm_router/templates/analytics.html:495
+msgid "Below the floor"
+msgstr "Below the floor"
+
+#: packages/router/src/llm_router/templates/analytics.html:498
+#, python-format
+msgid ""
+"Of the swaps that were weighed, how many cleared the floor. Near 0 means "
+"eviction is never wanted on this fleet; near 100%% means the floor is set "
+"too high to be doing any work. This is the figure a threshold is re-chosen "
+"from (#344)."
+msgstr ""
+"Of the swaps that were weighed, how many cleared the floor. Near 0 means "
+"eviction is never wanted on this fleet; near 100%% means the floor is set "
+"too high to be doing any work. This is the figure a threshold is re-chosen "
+"from (#344)."
+
+#: packages/router/src/llm_router/templates/analytics.html:498
+#, python-format
+msgid "vs %(ratio)s×"
+msgstr "vs %(ratio)s×"
+
+#: packages/router/src/llm_router/templates/analytics.html:498
+msgid "Worth the swap"
+msgstr "Worth the swap"
+
+#: packages/router/src/llm_router/templates/analytics.html:499
+msgid ""
+"What a swap removes, averaged over the swaps the shadow approved: the "
+"queueing already accrued on that machine by requests wanting the model "
+"being loaded. Read it against the rebuild cost beside it."
+msgstr ""
+"What a swap removes, averaged over the swaps the shadow approved: the "
+"queueing already accrued on that machine by requests wanting the model "
+"being loaded. Read it against the rebuild cost beside it."
+
+#: packages/router/src/llm_router/templates/analytics.html:499
+msgid "Queue removed (ms avg)"
+msgstr "Queue removed (ms avg)"
+
+#: packages/router/src/llm_router/templates/analytics.html:500
+#, python-format
+msgid ""
+"What a swap spends, averaged over the swaps the shadow approved: the "
+"pushed-out conversation's prompt re-built at the cold-prefill rate. A swap "
+"is approved when the queue beside it is at least %(tokens)s× this."
+msgstr ""
+"What a swap spends, averaged over the swaps the shadow approved: the "
+"pushed-out conversation's prompt re-built at the cold-prefill rate. A swap "
+"is approved when the queue beside it is at least %(tokens)s× this."
+
+#: packages/router/src/llm_router/templates/analytics.html:505
+#, python-format
+msgid ""
+"The two figures above average the %(priced)s attempts that reached the "
+"weighing only — a swap stopped by a condition has no price to average, so "
+"these are never means over all %(judged)s judged attempts."
+msgstr ""
+"The two figures above average the %(priced)s attempts that reached the "
+"weighing only — a swap stopped by a condition has no price to average, so "
+"these are never means over all %(judged)s judged attempts."
+
+#: packages/router/src/llm_router/templates/analytics.html:509
+#, python-format
+msgid ""
+"<strong>%(unattributed)s of the %(judged)s</strong> verdicts belong to a "
+"refusal that never entered a queue (#133): they are in every tile above and"
+" in no machine row below, so read a per-machine figure against that before "
+"trusting it."
+msgstr ""
+"<strong>%(unattributed)s of the %(judged)s</strong> verdicts belong to a "
+"refusal that never entered a queue (#133): they are in every tile above and"
+" in no machine row below, so read a per-machine figure against that before "
+"trusting it."
+
+#: packages/router/src/llm_router/templates/analytics.html:516
+msgid ""
+"The machine this row is about. Which model a machine holds resident is the "
+"machine operator's fact, so another account's machine reads 'another "
+"server' with its figures kept (#206)."
+msgstr ""
+"The machine this row is about. Which model a machine holds resident is the "
+"machine operator's fact, so another account's machine reads 'another "
+"server' with its figures kept (#206)."
+
+#: packages/router/src/llm_router/templates/analytics.html:517
+msgid "Judged attempts on this machine."
+msgstr "Judged attempts on this machine."
+
+#: packages/router/src/llm_router/templates/analytics.html:518
+msgid "Of those, how many the shadow would have paid for with an eviction."
+msgstr "Of those, how many the shadow would have paid for with an eviction."
+
+#: packages/router/src/llm_router/templates/analytics.html:519
+msgid ""
+"Judged attempts where the swap pays for itself but not by the 2× margin — "
+"the machine was left on its resident model."
+msgstr ""
+"Judged attempts where the swap pays for itself but not by the 2× margin — "
+"the machine was left on its resident model."
+
+#: packages/router/src/llm_router/templates/analytics.html:519
+msgid "Below floor"
+msgstr "Below floor"
+
+#: packages/router/src/llm_router/templates/analytics.html:520
+msgid ""
+"This machine's own worth-it rate: approved swaps over the swaps it weighed."
+" The per-machine version of the tile above, and the one that shows whether "
+"a fleet-wide figure is really one machine's story."
+msgstr ""
+"This machine's own worth-it rate: approved swaps over the swaps it weighed."
+" The per-machine version of the tile above, and the one that shows whether "
+"a fleet-wide figure is really one machine's story."
+
+#: packages/router/src/llm_router/templates/analytics.html:520
+msgid "Worth it"
+msgstr "Worth it"
+
+#: packages/router/src/llm_router/templates/analytics.html:521
+msgid ""
+"Judged attempts the swap cooldown (#333) refused: this machine has just "
+"swapped, and swapping again is the thrash the timer exists to stop."
+msgstr ""
+"Judged attempts the swap cooldown (#333) refused: this machine has just "
+"swapped, and swapping again is the thrash the timer exists to stop."
+
+#: packages/router/src/llm_router/templates/analytics.html:521
+msgid "Swap cooldown"
+msgstr "Swap cooldown"
+
+#: packages/router/src/llm_router/templates/analytics.html:522
+msgid ""
+"Judged attempts where the resident model was not free to push out, so the "
+"question never reached a price. Hover the figure for the split: still in "
+"flight, pinned to a client, wanted by a waiter this instant (#314), or "
+"still inside its residency window (#165)."
+msgstr ""
+"Judged attempts where the resident model was not free to push out, so the "
+"question never reached a price. Hover the figure for the split: still in "
+"flight, pinned to a client, wanted by a waiter this instant (#314), or "
+"still inside its residency window (#165)."
+
+#: packages/router/src/llm_router/templates/analytics.html:522
+msgid "Not idle"
+msgstr "Not idle"
+
+#: packages/router/src/llm_router/templates/analytics.html:523
+msgid ""
+"Judged attempts with nothing to price the swap with — conversation "
+"telemetry off, or this pair of models has never served a chain here. No "
+"number is invented for them (#66)."
+msgstr ""
+"Judged attempts with nothing to price the swap with — conversation "
+"telemetry off, or this pair of models has never served a chain here. No "
+"number is invented for them (#66)."
+
+#: packages/router/src/llm_router/templates/analytics.html:523
+msgid "No price"
+msgstr "No price"
+
+#: packages/router/src/llm_router/templates/analytics.html:524
+msgid ""
+"The most requests waiting on one of these swaps at once. The same "
+"milliseconds mean different things at one waiter and at twenty."
+msgstr ""
+"The most requests waiting on one of these swaps at once. The same "
+"milliseconds mean different things at one waiter and at twenty."
+
+#: packages/router/src/llm_router/templates/analytics.html:524
+msgid "Max waiters"
+msgstr "Max waiters"
+
+#: packages/router/src/llm_router/templates/analytics.html:525
+msgid "Total queueing this machine's approved swaps would have removed."
+msgstr "Total queueing this machine's approved swaps would have removed."
+
+#: packages/router/src/llm_router/templates/analytics.html:525
+msgid "Removed (ms)"
+msgstr "Removed (ms)"
+
+#: packages/router/src/llm_router/templates/analytics.html:526
+msgid ""
+"Total prompt rebuild the pushed-out conversations would have paid for those"
+" same swaps."
+msgstr ""
+"Total prompt rebuild the pushed-out conversations would have paid for those"
+" same swaps."
+
+#: packages/router/src/llm_router/templates/analytics.html:538
+#, python-format
+msgid ""
+"In flight %(inflight)s · Pinned %(pinned)s · Wanted %(wanted)s · Residency "
+"window %(window)s"
+msgstr ""
+"In flight %(inflight)s · Pinned %(pinned)s · Wanted %(wanted)s · Residency "
+"window %(window)s"
+
+#: packages/router/src/llm_router/templates/analytics.html:549
+msgid ""
+"A machine you do not own keeps its counts, its timings and its worth-it "
+"rate — the queueing it removed and the prefix it spent are facts about "
+"traffic you may see — and reads \"another server\" for the machine itself "
+"(#206). Which model it chose to keep loaded is that machine operator's "
+"decision, not a fact you route on. The number beside a masked name is how "
+"many machines that one line stands for."
+msgstr ""
+"A machine you do not own keeps its counts, its timings and its worth-it "
+"rate — the queueing it removed and the prefix it spent are facts about "
+"traffic you may see — and reads \"another server\" for the machine itself "
+"(#206). Which model it chose to keep loaded is that machine operator's "
+"decision, not a fact you route on. The number beside a masked name is how "
+"many machines that one line stands for."
+
+#: packages/router/src/llm_router/templates/analytics.html:558
+msgid ""
+"Nothing to report: the shadow judged no attempt in this period. That is "
+"\"not measured\", not \"no eviction was ever worth it\". Either Resident-"
+"model eviction shadow is off on the Settings page, or no request here met "
+"the shape the question needs — a machine in single-model mode, warm on a "
+"model other than the one wanted, with something else resident to push out. "
+"A fleet of multi-model machines never asks it at all."
+msgstr ""
+"Nothing to report: the shadow judged no attempt in this period. That is "
+"\"not measured\", not \"no eviction was ever worth it\". Either Resident-"
+"model eviction shadow is off on the Settings page, or no request here met "
+"the shape the question needs — a machine in single-model mode, warm on a "
+"model other than the one wanted, with something else resident to push out. "
+"A fleet of multi-model machines never asks it at all."
+
 #: packages/router/src/llm_router/templates/base.html:22
 msgid "Toggle navigation menu"
 msgstr "Toggle navigation menu"
@@ -674,10 +2216,6 @@ msgstr "Costs"
 #: packages/router/src/llm_router/templates/base.html:94
 msgid "Virtual"
 msgstr "Virtual"
-
-#: packages/router/src/llm_router/templates/base.html:95
-msgid "Analytics"
-msgstr "Analytics"
 
 #: packages/router/src/llm_router/templates/base.html:102
 #: packages/router/src/llm_router/templates/users.html:26
@@ -781,18 +2319,6 @@ msgstr "Errors (24h)"
 msgid "Unsupported routes (24h)"
 msgstr "Unsupported routes (24h)"
 
-#: packages/router/src/llm_router/templates/dashboard.html:67
-msgid "Error rate"
-msgstr "Error rate"
-
-#: packages/router/src/llm_router/templates/dashboard.html:71
-msgid "Avg latency (ms)"
-msgstr "Avg latency (ms)"
-
-#: packages/router/src/llm_router/templates/dashboard.html:75
-msgid "Avg TTFT (ms)"
-msgstr "Avg TTFT (ms)"
-
 #: packages/router/src/llm_router/templates/dashboard.html:82
 msgid "Input (24h)"
 msgstr "Input (24h)"
@@ -870,13 +2396,6 @@ msgstr ""
 "%(speed_min_text_tokens)s tokens — a shorter reply measures scheduling, not"
 " generation (#216). Neither is a zero: a measured rate prints as a number."
 
-#: packages/router/src/llm_router/templates/dashboard.html:141
-#: packages/router/src/llm_router/templates/dashboard.html:169
-#: packages/router/src/llm_router/templates/model_costs.html:91
-#: packages/router/src/llm_router/templates/requests.html:73
-msgid "Model"
-msgstr "Model"
-
 #: packages/router/src/llm_router/templates/dashboard.html:143
 msgid "Served"
 msgstr "Served"
@@ -897,11 +2416,6 @@ msgstr "Recent activity"
 #: packages/router/src/llm_router/templates/requests.html:69
 msgid "Time"
 msgstr "Time"
-
-#: packages/router/src/llm_router/templates/dashboard.html:172
-#: packages/router/src/llm_router/templates/requests.html:76
-msgid "Error class"
-msgstr "Error class"
 
 #: packages/router/src/llm_router/templates/dashboard.html:173
 msgid "Latency"
@@ -2559,10 +4073,6 @@ msgstr ""
 msgid "Back to the last %(window)s hours"
 msgstr "Back to the last %(window)s hours"
 
-#: packages/router/src/llm_router/templates/requests.html:27
-msgid "Window:"
-msgstr "Window:"
-
 #: packages/router/src/llm_router/templates/requests.html:40
 #, python-format
 msgid "last %(n)s hour"
@@ -2680,10 +4190,6 @@ msgstr ""
 "request at all: the router asked its own engine to load a model while "
 "nothing was waiting (#334)."
 
-#: packages/router/src/llm_router/templates/requests.html:71
-msgid "Key"
-msgstr "Key"
-
 #: packages/router/src/llm_router/templates/requests.html:72
 msgid ""
 "The account that owns that key. On a row belonging to another account that "
@@ -2699,10 +4205,6 @@ msgstr ""
 " credential, so there is no account behind it (#208). `router work` means "
 "the router ran this on its own initiative, so there is nobody behind it "
 "(#334)."
-
-#: packages/router/src/llm_router/templates/requests.html:72
-msgid "User"
-msgstr "User"
 
 #: packages/router/src/llm_router/templates/requests.html:73
 msgid ""
@@ -2806,10 +4308,6 @@ msgstr ""
 "as the whole request; a failed attempt records none, which reads as an em "
 "dash."
 
-#: packages/router/src/llm_router/templates/requests.html:79
-msgid "TTFT (ms)"
-msgstr "TTFT (ms)"
-
 #: packages/router/src/llm_router/templates/requests.html:80
 msgid ""
 "The engine's own time for this attempt, from dispatch to the completed "
@@ -2860,10 +4358,6 @@ msgstr ""
 "token. Measured on the prompt, so how long the reply was does not affect "
 "it."
 
-#: packages/router/src/llm_router/templates/requests.html:83
-msgid "Prefill tok/s"
-msgstr "Prefill tok/s"
-
 #: packages/router/src/llm_router/templates/requests.html:84
 msgid ""
 "This request's own generation rate: completion tokens over the window "
@@ -2877,10 +4371,6 @@ msgstr ""
 " window leaves this an em dash; the windowed averages the other pages quote"
 " also exclude replies shorter than 8 tokens, because those measure "
 "scheduling rather than generation (#216)."
-
-#: packages/router/src/llm_router/templates/requests.html:84
-msgid "Decode tok/s"
-msgstr "Decode tok/s"
 
 #: packages/router/src/llm_router/templates/requests.html:85
 msgid ""
@@ -2978,11 +4468,6 @@ msgstr ""
 "No credential was presented (#208), or an older router left this row "
 "unattributed: there is no key to name, and no key's rate cap governed this "
 "traffic."
-
-#: packages/router/src/llm_router/templates/requests.html:102
-#: packages/router/src/llm_router/templates/requests.html:111
-msgid "anonymous"
-msgstr "anonymous"
 
 #: packages/router/src/llm_router/templates/requests.html:104
 msgid ""
@@ -3091,16 +4576,6 @@ msgstr ""
 " it. `client_cancelled` &#8212; the caller hung up (#169/#322). A long list"
 " is cut with `(+N more)`. No note means nothing was ruled out, or the row "
 "predates #341."
-
-#: packages/router/src/llm_router/templates/requests.html:149
-#, python-format
-msgid "No failed requests %(period_in)s."
-msgstr "No failed requests %(period_in)s."
-
-#: packages/router/src/llm_router/templates/requests.html:151
-#, python-format
-msgid "No requests %(period_in)s."
-msgstr "No requests %(period_in)s."
 
 #: packages/router/src/llm_router/templates/server_edits.html:2
 #: packages/router/src/llm_router/templates/server_edits.html:4
@@ -4150,10 +5625,6 @@ msgstr ""
 "Failed sign-ins for this name inside the window set on the Settings page. A"
 " correct sign-in clears the row, so a genuine user who mistyped a password "
 "once is not held up afterwards."
-
-#: packages/router/src/llm_router/templates/users.html:297
-msgid "Failed attempts"
-msgstr "Failed attempts"
 
 #: packages/router/src/llm_router/templates/users.html:298
 msgid ""

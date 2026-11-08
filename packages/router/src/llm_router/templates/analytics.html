@@ -1,65 +1,113 @@
 {% extends "base.html" %}
+{# #391: every user-visible string on this page is a message id, including the tooltip prose that
+   carries most of it. Four things here decided shape rather than mechanics.
+
+   - **The handler owns three range phrases and they stay outside the message.** `note`,
+     `period_in` and `period_scope` are built in Python (`_period_in` / `_period_scope`), and
+     `babel.cfg` is templates-only, so they are not message ids yet — they join the sweep with the
+     rest of the handler's strings. Where a sentence this page owns needs one of them, the sentence
+     is a message and the phrase travels inside it as a named parameter, which is exactly the shape
+     `requests.html` already ships (`No requests %(period_in)s.`). So the same phrase arrives in the
+     same slot on both pages, and the wording cannot drift apart between them. What a locale gets to
+     choose is where the range goes in its own sentence; what it does not get is a half-translated
+     sentence, which is what interpolating an English fragment *and then* translating nothing would
+     have produced.
+   - **`bucket_word` was a fragment assembled from a number, inside three sentences.** `hour` or
+     `3 hours`, built once and interpolated three times. Each sentence is now a `{% pluralize %}`
+     pair stating the bucket inside it, so a locale that puts duration first, or counts it
+     differently, can do so in its own words. Rendered English is byte-for-byte what it was,
+     including one rough edge: with a multi-hour bucket the singular form still reads "covers one 24
+     hours". That is HEAD's copy, and this sweep's rule is that a wrap changes none — the fix is
+     copy work for its own ticket, not a silent side effect of a locale change.
+   - **The unit chips are not copy.** `1h` / `24h` / `7d` / `30d` are unit abbreviations, the same
+     class as the `ms` inside `Avg latency (ms)`; a locale has no words for them and the corpus
+     keeps those byte-identical already. They stay literal.
+   - **The `<em>` and `<code>` inside the long tooltips are markup, not text.** They survive inside
+     the message because the generator protects tags and placeholders wholesale, so a translation
+     cannot lose a `<code>` any more than it can lose a `%(n)s`. #}
 {# #204: the same per-server component the dashboard uses — one vocabulary on both pages. #}
 {% from "_server_stats.html" import stats_table, stats_legend with context %}
-{% block title %}Analytics — LLM Router{% endblock %}
+{% block title %}{% trans %}Analytics{% endtrans %} — LLM Router{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-  <h1>Analytics</h1>
+  <h1>{% trans %}Analytics{% endtrans %}</h1>
 
   {% if note %}
     {# #351: a range the router could not honour is named rather than quietly replaced, so the
        numbers on the page are never read as the answer to a question the page did not ask. #}
+    {# #391: `note` is the handler's own sentence (a flash-class string), so it is not a message
+       here; printing it untranslated is what every other flash on every wrapped page does. #}
     <div class="flash flash-warn" role="status">{{ note }}</div>
   {% endif %}
 
   {% if period %}
     <p class="muted">
-      Period: <strong>{{ period }}</strong>{% if not user.is_admin %} — your requests and the
-      servers you own{% endif %}. Every figure below covers this fixed range, not a rolling window,
-      and where a column says &#8220;window&#8221; it means this period.
-      <a href="{{ range_url }}">Back to the last {{ window }} hours</a> ·
-      <a href="/requests?{{ view_query }}">These attempts, one row each</a>
+      {# #391: the non-admin clause sat mid-sentence, so it becomes the second half of a whole-sentence
+         pair — the shape `models.html` uses for its "— from your own requests" clause. A locale gets to
+         put the scope where its grammar puts a parenthetical, rather than receiving a sentence cut in
+         half at an `{% if %}`. #}
+      {% if user.is_admin %}
+        {% trans trimmed when=period %}Period: <strong>{{ when }}</strong>. Every figure below covers this fixed range, not a rolling window, and where a column says &#8220;window&#8221; it means this period.{% endtrans %}
+      {% else %}
+        {% trans trimmed when=period %}Period: <strong>{{ when }}</strong> — your requests and the
+        servers you own. Every figure below covers this fixed range, not a rolling window,
+        and where a column says &#8220;window&#8221; it means this period.{% endtrans %}
+      {% endif %}
+      <a href="{{ range_url }}">{% trans hours=window %}Back to the last {{ hours }} hours{% endtrans %}</a> ·
+      <a href="/requests?{{ view_query }}">{% trans %}These attempts, one row each{% endtrans %}</a>
     </p>
   {% else %}
     <p class="muted">
-      Window:
+      {% trans %}Window:{% endtrans %}
       <a class="{{ 'active' if window == 1 else '' }}" href="/analytics?window=1">1h</a> ·
       <a class="{{ 'active' if window == 24 else '' }}" href="/analytics?window=24">24h</a> ·
       <a class="{{ 'active' if window == 168 else '' }}" href="/analytics?window=168">7d</a> ·
       <a class="{{ 'active' if window == 720 else '' }}" href="/analytics?window=720">30d</a>
-      — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests and the servers you own{% endif %}.
-      Click a bar below, or set a period under it, to read one fixed range instead.
+      {# #391: rolling window phrased two whole ways, one per viewer, exactly as it renders: the
+         count carries the plural, and the scope clause is inside the message that needs it. #}
+      {% if user.is_admin %}
+        {% trans trimmed count=window %}— last {{ count }} hour.{% pluralize %}— last {{ count }} hours.{% endtrans %}
+      {% else %}
+        {% trans trimmed count=window %}— last {{ count }} hour for your requests and the servers you
+        own.{% pluralize %}— last {{ count }} hours for your requests and the servers you
+        own.{% endtrans %}
+      {% endif %}
+      {# `{%+` because this message follows the closing tag of the message above it on the next line:
+         Jinja runs with `trim_blocks` and `lstrip_blocks`, which together remove that entire line's
+         whitespace, so a plain `{% trans %}` here renders `…last 24 hours.Click a bar…` — the same
+         eaten separator `keys.html` records, and one `diff_visible.py` catches only because it compares
+         the *words* a person reads, where a missing space is a missing word boundary. #}
+      {%+ trans %}Click a bar below, or set a period under it, to read one fixed range instead.{% endtrans %}
     </p>
   {% endif %}
 
   <section class="stats">
-    <div class="stat"><span class="stat-value">{{ stats.total | nsep }}</span><span class="stat-label">Requests</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.errors | nsep }}</span><span class="stat-label">Errors</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.total | nsep }}</span><span class="stat-label">{% trans %}Requests{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.errors | nsep }}</span><span class="stat-label">{% trans %}Errors{% endtrans %}</span></div>
     {# #234: a capability fact, not a fault. Kept beside `Errors` and inside `Requests`: a chat-only
        host asked for speech is a server that cannot do speech, not a server that is failing. #}
-    <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501, or a 200 whose body is an error object (#231). The router failed over to a server that could answer, and the host is not marked unhealthy for it (#234). These rows are inside the Requests tile, not on top of it."><span class="stat-value">{{ stats.unsupported | nsep }}</span><span class="stat-label">Unsupported routes</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.refusals | nsep }}</span><span class="stat-label">Refused pre-dispatch</span></div>
-    <div class="stat" title="Errors over all logged attempts. Route gaps are excluded from the numerator (#234), so this reads as how often the fleet actually failed."><span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span><span class="stat-label">Error rate</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span><span class="stat-label">Avg latency (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span><span class="stat-label">Avg TTFT (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.prompt_tokens | nsep }}</span><span class="stat-label">Prompt tokens</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.completion_tokens | nsep }}</span><span class="stat-label">Completion tokens</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.cached_tokens | nsep }}</span><span class="stat-label">Cached input</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.uncached_tokens | nsep }}</span><span class="stat-label">Uncached input</span></div>
+    <div class="stat" title="{% trans trimmed %}Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501, or a 200 whose body is an error object (#231). The router failed over to a server that could answer, and the host is not marked unhealthy for it (#234). These rows are inside the Requests tile, not on top of it.{% endtrans %}"><span class="stat-value">{{ stats.unsupported | nsep }}</span><span class="stat-label">{% trans %}Unsupported routes{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.refusals | nsep }}</span><span class="stat-label">{% trans %}Refused pre-dispatch{% endtrans %}</span></div>
+    <div class="stat" title="{% trans trimmed %}Errors over all logged attempts. Route gaps are excluded from the numerator (#234), so this reads as how often the fleet actually failed.{% endtrans %}"><span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span><span class="stat-label">{% trans %}Error rate{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span><span class="stat-label">{% trans %}Avg latency (ms){% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span><span class="stat-label">{% trans %}Avg TTFT (ms){% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.prompt_tokens | nsep }}</span><span class="stat-label">{% trans %}Prompt tokens{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.completion_tokens | nsep }}</span><span class="stat-label">{% trans %}Completion tokens{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.cached_tokens | nsep }}</span><span class="stat-label">{% trans %}Cached input{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.uncached_tokens | nsep }}</span><span class="stat-label">{% trans %}Uncached input{% endtrans %}</span></div>
   </section>
 
-  <h2>Requests over time</h2>
+  <h2>{% trans %}Requests over time{% endtrans %}</h2>
   {% if series %}
     {% set max_count = series | map(attribute='count') | max %}
-    {% set bucket_word = 'hour' if bucket_hours == 1 else (bucket_hours ~ ' hours') %}
     <div class="chart">
       {% for b in series %}
         {# #351: the bar is the question it answers — this page again, over only the bucket the bar
            is drawn for. Its href carries its own bounds in the same UTC shape the tooltip prints,
            so a click re-reads every table here over that bucket and the figures agree with it. #}
-        <a class="bar-col" href="{{ b.href }}" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route">
+        <a class="bar-col" href="{{ b.href }}" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{% trans reqs=b.count | nsep, errs=b.errors | nsep, gaps=b.unsupported | nsep %}{{ reqs }} req, {{ errs }} err, {{ gaps }} no-route{% endtrans %}" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {% trans reqs=b.count | nsep, errs=b.errors | nsep, gaps=b.unsupported | nsep %}{{ reqs }} req, {{ errs }} err, {{ gaps }} no-route{% endtrans %}">
           <div class="bar-gap" style="height: {{ (b.unsupported / max_count * 100) if max_count else 0 }}%"></div>
           <div class="bar-err" style="height: {{ (b.errors / max_count * 100) if max_count else 0 }}%"></div>
           <div class="bar-ok" style="height: {{ ((b.count - b.errors - b.unsupported) / max_count * 100) if max_count else 0 }}%"></div>
@@ -67,37 +115,52 @@
       {% endfor %}
     </div>
     <p class="muted chart-legend">
-      Each bar covers one {{ bucket_word }} (green = served, red = faults, amber = attempts an engine
+      {# #391: three sentences, each stating its own bucket inside the message rather than reading a
+         `bucket_word` fragment assembled above. Each pair keeps HEAD's copy *exactly*, including one
+         rough edge: with a multi-hour bucket the text reads "Each bar covers one 24 hours", because
+         `bucket_word` is interpolated after the word "one". That is awkward, and it is not this
+         sweep's to fix — a wrap that "improved" it would make the visible-copy gate meaningless. The
+         singular half therefore carries no number at all, exactly as `bucket_word` did when it was
+         `hour`.
+         The `{%+` markers are load-bearing: between two `{% trans %}` blocks on consecutive lines,
+         `trim_blocks` eats the newline and `lstrip_blocks` the indent, so the two messages would butt
+         together as `…(#234)).Peak: 12 req per hour` — one missing space, which the gate catches. #}
+      {%+ trans trimmed count=bucket_hours %}Each bar covers one hour (green = served, red = faults, amber = attempts an engine
       answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
-      of that server (#234)). Peak: {{ max_count | nsep }} req per {{ bucket_word }}. Click a bar to
-      read this page for that {{ bucket_word }} alone.
+      of that server (#234)).{% pluralize %}Each bar covers one {{ count }} hours (green = served, red = faults, amber = attempts an engine
+      answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
+      of that server (#234)).{% endtrans %}
+      {%+ trans trimmed count=bucket_hours, peak=max_count | nsep %}Peak: {{ peak }} req per hour.{% pluralize %}Peak: {{ peak }} req per {{ count }} hours.{% endtrans %}
+      {%+ trans trimmed count=bucket_hours %}Click a bar to
+      read this page for that hour alone.{% pluralize %}Click a bar to
+      read this page for that {{ count }} hours alone.{% endtrans %}
     </p>
     <form method="get" class="card period-form">
-      <label>From (UTC)
+      <label>{% trans %}From (UTC){% endtrans %}
         <input name="from" placeholder="{{ series[0].bucket.strftime('%Y-%m-%dT%H:%M') }}"
                value="{{ request.query_params.get('from') or '' }}">
       </label>
-      <label>To (UTC)
-        <input name="to" placeholder="now" value="{{ request.query_params.get('to') or '' }}">
+      <label>{% trans %}To (UTC){% endtrans %}
+        <input name="to" placeholder="{% trans %}now{% endtrans %}" value="{{ request.query_params.get('to') or '' }}">
       </label>
-      <button type="submit">Apply period</button>
+      <button type="submit">{% trans %}Apply period{% endtrans %}</button>
       <small class="hint">
-        Both bounds are UTC instants like <code>2026-11-05T13:00</code> — the ledger's clock, not your
+        {% trans trimmed %}Both bounds are UTC instants like <code>2026-11-05T13:00</code> — the ledger's clock, not your
         browser's. Leave <code>to</code> empty to run to now. Widening <code>from</code> to
         <code>00:00</code> is how you read the whole day a bar belongs to; a range the router cannot
         honour falls back to the window above and says so. A period longer than two days charts one
-        bar per day instead of per hour, so a week stays legible.
+        bar per day instead of per hour, so a week stays legible.{% endtrans %}
       </small>
     </form>
   {% else %}
-    <p class="muted">No requests {{ period_in }}.</p>
+    <p class="muted">{% trans period_in=period_in %}No requests {{ period_in }}.{% endtrans %}</p>
     <form method="get" class="card period-form">
-      <label>From (UTC) <input name="from" placeholder="2026-11-05T00:00"></label>
-      <label>To (UTC) <input name="to" placeholder="now"></label>
-      <button type="submit">Apply period</button>
+      <label>{% trans %}From (UTC){% endtrans %} <input name="from" placeholder="2026-11-05T00:00"></label>
+      <label>{% trans %}To (UTC){% endtrans %} <input name="to" placeholder="{% trans %}now{% endtrans %}"></label>
+      <button type="submit">{% trans %}Apply period{% endtrans %}</button>
       <small class="hint">
-        Nothing was logged there, which is an answer and not an error. UTC instants like
-        <code>2026-11-05T00:00</code>; <code>to</code> empty runs to now.
+        {% trans trimmed %}Nothing was logged there, which is an answer and not an error. UTC instants like
+        <code>2026-11-05T00:00</code>; <code>to</code> empty runs to now.{% endtrans %}
       </small>
     </form>
   {% endif %}
@@ -106,7 +169,7 @@
      (requests / errors / avg latency) and "Routing by server" (requests / pin / warm / TTFT /
      decode tok/s) — which quoted a server's request count twice with different accompanying
      numbers and never showed its tokens. One table, one vocabulary, window in every label. #}
-  <h2>Per-server stats <span class="muted">{{ period_scope }}</span></h2>
+  <h2>{% trans %}Per-server stats{% endtrans %} <span class="muted">{{ period_scope }}</span></h2>
   {% if server_rows %}
     {# The component is told the *absolute* range, never the window phrase: with no period it
        renders its `(<N> h)` labels exactly as the Dashboard and Servers pages do, and only a real
@@ -114,15 +177,15 @@
     {{ stats_table(server_rows, window, speed_min_samples, speed_min_text_tokens, period=period or '') }}
     {{ stats_legend(window, speed_min_samples, speed_min_text_tokens, period=period or '') }}
   {% else %}
-    <p class="muted">No servers you can access.</p>
+    <p class="muted">{% trans %}No servers you can access.{% endtrans %}</p>
   {% endif %}
 
-  <h2>By model</h2>
+  <h2>{% trans %}By model{% endtrans %}</h2>
   {% if by_model %}
     <table class="data">
       <thead><tr>
-        <th title="The model id as clients addressed it, so a virtual profile or an alias is counted under the name it was called by, not under the engine's own id.">Model</th>
-        <th title="Logged attempts in the window, failures included.">Requests</th>
+        <th title="{% trans trimmed %}The model id as clients addressed it, so a virtual profile or an alias is counted under the name it was called by, not under the engine's own id.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+        <th title="{% trans trimmed %}Logged attempts in the window, failures included.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in by_model %}
@@ -131,28 +194,28 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No data.</p>
+    <p class="muted">{% trans %}No data.{% endtrans %}</p>
   {% endif %}
 
-  <h2>By user</h2>
+  <h2>{% trans %}By user{% endtrans %}</h2>
   {% if by_user %}
     <table class="data">
       <thead><tr>
-        <th title="The account behind these requests. An `anonymous` row presented no credential at all (#208) or was never attributed to an account by an older router; a masked row is everything other accounts ran on servers you own (#206), counted rather than named.">User</th>
-        <th title="Logged attempts in the window, failures included. The Errors and Unsupported columns beside it are slices of this count, never an addition to it.">Requests</th>
-        <th title="Attempts the router logged as a failure on this account's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it (#234). A slice of the Requests column, never an addition to it.">Errors</th>
-        <th title="Attempts on this account's rows that an engine answered &#8220;no such route&#8221; to (#234). The router kept walking to a server that could answer, so the request usually succeeded anyway; this column says how often the client asked for something the fleet cannot do.">Unsupported</th>
-        <th title="Prompt tokens as the engines reported them. A group where no engine reported usage reads 0 rather than an em dash, because the sum has nothing to add — 0 is therefore 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
-        <th title="Of those prompt tokens, the ones an engine served from its own prompt cache (#66). A 0 here means no engine on this account's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).">Cached input</th>
-        <th title="Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).">Uncached input</th>
-        <th title="Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty (#159).">Completion tokens</th>
-        <th title="Prompt plus completion tokens. The cached input column is already a slice of the prompt total, so nothing is counted twice here.">Total tokens</th>
-        <th title="Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait (#211), which the Requests page lists per attempt.">Avg latency (ms)</th>
+        <th title="{% trans trimmed %}The account behind these requests. An `anonymous` row presented no credential at all (#208) or was never attributed to an account by an older router; a masked row is everything other accounts ran on servers you own (#206), counted rather than named.{% endtrans %}">{% trans %}User{% endtrans %}</th>
+        <th title="{% trans trimmed %}Logged attempts in the window, failures included. The Errors and Unsupported columns beside it are slices of this count, never an addition to it.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
+        <th title="{% trans trimmed %}Attempts the router logged as a failure on this account's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it (#234). A slice of the Requests column, never an addition to it.{% endtrans %}">{% trans %}Errors{% endtrans %}</th>
+        <th title="{% trans trimmed %}Attempts on this account's rows that an engine answered &#8220;no such route&#8221; to (#234). The router kept walking to a server that could answer, so the request usually succeeded anyway; this column says how often the client asked for something the fleet cannot do.{% endtrans %}">{% trans %}Unsupported{% endtrans %}</th>
+        <th title="{% trans trimmed %}Prompt tokens as the engines reported them. A group where no engine reported usage reads 0 rather than an em dash, because the sum has nothing to add — 0 is therefore 'nothing reported', not a claim that the prompts were empty (#159).{% endtrans %}">{% trans %}Prompt tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}Of those prompt tokens, the ones an engine served from its own prompt cache (#66). A 0 here means no engine on this account's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).{% endtrans %}">{% trans %}Cached input{% endtrans %}</th>
+        <th title="{% trans trimmed %}Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).{% endtrans %}">{% trans %}Uncached input{% endtrans %}</th>
+        <th title="{% trans trimmed %}Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty (#159).{% endtrans %}">{% trans %}Completion tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}Prompt plus completion tokens. The cached input column is already a slice of the prompt total, so nothing is counted twice here.{% endtrans %}">{% trans %}Total tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait (#211), which the Requests page lists per attempt.{% endtrans %}">{% trans %}Avg latency (ms){% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in by_user %}
           <tr>
-            <td>{% if row.anonymous %}<span class="muted" title="Requests that presented no credential (#208), or that an older router left unattributed: no account ran them, so there is no name to show. This load still landed on a server you can see.">anonymous</span>{% elif row.masked %}<span class="muted" title="Everything that ran on your servers from accounts other than yours (#206): the load is yours to read, the accounts are not.">{{ row.username }} · {{ row.account_count }} account(s)</span>{% elif row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% endif %}</td>
+            <td>{% if row.anonymous %}<span class="muted" title="{% trans trimmed %}Requests that presented no credential (#208), or that an older router left unattributed: no account ran them, so there is no name to show. This load still landed on a server you can see.{% endtrans %}">{% trans %}anonymous{% endtrans %}</span>{% elif row.masked %}<span class="muted" title="{% trans trimmed %}Everything that ran on your servers from accounts other than yours (#206): the load is yours to read, the accounts are not.{% endtrans %}">{% trans name=row.username, accounts=row.account_count %}{{ name }} · {{ accounts }} account(s){% endtrans %}</span>{% elif row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
             <td>{{ row.unsupported | nsep }}</td>
@@ -167,28 +230,28 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No data.</p>
+    <p class="muted">{% trans %}No data.{% endtrans %}</p>
   {% endif %}
 
-  <h2>By API key</h2>
+  <h2>{% trans %}By API key{% endtrans %}</h2>
   {% if by_key %}
     <table class="data">
       <thead><tr>
-        <th title="The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own (#206): their labels stay theirs. An `anonymous` row carried no key — keyless traffic admitted under #208, or a row an older router left unattributed.">API key</th>
-        <th title="Logged attempts in the window, failures included; Errors and Unsupported beside it are slices of this count.">Requests</th>
-        <th title="Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it (#234). A slice of the Requests column.">Errors</th>
-        <th title="Attempts on this key's rows that an engine answered &#8220;no such route&#8221; to (#234): what this client asked for that the fleet cannot serve.">Unsupported</th>
-        <th title="Prompt tokens as the engines reported them. A key whose engines reported no usage reads 0 rather than an em dash — 0 is 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
-        <th title="Of those prompt tokens, the ones served from an engine's prompt cache (#66). A 0 here means no engine on this key's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).">Cached input</th>
-        <th title="Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).">Uncached input</th>
-        <th title="Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty (#159).">Completion tokens</th>
-        <th title="Prompt plus completion tokens. The cached slice is already inside the prompt total, so nothing is counted twice.">Total tokens</th>
-        <th title="Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait (#211).">Avg latency (ms)</th>
+        <th title="{% trans trimmed %}The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own (#206): their labels stay theirs. An `anonymous` row carried no key — keyless traffic admitted under #208, or a row an older router left unattributed.{% endtrans %}">{% trans %}API key{% endtrans %}</th>
+        <th title="{% trans trimmed %}Logged attempts in the window, failures included; Errors and Unsupported beside it are slices of this count.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
+        <th title="{% trans trimmed %}Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it (#234). A slice of the Requests column.{% endtrans %}">{% trans %}Errors{% endtrans %}</th>
+        <th title="{% trans trimmed %}Attempts on this key's rows that an engine answered &#8220;no such route&#8221; to (#234): what this client asked for that the fleet cannot serve.{% endtrans %}">{% trans %}Unsupported{% endtrans %}</th>
+        <th title="{% trans trimmed %}Prompt tokens as the engines reported them. A key whose engines reported no usage reads 0 rather than an em dash — 0 is 'nothing reported', not a claim that the prompts were empty (#159).{% endtrans %}">{% trans %}Prompt tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}Of those prompt tokens, the ones served from an engine's prompt cache (#66). A 0 here means no engine on this key's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).{% endtrans %}">{% trans %}Cached input{% endtrans %}</th>
+        <th title="{% trans trimmed %}Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).{% endtrans %}">{% trans %}Uncached input{% endtrans %}</th>
+        <th title="{% trans trimmed %}Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty (#159).{% endtrans %}">{% trans %}Completion tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}Prompt plus completion tokens. The cached slice is already inside the prompt total, so nothing is counted twice.{% endtrans %}">{% trans %}Total tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait (#211).{% endtrans %}">{% trans %}Avg latency (ms){% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in by_key %}
           <tr>
-            <td>{% if row.anonymous %}<span class="muted" title="Requests that presented no key (#208), or that an older router left without one. There is no key to name, and no key's cap governed this traffic.">anonymous</span>{% elif row.masked %}<span class="muted" title="Keys other accounts used on your servers (#206): their labels are theirs, the load they caused on your engine is yours.">{{ row.key_name }} · {{ row.key_count }} key(s)</span>{% elif row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% endif %}</td>
+            <td>{% if row.anonymous %}<span class="muted" title="{% trans trimmed %}Requests that presented no key (#208), or that an older router left without one. There is no key to name, and no key's cap governed this traffic.{% endtrans %}">{% trans %}anonymous{% endtrans %}</span>{% elif row.masked %}<span class="muted" title="{% trans trimmed %}Keys other accounts used on your servers (#206): their labels are theirs, the load they caused on your engine is yours.{% endtrans %}">{% trans name=row.key_name, keys=row.key_count %}{{ name }} · {{ keys }} key(s){% endtrans %}</span>{% elif row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
             <td>{{ row.unsupported | nsep }}</td>
@@ -203,12 +266,12 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No data.</p>
+    <p class="muted">{% trans %}No data.{% endtrans %}</p>
   {% endif %}
 
-  <h2>Errors by class</h2>
+  <h2>{% trans %}Errors by class{% endtrans %}</h2>
   <p class="muted">
-    Failed attempts grouped by <em>why</em> they failed, not just how often: <code>upstream_5xx</code>
+    {% trans trimmed %}Failed attempts grouped by <em>why</em> they failed, not just how often: <code>upstream_5xx</code>
     (engine answered 5xx), <code>upstream_4xx</code> (engine rejected the request),
     <code>transport_error</code> (engine never answered), <code>warm_probe_failed</code> (the warm-up
     probe reached that engine and failed, #103). Admission refusals (#133) appear here too —
@@ -224,15 +287,15 @@
     <code>unsupported_endpoint</code> and <code>unsupported_error_body</code> (#231) — are listed here
     because each really is a failed attempt, but they are counted in the <strong>Unsupported</strong>
     tile and column above rather than in <strong>Errors</strong>: an engine that has no speech route is
-    not a failing engine (#234).
+    not a failing engine (#234).{% endtrans %}
   </p>
   {% if error_classes %}
     <table class="data">
       <thead><tr>
-        <th title="The router's own name for the failure kind (#125). An engine attempt reads `upstream_5xx`, `upstream_4xx`, `transport_error` or `warm_probe_failed`, an abort before dispatch groups under `other`, and a request the router refused before picking a server carries its admission class — `model_unavailable`, `model_warming`, `model_load_failed`, `model_swap_cooldown`, `server_offline`, `queue_full` or `queue_timeout` (#133). Grouped across every server and key in the window; the Requests page lists the same rows one by one.">Error class</th>
-        <th title="Attempts logged as a failure in this class. A single client request that failed over appears once per engine attempt (#66), so this can exceed the number of client requests it came from.">Failed attempts</th>
-        <th title="The HTTP statuses these attempts ended with. A `0` in this list is a transport failure — the engine never answered — not a status a client saw (#125).">Status codes</th>
-        <th title="The most recent attempt in this class, in UTC; your browser shows local time once JavaScript runs (#40).">Last seen</th>
+        <th title="{% trans trimmed %}The router's own name for the failure kind (#125). An engine attempt reads `upstream_5xx`, `upstream_4xx`, `transport_error` or `warm_probe_failed`, an abort before dispatch groups under `other`, and a request the router refused before picking a server carries its admission class — `model_unavailable`, `model_warming`, `model_load_failed`, `model_swap_cooldown`, `server_offline`, `queue_full` or `queue_timeout` (#133). Grouped across every server and key in the window; the Requests page lists the same rows one by one.{% endtrans %}">{% trans %}Error class{% endtrans %}</th>
+        <th title="{% trans trimmed %}Attempts logged as a failure in this class. A single client request that failed over appears once per engine attempt (#66), so this can exceed the number of client requests it came from.{% endtrans %}">{% trans %}Failed attempts{% endtrans %}</th>
+        <th title="{% trans trimmed %}The HTTP statuses these attempts ended with. A `0` in this list is a transport failure — the engine never answered — not a status a client saw (#125).{% endtrans %}">{% trans %}Status codes{% endtrans %}</th>
+        <th title="{% trans trimmed %}The most recent attempt in this class, in UTC; your browser shows local time once JavaScript runs (#40).{% endtrans %}">{% trans %}Last seen{% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in error_classes %}
@@ -246,27 +309,27 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No failed requests {{ period_in }}.</p>
+    <p class="muted">{% trans period_in=period_in %}No failed requests {{ period_in }}.{% endtrans %}</p>
   {% endif %}
 
-  <h2>Refusals by model</h2>
+  <h2>{% trans %}Refusals by model{% endtrans %}</h2>
   <p class="muted">
-    Requests the router refused before it had picked a server (#133), grouped by the model or virtual-profile
+    {% trans trimmed %}Requests the router refused before it had picked a server (#133), grouped by the model or virtual-profile
     name the client asked for. These are already inside the error totals above, separated here because they are
     the router's admission decision rather than an engine fault: no server owns them, and during an outage this
-    is the demand that never reached one.
+    is the demand that never reached one.{% endtrans %}
   </p>
   {% if refusals %}
     <table class="data">
       <thead><tr>
-        <th title="The model or virtual-profile name the client asked for. The router refused before choosing a server, so this is the demand that never reached an engine (#133), named as the client wrote it.">Model / profile</th>
-        <th title="Why the router refused, in its own admission terms: `model_unavailable` (no eligible server offers that model), `model_warming` (the engine is still loading it, #103), `model_load_failed` (an engine spent real time failing to load it, and the router is not asking that machine again yet, #312), `model_swap_cooldown` (a single-model machine is being kept on the model it holds rather than swapping for this one, #333), `server_offline` (nothing reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout` (a slot never came, §6). Not an engine's error, and no server owns it.">Refusal class</th>
-        <th title="Requests refused in this class inside the window. They are already counted in the error totals above, and are separated here only because they are the router's decision rather than an engine fault.">Refused requests</th>
+        <th title="{% trans trimmed %}The model or virtual-profile name the client asked for. The router refused before choosing a server, so this is the demand that never reached an engine (#133), named as the client wrote it.{% endtrans %}">{% trans %}Model / profile{% endtrans %}</th>
+        <th title="{% trans trimmed %}Why the router refused, in its own admission terms: `model_unavailable` (no eligible server offers that model), `model_warming` (the engine is still loading it, #103), `model_load_failed` (an engine spent real time failing to load it, and the router is not asking that machine again yet, #312), `model_swap_cooldown` (a single-model machine is being kept on the model it holds rather than swapping for this one, #333), `server_offline` (nothing reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout` (a slot never came, §6). Not an engine's error, and no server owns it.{% endtrans %}">{% trans %}Refusal class{% endtrans %}</th>
+        <th title="{% trans trimmed %}Requests refused in this class inside the window. They are already counted in the error totals above, and are separated here only because they are the router's decision rather than an engine fault.{% endtrans %}">{% trans %}Refused requests{% endtrans %}</th>
         {# #341: the note is part of this table's group key, so one name refused two ways is two rows —
            that difference is the whole reason the column exists. Identical admissions render as an
            identical string, which is what keeps a storm of refusals at one row. #}
-        <th title="Which hosts admission ruled out on the way to this refusal (#341), as `server_id:reason` pairs, ordered so an identical admission reads the same and groups together: `capability(flags)` (#64), `route(source)` (#327/#330 &#8212; `origin-answer` is the engine&#8217;s own answer, `known-by-version` the shipped support matrix), `gap_memory` (#233), `load_failed` (#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192), `not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`, `queue_full` (#314), `warming` (#103), `queue_timeout`, `server_offline`, `client_cancelled` (#169). A long list is cut with `(+N more)`. An em dash means the rows recorded nothing &#8212; history before #341, or an admission that excluded no host.">Why nothing could serve it</th>
-        <th title="The most recent refusal in this class, in UTC; your browser shows local time once JavaScript runs (#40).">Last seen</th>
+        <th title="{% trans trimmed %}Which hosts admission ruled out on the way to this refusal (#341), as `server_id:reason` pairs, ordered so an identical admission reads the same and groups together: `capability(flags)` (#64), `route(source)` (#327/#330 &#8212; `origin-answer` is the engine&#8217;s own answer, `known-by-version` the shipped support matrix), `gap_memory` (#233), `load_failed` (#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192), `not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`, `queue_full` (#314), `warming` (#103), `queue_timeout`, `server_offline`, `client_cancelled` (#169). A long list is cut with `(+N more)`. An em dash means the rows recorded nothing &#8212; history before #341, or an admission that excluded no host.{% endtrans %}">{% trans %}Why nothing could serve it{% endtrans %}</th>
+        <th title="{% trans trimmed %}The most recent refusal in this class, in UTC; your browser shows local time once JavaScript runs (#40).{% endtrans %}">{% trans %}Last seen{% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in refusals %}
@@ -281,51 +344,51 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No out-of-queue refusals {{ period_in }}.</p>
+    <p class="muted">{% trans period_in=period_in %}No out-of-queue refusals {{ period_in }}.{% endtrans %}</p>
   {% endif %}
 
-  <h2>Routing effectiveness</h2>
+  <h2>{% trans %}Routing effectiveness{% endtrans %}</h2>
   <p class="muted">
-    Two rates, both over served requests, so a failed attempt cannot read as a hit. Pin hit rate — of
+    {% trans trimmed %}Two rates, both over served requests, so a failed attempt cannot read as a hit. Pin hit rate — of
     the requests that already had a pin, how many went back to that same server; a first request has
     none to hit. Warm (ready) rate — of the requests that recorded a model state, how many found the
     model loaded, the other side of the Cold dispatches card. A pinned server may still have evicted
-    it, so the two cards answer different questions.
+    it, so the two cards answer different questions.{% endtrans %}
   </p>
   <section class="stats">
-    <div class="stat"><span class="stat-value">{{ '%.0f%%' % (routing.pin_hit_rate * 100) if routing.pin_hit_rate is not none else '—' }}</span><span class="stat-label">Pin hit rate</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.pin_hit | nsep }}</span><span class="stat-label">Pin hits</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.pin_renewed | nsep }}</span><span class="stat-label">Re-pinned</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.pin_created | nsep }}</span><span class="stat-label">New pins</span></div>
-    <div class="stat"><span class="stat-value">{{ '%.0f%%' % (routing.warm_ready_rate * 100) if routing.warm_ready_rate is not none else '—' }}</span><span class="stat-label">Warm (ready) rate</span></div>
-    <div class="stat"><span class="stat-value">{{ (routing.warm_loading + routing.warm_unloaded) | nsep }}</span><span class="stat-label">Cold dispatches</span></div>
+    <div class="stat"><span class="stat-value">{{ '%.0f%%' % (routing.pin_hit_rate * 100) if routing.pin_hit_rate is not none else '—' }}</span><span class="stat-label">{% trans %}Pin hit rate{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.pin_hit | nsep }}</span><span class="stat-label">{% trans %}Pin hits{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.pin_renewed | nsep }}</span><span class="stat-label">{% trans %}Re-pinned{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.pin_created | nsep }}</span><span class="stat-label">{% trans %}New pins{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ '%.0f%%' % (routing.warm_ready_rate * 100) if routing.warm_ready_rate is not none else '—' }}</span><span class="stat-label">{% trans %}Warm (ready) rate{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ (routing.warm_loading + routing.warm_unloaded) | nsep }}</span><span class="stat-label">{% trans %}Cold dispatches{% endtrans %}</span></div>
   </section>
 
-  <h2>Latency &amp; throughput</h2>
+  <h2>{% trans %}Latency &amp; throughput{% endtrans %}</h2>
   <section class="stats">
-    <div class="stat"><span class="stat-value">{{ routing.avg_queue_wait_ms | nsep }}</span><span class="stat-label">Avg queue wait (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_ttft_ms | nsep }}</span><span class="stat-label">Avg prefill / TTFT (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_decode_ms | nsep }}</span><span class="stat-label">Avg decode (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_latency_ms | nsep }}</span><span class="stat-label">Avg total (ms)</span></div>
-    <div class="stat"><span class="stat-value" title="Mean of each served request's own prefill rate: prompt tokens over the time to its first token. Measured on the prompt, so how long the reply was does not affect it.">{{ routing.avg_prefill_tps | nsep }}</span><span class="stat-label">Prefill tok/s</span></div>
-    <div class="stat"><span class="stat-value" title="Mean of each served request's own decode rate: completion tokens over the time spent generating. A reply shorter than {{ speed_min_text_tokens }} tokens is left out, because a one-token answer measures how long the queue took, not how fast the engine writes (#216).">{{ routing.avg_decode_tps | nsep }}</span><span class="stat-label">Decode tok/s</span></div>
-    <div class="stat"><span class="stat-value" title="Mean of each served request's own end-to-end rate: completion tokens over the whole request, prefill included, with the same {{ speed_min_text_tokens }}-token floor as decode (#216).">{{ routing.avg_output_tps | nsep }}</span><span class="stat-label">Output tok/s</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_queue_wait_ms | nsep }}</span><span class="stat-label">{% trans %}Avg queue wait (ms){% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_ttft_ms | nsep }}</span><span class="stat-label">{% trans %}Avg prefill / TTFT (ms){% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_decode_ms | nsep }}</span><span class="stat-label">{% trans %}Avg decode (ms){% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_latency_ms | nsep }}</span><span class="stat-label">{% trans %}Avg total (ms){% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value" title="{% trans trimmed %}Mean of each served request's own prefill rate: prompt tokens over the time to its first token. Measured on the prompt, so how long the reply was does not affect it.{% endtrans %}">{{ routing.avg_prefill_tps | nsep }}</span><span class="stat-label">{% trans %}Prefill tok/s{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value" title="{% trans trimmed tokens=speed_min_text_tokens %}Mean of each served request's own decode rate: completion tokens over the time spent generating. A reply shorter than {{ tokens }} tokens is left out, because a one-token answer measures how long the queue took, not how fast the engine writes (#216).{% endtrans %}">{{ routing.avg_decode_tps | nsep }}</span><span class="stat-label">{% trans %}Decode tok/s{% endtrans %}</span></div>
+    <div class="stat"><span class="stat-value" title="{% trans trimmed tokens=speed_min_text_tokens %}Mean of each served request's own end-to-end rate: completion tokens over the whole request, prefill included, with the same {{ tokens }}-token floor as decode (#216).{% endtrans %}">{{ routing.avg_output_tps | nsep }}</span><span class="stat-label">{% trans %}Output tok/s{% endtrans %}</span></div>
   </section>
 
   {# #204: the per-server routing detail this table used to show (requests, pin hit, warm rate,
      TTFT, decode ms, decode tok/s) now lives in the unified "Per-server stats" table above —
      same fields, same vocabulary, one set of numbers instead of two. #}
 
-  <h2>Routing by model <span class="muted">{{ period_scope }}</span></h2>
+  <h2>{% trans %}Routing by model{% endtrans %} <span class="muted">{{ period_scope }}</span></h2>
   {% if routing_models %}
     <table class="data">
       <thead><tr>
-        <th title="The model or profile name as clients asked for it, over this window rather than the last 24 hours the Dashboard quotes. A model on several servers is one row here: this answers how the fleet served the name, not how one machine did it.">Model</th>
-        <th title="Every attempt logged against this name in the window, failures included. The two rates beside it are computed over the served ones only, so a window of failures moves this column and leaves them blank.">Requests</th>
-        <th title="Of the served attempts that already had a connection pin, how many went back to the server the pin named (§6.4). A first request has no pin to hit, so it counts in neither side. A dash means no served attempt for this model had a pin at all.">Pin hit</th>
-        <th title="Of the served attempts that recorded a model state, how many found the model already loaded on the engine. A dash means no engine on this model's path reported a state to record.">Warm rate</th>
-        <th title="Mean time to first token over the served attempts that recorded one. Only a streamed reply has a separate first token, so non-streaming traffic — whose TTFT is its whole request — pulls this toward the total latency.">TTFT (ms)</th>
-        <th class="num" title="Mean of each served request's own prefill rate: prompt tokens over the time to its first token. Measured on the prompt, so how long the reply was does not affect it.">Prefill tok/s (avg)</th><th class="num" title="Mean of each served request's own decode rate: completion tokens over the time spent generating only. A request whose reply generated fewer than {{ speed_min_text_tokens }} tokens is excluded — a one-token answer measures scheduling, not generation (#216). A dash means no request for this model generated enough text to measure.">Decode tok/s (avg)</th><th class="num" title="Mean of each served request's own end-to-end rate: completion tokens over the whole request, prefill included, with the same {{ speed_min_text_tokens }}-token floor as decode (#216).">Output tok/s (avg)</th></tr></thead>
+        <th title="{% trans trimmed %}The model or profile name as clients asked for it, over this window rather than the last 24 hours the Dashboard quotes. A model on several servers is one row here: this answers how the fleet served the name, not how one machine did it.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+        <th title="{% trans trimmed %}Every attempt logged against this name in the window, failures included. The two rates beside it are computed over the served ones only, so a window of failures moves this column and leaves them blank.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
+        <th title="{% trans trimmed %}Of the served attempts that already had a connection pin, how many went back to the server the pin named (§6.4). A first request has no pin to hit, so it counts in neither side. A dash means no served attempt for this model had a pin at all.{% endtrans %}">{% trans %}Pin hit{% endtrans %}</th>
+        <th title="{% trans trimmed %}Of the served attempts that recorded a model state, how many found the model already loaded on the engine. A dash means no engine on this model's path reported a state to record.{% endtrans %}">{% trans %}Warm rate{% endtrans %}</th>
+        <th title="{% trans trimmed %}Mean time to first token over the served attempts that recorded one. Only a streamed reply has a separate first token, so non-streaming traffic — whose TTFT is its whole request — pulls this toward the total latency.{% endtrans %}">{% trans %}TTFT (ms){% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Mean of each served request's own prefill rate: prompt tokens over the time to its first token. Measured on the prompt, so how long the reply was does not affect it.{% endtrans %}">{% trans %}Prefill tok/s (avg){% endtrans %}</th><th class="num" title="{% trans trimmed tokens=speed_min_text_tokens %}Mean of each served request's own decode rate: completion tokens over the time spent generating only. A request whose reply generated fewer than {{ tokens }} tokens is excluded — a one-token answer measures scheduling, not generation (#216). A dash means no request for this model generated enough text to measure.{% endtrans %}">{% trans %}Decode tok/s (avg){% endtrans %}</th><th class="num" title="{% trans trimmed tokens=speed_min_text_tokens %}Mean of each served request's own end-to-end rate: completion tokens over the whole request, prefill included, with the same {{ tokens }}-token floor as decode (#216).{% endtrans %}">{% trans %}Output tok/s (avg){% endtrans %}</th></tr></thead>
       <tbody>
         {% for row in routing_models %}
           <tr>
@@ -342,7 +405,7 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No data.</p>
+    <p class="muted">{% trans %}No data.{% endtrans %}</p>
   {% endif %}
 
   {# #352: the pin-displacement shadow. A pin is a preference (§6.4), so the router now weighs, at
@@ -350,37 +413,37 @@
      records the answer without acting on it. This section is the evidence for spending anyone's
      cache deliberately: how often a client waits behind traffic that outranks it, what moving it
      would cost, and how often the flip window says "not again yet". #}
-  <h2>Pin displacement <span class="muted">{{ period_scope }}</span></h2>
+  <h2>{% trans %}Pin displacement{% endtrans %} <span class="muted">{{ period_scope }}</span></h2>
   <p class="muted">
-    A connection pin keeps a client on the server that served it so that server's cache stays warm.
+    {% trans trimmed %}A connection pin keeps a client on the server that served it so that server's cache stays warm.
     It is a preference, not a guarantee: this weighs, on each attempt the shadow could judge,
     whether that preference is making the client wait behind requests that outrank it while another
     server it may use could start the request immediately. <strong>Nothing here moved, delayed or
     reordered a request</strong> — the shadow records what it would have decided, so the trade can
-    be read before anyone's cache is spent for real.
+    be read before anyone's cache is spent for real.{% endtrans %}
   </p>
   {% if flips.evaluated %}
     <section class="stats">
-      <div class="stat"><span class="stat-value" title="Attempts the shadow judged in this window. Attempts it could not judge — no pin, the pinned server able to start the request at once, or the switch off — are absent here rather than counted as a verdict.">{{ flips.evaluated | nsep }}</span><span class="stat-label">Judged</span></div>
-      <div class="stat"><span class="stat-value" title="Would move the client: higher-priority requests are queued on the pinned server while another server this key may use could start the request now. Moving it rebuilds its prompt — the cost below — to remove a wait like the one beside it.">{{ flips.displaced | nsep }}</span><span class="stat-label">Would flip</span></div>
-      <div class="stat"><span class="stat-value" title="The same situation, but this client was moved or weighed recently enough that the flip window holds it where it is. Rebuilding a prompt every few seconds is the churn the limit exists to stop.">{{ flips.cooldown | nsep }}</span><span class="stat-label">Held by window</span></div>
-      <div class="stat"><span class="stat-value" title="Of the attempts that wanted to move, how many the flip window held back. Near 0 means the window is never used and could be shorter; near 100% means these clients get displaced repeatedly and the window is doing its job (#352).">{{ '%.0f%%' % (flips.suppressed_rate * 100) if flips.suppressed_rate is not none else '—' }}</span><span class="stat-label">Flip window used</span></div>
-      <div class="stat"><span class="stat-value" title="What rebuilding the prompt would cost on the pinned server, averaged over the judged attempts: the router's prefill rate applied to the prompt it measured. This is what a flip spends.">{{ flips.avg_cost_ms | nsep }}</span><span class="stat-label">Rebuild cost (ms avg)</span></div>
-      <div class="stat"><span class="stat-value" title="Mean queue wait on the judged attempts that actually waited — what a flip would remove. Read it against the rebuild cost above: a flip pays when the wait beats the rebuild.">{{ flips.avg_displaced_wait_ms | nsep }}</span><span class="stat-label">Wait on would-flip (ms)</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}Attempts the shadow judged in this window. Attempts it could not judge — no pin, the pinned server able to start the request at once, or the switch off — are absent here rather than counted as a verdict.{% endtrans %}">{{ flips.evaluated | nsep }}</span><span class="stat-label">{% trans %}Judged{% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}Would move the client: higher-priority requests are queued on the pinned server while another server this key may use could start the request now. Moving it rebuilds its prompt — the cost below — to remove a wait like the one beside it.{% endtrans %}">{{ flips.displaced | nsep }}</span><span class="stat-label">{% trans %}Would flip{% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}The same situation, but this client was moved or weighed recently enough that the flip window holds it where it is. Rebuilding a prompt every few seconds is the churn the limit exists to stop.{% endtrans %}">{{ flips.cooldown | nsep }}</span><span class="stat-label">{% trans %}Held by window{% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}Of the attempts that wanted to move, how many the flip window held back. Near 0 means the window is never used and could be shorter; near 100% means these clients get displaced repeatedly and the window is doing its job (#352).{% endtrans %}">{{ '%.0f%%' % (flips.suppressed_rate * 100) if flips.suppressed_rate is not none else '—' }}</span><span class="stat-label">{% trans %}Flip window used{% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}What rebuilding the prompt would cost on the pinned server, averaged over the judged attempts: the router's prefill rate applied to the prompt it measured. This is what a flip spends.{% endtrans %}">{{ flips.avg_cost_ms | nsep }}</span><span class="stat-label">{% trans %}Rebuild cost (ms avg){% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}Mean queue wait on the judged attempts that actually waited — what a flip would remove. Read it against the rebuild cost above: a flip pays when the wait beats the rebuild.{% endtrans %}">{{ flips.avg_displaced_wait_ms | nsep }}</span><span class="stat-label">{% trans %}Wait on would-flip (ms){% endtrans %}</span></div>
     </section>
     <table class="data">
       <thead><tr>
-        <th title="The API key whose requests this row is about. Another account's key reads 'another user's key' — you keep the cost of it, not their identity (#206).">Key</th>
-        <th title="The model name the client asked for. The flip window counts per key and per model, which is the pair a pin belongs to.">Model</th>
-        <th title="The server the pin pointed at, and the one left under-used when the client goes elsewhere. Another account's pinned server reads 'another server' (#206).">Pinned server</th>
-        <th class="num" title="Judged attempts for this key, model and pinned server.">Judged</th>
-        <th class="num" title="Of those, how many the shadow would have moved.">Would flip</th>
-        <th class="num" title="Of those, how many the flip window held in place instead.">Held</th>
-        <th class="num" title="Judged attempts where the client is being moved off its pin with nobody outranking it: the cache is spent for capacity, not for priority, which the rule does not endorse.">Capacity</th>
-        <th class="num" title="Judged attempts with nowhere to move: no other server this key may use could start the request this instant.">No peer</th>
-        <th class="num" title="Judged attempts held by the previous-response chain, where the reply's state lives on that engine and a flip is not an option (#355).">Chain</th>
-        <th class="num" title="Total prompt-rebuild cost for these attempts — what moving them would spend.">Rebuild (ms)</th>
-        <th class="num" title="Mean queue wait on these attempts that waited — what moving them would remove.">Wait (ms avg)</th>
+        <th title="{% trans trimmed %}The API key whose requests this row is about. Another account's key reads 'another user's key' — you keep the cost of it, not their identity (#206).{% endtrans %}">{% trans %}Key{% endtrans %}</th>
+        <th title="{% trans trimmed %}The model name the client asked for. The flip window counts per key and per model, which is the pair a pin belongs to.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+        <th title="{% trans trimmed %}The server the pin pointed at, and the one left under-used when the client goes elsewhere. Another account's pinned server reads 'another server' (#206).{% endtrans %}">{% trans %}Pinned server{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts for this key, model and pinned server.{% endtrans %}">{% trans %}Judged{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Of those, how many the shadow would have moved.{% endtrans %}">{% trans %}Would flip{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Of those, how many the flip window held in place instead.{% endtrans %}">{% trans %}Held{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts where the client is being moved off its pin with nobody outranking it: the cache is spent for capacity, not for priority, which the rule does not endorse.{% endtrans %}">{% trans %}Capacity{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts with nowhere to move: no other server this key may use could start the request this instant.{% endtrans %}">{% trans %}No peer{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts held by the previous-response chain, where the reply's state lives on that engine and a flip is not an option (#355).{% endtrans %}">{% trans %}Chain{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Total prompt-rebuild cost for these attempts — what moving them would spend.{% endtrans %}">{% trans %}Rebuild (ms){% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Mean queue wait on these attempts that waited — what moving them would remove.{% endtrans %}">{% trans %}Wait (ms avg){% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in flips.buckets %}
@@ -402,17 +465,17 @@
     </table>
     {% if not user.is_admin %}
       <p class="muted">
-        Another account's row keeps its counts and its timings — that is load and cost on the
+        {% trans trimmed %}Another account's row keeps its counts and its timings — that is load and cost on the
         machines you can see — and reads "another user's key" and "another server" for the pin it
-        held (#206). Which machines a stranger's requests go back to is theirs, not yours.
+        held (#206). Which machines a stranger's requests go back to is theirs, not yours.{% endtrans %}
       </p>
     {% endif %}
   {% else %}
     <p class="muted">
-      Nothing to report: the shadow judged no attempt in this period. That is "not measured", not
+      {% trans trimmed %}Nothing to report: the shadow judged no attempt in this period. That is "not measured", not
       "nobody was displaced". Either Pin displacement shadow is off on the Settings page, or no
       request here had a pin to judge — a pin only exists once a server has served this key for
-      this model, so a quiet fleet or a fresh start records nothing until a repeat request arrives.
+      this model, so a quiet fleet or a fresh start records nothing until a repeat request arrives.{% endtrans %}
     </p>
   {% endif %}
 
@@ -421,47 +484,51 @@
      card since the day it shipped — so the figure #344's acting commit picks its threshold from
      existed and nobody looked at it. Same shape as the card above on purpose: two counterfactuals
      about spending someone's cache, read side by side over one period, before anyone spends it. #}
-  <h2>Resident-model eviction <span class="muted">{{ period_scope }}</span></h2>
+  <h2>{% trans %}Resident-model eviction{% endtrans %} <span class="muted">{{ period_scope }}</span></h2>
   <p class="muted">
-    A single-model machine holds one model resident, so loading the one a request wants means
+    {% trans trimmed %}A single-model machine holds one model resident, so loading the one a request wants means
     pushing out the one another conversation is using. This weighs that trade on each attempt the
     shadow could judge: the queueing the swap would end, against what the pushed-out conversation
     pays re-building its prompt when it comes back. <strong>Nothing here swapped, delayed or loaded
     a model</strong> — the shadow records what it would have decided, so the machine's cache is
-    spent deliberately or not at all.
+    spent deliberately or not at all.{% endtrans %}
   </p>
   {% if evictions.evaluated %}
     <section class="stats">
-      <div class="stat"><span class="stat-value" title="Attempts the shadow judged in this window. Attempts it never asked about — the switch off, a machine that really does hold several models, the wanted model already loaded, or nothing resident to push out — are absent here rather than counted as a verdict.">{{ evictions.evaluated | nsep }}</span><span class="stat-label">Judged</span></div>
-      <div class="stat"><span class="stat-value" title="Would push a model out: the queueing a swap ends beat what the pushed-out conversation pays to come back, by at least the 2× floor below. This is the traffic an acting eviction would have moved.">{{ evictions.evict_rows | nsep }}</span><span class="stat-label">Would evict</span></div>
-      <div class="stat"><span class="stat-value" title="The same weighing, failing to clear the floor: the swap pays for itself but not twice over. These are the machines left alone, which is the majority of the judgement a threshold has to be chosen against.">{{ evictions.costly_rows | nsep }}</span><span class="stat-label">Below the floor</span></div>
-      <div class="stat"><span class="stat-value" title="Of the swaps that were weighed, how many cleared the floor. Near 0 means eviction is never wanted on this fleet; near 100% means the floor is set too high to be doing any work. This is the figure a threshold is re-chosen from (#344).">{{ '%.0f%%' % (evictions.worth_it_rate * 100) if evictions.worth_it_rate is not none else '—' }} <span class="muted">vs {{ '%.0f×' % evictions.enforce_ratio }}</span></span><span class="stat-label">Worth the swap</span></div>
-      <div class="stat"><span class="stat-value" title="What a swap removes, averaged over the swaps the shadow approved: the queueing already accrued on that machine by requests wanting the model being loaded. Read it against the rebuild cost beside it.">{{ evictions.evict_avg_saved_ms | nsep }}</span><span class="stat-label">Queue removed (ms avg)</span></div>
-      <div class="stat"><span class="stat-value" title="What a swap spends, averaged over the swaps the shadow approved: the pushed-out conversation's prompt re-built at the cold-prefill rate. A swap is approved when the queue beside it is at least {{ '%.0f×' % evictions.enforce_ratio }} this.">{{ evictions.evict_avg_cost_ms | nsep }}</span><span class="stat-label">Rebuild cost (ms avg)</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}Attempts the shadow judged in this window. Attempts it never asked about — the switch off, a machine that really does hold several models, the wanted model already loaded, or nothing resident to push out — are absent here rather than counted as a verdict.{% endtrans %}">{{ evictions.evaluated | nsep }}</span><span class="stat-label">{% trans %}Judged{% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}Would push a model out: the queueing a swap ends beat what the pushed-out conversation pays to come back, by at least the 2× floor below. This is the traffic an acting eviction would have moved.{% endtrans %}">{{ evictions.evict_rows | nsep }}</span><span class="stat-label">{% trans %}Would evict{% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}The same weighing, failing to clear the floor: the swap pays for itself but not twice over. These are the machines left alone, which is the majority of the judgement a threshold has to be chosen against.{% endtrans %}">{{ evictions.costly_rows | nsep }}</span><span class="stat-label">{% trans %}Below the floor{% endtrans %}</span></div>
+      {# #391: `vs 2×` is a figure the tile quotes beside its own rate — a measurement readout, the
+         same family as `of %(cap)s`, so the whole `vs N×` travels as one message. #}
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}Of the swaps that were weighed, how many cleared the floor. Near 0 means eviction is never wanted on this fleet; near 100% means the floor is set too high to be doing any work. This is the figure a threshold is re-chosen from (#344).{% endtrans %}">{{ '%.0f%%' % (evictions.worth_it_rate * 100) if evictions.worth_it_rate is not none else '—' }} <span class="muted">{% trans ratio='%.0f' % evictions.enforce_ratio %}vs {{ ratio }}×{% endtrans %}</span></span><span class="stat-label">{% trans %}Worth the swap{% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed %}What a swap removes, averaged over the swaps the shadow approved: the queueing already accrued on that machine by requests wanting the model being loaded. Read it against the rebuild cost beside it.{% endtrans %}">{{ evictions.evict_avg_saved_ms | nsep }}</span><span class="stat-label">{% trans %}Queue removed (ms avg){% endtrans %}</span></div>
+      <div class="stat"><span class="stat-value" title="{% trans trimmed tokens='%.0f' % evictions.enforce_ratio %}What a swap spends, averaged over the swaps the shadow approved: the pushed-out conversation's prompt re-built at the cold-prefill rate. A swap is approved when the queue beside it is at least {{ tokens }}× this.{% endtrans %}">{{ evictions.evict_avg_cost_ms | nsep }}</span><span class="stat-label">{% trans %}Rebuild cost (ms avg){% endtrans %}</span></div>
     </section>
     <p class="muted">
-      The two figures above average the {{ evictions.priced_rows | nsep }} attempts that reached the
+      {# #391: the unattributed clause was a conditional inside this paragraph, so it is the second
+         message of a pair rather than a fragment a locale could neither move nor drop. #}
+      {% trans trimmed priced=evictions.priced_rows | nsep, judged=evictions.evaluated | nsep %}The two figures above average the {{ priced }} attempts that reached the
       weighing only — a swap stopped by a condition has no price to average, so these are never
-      means over all {{ evictions.evaluated | nsep }} judged attempts.
+      means over all {{ judged }} judged attempts.{% endtrans %}
       {% if evictions.unattributed_rows %}
-        <strong>{{ evictions.unattributed_rows | nsep }} of the {{ evictions.evaluated | nsep }}</strong>
+        {% trans trimmed unattributed=evictions.unattributed_rows | nsep, judged=evictions.evaluated | nsep %}<strong>{{ unattributed }} of the {{ judged }}</strong>
         verdicts belong to a refusal that never entered a queue (#133): they are in every tile above
-        and in no machine row below, so read a per-machine figure against that before trusting it.
+        and in no machine row below, so read a per-machine figure against that before trusting it.{% endtrans %}
       {% endif %}
     </p>
     <table class="data">
       <thead><tr>
-        <th title="The machine this row is about. Which model a machine holds resident is the machine operator's fact, so another account's machine reads 'another server' with its figures kept (#206).">Server</th>
-        <th class="num" title="Judged attempts on this machine.">Judged</th>
-        <th class="num" title="Of those, how many the shadow would have paid for with an eviction.">Would evict</th>
-        <th class="num" title="Judged attempts where the swap pays for itself but not by the 2× margin — the machine was left on its resident model.">Below floor</th>
-        <th class="num" title="This machine's own worth-it rate: approved swaps over the swaps it weighed. The per-machine version of the tile above, and the one that shows whether a fleet-wide figure is really one machine's story.">Worth it</th>
-        <th class="num" title="Judged attempts the swap cooldown (#333) refused: this machine has just swapped, and swapping again is the thrash the timer exists to stop.">Swap cooldown</th>
-        <th title="Judged attempts where the resident model was not free to push out, so the question never reached a price. Hover the figure for the split: still in flight, pinned to a client, wanted by a waiter this instant (#314), or still inside its residency window (#165).">Not idle</th>
-        <th class="num" title="Judged attempts with nothing to price the swap with — conversation telemetry off, or this pair of models has never served a chain here. No number is invented for them (#66).">No price</th>
-        <th class="num" title="The most requests waiting on one of these swaps at once. The same milliseconds mean different things at one waiter and at twenty.">Max waiters</th>
-        <th class="num" title="Total queueing this machine's approved swaps would have removed.">Removed (ms)</th>
-        <th class="num" title="Total prompt rebuild the pushed-out conversations would have paid for those same swaps.">Rebuild (ms)</th>
+        <th title="{% trans trimmed %}The machine this row is about. Which model a machine holds resident is the machine operator's fact, so another account's machine reads 'another server' with its figures kept (#206).{% endtrans %}">{% trans %}Server{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts on this machine.{% endtrans %}">{% trans %}Judged{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Of those, how many the shadow would have paid for with an eviction.{% endtrans %}">{% trans %}Would evict{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts where the swap pays for itself but not by the 2× margin — the machine was left on its resident model.{% endtrans %}">{% trans %}Below floor{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}This machine's own worth-it rate: approved swaps over the swaps it weighed. The per-machine version of the tile above, and the one that shows whether a fleet-wide figure is really one machine's story.{% endtrans %}">{% trans %}Worth it{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts the swap cooldown (#333) refused: this machine has just swapped, and swapping again is the thrash the timer exists to stop.{% endtrans %}">{% trans %}Swap cooldown{% endtrans %}</th>
+        <th title="{% trans trimmed %}Judged attempts where the resident model was not free to push out, so the question never reached a price. Hover the figure for the split: still in flight, pinned to a client, wanted by a waiter this instant (#314), or still inside its residency window (#165).{% endtrans %}">{% trans %}Not idle{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Judged attempts with nothing to price the swap with — conversation telemetry off, or this pair of models has never served a chain here. No number is invented for them (#66).{% endtrans %}">{% trans %}No price{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}The most requests waiting on one of these swaps at once. The same milliseconds mean different things at one waiter and at twenty.{% endtrans %}">{% trans %}Max waiters{% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Total queueing this machine's approved swaps would have removed.{% endtrans %}">{% trans %}Removed (ms){% endtrans %}</th>
+        <th class="num" title="{% trans trimmed %}Total prompt rebuild the pushed-out conversations would have paid for those same swaps.{% endtrans %}">{% trans %}Rebuild (ms){% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in evictions.buckets %}
@@ -473,7 +540,7 @@
             <td class="num">{{ row.costly | nsep }}</td>
             <td class="num">{{ '%.0f%%' % (row.worth_it_rate * 100) if row.worth_it_rate is not none else '—' }}</td>
             <td class="num">{{ row.cooldown | nsep }}</td>
-            <td class="num" title="In flight {{ row.inflight | nsep }} · Pinned {{ row.pinned | nsep }} · Wanted {{ row.wanted | nsep }} · Residency window {{ row.window | nsep }}">{{ not_idle | nsep }}</td>
+            <td class="num" title="{% trans inflight=row.inflight | nsep, pinned=row.pinned | nsep, wanted=row.wanted | nsep, window=row.window | nsep %}In flight {{ inflight }} · Pinned {{ pinned }} · Wanted {{ wanted }} · Residency window {{ window }}{% endtrans %}">{{ not_idle | nsep }}</td>
             <td class="num">{{ row.unknown | nsep }}</td>
             <td class="num">{{ row.max_waiters | nsep }}</td>
             <td class="num">{{ row.evict_saved_ms | nsep }}</td>
@@ -484,20 +551,20 @@
     </table>
     {% if not user.is_admin %}
       <p class="muted">
-        A machine you do not own keeps its counts, its timings and its worth-it rate — the queueing
+        {% trans trimmed %}A machine you do not own keeps its counts, its timings and its worth-it rate — the queueing
         it removed and the prefix it spent are facts about traffic you may see — and reads
         "another server" for the machine itself (#206). Which model it chose to keep loaded is that
         machine operator's decision, not a fact you route on. The number beside a masked name is how
-        many machines that one line stands for.
+        many machines that one line stands for.{% endtrans %}
       </p>
     {% endif %}
   {% else %}
     <p class="muted">
-      Nothing to report: the shadow judged no attempt in this period. That is "not measured", not
+      {% trans trimmed %}Nothing to report: the shadow judged no attempt in this period. That is "not measured", not
       "no eviction was ever worth it". Either Resident-model eviction shadow is off on the Settings
       page, or no request here met the shape the question needs — a machine in single-model mode,
       warm on a model other than the one wanted, with something else resident to push out. A fleet
-      of multi-model machines never asks it at all.
+      of multi-model machines never asks it at all.{% endtrans %}
     </p>
   {% endif %}
 {% endblock %}
