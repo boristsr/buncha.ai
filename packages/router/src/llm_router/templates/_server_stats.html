@@ -1,11 +1,11 @@
 {# #204: the one per-server stat set, rendered by every page that shows a server's numbers.
 
-Dashboard, Servers and Analytics used to pick different vocabularies for the same ideas — "Tok/s"
-meant the live EWMA on one page and a windowed decode rate on another, errors were a percentage in
-one place and a count in another, and a server's tokens appeared nowhere. This partial is the only
-place that set is rendered, so the three pages cannot drift apart again; a page contributes only
-the window it measured (`window_hours`) and the sample gate it used (`min_samples`), both of which
-are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching field list. #}
+   Dashboard, Servers and Analytics used to pick different vocabularies for the same ideas — "Tok/s"
+   meant the live EWMA on one page and a windowed decode rate on another, errors were a percentage in
+   one place and a count in another, and a server's tokens appeared nowhere. This partial is the only
+   place that set is rendered, so the three pages cannot drift apart again; a page contributes only
+   the window it measured (`window_hours`) and the sample gate it used (`min_samples`), both of which
+   are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching field list. #}
 
 {# #216: a speed cell that names the gate it is missing.
 
@@ -25,12 +25,25 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
 {# #351: the two ways a set of figures says what it covers. A rolling window names a duration
    ("the last 24 h"); an absolute period names its bounds, and then the duration in a column label
    would be a number the page did not measure. With no period every macro below renders exactly the
-   text it rendered before #351, byte for byte, which is what the label tests quote. #}
-{% macro window_phrase(window_hours, period='') %}{% if period %}{{ period }}{% else %}the last {{ window_hours }} h{% endif %}{% endmacro %}
-{% macro window_suffix(window_hours, period='') %}{% if not period %} ({{ window_hours }} h){% endif %}{% endmacro %}
+   text it rendered before #351, byte for byte, which is what the label tests quote.
 
-{% macro rate_or_reason(rate, rate_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if rate is not none %}{{ rate | nsep }}{% elif rate_samples < min_samples %}<span class="muted" title="Decode and output rates need {{ min_samples }} served requests that each generated at least {{ min_text_tokens }} tokens in {{ window_phrase(window_hours, period) }}; this group has {{ rate_samples }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow (#216).">no text</span>{% else %}—{% endif %}{% endmacro %}
-{% macro speed_entry(prefill, decode, output, samples, decode_samples, output_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if samples < min_samples %}<span class="muted" title="Needs {{ min_samples }} served requests in {{ window_phrase(window_hours, period) }} before an average is worth showing — this group has {{ samples }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).">cold</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours, period) }} / {{ rate_or_reason(output, output_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}{% endmacro %}
+   #391 moved that choice *into the messages*. Until now this file said "the last {{ n }} h" as a
+   fragment and appended it to a header that had already been translated — `Requests` plus ` (24 h)` —
+   which is the one thing a locale cannot do anything with: the fragment is not a message a person
+   could translate, and the sentence it lands in has already been reordered. So every message below
+   states the range it covers **inside itself**, as one of a pair — the rolling form names the
+   duration, the period form interpolates the bounds the page was given — and the two `window_phrase`
+   / `window_suffix` helpers are gone. Same rendered English, byte for byte; the difference is that a
+   locale now receives whole sentences and can put the range wherever its own grammar wants it. #}
+
+{# #216 again, in the #391 shape: the markers themselves. `cold` and `no text` are named in
+   `gen_pirate.STATE_WORDS` — they name a state, like `priced`, so they keep their word and wear the
+   state decoration. `*` (the withheld marker below) and the em dash `—` are **not** messages at all:
+   a glyph is punctuation, not copy, and there is no locale in which `*` has a translation. What says
+   the thing is the tooltip beside the glyph, so that is what carries the message id. #}
+
+{% macro rate_or_reason(rate, rate_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if rate is not none %}{{ rate | nsep }}{% elif rate_samples < min_samples %}<span class="muted" title="{% if period %}{% trans samples=min_samples, tokens=min_text_tokens, bounds=period, have=rate_samples %}Decode and output rates need {{ samples }} served requests that each generated at least {{ tokens }} tokens in {{ bounds }}; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow (#216).{% endtrans %}{% else %}{% trans samples=min_samples, tokens=min_text_tokens, hours=window_hours, have=rate_samples %}Decode and output rates need {{ samples }} served requests that each generated at least {{ tokens }} tokens in the last {{ hours }} h; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow (#216).{% endtrans %}{% endif %}">{% trans %}no text{% endtrans %}</span>{% else %}—{% endif %}{% endmacro %}
+{% macro speed_entry(prefill, decode, output, samples, decode_samples, output_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if samples < min_samples %}<span class="muted" title="{% if period %}{% trans need=min_samples, bounds=period, have=samples %}Needs {{ need }} served requests in {{ bounds }} before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% else %}{% trans need=min_samples, hours=window_hours, have=samples %}Needs {{ need }} served requests in the last {{ hours }} h before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% endif %}">{% trans %}cold{% endtrans %}</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours, period) }} / {{ rate_or_reason(output, output_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}{% endmacro %}
 {% macro speed_cell(sp, min_samples, min_text_tokens, window_hours, period='') %}{{ speed_entry(sp.prefill_tps if sp else none, sp.decode_tps if sp else none, sp.output_tps if sp else none, sp.samples if sp else 0, sp.decode_samples if sp else 0, sp.output_samples if sp else 0, min_samples, min_text_tokens, window_hours, period) }}{% endmacro %}
 
 {# #230: a figure kept from the reader gets its own marker, `*`, and the em dash keeps exactly one
@@ -43,7 +56,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
    because these columns are narrow and right-aligned: prose in nine cells would widen the table and
    make a quiet own server look like a shared one. The tooltip says the reason on the spot, and the
    legend names both markers so the page cannot disagree with itself. #}
-{% macro withheld() %}<span class="muted" title="Not shown to you (#206): this figure is part of how someone else's engine is running, so the router does not send it to you. It is withheld, not zero, and not a rate the window failed to measure.">*</span>{% endmacro %}
+{% macro withheld() %}<span class="muted" title="{% trans %}Not shown to you (#206): this figure is part of how someone else's engine is running, so the router does not send it to you. It is withheld, not zero, and not a rate the window failed to measure.{% endtrans %}">*</span>{% endmacro %}
 
 {# #219: the five figures a tablet reader reaches by expanding a row, and the five visible columns
    beside them are not. Each label and each explanation is written **once**, here: the column header
@@ -51,16 +64,20 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
    name in the definition list, so a reader who never sees the header gets the identical wording a
    desktop reader gets from hovering it, and the two cannot drift apart. Bodies are single lines for
    the same reason as the speed macros above — the pages match these cells as substrings. #}
-{% macro label_tokens(window_hours, period='') %}In / Out tok{{ window_suffix(window_hours, period) }}{% endmacro %}
-{% macro label_latency_avg() %}Queue / TTFT / Latency avg (ms){% endmacro %}
-{% macro label_ewma_timing() %}TTFT / Latency (EWMA ms){% endmacro %}
-{% macro label_ewma_speed() %}Tok/s (EWMA){% endmacro %}
-{% macro label_pin_warm() %}Pin · Warm{% endmacro %}
-{% macro help_tokens(window_hours, period='') %}Prompt and completion tokens served in {{ window_phrase(window_hours, period) }}. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endmacro %}
-{% macro help_latency_avg() %}Averaged over served requests only, so a failed attempt cannot pull the numbers down with its partial latency. Written queue wait / TTFT (time to first token) / total latency, in milliseconds.{% endmacro %}
-{% macro help_ewma_timing() %}Live EWMA estimates over the last few requests, written TTFT / total latency. Not an average.{% endmacro %}
-{% macro help_ewma_speed() %}A live estimate from the last few requests rather than a windowed average — this is the number the `fastest` strategy ranks a server on, so it stays separate from the windowed column beside it.{% endmacro %}
-{% macro help_pin_warm() %}Pin hit rate — of the served requests that already had a pin, how many went back to that same server (a first request has none to hit) · warm-ready rate — of the served requests that recorded a model state, how many found the model already loaded.{% endmacro %}
+{# The three labels whose text carries a window take the rolling/period pair described at the top of
+   this file; `Requests`, `Errors` and `Unsupported` do the same inline in the header row. `Tok/s avg
+   (%(hours)s h)` is deliberately the same message id the model browser already uses for the same
+   figure, so the two pages cannot name one measurement two ways. #}
+{% macro label_tokens(window_hours, period='') %}{% if period %}{% trans %}In / Out tok{% endtrans %}{% else %}{% trans hours=window_hours %}In / Out tok ({{ hours }} h){% endtrans %}{% endif %}{% endmacro %}
+{% macro label_latency_avg() %}{% trans %}Queue / TTFT / Latency avg (ms){% endtrans %}{% endmacro %}
+{% macro label_ewma_timing() %}{% trans %}TTFT / Latency (EWMA ms){% endtrans %}{% endmacro %}
+{% macro label_ewma_speed() %}{% trans %}Tok/s (EWMA){% endtrans %}{% endmacro %}
+{% macro label_pin_warm() %}{% trans %}Pin · Warm{% endtrans %}{% endmacro %}
+{% macro help_tokens(window_hours, period='') %}{% if period %}{% trans bounds=period %}Prompt and completion tokens served in {{ bounds }}. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endtrans %}{% else %}{% trans hours=window_hours %}Prompt and completion tokens served in the last {{ hours }} h. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endtrans %}{% endif %}{% endmacro %}
+{% macro help_latency_avg() %}{% trans %}Averaged over served requests only, so a failed attempt cannot pull the numbers down with its partial latency. Written queue wait / TTFT (time to first token) / total latency, in milliseconds.{% endtrans %}{% endmacro %}
+{% macro help_ewma_timing() %}{% trans %}Live EWMA estimates over the last few requests, written TTFT / total latency. Not an average.{% endtrans %}{% endmacro %}
+{% macro help_ewma_speed() %}{% trans %}A live estimate from the last few requests rather than a windowed average — this is the number the `fastest` strategy ranks a server on, so it stays separate from the windowed column beside it.{% endtrans %}{% endmacro %}
+{% macro help_pin_warm() %}{% trans %}Pin hit rate — of the served requests that already had a pin, how many went back to that same server (a first request has none to hit) · warm-ready rate — of the served requests that recorded a model state, how many found the model already loaded.{% endtrans %}{% endmacro %}
 
 {# The values, also rendered once: the cell and the expansion call the same macro, so an expanded row
    can never show a number its own hidden column does not. `detail` is #206's ownership flag — a
@@ -86,7 +103,13 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
    is read from the row's own record rather than re-resolved, because #284's rule is that a render
    pays no DNS. `keep` renders the span for an enabled server too, hidden — the poll needs something
    to switch on when a machine leaves rotation while the page is open, and having `dashboard.js`
-   build an element would move the wording into the script. #}
+   build an element would move the wording into the script.
+
+   #391: `disabled`, `guard off` and `address off` therefore stay outside the corpus like the words
+   they name (`babel.cfg` extracts templates, and these markers belong to the module the live poll
+   also reads). The prose that quotes them wraps as usual, and does not reword them: the word rules
+   leave the three names alone, which is what keeps a tooltip quoting a badge from naming a word the
+   badge does not print. #}
 {% macro disable_badge(s, viewer_is_owner, badge_id=None, keep=False) %}{% if not s.enabled or keep %}<span class="status status-offline"{% if not s.enabled %} title="{{ disable_note(s.disabled_by_guard, s.guard_reason, viewer_is_owner) }}"{% endif %}{% if badge_id %} id="{{ badge_id }}"{% endif %}{% if keep and s.enabled %} hidden{% endif %}>{% if not s.enabled %}{{ disable_label(s.disabled_by_guard) }}{% endif %}</span>{% endif %}{% endmacro %}
 
 {% macro stats_table(server_rows, window_hours, min_samples, min_text_tokens, only=None, period='') %}
@@ -99,13 +122,13 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     <table class="data server-stats">
       <thead>
         <tr>
-          <th title="The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip marks a server someone else owns: its owner's capacity, load and windowed figures stay theirs (#206).">Server</th>
-          <th title="Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload (#115, #120, #348). `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch (#277), `address off` the engine-address guard (#289). A status alone is not a promise that this machine takes requests — #245 settled that disabling leaves the health status alone.">Status</th>
-          <th title="Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.">Active / Queued</th>
-          <th title="The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.">Serving</th>
-          <th class="num" title="Every logged attempt attributed to this server over the period these columns cover, failures included — the Errors and Unsupported columns beside it are slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.">Requests{{ window_suffix(window_hours, period) }}</th>
-          <th class="num" title="Failed attempts over the same period that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. A chat-only host asked for speech is not failing, so its &#8220;no such route&#8221; answers are the Unsupported column beside it instead (#234).">Errors{{ window_suffix(window_hours, period) }}</th>
-          <th class="num" title="Attempts this engine answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer, and the host is not demoted or marked degraded for it (#234). These rows are inside the Requests total and outside the Errors one: a server that cannot do speech is a fine server for chat.">Unsupported{{ window_suffix(window_hours, period) }}</th>
+          <th title="{% trans %}The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip marks a server someone else owns: its owner's capacity, load and windowed figures stay theirs (#206).{% endtrans %}">{% trans %}Server{% endtrans %}</th>
+          <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload (#115, #120, #348). `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch (#277), `address off` the engine-address guard (#289). A status alone is not a promise that this machine takes requests — #245 settled that disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+          <th title="{% trans %}Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.{% endtrans %}">{% trans %}Active / Queued{% endtrans %}</th>
+          <th title="{% trans %}The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.{% endtrans %}">{% trans %}Serving{% endtrans %}</th>
+          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the Errors and Unsupported columns beside it are slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.{% endtrans %}">{% if period %}{% trans %}Requests{% endtrans %}{% else %}{% trans hours=window_hours %}Requests ({{ hours }} h){% endtrans %}{% endif %}</th>
+          <th class="num" title="{% trans %}Failed attempts over the same period that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. A chat-only host asked for speech is not failing, so its &#8220;no such route&#8221; answers are the Unsupported column beside it instead (#234).{% endtrans %}">{% if period %}{% trans %}Errors{% endtrans %}{% else %}{% trans hours=window_hours %}Errors ({{ hours }} h){% endtrans %}{% endif %}</th>
+          <th class="num" title="{% trans %}Attempts this engine answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer, and the host is not demoted or marked degraded for it (#234). These rows are inside the Requests total and outside the Errors one: a server that cannot do speech is a fine server for chat.{% endtrans %}">{% if period %}{% trans %}Unsupported{% endtrans %}{% else %}{% trans hours=window_hours %}Unsupported ({{ hours }} h){% endtrans %}{% endif %}</th>
           {#- #219: from here down are the five columns the tablet band hides, reached through each row's
               expand control below. `tablet-hide` is a stylesheet rule, not a template switch: the markup
               is identical at every width, so nothing is withheld at tablet width that desktop shows, and
@@ -113,7 +136,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
               macro the expansion quotes as its definition, so the two cannot drift apart. -#}
           <th class="num tablet-hide" title="{{ help_tokens(window_hours, period) }}">{{ label_tokens(window_hours, period) }}</th>
           <th class="num tablet-hide" title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</th>
-          <th class="num" title="Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode / output. Below {{ min_samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ min_text_tokens }} tokens measures no generation at all (#216).">Tok/s avg{{ window_suffix(window_hours, period) }}</th>
+          <th class="num" title="{% trans samples=min_samples, tokens=min_text_tokens %}Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode / output. Below {{ samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ tokens }} tokens measures no generation at all (#216).{% endtrans %}">{% if period %}{% trans %}Tok/s avg{% endtrans %}{% else %}{% trans hours=window_hours %}Tok/s avg ({{ hours }} h){% endtrans %}{% endif %}</th>
           <th class="num tablet-hide" title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</th>
           <th class="num tablet-hide" title="{{ help_ewma_speed() }}">{{ label_ewma_speed() }}</th>
           <th class="num tablet-hide" title="{{ help_pin_warm() }}">{{ label_pin_warm() }}</th>
@@ -138,7 +161,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                      admin still sees the name — and the title must not tell an admin that
                      something is hidden from them when nothing is. #}
                   {% set admin_viewer = user is defined and user.is_admin %}
-                  <span class="tag" title="{% if admin_viewer %}Owned by {{ s.owner }}. You are an admin, so the fleet view reads in full: this server's capacity, load, models and metrics are all shown to you (#206).{% else %}Shared with you by another user: its health status is shown, and its owner's capacity, load, models and metrics are not shown here (#206).{% endif %}">shared{% if admin_viewer %} · {{ s.owner }}{% endif %}</span>
+                  <span class="tag" title="{% if admin_viewer %}{% trans name=s.owner %}Owned by {{ name }}. You are an admin, so the fleet view reads in full: this server's capacity, load, models and metrics are all shown to you (#206).{% endtrans %}{% else %}{% trans %}Shared with you by another user: its health status is shown, and its owner's capacity, load, models and metrics are not shown here (#206).{% endtrans %}{% endif %}">{% trans %}shared{% endtrans %}{% if admin_viewer %} · {{ s.owner }}{% endif %}</span>
                 {% endif %}
                 {#- #194: the connect mode is withheld from a viewer who does not own the server
                     (the shared stats rows null it with the rest of the owner-only set), so the
@@ -156,27 +179,27 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                  The badge is the page's own answer to that, and the badge's id is a poll hook for
                  the same reason the status span's is: an engine the operator stops while the page is
                  open has to stop reading as routable without a reload. #}
-              <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span>{{ disable_badge(s, user is defined and s.owner_id is not none and user.id == s.owner_id, badge_id="live-enabled-" ~ s.id, keep=True) }}</td>
+              <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="{% trans %}degraded: the health monitor cannot reach this engine, so it is excluded from routing{% endtrans %}"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span>{{ disable_badge(s, user is defined and s.owner_id is not none and user.id == s.owner_id, badge_id="live-enabled-" ~ s.id, keep=True) }}</td>
               <td>
                 {% if detail %}
-                  <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">of {{ s.max_concurrent }}</span>
+                  <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">{% trans cap=s.max_concurrent %}of {{ cap }}{% endtrans %}</span>
                 {% else %}
-                  <span class="muted" title="Not shown to you (#206): how busy someone else's engine is, and how many slots it allows, is its owner's operating picture — a shared server still tells you whether it is reachable.">not shown to you</span>
+                  <span class="muted" title="{% trans %}Not shown to you (#206): how busy someone else's engine is, and how many slots it allows, is its owner's operating picture — a shared server still tells you whether it is reachable.{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>
                 {% endif %}
               </td>
               <td>
                 {% if detail %}
                   {{ s.serving_model or '—' }}
-                  {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.">single-model</span>{% endif %}
+                  {% if s.single_model_mode %}<span class="tag" title="{% trans %}Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
                   {#- #333: the answer to "why is a machine with free slots refusing this model?".
                       Rendered only when the cooldown has actually bitten, so an ordinary fleet's
                       markup is unchanged; the numbers are live and in-process, like the two tiles
                       beside them, and the history is the ledger's refusal rows (#133). -#}
                   {% if s.swap_refusals or s.swap_holds %}
-                  <span class="tag" title="Model-swap cooldown (#333) is active on this machine: {{ s.swaps_in_window }} router-caused model swap(s) inside its cooldown window, {{ s.swap_refusals }} candidate(s) passed over with 503 model_swap_cooldown in the same window, {{ s.swap_holds }} model(s) held out of a reload right now. Both windows and the swap cap are the Warm-handoff guard card on the Settings page.">swaps {{ s.swaps_in_window }} &#183; refused {{ s.swap_refusals }}</span>
+                  <span class="tag" title="{% trans swaps=s.swaps_in_window, refused=s.swap_refusals, held=s.swap_holds %}Model-swap cooldown (#333) is active on this machine: {{ swaps }} router-caused model swap(s) inside its cooldown window, {{ refused }} candidate(s) passed over with 503 model_swap_cooldown in the same window, {{ held }} model(s) held out of a reload right now. Both windows and the swap cap are the Warm-handoff guard card on the Settings page.{% endtrans %}">{% trans swaps=s.swaps_in_window, refused=s.swap_refusals %}swaps {{ swaps }} &#183; refused {{ refused }}{% endtrans %}</span>
                   {% endif %}
                 {% else %}
-                  <span class="muted" title="Not shown to you (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).">not shown to you</span>
+                  <span class="muted" title="{% trans %}Not shown to you (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>
                 {% endif %}
               </td>
               <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.requests | nsep }}{% endif %}</td>
@@ -213,8 +236,8 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
             <tr class="tablet-more">
               <td colspan="8">
                 <details class="stats-more" data-section="stats-more-{{ s.id }}">
-                  <summary title="Five figures this row does not show at tablet width (#219): tokens, the windowed timing average, the two EWMA columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.">More figures for this server</summary>
-                  <p class="stats-more-hint">Tap a figure's name for what it means — the same definition the column header gives on a wider screen.</p>
+                  <summary title="{% trans %}Five figures this row does not show at tablet width (#219): tokens, the windowed timing average, the two EWMA columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
+                  <p class="stats-more-hint">{% trans %}Tap a figure's name for what it means — the same definition the column header gives on a wider screen.{% endtrans %}</p>
                   <dl>
                     <div><dt title="{{ help_tokens(window_hours, period) }}">{{ label_tokens(window_hours, period) }}</dt><dd>{{ tokens_value(s, detail) }}</dd></div>
                     <div><dt title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</dt><dd>{{ latency_avg_value(s, detail) }}</dd></div>
@@ -236,34 +259,53 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
   {# The vocabulary, stated once per page so a header cannot be read two ways. The phrases the
      tests quote stay on one line each — a wrapped phrase is not a substring. #}
   <p class="muted">
+    {# #391: the two forms of the opening line are the rolling/period pair, and each is a whole
+       sentence — the alternative is interpolating a translated fragment into a translated
+       sentence, which is the thing this sweep exists to stop doing. #}
     {% if period %}
-      <strong>{{ period }}</strong> is the period these columns cover — an absolute range the page
-      was asked for (#351), not a rolling window, which is why its columns carry no hour count.
+      {% trans bounds=period %}<strong>{{ bounds }}</strong> is the period these columns cover — an absolute range the page was asked for (#351), not a rolling window, which is why its columns carry no hour count.{% endtrans %}
     {% else %}
-      <strong>{{ window_hours }} h</strong> columns cover the last {{ window_hours }} hours.
+      {% trans hours=window_hours %}<strong>{{ hours }} h</strong> columns cover the last {{ hours }} hours.{% endtrans %}
     {% endif %}
-    A second badge on the Status column says an engine is out of rotation and who stopped it:
+    {# The badge names inside `<strong>` here are the three `admin/engine_policy` markers, quoted by
+       name — see the note above `disable_badge`. They stay English because the badge they name does. #}
+    {%+ trans trimmed %}A second badge on the Status column says an engine is out of rotation and who stopped it:
     <strong>disabled</strong> is its owner's switch, <strong>guard off</strong> the private-engine URL
     switch (#277), <strong>address off</strong> the engine-address guard (#289). Nothing new is routed
     there while its running and queued work finishes on its own (#114, #124), and the health status
     beside it still means only what it says — a disabled engine keeps reading <em>online</em>, because
-    disabling is not a connection cut (#245, #348).
-    <strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output);
-    <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
-    <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
-    dash below {{ min_samples }} served requests, and a speed cell says <strong>cold</strong> for
-    fewer than {{ min_samples }} served requests in {{ window_phrase(window_hours, period) }}, since an
-    average needs {{ min_samples }}. <strong>no text</strong> means the row has served requests but fewer
-    than {{ min_samples }} of them generated at least {{ min_text_tokens }} tokens: a shorter reply
-    measures scheduling, not generation (#216). Neither is a zero — a measured rate prints as a
-    number, 0.0 included. A server with no traffic shows zeroes rather than vanishing: silence is a
-    fact about it. Out-of-queue refusals are counted fleet-wide, never against a server.
-    On a server shared with you (#206) its owner's capacity, load and windowed numbers are
+    disabling is not a connection cut (#245, #348).{% endtrans %}
+    {% if period %}
+      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output);
+      <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
+      <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
+      dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
+      than {{ samples }} served requests in {{ bounds }}, since an average needs {{ samples }}.
+      <strong>no text</strong> means the row has served requests but fewer than {{ samples }} of them
+      generated at least {{ tokens }} tokens: a shorter reply measures scheduling, not generation
+      (#216). Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
+      traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
+      are counted fleet-wide, never against a server.{% endtrans %}
+    {% else %}
+      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, hours=window_hours %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output);
+      <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
+      <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
+      dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
+      than {{ samples }} served requests in the last {{ hours }} h, since an average needs {{ samples }}.
+      <strong>no text</strong> means the row has served requests but fewer than {{ samples }} of them
+      generated at least {{ tokens }} tokens: a shorter reply measures scheduling, not generation
+      (#216). Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
+      traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
+      are counted fleet-wide, never against a server.{% endtrans %}
+    {% endif %}
+    {# `*` again unquoted as a word: the legend names the glyph with the same character the cell
+       prints, so the reader can match them, and `not shown to you` quotes the live cell's own words. #}
+    {%+ trans trimmed %}On a server shared with you (#206) its owner's capacity, load and windowed numbers are
     withheld: live cells read <em>not shown to you</em> and measured columns read <strong>*</strong>,
     which is a figure kept from you and never a zero claiming an idle engine. An em dash means only
     the other thing — nothing in the window to measure, or nothing loaded (#230) — so the two
-    statements cannot read as one another.
-    <strong>Errors</strong> counts the attempts that failed and are the engine's or the router's fault
+    statements cannot read as one another.{% endtrans %}
+    {%+ trans trimmed %}<strong>Errors</strong> counts the attempts that failed and are the engine's or the router's fault
     (an engine's own 4xx or 5xx, a transport failure where it never answered, a failed warm-up probe);
     <strong>Unsupported</strong> counts the attempts an engine answered "no such route" to (#234).
     Both are slices of the Requests column, and a server's error rate is Errors over Requests, so a
@@ -272,6 +314,6 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     <strong>More figures</strong> control holding them — tokens, the timing average, the two EWMA
     columns and the pin and warm rates — each with the definition the header above it carries. The
     numbers are the same there, only the reading order differs; the phone band shows all thirteen
-    columns in a table that scrolls.
+    columns in a table that scrolls.{% endtrans %}
   </p>
 {% endmacro %}

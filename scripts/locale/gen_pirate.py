@@ -270,6 +270,36 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # `Bare model ids` and `Virtual profiles` were fallback arrivals.
     "All known model rows", "Requestable now", "Bare model ids", "Virtual profiles",
     "All known rows",
+    # The shared per-server table's headers and cell readouts (#391, `_server_stats.html`). Every one
+    # of these is rendered by four pages at once, so this is the largest set the sweep has named, and
+    # the reason it is named as a set rather than as refusals arrive: `Errors`, `Serving` and
+    # `Unsupported` are single words no rule can reach, while the windowed spellings beside them
+    # (`Errors (%(hours)s h)` and its siblings) were *already* arriving at this decoration from the
+    # prose fallback — a column header and the same header carrying its window must not be able to
+    # read as two different kinds of label, which is what happens when one is decorated by decision
+    # and its neighbour by accident.
+    "Active / Queued", "Errors", "Errors (%(hours)s h)", "In / Out tok (%(hours)s h)", "Pin · Warm",
+    "Queue / TTFT / Latency avg (ms)", "Requests (%(hours)s h)", "Serving", "Tok/s (EWMA)",
+    "TTFT / Latency (EWMA ms)", "Unsupported", "Unsupported (%(hours)s h)",
+    # `cold` and `no text` are not labels, they are the *reason a numeric cell has no number* — what
+    # a speed cell reads instead of a triple (#216). They go here rather than with the chips below
+    # because a reader meets them inside a measurement column and parses them as a value; and they go
+    # here together for the sharper reason: the two always appear in the same cell, in the same
+    # position, and `no text` was already arriving at this decoration by fallback while `cold` arrived
+    # as English and was refused. Naming both says the pair wears one decoration, which is the only way
+    # a reader can tell the two states apart without hovering each one.
+    #
+    # The legend quotes both words in prose (`a speed cell says **cold**`), and that prose goes through
+    # the *word* rules, which leave both alone — so a page decorated like this still quotes the bare
+    # word a cell prints, exactly as it already does for `Tok/s avg`, whose header wears the
+    # decoration while the legend speaks of it plain.
+    "cold", "no text",
+    # `of %(cap)s` is the tail of the Active/Queued cell (`0 / 0 of 1`) — a unit riding on a number,
+    # reached as its own message so a locale can put the cap wherever its grammar wants it rather than
+    # after a translated phrase. It was arriving here from the fallback; naming it makes that so.
+    # `swaps %(swaps)s · refused %(refused)s` (the `&#183;` is the id as written) is the cooldown
+    # chip's readout (#333): two counts, the same kind of figure-in-a-cell as the header set above.
+    "of %(cap)s", "swaps %(swaps)s &#183; refused %(refused)s",
 })
 # The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
 # control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so
@@ -353,6 +383,15 @@ STATE_WORDS: frozenset[str] = frozenset({
     # is the condition the field is in. `unset` is the same message on this page, so it goes to the
     # same group rather than inventing a second answer to the same question.
     "unset",
+    # The two chips the shared per-server table wears (#391, `_server_stats.html`), and both name the
+    # condition the *row* is in rather than measuring it: `shared` says whose engine this is and
+    # therefore which figures the page is keeping from you (#206), `single-model` says the machine's
+    # model gate is holding other models in the queue (#98). Both are quoted by the header's own
+    # tooltip — "A `shared` chip marks a server someone else owns" — in backticks, and the word rules
+    # leave both spellings alone there, so the chip and the prose that explains it cannot drift apart
+    # the way a renamed state would. `shared` in particular is what an owner reads to know why a
+    # column is empty; the decoration is the only thing a locale is allowed to add to it.
+    "shared", "single-model",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language
