@@ -17,16 +17,34 @@ Three rules keep it honest:
 * **Placeholders and markup survive.** `%(name)s` and `<code>`/`<em>`/`<a href>` are held aside and
   put back untouched: a message id whose interpolation or element has been re-worded is a broken page,
   not a joke. `tests/test_ui_locale.py` asserts this for every entry in the committed catalog.
-* **Nothing is silently English.** An entry that comes out identical to its message id is either on
-  `KEEP_ENGLISH`, with a reason, or `sync` refuses to write the catalog (`unhandled`). Without that,
-  adding a string the word list does not reach would produce a 100 % catalog that renders English —
-  the exact failure a pseudo-locale is supposed to make impossible.
+* **Nothing is silently English.** An entry that comes out identical to its message id is a catalog
+  entry claiming to be a translation while rendering English, so `sync` refuses to write one
+  (`unhandled` is the list). Without that, adding a string the word list does not reach would produce
+  a 100 % catalog that renders English — the exact failure a pseudo-locale is supposed to make
+  impossible.
 
-The word list is deliberately shallow, and `KEEP_ENGLISH` says so in the open. Technical nouns a
-person navigates by — Server, Key, Model, Priority, Prefix — stay in English so the page remains
-usable while the language is visibly different; the pirate flavour lands on the function words, the
-greetings and the sentence endings. Deep vocabulary ("the bridge", "the rigging") would make the UI
-harder to verify, which is the one thing this locale exists to do.
+The word list is deliberately shallow, and `KEEP_ENGLISH` says what it is for in the open: the words a
+person steers a page by — Server, Key, Model, Priority — and the labels that quote a measurement.
+What it does *not* do any more is leave them English (#388). Those entries are **decorated**: the
+English word survives whole inside its own translation, and the pirate goes around it.
+
+The policy is the maintainer's, from the review that opened #388 — his dashboard came back with
+pirate prose and thirteen plain-English stat tiles:
+
+> Maybe they are just … indistinct translations. The point of the pirate translation is to be
+> over-the-top tongue in cheek obvious, not technically accurate.
+
+and, on how far to push it:
+
+> For those navigation words, you could pirate-ify them with "Ye Olde Servers" etc. Again its to be
+> ovious that it is working as expected while being usable for me where i don't speak another
+> language.
+
+**Decoration, not substitution** is the rule that follows, and it cuts both ways: copy that could be
+mistaken for English has not shown the switch works, and a reader who cannot tell which page he is on
+has lost the thing he was checking. So the flavour is a prefix or a suffix, never a re-word — deep
+vocabulary ("the bridge", "the rigging") would make the UI harder to verify, which is the one thing
+this locale exists to do.
 """
 from __future__ import annotations
 
@@ -106,22 +124,23 @@ WORDS: tuple[tuple[str, str], ...] = (
     ("that", "dat"),
 )
 
-# Message ids deliberately rendered in English even in Pirate, named rather than left as "no rule
-# happened to match". Naming them is what makes the coverage number mean something: `unhandled` below
-# is the difference between this list and the entries that came out identical, and `sync` refuses to
-# write a catalog with an entry in neither — a new message id the word list does not reach becomes a
-# failing run instead of English copy silently claiming to be a translation.
+# Message ids that keep the English word a person steers by — **decorated, not copied** (#388).
+# Naming them is what makes the coverage number mean something: `unhandled` below is every entry that
+# came out identical to English despite the rules and these groups, and `sync` refuses to write a
+# catalog with an entry in it — a new message id the word list does not reach becomes a failing run
+# instead of English copy silently claiming to be a translation.
 #
 # Navigation nouns and page titles: what a person steers a page by. This locale exists so the
-# maintainer can read it and confirm the pipeline works, and a locale that renames `Servers` makes
-# that check harder to do, not easier.
+# maintainer can read it and confirm the pipeline works, and a locale that *renames* `Servers` makes
+# that check harder to do — which is why the word stays and `Ye Olde` is bolted on in front of it.
 NAV_NOUNS: frozenset[str] = frozenset({
     "Dashboard", "Servers", "Keys", "Tokens", "Models", "Params", "Virtual", "Analytics",
     "Requests", "Users", "Settings", "Home", "Client Keys",
 })
-# Table headings, stat labels and units: the page is quoting a measurement, not speaking. Renaming a
-# column header would also make the English and Pirate tables of the same fleet unreadable side by
-# side, which is how a translation bug gets noticed in the first place.
+# Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
+# the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
+# wrong method rather than the wrong goal — a column header can wear a flourish and still be a column
+# header, which is what lets the same fleet be read in either language side by side.
 MEASURE_LABELS: frozenset[str] = frozenset({
     "Model", "Server", "Served", "Tok/s avg", "Time", "Status", "Error class", "Latency",
     "In / Out tok", "Streamed", "Name", "Prefix", "Priority", "Private", "Created", "Last used",
@@ -136,10 +155,21 @@ STATE_WORDS: frozenset[str] = frozenset({
     "All", "Active", "Revoked", "Revoke", "Config",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
-# page is speaking. Rendering it as pirate noise would make "no choice of mine" read as a language
-# nobody can pick, and a locale label needs no rule here at all because option labels come from
-# `i18n.LOCALE_LABELS` — they never reach a catalog.
+# page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language
+# nobody can pick.
 LANGUAGE_MODES: frozenset[str] = frozenset({"Automatic"})
+
+# Each group's decoration, as (prefix, suffix), and deliberately different per group: a nav item, a
+# column header and a filter chip stay distinguishable from one another *in Pirate too*, so a reader
+# never has to work out which kind of label they are looking at in a language they are only half
+# reading. `YE_OLDE` is the maintainer's own example. Groups do not overlap; if one ever did, the
+# earliest row below would win.
+_KEEP_STYLE: dict[frozenset[str], tuple[str, str]] = {
+    NAV_NOUNS: ("Ye Olde ", ""),
+    MEASURE_LABELS: ("", ", arrr"),
+    STATE_WORDS: ("", ", aye"),
+    LANGUAGE_MODES: ("", ", aye"),
+}
 KEEP_ENGLISH: frozenset[str] = NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES
 
 # The two things in a message id that must come back byte-identical: gettext interpolation and HTML.
@@ -198,15 +228,36 @@ def _transform_segment(segment: str) -> str:
     return text
 
 
+def _decorate(text: str) -> str | None:
+    """The flavoured form of a `KEEP_ENGLISH` entry, or None when the text is not one.
+
+    Whole-string match on purpose: a message id that merely *contains* "Server" is a sentence, and a
+    sentence gets the word rules. What this protects is the word itself — the entry comes back with
+    its English noun byte-for-byte inside the decoration, so the page is still steerable by it.
+    """
+    for group, (prefix, suffix) in _KEEP_STYLE.items():
+        if text in group:
+            return f"{prefix}{text}{suffix}"
+    return None
+
+
 def pirate(text: str) -> str:
     """One English message id in Pirate, with placeholders and markup preserved.
 
-    The sentence-ending flourish is applied last, and only to a message that already ends with
-    terminal punctuation, so short labels ("Servers", "Prefix") stay the words a person clicks rather
-    than becoming "Servers, arrr!". Only the *trailing* mark counts: an id like "No servers yet.
+    A `KEEP_ENGLISH` entry takes the decoration and stops there (#388): it is the word a person
+    steers by, so it is decorated rather than re-worded, and the word rules never touch it — a rule
+    that reached `Priority` and turned it into something else would take away the very thing the list
+    exists to keep.
+
+    For everything else, the sentence-ending flourish is applied last, and only to a message that
+    already ends with terminal punctuation, so short labels stay the words a person clicks rather than
+    becoming "Servers, arrr!". Only the *trailing* mark counts: an id like "No servers yet.
     Register one" has a period inside it, and appending a flourish there would put pirate noise on a
     sentence that does not end one.
     """
+    kept = _decorate(text)
+    if kept is not None:
+        return kept
     parts = _PROTECTED.split(text)
     transformed = "".join(
         part if _PROTECTED.fullmatch(part) else _transform_segment(part)
@@ -220,7 +271,7 @@ def pirate(text: str) -> str:
     return transformed
 
 
-def fill(catalog: Catalog) -> int:
+def fill(catalog: Catalog, *, reauthor: bool = False) -> int:
     """Write Pirate into every entry that a person has not settled; return how many were filled.
 
     A **settled** entry is one with a `msgstr` and no `fuzzy` flag: that combination means a person
@@ -229,10 +280,18 @@ def fill(catalog: Catalog) -> int:
     the English moved and it carried an older translation across on a guess. Re-generating that guess
     is what #353 wants: the entry must describe the English that now renders, and clearing the flag is
     how the catalog stops claiming otherwise.
+
+    `reauthor=True` is for the catalog this file owns end to end: it rewrites **every** entry from the
+    English id, settled ones included. That distinction is not a loophole in the rule above — the
+    rule protects *a person's* finished work, and this catalog's header says it is generated and must
+    not be hand-edited. Without the switch, a change to the flavour could never reach the committed
+    file, which is precisely how #388's thirteen plain-English tiles survived being the exact thing the
+    generator was written to make impossible: every one of them was a *settled* entry, so each was
+    protected from the re-run that would have flavoured it.
     """
     filled = 0
     for message in catalog:
-        if not message.id or (message.string and not message.fuzzy):
+        if not message.id or (message.string and not message.fuzzy and not reauthor):
             continue
         message.flags.discard("fuzzy")
         if isinstance(message.id, tuple):
@@ -244,12 +303,19 @@ def fill(catalog: Catalog) -> int:
 
 
 def unhandled(catalog: Catalog) -> tuple[str, ...]:
-    """Entries that came out identical to English without being on `KEEP_ENGLISH`.
+    """Entries that came out identical to English, whatever list they are on.
 
     This is the drift signal, and the bug it catches is a real one: an entry whose `msgstr` was
     copied from the message id reads as a complete catalog while rendering English. Anything not
-    transformed by a rule has to be *decided*, so this list has to be empty for `sync` to write the
-    catalog — either extend the word list or add the id to `KEEP_ENGLISH` with a reason.
+    transformed has to be *decided*, so this list has to be empty for `sync` to write the catalog —
+    either extend the word list, or name the id in one of `gen_pirate`'s groups, which decorates it.
+
+    It used to exempt `KEEP_ENGLISH`, and that exemption is what #388 removed: while the exemption
+    stood, membership of the navigation list was itself a licence to render English, which is how 51
+    of 91 entries — every tile on the maintainer's dashboard — came back as English copy inside a
+    catalog reporting 100 %. Now nothing is allowed to come out unchanged, so a group that lost its
+    decoration style, or a rule that started matching a listed word away, fails the run instead of
+    shipping quietly.
     """
     silent: list[str] = []
     for message in catalog:
@@ -261,7 +327,7 @@ def unhandled(catalog: Catalog) -> tuple[str, ...]:
                 silent.append(message.id[0])
         elif message.string == message.id:
             silent.append(str(message.id))
-    return tuple(sorted(entry for entry in silent if entry not in KEEP_ENGLISH))
+    return tuple(sorted(silent))
 
 
 def header_comments() -> Iterable[str]:

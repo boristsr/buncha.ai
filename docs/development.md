@@ -447,6 +447,10 @@ The one command is `uv run python -m scripts.locale.sync` — extract, merge int
 locale, run that locale's filler, print coverage. `--check` reports coverage and catalog drift without
 writing, and `tests/test_ui_locale.py` holds both directions of agreement between the catalogs and the
 corpus, so a template string nobody was told about is a failing test rather than an untranslated hole.
+`--reauthor` rewrites **every** entry from the English id instead of only the unsettled ones, which is
+the switch for a catalog whose author is a generator: the filler's "leave a settled entry alone" rule
+protects a person's finished work, and applied unconditionally to `pir` it froze the catalog at
+whatever flavour the rules produced first (#388).
 
 **Adding a language is three edits, and no render change:** one entry in `i18n.SUPPORTED_LOCALES`, a
 `locale/<lang>/messages.po` (the sync creates the directory untranslated, so it starts at 0 % and rises
@@ -454,7 +458,7 @@ as its translator works), and — if you want it filled automatically rather tha
 in `scripts/locale/sync.py:_FILLERS`. A locale with no filler is left for a human, which is how Chinese
 arrives without this pipeline knowing anything about it.
 
-Three rules that are the design, not details:
+Four rules that are the design, not details:
 
 * **English is the identity, not a catalog read.** `i18n.gettext` returns the message id for `en`, so
   `locale/en/messages.po` is the record of the corpus at 100 % and cannot change what an English page
@@ -464,6 +468,17 @@ Three rules that are the design, not details:
 * **A missing entry falls back to the English id, never to a blank label**, so a partly translated
   language ships as a working page plus a coverage number. `fuzzy` entries are not rendered: that flag
   means a person has to confirm the guess.
+* **A present entry must never equal the English.** `sync` refuses to write a `pir` catalog holding one
+  (`gen_pirate.unhandled` is the list), because a complete catalog that renders English is the exact
+  thing a pseudo-locale exists to make impossible — and it is not a hypothetical: #388 found 51 of the
+  91 entries doing it, including every tile on the maintainer's dashboard, because the guard used to
+  allow identical copy on the ids `gen_pirate.KEEP_ENGLISH` named. Those ids keep the word a person
+  steers by, and they keep it **inside a decoration** (`Ye Olde Servers`, `Requests in flight, arrr`)
+  rather than by copying English through. That is the maintainer's policy, stated as the acceptance
+  test for the whole locale: *"to be ovious that it is working as expected while being usable for me
+  where i don't speak another language"*. **Decoration, not substitution** — copy that could be
+  mistaken for English has not proved the switch works, and a reader who cannot tell which page they
+  are on has lost what they were checking.
 * **The chain is `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` →
   `en`, and it never refuses.** An unknown language is an English page, not a 400, because a browser
   extension appending `?lang=fr` must not break the admin UI. The two middle rungs came from #353's
@@ -478,9 +493,11 @@ Three rules that are the design, not details:
   sits below every explicit choice and above `ui_locale`: a pick must not be undone by a header, and
   the default is the thing autodetect replaces for people who never picked.
 
-Out of scope in #353, and each its own follow-up: the remaining templates, `settings_catalog`'s labels
-(the reference stays English, being operator-facing documentation), the public landing page, flash
-messages, tooltips, JS-written labels, `msgctxt`/`pgettext` for words like `active` and `revoked` that
+Out of scope in #353, and each its own follow-up: the remaining templates (**#391**, measured: 17 of the
+20 hold no `{% trans %}` at all, so no catalog in any language can reach them, and the pages a signed-out
+visitor sees are among them), `settings_catalog`'s labels (the reference stays English, being
+operator-facing documentation), the public landing page, flash messages, tooltips, JS-written labels,
+`msgctxt`/`pgettext` for words like `active` and `revoked` that
 need a context to be translated well, and any language whose plural rule has more than two forms
 (`sync` refuses such a catalog rather than rendering wrong copy).
 

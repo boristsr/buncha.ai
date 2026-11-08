@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-07 10:39+1100\n"
+"POT-Creation-Date: 2026-11-08 21:14+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -31,15 +31,15 @@ msgstr "Open the riggin'"
 msgid "Language"
 msgstr "Tongue"
 
-#: packages/router/src/llm_router/templates/base.html:60
+#: packages/router/src/llm_router/templates/base.html:63
 msgid "Automatic"
-msgstr "Automatic"
+msgstr "Automatic, aye"
 
-#: packages/router/src/llm_router/templates/base.html:66
+#: packages/router/src/llm_router/templates/base.html:69
 msgid "Save language"
 msgstr "Save yer tongue"
 
-#: packages/router/src/llm_router/templates/base.html:67
+#: packages/router/src/llm_router/templates/base.html:70
 msgid ""
 "Only the languages this router has a message catalog for are offered. A "
 "message that language has not translated is shown in English."
@@ -47,74 +47,74 @@ msgstr ""
 "On'y the languages this router has a message catalog fer be offered. A "
 "message dat tongue has nay translated be shown in English, arrr."
 
-#: packages/router/src/llm_router/templates/base.html:78
+#: packages/router/src/llm_router/templates/base.html:81
 #: packages/router/src/llm_router/templates/dashboard.html:5
 #: packages/router/src/llm_router/templates/dashboard.html:10
 msgid "Dashboard"
-msgstr "Dashboard"
+msgstr "Ye Olde Dashboard"
 
-#: packages/router/src/llm_router/templates/base.html:79
+#: packages/router/src/llm_router/templates/base.html:82
 #: packages/router/src/llm_router/templates/dashboard.html:111
 msgid "Servers"
-msgstr "Servers"
+msgstr "Ye Olde Servers"
 
-#: packages/router/src/llm_router/templates/base.html:80
+#: packages/router/src/llm_router/templates/base.html:83
 msgid "Keys"
-msgstr "Keys"
+msgstr "Ye Olde Keys"
 
-#: packages/router/src/llm_router/templates/base.html:85
+#: packages/router/src/llm_router/templates/base.html:88
 msgid "Tokens"
-msgstr "Tokens"
+msgstr "Ye Olde Tokens"
 
-#: packages/router/src/llm_router/templates/base.html:86
+#: packages/router/src/llm_router/templates/base.html:89
 msgid "Models"
-msgstr "Models"
-
-#: packages/router/src/llm_router/templates/base.html:87
-msgid "Params"
-msgstr "Params"
+msgstr "Ye Olde Models"
 
 #: packages/router/src/llm_router/templates/base.html:90
+msgid "Params"
+msgstr "Ye Olde Params"
+
+#: packages/router/src/llm_router/templates/base.html:93
 msgid "Costs"
 msgstr "Plunder"
 
-#: packages/router/src/llm_router/templates/base.html:91
+#: packages/router/src/llm_router/templates/base.html:94
 msgid "Virtual"
-msgstr "Virtual"
+msgstr "Ye Olde Virtual"
 
-#: packages/router/src/llm_router/templates/base.html:92
+#: packages/router/src/llm_router/templates/base.html:95
 msgid "Analytics"
-msgstr "Analytics"
+msgstr "Ye Olde Analytics"
 
-#: packages/router/src/llm_router/templates/base.html:93
+#: packages/router/src/llm_router/templates/base.html:96
 msgid "Requests"
-msgstr "Requests"
+msgstr "Ye Olde Requests"
 
-#: packages/router/src/llm_router/templates/base.html:99
+#: packages/router/src/llm_router/templates/base.html:102
 msgid "Users"
-msgstr "Users"
+msgstr "Ye Olde Users"
 
-#: packages/router/src/llm_router/templates/base.html:100
+#: packages/router/src/llm_router/templates/base.html:103
 msgid "Settings"
-msgstr "Settings"
+msgstr "Ye Olde Settings"
 
-#: packages/router/src/llm_router/templates/base.html:105
+#: packages/router/src/llm_router/templates/base.html:108
 msgid "Sign out"
 msgstr "Walk the plank"
 
-#: packages/router/src/llm_router/templates/base.html:108
+#: packages/router/src/llm_router/templates/base.html:111
 msgid "Home"
-msgstr "Home"
+msgstr "Ye Olde Home"
 
-#: packages/router/src/llm_router/templates/base.html:109
+#: packages/router/src/llm_router/templates/base.html:112
 msgid "Sign in"
 msgstr "Board the ship"
 
-#: packages/router/src/llm_router/templates/base.html:110
+#: packages/router/src/llm_router/templates/base.html:113
 msgid "Sign up"
 msgstr "Join the crew"
 
-#: packages/router/src/llm_router/templates/base.html:127
+#: packages/router/src/llm_router/templates/base.html:130
 msgid ""
 "Your account is deactivated, so nothing you own routes: your servers are "
 "out of candidacy, your client keys are refused, and you cannot create or "
@@ -148,7 +148,7 @@ msgstr "Live counts and the graph refresh every 5 s wi'out a reload, arrr."
 
 #: packages/router/src/llm_router/templates/dashboard.html:31
 msgid "Requests in flight"
-msgstr "Requests in flight"
+msgstr "Requests in flight, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:31
 #: packages/router/src/llm_router/templates/dashboard.html:35
@@ -157,11 +157,11 @@ msgstr "on yer servers"
 
 #: packages/router/src/llm_router/templates/dashboard.html:35
 msgid "Requests queued"
-msgstr "Requests queued"
+msgstr "Requests queued, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:39
 msgid "Realtime sessions"
-msgstr "Realtime sessions"
+msgstr "Realtime sessions, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:39
 msgid "from your keys"
@@ -174,51 +174,51 @@ msgstr "Realtime sessions by key, matey:"
 
 #: packages/router/src/llm_router/templates/dashboard.html:55
 msgid "Requests (24h)"
-msgstr "Requests (24h)"
+msgstr "Requests (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:59
 msgid "Errors (24h)"
-msgstr "Errors (24h)"
+msgstr "Errors (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:63
 msgid "Unsupported routes (24h)"
-msgstr "Unsupported routes (24h)"
+msgstr "Unsupported routes (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:67
 msgid "Error rate"
-msgstr "Error rate"
+msgstr "Error rate, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:71
 msgid "Avg latency (ms)"
-msgstr "Avg latency (ms)"
+msgstr "Avg latency (ms), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:75
 msgid "Avg TTFT (ms)"
-msgstr "Avg TTFT (ms)"
+msgstr "Avg TTFT (ms), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:82
 msgid "Input (24h)"
-msgstr "Input (24h)"
+msgstr "Input (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:86
 msgid "Cached input (24h)"
-msgstr "Cached input (24h)"
+msgstr "Cached input (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:90
 msgid "Uncached input (24h)"
-msgstr "Uncached input (24h)"
+msgstr "Uncached input (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:94
 msgid "Output (24h)"
-msgstr "Output (24h)"
+msgstr "Output (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:98
 msgid "Total tokens (24h)"
-msgstr "Total tokens (24h)"
+msgstr "Total tokens (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:102
 msgid "Last hour"
-msgstr "Last hour"
+msgstr "Last hour, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:105
 msgid ""
@@ -250,7 +250,7 @@ msgstr "Enlist one"
 
 #: packages/router/src/llm_router/templates/dashboard.html:126
 msgid "Model speeds"
-msgstr "Model speeds"
+msgstr "Model speeds, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:128
 #, python-format
@@ -277,20 +277,20 @@ msgstr ""
 #: packages/router/src/llm_router/templates/dashboard.html:141
 #: packages/router/src/llm_router/templates/dashboard.html:169
 msgid "Model"
-msgstr "Model"
+msgstr "Model, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:142
 #: packages/router/src/llm_router/templates/dashboard.html:170
 msgid "Server"
-msgstr "Server"
+msgstr "Server, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:143
 msgid "Served"
-msgstr "Served"
+msgstr "Served, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:144
 msgid "Tok/s avg"
-msgstr "Tok/s avg"
+msgstr "Tok/s avg, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:160
 msgid ""
@@ -306,29 +306,29 @@ msgstr "Latest doings"
 
 #: packages/router/src/llm_router/templates/dashboard.html:168
 msgid "Time"
-msgstr "Time"
+msgstr "Time, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:171
 #: packages/router/src/llm_router/templates/keys.html:78
 #: packages/router/src/llm_router/templates/keys.html:127
 msgid "Status"
-msgstr "Status"
+msgstr "Status, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:172
 msgid "Error class"
-msgstr "Error class"
+msgstr "Error class, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:173
 msgid "Latency"
-msgstr "Latency"
+msgstr "Latency, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:174
 msgid "In / Out tok"
-msgstr "In / Out tok"
+msgstr "In / Out tok, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:175
 msgid "Streamed"
-msgstr "Streamed"
+msgstr "Streamed, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:197
 msgid "No requests logged yet."
@@ -337,7 +337,7 @@ msgstr "No requests logged in the ship's book, arrr."
 #: packages/router/src/llm_router/templates/keys.html:2
 #: packages/router/src/llm_router/templates/keys.html:7
 msgid "Client Keys"
-msgstr "Client Keys"
+msgstr "Ye Olde Client Keys"
 
 #: packages/router/src/llm_router/templates/keys.html:14
 msgid ""
@@ -369,13 +369,13 @@ msgstr "Make a key"
 #: packages/router/src/llm_router/templates/keys.html:72
 #: packages/router/src/llm_router/templates/keys.html:121
 msgid "Name"
-msgstr "Name"
+msgstr "Name, arrr"
 
 #: packages/router/src/llm_router/templates/keys.html:41
 #: packages/router/src/llm_router/templates/keys.html:74
 #: packages/router/src/llm_router/templates/keys.html:123
 msgid "Priority"
-msgstr "Priority"
+msgstr "Priority, arrr"
 
 #: packages/router/src/llm_router/templates/keys.html:48
 msgid "Private — own servers only"
@@ -405,35 +405,35 @@ msgstr "Show, matey:"
 
 #: packages/router/src/llm_router/templates/keys.html:59
 msgid "All"
-msgstr "All"
+msgstr "All, aye"
 
 #: packages/router/src/llm_router/templates/keys.html:60
 msgid "Active"
-msgstr "Active"
+msgstr "Active, aye"
 
 #: packages/router/src/llm_router/templates/keys.html:61
 #: packages/router/src/llm_router/templates/keys.html:126
 msgid "Revoked"
-msgstr "Revoked"
+msgstr "Revoked, aye"
 
 #: packages/router/src/llm_router/templates/keys.html:73
 #: packages/router/src/llm_router/templates/keys.html:122
 msgid "Prefix"
-msgstr "Prefix"
+msgstr "Prefix, arrr"
 
 #: packages/router/src/llm_router/templates/keys.html:75
 #: packages/router/src/llm_router/templates/keys.html:124
 msgid "Private"
-msgstr "Private"
+msgstr "Private, arrr"
 
 #: packages/router/src/llm_router/templates/keys.html:76
 #: packages/router/src/llm_router/templates/keys.html:125
 msgid "Created"
-msgstr "Created"
+msgstr "Created, arrr"
 
 #: packages/router/src/llm_router/templates/keys.html:77
 msgid "Last used"
-msgstr "Last used"
+msgstr "Last used, arrr"
 
 #: packages/router/src/llm_router/templates/keys.html:92
 msgid "never"
@@ -441,7 +441,7 @@ msgstr "ne'er"
 
 #: packages/router/src/llm_router/templates/keys.html:100
 msgid "Config"
-msgstr "Config"
+msgstr "Config, aye"
 
 #: packages/router/src/llm_router/templates/keys.html:102
 #, python-format
@@ -450,7 +450,7 @@ msgstr "Revoke %(name)s, matey?"
 
 #: packages/router/src/llm_router/templates/keys.html:104
 msgid "Revoke"
-msgstr "Revoke"
+msgstr "Revoke, aye"
 
 #: packages/router/src/llm_router/templates/keys.html:112
 msgid "No active keys."

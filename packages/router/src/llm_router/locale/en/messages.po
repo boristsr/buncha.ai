@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-07 10:39+1100\n"
+"POT-Creation-Date: 2026-11-08 21:14+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -31,15 +31,15 @@ msgstr "Open menu"
 msgid "Language"
 msgstr "Language"
 
-#: packages/router/src/llm_router/templates/base.html:60
+#: packages/router/src/llm_router/templates/base.html:63
 msgid "Automatic"
 msgstr "Automatic"
 
-#: packages/router/src/llm_router/templates/base.html:66
+#: packages/router/src/llm_router/templates/base.html:69
 msgid "Save language"
 msgstr "Save language"
 
-#: packages/router/src/llm_router/templates/base.html:67
+#: packages/router/src/llm_router/templates/base.html:70
 msgid ""
 "Only the languages this router has a message catalog for are offered. A "
 "message that language has not translated is shown in English."
@@ -47,74 +47,74 @@ msgstr ""
 "Only the languages this router has a message catalog for are offered. A "
 "message that language has not translated is shown in English."
 
-#: packages/router/src/llm_router/templates/base.html:78
+#: packages/router/src/llm_router/templates/base.html:81
 #: packages/router/src/llm_router/templates/dashboard.html:5
 #: packages/router/src/llm_router/templates/dashboard.html:10
 msgid "Dashboard"
 msgstr "Dashboard"
 
-#: packages/router/src/llm_router/templates/base.html:79
+#: packages/router/src/llm_router/templates/base.html:82
 #: packages/router/src/llm_router/templates/dashboard.html:111
 msgid "Servers"
 msgstr "Servers"
 
-#: packages/router/src/llm_router/templates/base.html:80
+#: packages/router/src/llm_router/templates/base.html:83
 msgid "Keys"
 msgstr "Keys"
 
-#: packages/router/src/llm_router/templates/base.html:85
+#: packages/router/src/llm_router/templates/base.html:88
 msgid "Tokens"
 msgstr "Tokens"
 
-#: packages/router/src/llm_router/templates/base.html:86
+#: packages/router/src/llm_router/templates/base.html:89
 msgid "Models"
 msgstr "Models"
 
-#: packages/router/src/llm_router/templates/base.html:87
+#: packages/router/src/llm_router/templates/base.html:90
 msgid "Params"
 msgstr "Params"
 
-#: packages/router/src/llm_router/templates/base.html:90
+#: packages/router/src/llm_router/templates/base.html:93
 msgid "Costs"
 msgstr "Costs"
 
-#: packages/router/src/llm_router/templates/base.html:91
+#: packages/router/src/llm_router/templates/base.html:94
 msgid "Virtual"
 msgstr "Virtual"
 
-#: packages/router/src/llm_router/templates/base.html:92
+#: packages/router/src/llm_router/templates/base.html:95
 msgid "Analytics"
 msgstr "Analytics"
 
-#: packages/router/src/llm_router/templates/base.html:93
+#: packages/router/src/llm_router/templates/base.html:96
 msgid "Requests"
 msgstr "Requests"
 
-#: packages/router/src/llm_router/templates/base.html:99
+#: packages/router/src/llm_router/templates/base.html:102
 msgid "Users"
 msgstr "Users"
 
-#: packages/router/src/llm_router/templates/base.html:100
+#: packages/router/src/llm_router/templates/base.html:103
 msgid "Settings"
 msgstr "Settings"
 
-#: packages/router/src/llm_router/templates/base.html:105
+#: packages/router/src/llm_router/templates/base.html:108
 msgid "Sign out"
 msgstr "Sign out"
 
-#: packages/router/src/llm_router/templates/base.html:108
+#: packages/router/src/llm_router/templates/base.html:111
 msgid "Home"
 msgstr "Home"
 
-#: packages/router/src/llm_router/templates/base.html:109
+#: packages/router/src/llm_router/templates/base.html:112
 msgid "Sign in"
 msgstr "Sign in"
 
-#: packages/router/src/llm_router/templates/base.html:110
+#: packages/router/src/llm_router/templates/base.html:113
 msgid "Sign up"
 msgstr "Sign up"
 
-#: packages/router/src/llm_router/templates/base.html:127
+#: packages/router/src/llm_router/templates/base.html:130
 msgid ""
 "Your account is deactivated, so nothing you own routes: your servers are "
 "out of candidacy, your client keys are refused, and you cannot create or "

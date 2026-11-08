@@ -13,6 +13,9 @@
    text — and `pir` gets `scripts/locale/gen_pirate.py`. Both leave a settled entry (a `msgstr` with
    no `fuzzy` flag) alone, so a human's finished translation survives a re-run, and both regenerate a
    fuzzy one, which is Babel's guess about a changed English string rather than anyone's work.
+   `--reauthor` asks for every entry instead, which is the switch for a catalog whose author is a
+   generator: it is what lets a change of flavour reach the committed file rather than only the strings
+   added after it (#388).
 4. **Report** coverage per locale, the number `docs/development.md` quotes and the tests pin.
 
 A locale in `i18n.SUPPORTED_LOCALES` with no directory is created here, untranslated: a language
@@ -35,7 +38,7 @@ from . import extract as extract_mod
 from . import gen_pirate
 
 
-def _fill_identity(catalog: Catalog) -> int:
+def _fill_identity(catalog: Catalog, *, reauthor: bool = False) -> int:
     """Give the source locale the msgid as its own `msgstr` — English translated as English.
 
     The render does not read this catalog (`i18n.gettext` returns the id for the source locale), so
@@ -43,10 +46,12 @@ def _fill_identity(catalog: Catalog) -> int:
     what makes `en`'s coverage number a measurement rather than a claim. An entry a person settled
     (a `msgstr` with no `fuzzy` flag) is left as it is; a fuzzy one is Babel's guess about a re-worded
     English string, and here the translation *is* the id, so regenerating it cannot be wrong.
+    `reauthor` asks for the same rewrite everywhere — which for this locale is a no-op by definition,
+    and is why it takes the flag and ignores the distinction.
     """
     filled = 0
     for message in catalog:
-        if not message.id or (message.string and not message.fuzzy):
+        if not message.id or (message.string and not message.fuzzy and not reauthor):
             continue
         message.flags.discard("fuzzy")
         message.string = message.id
@@ -119,8 +124,14 @@ def check_plural_forms(catalog: Catalog, path: Path) -> None:
         )
 
 
-def sync(*, write: bool = True, quiet: bool = False) -> dict[str, i18n.Coverage]:
-    """Run the pipeline and return each supported locale's coverage afterwards."""
+def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> dict[str, i18n.Coverage]:
+    """Run the pipeline and return each supported locale's coverage afterwards.
+
+    `reauthor` passes through to every locale's catalog author: rewrite every entry from the English
+    message id, rather than only the ones nobody has settled. It exists for a catalog whose author *is*
+    the generator — see `gen_pirate.fill` — because otherwise a change to the flavour can never reach
+    the committed file (#388).
+    """
     pot = extract_mod.extract()
     if write:
         i18n.LOCALE_DIR.mkdir(parents=True, exist_ok=True)
@@ -135,7 +146,7 @@ def sync(*, write: bool = True, quiet: bool = False) -> dict[str, i18n.Coverage]
         catalog = _load_or_create(locale, pot)
         check_plural_forms(catalog, i18n.catalog_path(locale))
         filler = _FILLERS.get(locale)
-        filled = filler(catalog) if filler else 0
+        filled = filler(catalog, reauthor=reauthor) if filler else 0
         if filler:
             # The header entry carries the catalog's own fuzzy bit (`msginit` leaves it set until a
             # translator writes the header), and a fuzzy header on a catalog that reports 100 % is
@@ -144,16 +155,20 @@ def sync(*, write: bool = True, quiet: bool = False) -> dict[str, i18n.Coverage]
             catalog.fuzzy = False
         if locale == i18n.PSEUDO_LOCALE:
             # A generated locale is only evidence of a working pipeline if its entries are actually
-            # translations. Identical-to-English is allowed on exactly the ids `KEEP_ENGLISH` names,
-            # and refusing anything else here is what stops a new message id from being extracted,
-            # "filled", and shipped as English inside a catalog that reports 100 %.
+            # translations, so **nothing** may come out identical to its message id (#388). It used to
+            # be allowed on the ids `KEEP_ENGLISH` names, and that allowance is how every tile on the
+            # maintainer's dashboard rendered English inside a catalog reporting 100 %: the list bought
+            # a copy-through, and a copy-through is not a translation. Those ids now keep their English
+            # word *inside a decoration*, so refusing everything identical catches a group that lost
+            # its decoration style as well as a string nobody gave a rule.
             silent = gen_pirate.unhandled(catalog)
             if silent:
                 raise SystemExit(
                     f"{i18n.catalog_path(locale)}: {len(silent)} entries would render English in a "
                     f"catalog that claims to be translated: {silent[:5]}.\n"
-                    f"Give them a rule in scripts/locale/gen_pirate.py, or name them in "
-                    f"gen_pirate.KEEP_ENGLISH with the reason they stay English."
+                    f"Give them a rule in scripts/locale/gen_pirate.py, or name them in one of its "
+                    f"groups — which decorates the English word, never copies it through. "
+                    f"If the file is stale from an earlier rule set, re-run with --reauthor."
                 )
         if write:
             path = i18n.catalog_path(locale)
@@ -224,10 +239,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--check", action="store_true",
                         help="report coverage and catalog drift without writing anything")
+    parser.add_argument("--reauthor", action="store_true",
+                        help="rewrite every entry from the English message id, not only the ones "
+                             "nobody has settled — for a catalog the generator owns end to end (#388)")
     args = parser.parse_args(argv)
     if args.check:
         return _check()
-    sync()
+    sync(reauthor=args.reauthor)
     return 0
 
 

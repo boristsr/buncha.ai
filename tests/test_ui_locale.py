@@ -19,9 +19,12 @@ What this file guards, and why each one is a real failure rather than a nit:
 * **A missing entry falls back to the message id, and never to a blank label.** That is what lets a
   partly translated language ship as a working page plus a coverage number.
 * **Coverage and drift are measured, not asserted blindly.** `pir` is pinned at 100 %, the catalogs
-  must agree with what extraction finds in both directions, and no Pirate entry may silently equal
-  its English source outside the documented `KEEP_ENGLISH` set — a catalog that renders English while
-  reporting 100 % is the failure this whole design exists to make impossible.
+  must agree with what extraction finds in both directions, and **no** Pirate entry may equal its
+  English source at all — a catalog that renders English while reporting 100 % is the failure this
+  whole design exists to make impossible. #388 is the proof the guard was worth having: it used to
+  allow identical copy on the ids `KEEP_ENGLISH` named, and 51 of 91 entries were using that allowance
+  when the maintainer noticed his dashboard was still in English. Those ids now keep their word inside
+  a decoration, and the list is pinned to the copy it produces rather than to the exemption it grants.
 """
 from __future__ import annotations
 
@@ -720,12 +723,19 @@ def test_the_pirate_catalog_keeps_every_placeholder_and_every_tag():
 
 
 def test_no_pirate_entry_is_silently_english(tmp_path):
-    """Identical-to-English is allowed only where `KEEP_ENGLISH` says so, with a reason.
+    """Nothing in a generated catalog may render English — not even the ids that keep their word.
 
     This is the guard that catches the bug the generator was written into: Babel inserts a template's
-    `Message` objects by reference, so filling one locale used to write into the template and hand
-    the next locale English copy it had never produced. A complete catalog that renders English is
-    exactly what a pseudo-locale must not be able to be.
+    `Message` objects by reference, so filling one locale used to write into the template and hand the
+    next locale English copy it had never produced. A complete catalog that renders English is exactly
+    what a pseudo-locale must not be able to be.
+
+    #388 removed the one allowance this test used to make. `unchanged == KEEP_ENGLISH` read as "the
+    exemption is behaving", while 51 of the 91 entries — every tile on the maintainer's dashboard —
+    were rendering English *by permission*, which is the same lie told tidily. Membership of the list
+    now buys a decoration instead, so nothing may come out identical, and the list is asserted for the
+    promise it actually makes: the word a person steers by survives byte-for-byte inside its own
+    translation.
     """
     pot = extract_mod.extract()
     generated = Catalog(locale=i18n.PSEUDO_LOCALE)
@@ -736,11 +746,40 @@ def test_no_pirate_entry_is_silently_english(tmp_path):
     assert gen_pirate.unhandled(generated) == ()
     pairs = generated_by(generated)
     unchanged = {msgid for msgid, msgstr in pairs.items() if msgid == msgstr}
-    assert unchanged == gen_pirate.KEEP_ENGLISH
+    assert unchanged == set(), sorted(unchanged)[:10]
+    # Every listed id is still something the corpus asks for; a decoration for a string no page
+    # renders would make the coverage number claim a translation nobody sees.
+    stale = sorted(entry for entry in gen_pirate.KEEP_ENGLISH if entry not in pairs)
+    assert not stale, f"KEEP_ENGLISH names ids the corpus no longer extracts: {stale}"
+    for entry in gen_pirate.NAV_NOUNS:
+        assert pairs[entry] == f"Ye Olde {entry}", entry
+    for entry in gen_pirate.MEASURE_LABELS:
+        assert pairs[entry] == f"{entry}, arrr", entry
+    for entry in gen_pirate.STATE_WORDS | gen_pirate.LANGUAGE_MODES:
+        assert pairs[entry] == f"{entry}, aye", entry
     # And the file in the repo is what the generator produces today: a stale or hand-tuned catalog is
-    # a diff away from this assertion rather than a surprise on someone's next sync.
+    # a diff away from this assertion rather than a surprise on someone's next sync. A catalog left
+    # behind by an earlier rule set needs `sync --reauthor`, since `fill` protects settled entries by
+    # default and every entry here was settled by the last one.
     committed = i18n.load_catalog(i18n.PSEUDO_LOCALE)
     assert {**committed.singular, **{k: v[0] for k, v in committed.plural.items()}} == pairs
+
+
+def test_reauthor_rewrites_a_settled_entry_because_the_generator_owns_this_catalog():
+    """#388's mechanism: without it, a change of flavour could never reach the committed file.
+
+    The rule that a settled entry is left alone protects *a person's* finished work. The Pirate
+    catalog's own header says it is generated and must not be hand-edited, so applying that rule
+    unconditionally froze the catalogue at whatever flavour the rules produced the first time — the
+    maintainer's plain-English tiles were each a *settled* entry, and each was therefore safe from the
+    re-run that would have flavoured it.
+    """
+    catalog = Catalog(locale=i18n.PSEUDO_LOCALE)
+    catalog.add("Servers", "Servers")  # settled by an earlier rule set
+    assert gen_pirate.fill(catalog) == 0
+    assert catalog["Servers"].string == "Servers"
+    assert gen_pirate.fill(catalog, reauthor=True) == 1
+    assert catalog["Servers"].string == "Ye Olde Servers"
 
 
 def test_the_generator_never_overwrites_a_settled_entry():
@@ -763,9 +802,15 @@ def test_the_pirate_generator_reaches_the_copy_the_ticket_asked_for():
     assert gen_pirate.pirate("Your keys") == "Yer keys"
     assert gen_pirate.pirate("Total costs") == "Total plunder"
     assert gen_pirate.pirate("Costs") == "Plunder"
-    # Markup and interpolation come back untouched, and a label gains no flourish it did not ask for.
+    # Markup and interpolation come back untouched, and a label that is not on a keep-list gains no
+    # flourish it did not ask for.
     assert gen_pirate.pirate("Revoke %(name)s?") == "Revoke %(name)s, matey?"
-    assert gen_pirate.pirate("Servers") == "Servers"
+    # The navigation nouns get the maintainer's own decoration from #388 — the word he steers by is
+    # still in there, and the pirate is unmistakable. `Priority` is a measurement that no word rule
+    # touches: a listed entry is decorated, never re-worded.
+    assert gen_pirate.pirate("Servers") == "Ye Olde Servers"
+    assert gen_pirate.pirate("Requests in flight") == "Requests in flight, arrr"
+    assert gen_pirate.pirate("Priority") == "Priority, arrr"
 
 
 # --- the write paths ------------------------------------------------------------------------------
