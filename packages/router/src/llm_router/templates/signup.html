@@ -1,27 +1,28 @@
 {% extends "base.html" %}
-{% block title %}Sign up — LLM Router{% endblock %}
+{% block title %}{% trans %}Sign up{% endtrans %} — LLM Router{% endblock %}
 {% block content %}
   {% set fe = field_errors if field_errors else {} %}
   {% set auto = signup_auto_approve %}
   <h1>
-    {% if not allow_public_signup %}Sign up with an invite code
-    {% elif auto %}Sign up
-    {% else %}Request an account{% endif %}
+    {% if not allow_public_signup %}{% trans %}Sign up with an invite code{% endtrans %}
+    {% elif auto %}{% trans %}Sign up{% endtrans %}
+    {% else %}{% trans %}Request an account{% endtrans %}{% endif %}
   </h1>
   {% if not allow_public_signup %}
     <p class="muted">
-      Sign-up is invite-only right now. Enter an invite code from an admin and your account is
-      created immediately.
+      {% trans trimmed %}Sign-up is invite-only right now. Enter an invite code from an admin and your
+      account is created immediately.{% endtrans %}
     </p>
   {% elif auto %}
     <p class="muted">
-      Create your account below — it is ready to use immediately, no admin approval needed.
+      {% trans trimmed %}Create your account below — it is ready to use immediately, no admin approval
+      needed.{% endtrans %}
     </p>
   {% else %}
     <p class="muted">
-      New accounts are reviewed by an admin: submit a request below and you can sign in once an admin
-      approves it on the Users page — a denied request leaves no account. With an invite code, enter it here
-      and your account is created immediately, with nothing to wait for.
+      {% trans trimmed %}New accounts are reviewed by an admin: submit a request below and you can sign in
+      once an admin approves it on the Users page — a denied request leaves no account. With an invite code,
+      enter it here and your account is created immediately, with nothing to wait for.{% endtrans %}
     </p>
   {% endif %}
   {% if errors %}
@@ -31,56 +32,61 @@
   {% endif %}
   <form method="post" action="/signup" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Username
+    <label>{% trans %}Username{% endtrans %}
       <input name="username" value="{{ username }}" autocomplete="username" required
              minlength="{{ MIN_USERNAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
              title="At least {{ MIN_USERNAME_LEN }} characters; {{ SLUG_HINT }}"
              {% if fe.get('username') %}aria-invalid="true"{% endif %}>
-      <small class="hint">At least {{ MIN_USERNAME_LEN }} characters. {{ SLUG_HINT }}</small>
+      {# #391: only the sentence this page owns is a message. `SLUG_HINT` arrives from the handler, so it
+         is a flash-class string and joins the sweep with the rest of them — leaving it outside the block
+         keeps the id ending in a full stop, which is what lets the Pirate pass flavour it at all. #}
+      <small class="hint">{% trans n=MIN_USERNAME_LEN %}At least {{ n }} characters.{% endtrans %} {{ SLUG_HINT }}</small>
       {% if fe.get('username') %}<small class="field-error">{{ fe['username'] }}</small>{% endif %}
     </label>
-    <label>Email
+    <label>{% trans %}Email{% endtrans %}
       <input type="email" name="email" value="{{ email }}" autocomplete="email" required
              placeholder="you@example.com" title="A valid email address"
              {% if fe.get('email') %}aria-invalid="true"{% endif %}>
-      <small class="hint">Required — used to reach you about your account.</small>
+      <small class="hint">{% trans trimmed %}Required — used to reach you about your account.{% endtrans %}</small>
       {% if fe.get('email') %}<small class="field-error">{{ fe['email'] }}</small>{% endif %}
     </label>
-    <label>Password
+    <label>{% trans %}Password{% endtrans %}
       <input type="password" name="password" autocomplete="new-password" required
              minlength="{{ MIN_PASSWORD_LEN }}" title="At least {{ MIN_PASSWORD_LEN }} characters"
              data-min-password-len="{{ MIN_PASSWORD_LEN }}"
              {% if fe.get('password') %}aria-invalid="true"{% endif %}>
-      <small class="hint">At least {{ MIN_PASSWORD_LEN }} characters.</small>
+      <small class="hint">{% trans n=MIN_PASSWORD_LEN %}At least {{ n }} characters.{% endtrans %}</small>
       <small class="field-error pw-live">{{ fe.get('password', '') }}</small>
     </label>
-    <label>Invite code
+    <label>{% trans %}Invite code{% endtrans %}
       <input name="code" value="{{ code }}" autocomplete="off"
              {% if not allow_public_signup %}required{% endif %}
              placeholder="{{ 'required' if not allow_public_signup else ('optional' if auto else 'optional — skips approval') }}">
       <small class="hint">
         {% if not allow_public_signup %}
-          Required. Ask an admin for an invite code.
+          {% trans trimmed %}Required. Ask an admin for an invite code.{% endtrans %}
         {% elif auto %}
-          Optional — not needed. Accounts are created immediately.
+          {% trans trimmed %}Optional — not needed. Accounts are created immediately.{% endtrans %}
         {% else %}
-          Optional. A valid invite code creates your account immediately, skipping admin approval.
+          {% trans trimmed %}Optional. A valid invite code creates your account immediately, skipping admin
+          approval.{% endtrans %}
         {% endif %}
       </small>
     </label>
     <button type="submit">
-      {% if not allow_public_signup %}Sign up
-      {% elif auto %}Create account
-      {% else %}Request an account{% endif %}
+      {% if not allow_public_signup %}{% trans %}Sign up{% endtrans %}
+      {% elif auto %}{% trans %}Create account{% endtrans %}
+      {% else %}{% trans %}Request an account{% endtrans %}{% endif %}
     </button>
   </form>
-  <p>Already have an account? <a href="/login">Sign in</a>.</p>
+  <p>{% trans %}Already have an account? <a href="/login">Sign in</a>.{% endtrans %}</p>
   {# #294: what becomes of the account you are about to create, said before you create it and in the
      same words the Profile page uses afterwards. An account can erase itself without asking anybody,
      so this is the one place a new account learns that before it has anything to lose. Rendered from
      the handler's own constant rather than re-typed here, so the two cannot drift. #}
-  <p class="muted">You can delete this account yourself later, from its Profile page, and you do not
-    have to ask an administrator: {{ erase_consequence }}</p>
+  <p class="muted">{% trans trimmed consequence=erase_consequence %}You can delete this account yourself
+    later, from its Profile page, and you do not have to ask an administrator:
+    {{ consequence }}{% endtrans %}</p>
   {# #281: live password feedback moved into /static/signup.js. The minimum length used to be
      interpolated into the script (`var min = {{ MIN_PASSWORD_LEN }}`); the input now carries it as
      `data-min-password-len` beside the `minlength` the browser enforces, both written from the same

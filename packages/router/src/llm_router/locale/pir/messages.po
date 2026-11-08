@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-08 22:49+1100\n"
+"POT-Creation-Date: 2026-11-08 23:01+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -114,6 +114,9 @@ msgid "Sign in"
 msgstr "Board the ship"
 
 #: packages/router/src/llm_router/templates/base.html:113
+#: packages/router/src/llm_router/templates/signup.html:2
+#: packages/router/src/llm_router/templates/signup.html:8
+#: packages/router/src/llm_router/templates/signup.html:77
 msgid "Sign up"
 msgstr "Join the crew"
 
@@ -472,10 +475,12 @@ msgstr ""
 "request history stays attributed, arrr."
 
 #: packages/router/src/llm_router/templates/login.html:8
+#: packages/router/src/llm_router/templates/signup.html:35
 msgid "Username"
 msgstr "Yer Username"
 
 #: packages/router/src/llm_router/templates/login.html:11
+#: packages/router/src/llm_router/templates/signup.html:53
 msgid "Password"
 msgstr "Yer Password"
 
@@ -494,6 +499,94 @@ msgid ""
 msgstr ""
 "No ship? <a href=\"/signup\">Join the crew wi' an invite code</a> from an "
 "admin, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:7
+msgid "Sign up with an invite code"
+msgstr "Join the crew wi' an invite code"
+
+#: packages/router/src/llm_router/templates/signup.html:9
+#: packages/router/src/llm_router/templates/signup.html:79
+msgid "Request an account"
+msgstr "Request an ship"
+
+#: packages/router/src/llm_router/templates/signup.html:13
+msgid ""
+"Sign-up is invite-only right now. Enter an invite code from an admin and "
+"your account is created immediately."
+msgstr ""
+"Sign-up be invite-on'y right now. Enter an invite code from an admin and "
+"yer ship be created immediately, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:18
+msgid ""
+"Create your account below — it is ready to use immediately, no admin "
+"approval needed."
+msgstr ""
+"Create yer ship below — it be ready to use immediately, no admin approval "
+"needed, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:23
+msgid ""
+"New accounts are reviewed by an admin: submit a request below and you can "
+"sign in once an admin approves it on the Users page — a denied request "
+"leaves no account. With an invite code, enter it here and your account is "
+"created immediately, with nothing to wait for."
+msgstr ""
+"New accounts be reviewed by an admin: submit a request below and ye can "
+"board the ship once an admin approves it on the Users page — a denied "
+"request leaves no ship. Wi' an invite code, enter it here and yer ship be "
+"created immediately, wi' nothing to wait fer, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:43
+#: packages/router/src/llm_router/templates/signup.html:58
+#, python-format
+msgid "At least %(n)s characters."
+msgstr "At least %(n)s characters, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:46
+msgid "Email"
+msgstr "Yer Email"
+
+#: packages/router/src/llm_router/templates/signup.html:50
+msgid "Required — used to reach you about your account."
+msgstr "Required — used to reach ye about yer ship, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:61
+msgid "Invite code"
+msgstr "Yer Invite code"
+
+#: packages/router/src/llm_router/templates/signup.html:67
+msgid "Required. Ask an admin for an invite code."
+msgstr "Required. Ask an admin fer an invite code, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:69
+msgid "Optional — not needed. Accounts are created immediately."
+msgstr "Optional — nay needed. Accounts be created immediately, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:71
+msgid ""
+"Optional. A valid invite code creates your account immediately, skipping "
+"admin approval."
+msgstr ""
+"Optional. A valid invite code creates yer ship immediately, skipping admin "
+"approval, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:78
+msgid "Create account"
+msgstr "Create ship"
+
+#: packages/router/src/llm_router/templates/signup.html:82
+msgid "Already have an account? <a href=\"/login\">Sign in</a>."
+msgstr "Already have an ship? <a href=\"/login\">Board the ship</a>, arrr."
+
+#: packages/router/src/llm_router/templates/signup.html:87
+#, python-format
+msgid ""
+"You can delete this account yourself later, from its Profile page, and you "
+"do not have to ask an administrator: %(consequence)s"
+msgstr ""
+"Ye can delete this ship yerself later, from its Profile page, and ye do nay"
+" have to ask a quartermaster: %(consequence)s"
 
 #~ msgid "No account?"
 #~ msgstr "No ship, matey?"
