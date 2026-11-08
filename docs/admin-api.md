@@ -2038,8 +2038,18 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   refusals (#133) have no machine to name, so they stay in the totals and `unattributed_rows` says how
   many, keeping buckets and totals reconcilable. Nothing acts on any of it: `model_evict_shadow_enabled`
   is on by default so the evidence accrues on a live fleet, and the commit that spends a cache on
-  purpose is a later one, gated on these figures. No page card shows them yet — the route and the row
-  listing are the surface today.
+  purpose is a later one, gated on these figures. The **Analytics page** carries all of it as its
+  *Resident-model eviction* section (#387), one section under the pin-displacement card and mirroring
+  it on purpose: six tiles over the period the page is already reading — Judged, Would evict, Below the
+  floor, Worth the swap printed against the floor, and the mean queueing removed and mean rebuild spent
+  per approved swap — over a per-machine table. A machine the viewer does not own reads
+  `another server` there exactly as in the payload, with the count of machines that label stands for
+  beside it, and the `priced_rows` and `unattributed_rows` figures are printed rather than left to be
+  inferred, because the means average the weighed swaps only and most of a window's verdicts can
+  belong to a refusal with no machine to attribute them to (#133). A shadow with an aggregate route and
+  no card was a shadow nobody read: #368's route was answered correctly and read only by `curl`, while
+  the figure #344's acting commit re-chooses its threshold from sat one query away from the operator
+  who has to choose it.
 - Shared backlog (#315) is recorded the same way and **dispatches nothing**. Today every queue is
   per-server, so a waiter can only ever be served by the machine it happened to ask first. At each
   freed slot the router therefore also works out what **one fleet-wide queue** would have handed that

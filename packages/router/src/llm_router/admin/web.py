@@ -1450,6 +1450,12 @@ async def analytics_page(
     # #352: the pin-displacement shadow over the same period as every other table here, so the
     # cost of a flip can be read against the queue waits this page already quotes.
     flips = await analytics.flip_report(db, since=since, until=until, user_id=scope)
+    # #387: #344's eviction shadow, for the same reason and over the same period. It has had an
+    # aggregate route since #368 and a card never, so the one number that ticket's acting commit
+    # chooses its threshold from — `worth_it_rate` against the 2× floor — was readable only by
+    # `curl`. Both shadows are counterfactuals about spending someone's cache, and the operator who
+    # decides whether to spend it reads both on one page.
+    evictions = await analytics.evict_report(db, since=since, until=until, user_id=scope)
     # #204: the same per-server stat set the dashboard and the Servers page render — the page's
     # own selectable window is what it measures, and the component puts that window in every label.
     # `usage_by_server` and `routing_by_server` stay on the REST surface for agents, but the page
@@ -1478,7 +1484,7 @@ async def analytics_page(
         request, "analytics.html", user=user, window=window,
         stats=stats, series=series, by_model=by_model, by_user=by_user, by_key=by_key,
         routing=routing, routing_models=routing_models,
-        flips=flips,
+        flips=flips, evictions=evictions,
         server_rows=server_rows, speed_min_samples=_SPEED_MIN_SAMPLES,
         speed_min_text_tokens=analytics.SPEED_MIN_TEXT_TOKENS,
         error_classes=error_classes, refusals=refusals,

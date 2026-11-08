@@ -415,4 +415,89 @@
       this model, so a quiet fleet or a fresh start records nothing until a repeat request arrives.
     </p>
   {% endif %}
+
+  {# #387: #344's residency-eviction shadow, on the page for the first time. #368 gave it an
+     aggregate route and its only reader was a shell, while the sibling shadow from #352 has had a
+     card since the day it shipped — so the figure #344's acting commit picks its threshold from
+     existed and nobody looked at it. Same shape as the card above on purpose: two counterfactuals
+     about spending someone's cache, read side by side over one period, before anyone spends it. #}
+  <h2>Resident-model eviction <span class="muted">{{ period_scope }}</span></h2>
+  <p class="muted">
+    A single-model machine holds one model resident, so loading the one a request wants means
+    pushing out the one another conversation is using. This weighs that trade on each attempt the
+    shadow could judge: the queueing the swap would end, against what the pushed-out conversation
+    pays re-building its prompt when it comes back. <strong>Nothing here swapped, delayed or loaded
+    a model</strong> — the shadow records what it would have decided, so the machine's cache is
+    spent deliberately or not at all.
+  </p>
+  {% if evictions.evaluated %}
+    <section class="stats">
+      <div class="stat"><span class="stat-value" title="Attempts the shadow judged in this window. Attempts it never asked about — the switch off, a machine that really does hold several models, the wanted model already loaded, or nothing resident to push out — are absent here rather than counted as a verdict.">{{ evictions.evaluated | nsep }}</span><span class="stat-label">Judged</span></div>
+      <div class="stat"><span class="stat-value" title="Would push a model out: the queueing a swap ends beat what the pushed-out conversation pays to come back, by at least the 2× floor below. This is the traffic an acting eviction would have moved.">{{ evictions.evict_rows | nsep }}</span><span class="stat-label">Would evict</span></div>
+      <div class="stat"><span class="stat-value" title="The same weighing, failing to clear the floor: the swap pays for itself but not twice over. These are the machines left alone, which is the majority of the judgement a threshold has to be chosen against.">{{ evictions.costly_rows | nsep }}</span><span class="stat-label">Below the floor</span></div>
+      <div class="stat"><span class="stat-value" title="Of the swaps that were weighed, how many cleared the floor. Near 0 means eviction is never wanted on this fleet; near 100% means the floor is set too high to be doing any work. This is the figure a threshold is re-chosen from (#344).">{{ '%.0f%%' % (evictions.worth_it_rate * 100) if evictions.worth_it_rate is not none else '—' }} <span class="muted">vs {{ '%.0f×' % evictions.enforce_ratio }}</span></span><span class="stat-label">Worth the swap</span></div>
+      <div class="stat"><span class="stat-value" title="What a swap removes, averaged over the swaps the shadow approved: the queueing already accrued on that machine by requests wanting the model being loaded. Read it against the rebuild cost beside it.">{{ evictions.evict_avg_saved_ms | nsep }}</span><span class="stat-label">Queue removed (ms avg)</span></div>
+      <div class="stat"><span class="stat-value" title="What a swap spends, averaged over the swaps the shadow approved: the pushed-out conversation's prompt re-built at the cold-prefill rate. A swap is approved when the queue beside it is at least {{ '%.0f×' % evictions.enforce_ratio }} this.">{{ evictions.evict_avg_cost_ms | nsep }}</span><span class="stat-label">Rebuild cost (ms avg)</span></div>
+    </section>
+    <p class="muted">
+      The two figures above average the {{ evictions.priced_rows | nsep }} attempts that reached the
+      weighing only — a swap stopped by a condition has no price to average, so these are never
+      means over all {{ evictions.evaluated | nsep }} judged attempts.
+      {% if evictions.unattributed_rows %}
+        <strong>{{ evictions.unattributed_rows | nsep }} of the {{ evictions.evaluated | nsep }}</strong>
+        verdicts belong to a refusal that never entered a queue (#133): they are in every tile above
+        and in no machine row below, so read a per-machine figure against that before trusting it.
+      {% endif %}
+    </p>
+    <table class="data">
+      <thead><tr>
+        <th title="The machine this row is about. Which model a machine holds resident is the machine operator's fact, so another account's machine reads 'another server' with its figures kept (#206).">Server</th>
+        <th class="num" title="Judged attempts on this machine.">Judged</th>
+        <th class="num" title="Of those, how many the shadow would have paid for with an eviction.">Would evict</th>
+        <th class="num" title="Judged attempts where the swap pays for itself but not by the 2× margin — the machine was left on its resident model.">Below floor</th>
+        <th class="num" title="This machine's own worth-it rate: approved swaps over the swaps it weighed. The per-machine version of the tile above, and the one that shows whether a fleet-wide figure is really one machine's story.">Worth it</th>
+        <th class="num" title="Judged attempts the swap cooldown (#333) refused: this machine has just swapped, and swapping again is the thrash the timer exists to stop.">Swap cooldown</th>
+        <th title="Judged attempts where the resident model was not free to push out, so the question never reached a price. Hover the figure for the split: still in flight, pinned to a client, wanted by a waiter this instant (#314), or still inside its residency window (#165).">Not idle</th>
+        <th class="num" title="Judged attempts with nothing to price the swap with — conversation telemetry off, or this pair of models has never served a chain here. No number is invented for them (#66).">No price</th>
+        <th class="num" title="The most requests waiting on one of these swaps at once. The same milliseconds mean different things at one waiter and at twenty.">Max waiters</th>
+        <th class="num" title="Total queueing this machine's approved swaps would have removed.">Removed (ms)</th>
+        <th class="num" title="Total prompt rebuild the pushed-out conversations would have paid for those same swaps.">Rebuild (ms)</th>
+      </tr></thead>
+      <tbody>
+        {% for row in evictions.buckets %}
+          {% set not_idle = row.inflight + row.pinned + row.wanted + row.window %}
+          <tr>
+            <td>{{ row.server_name or '—' }}{% if row.server_count > 1 %} <span class="muted">({{ row.server_count | nsep }})</span>{% endif %}</td>
+            <td class="num">{{ row.evaluated | nsep }}</td>
+            <td class="num">{{ row.evict | nsep }}</td>
+            <td class="num">{{ row.costly | nsep }}</td>
+            <td class="num">{{ '%.0f%%' % (row.worth_it_rate * 100) if row.worth_it_rate is not none else '—' }}</td>
+            <td class="num">{{ row.cooldown | nsep }}</td>
+            <td class="num" title="In flight {{ row.inflight | nsep }} · Pinned {{ row.pinned | nsep }} · Wanted {{ row.wanted | nsep }} · Residency window {{ row.window | nsep }}">{{ not_idle | nsep }}</td>
+            <td class="num">{{ row.unknown | nsep }}</td>
+            <td class="num">{{ row.max_waiters | nsep }}</td>
+            <td class="num">{{ row.evict_saved_ms | nsep }}</td>
+            <td class="num">{{ row.evict_cost_ms | nsep }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if not user.is_admin %}
+      <p class="muted">
+        A machine you do not own keeps its counts, its timings and its worth-it rate — the queueing
+        it removed and the prefix it spent are facts about traffic you may see — and reads
+        "another server" for the machine itself (#206). Which model it chose to keep loaded is that
+        machine operator's decision, not a fact you route on. The number beside a masked name is how
+        many machines that one line stands for.
+      </p>
+    {% endif %}
+  {% else %}
+    <p class="muted">
+      Nothing to report: the shadow judged no attempt in this period. That is "not measured", not
+      "no eviction was ever worth it". Either Resident-model eviction shadow is off on the Settings
+      page, or no request here met the shape the question needs — a machine in single-model mode,
+      warm on a model other than the one wanted, with something else resident to push out. A fleet
+      of multi-model machines never asks it at all.
+    </p>
+  {% endif %}
 {% endblock %}

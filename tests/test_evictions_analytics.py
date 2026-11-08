@@ -412,3 +412,61 @@ def test_the_evictions_route_answers_for_the_window_it_is_asked_about():
         # 422 rather than a silent fallback to the rolling window.
         fixed = c.get(f"/admin/api/v1/analytics/evictions?from={seed['owner_name']}")
         assert fixed.status_code == 422
+
+
+def test_the_analytics_page_shows_the_eviction_trade_and_hides_a_strangers_machine():
+    """#387: the card #368's route never got.
+
+    A shadow whose only reader is `curl` is a shadow nobody reads, and the figure #344's acting
+    commit re-chooses its threshold from — `worth_it_rate` against the 2× floor — was exactly that.
+    So the page has to carry the tiles, the per-machine rows, and the two honesty figures that say
+    how much either is worth: `priced_rows` (means are never over all judged attempts) and
+    `unattributed_rows` (a refusal's verdict is in every tile and in no machine row, #133).
+    """
+    seed = asyncio.run(_seed_report())
+    with TestClient(app) as c:
+        _login(c, seed["owner_name"], seed["owner_pass"])
+        page = c.get("/analytics?window=24")
+        assert page.status_code == 200, page.text
+        assert "Resident-model eviction" in page.text
+        assert "Would evict" in page.text and "Below the floor" in page.text
+        # 4 approved swaps of 6 weighed, printed beside the floor it is measured against.
+        assert '67% <span class="muted">vs 2×</span>' in page.text
+        # The tiles average, the machine rows sum: 3 650 ms of queueing removed per approved swap at
+        # 825 ms of rebuild, and on their own machine 9 600 removed against 2 300 spent.
+        assert "3,650" in page.text and "825" in page.text
+        assert "9,600" in page.text and "2,300" in page.text
+        assert "The two figures above average the 6 attempts" in page.text
+        # The majority of this window's verdicts have no machine to attribute them to (#133), and a
+        # per-machine figure read without that number is read wrong.
+        assert "1 of the 15" in page.text
+        # Their own machine, named, with the grouped "not idle" column reconciling against the
+        # verdict histogram the route reports separately.
+        assert seed["owned_name"] in page.text
+        assert "In flight 1 · Pinned 1 · Wanted 1 · Residency window 2" in page.text
+        # A machine they do not own is figures without identity (#206), with the line that says so.
+        assert OTHER_SERVER in page.text
+        assert "A machine you do not own keeps its counts" in page.text
+        assert seed["theirs_name"] not in page.text and seed["stranger_name"] not in page.text
+
+    with TestClient(app) as c:
+        # A fleet operator owns the fleet, so nothing is masked and the machine's own name appears.
+        _login(c, ADMIN_USER, ADMIN_PASS)
+        page = c.get("/analytics?window=24")
+        assert page.status_code == 200, page.text
+        assert seed["theirs_name"] in page.text and seed["owned_name"] in page.text
+
+
+def test_a_page_with_no_verdicts_says_not_measured_rather_than_nothing_worth_evicting():
+    """#66 on the card: an empty table is not evidence that eviction is never wanted here."""
+    seed = asyncio.run(_seed_report())
+    with TestClient(app) as c:
+        _login(c, seed["owner_name"], seed["owner_pass"])
+        # The seed's rows are real and recent, so the window that holds none of them is a period in
+        # the past rather than a filter that hides them.
+        page = c.get("/analytics?from=2001-01-01T00:00&to=2001-01-02T00:00")
+        assert page.status_code == 200, page.text
+        assert "Resident-model eviction" in page.text
+        assert "not measured" in page.text
+        assert "no eviction was ever worth it" in page.text
+        assert "Would evict" not in page.text
