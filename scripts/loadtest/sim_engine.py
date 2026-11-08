@@ -7,7 +7,7 @@ routing tickets need: #363's ~5 req/min ceiling on a single-model machine, #333'
 hold one thing at a time, pays seconds to change its mind, and refuses when it is full. The hardware
 fleet is final at 5 slots, so those properties cannot be measured by asking the real boxes harder.
 
-This fork adds exactly five properties and nothing else, and it reuses ``fake_engine``'s own echo,
+This fork adds exactly six properties and nothing else, and it reuses ``fake_engine``'s own echo,
 token and SSE helpers rather than reimplementing them — the difference between the two fixtures is
 timing, not wire shape. What it models:
 
@@ -30,6 +30,12 @@ timing, not wire shape. What it models:
    behaves correctly by construction.
 5. **A fleet in one process.** ``--fleet fleet.toml`` starts N engines with different profiles from
    one command, so a queue or priority scenario is a spec file rather than four shell lines.
+6. **A load that fails.** ``--load-fail-rate`` makes an attempt to bring a non-resident model up
+   spend its load window and then answer 500, leaving the model not resident — the only shape the
+   router records as a load failure (#312's memory, #384's A4). The window is paid, not skipped: an
+   *instant* 5xx is the signature of an engine mid-swap (#181), and #312 deliberately remembers
+   nothing from one, so a fixture that refused at once would look like it tested the path while
+   populating nothing.
 
 Run it exactly like the echo fixture::
 
@@ -75,6 +81,26 @@ KV_BYTES_PER_TOKEN = 512
 # the queue wait timeout is an instruction to give up rather than a wait).
 DEFAULT_RETRY_AFTER_CAP_S = 60
 
+# Floor on what a failed load spends before refusing, above the router's `warm_instant_failure_ms`
+# (150 ms default). #312 deliberately does not remember a fast 5xx as a load failure — it is the
+# signature of an engine mid-swap (#181), and only a failure that spent real time is a struggling
+# engine. A fixture that refused instantly would therefore populate nothing at all, so the knob
+# cannot be allowed to: the floor is what makes `model_load_failed` reachable at any `--load-ms`.
+MIN_LOAD_FAIL_MS = 200.0
+
+
+class LoadFailed(Exception):
+    """A cold load this machine could not complete (#384's A4).
+
+    Internal to the fixture: `Engine.plan` raises it, and `_prepare` is the only handler, turning it
+    into the engine's 500 *after* the load window has actually been paid. It does not carry an HTTP
+    shape because the machine's answer is an OpenAI envelope the router's probe reads as a failure,
+    and the wall clock it spent is what decides whether #312 remembers it at all.
+    """
+
+    def __init__(self, spent_ms: float) -> None:
+        self.spent_ms = spent_ms
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -95,6 +121,7 @@ class Profile:
     streaming: bool = True
     max_echo_tokens: int = 2048
     kv_bytes_per_token: int = KV_BYTES_PER_TOKEN
+    load_fail_rate: float = 0.0  # probability a cold load fails (#384's A4)
 
 
 def parse_models(spec: str, default_load_ms: float = 0.0) -> dict[str, float]:
@@ -157,6 +184,7 @@ class Engine:
     loads: int = 0  # every time a model had to be brought in — the switch count #363 measures
     swaps: int = 0  # models pushed out to make room for one (#333's cooldown counts these)
     evictions: int = 0  # models pushed out by KV byte pressure (#344's trade)
+    load_failures: int = 0  # cold loads that never came up (#312's memory, #384's A4)
     expiries: int = 0
     mean_hold_ms: float | None = None
     _next_token: int = 0
@@ -235,11 +263,17 @@ class Engine:
         resident set is at its cap, pushes out the least-recently-used model to make room: that pair
         is the switch #333 counts and #344 prices. A warm model pays ``cache_hit_ms`` instead of its
         prefill — the reduced prefill #165 reads off a row's `cached_tokens`.
+
+        A load may fail instead (`load_fail_rate`), which raises before anything is mutated: an
+        attempt that never brought a model up did not load it, and did not make room for it either.
         """
         self._expire_caches(now)
         state = self.models[model]
         cost_ms = 0.0
         if not state.resident:
+            if self.profile.load_fail_rate > 0 and random.random() < self.profile.load_fail_rate:
+                self.load_failures += 1
+                raise LoadFailed(max(state.load_ms, MIN_LOAD_FAIL_MS))
             if self.profile.resident:
                 self._push_out(now, keep=model, for_capacity=True)
             cost_ms += state.load_ms
@@ -353,6 +387,7 @@ class Engine:
             "loads": self.loads,
             "swaps": self.swaps,
             "evictions": self.evictions,
+            "load_failures": self.load_failures,
             "cache_expiries": self.expiries,
             "cache_mb_used": round(self.cache_bytes() / 1_048_576, 3),
             "cache_mb_limit": self.profile.cache_mb,
@@ -399,7 +434,17 @@ def build_app(profile: Profile) -> FastAPI:
         content = _completion_text(model, prompt, requested_max, profile.max_echo_tokens)
 
         token = engine.admit(time.monotonic())
-        cost_ms, warm = engine.plan(model, prompt_tokens, time.monotonic())
+        try:
+            cost_ms, warm = engine.plan(model, prompt_tokens, time.monotonic())
+        except LoadFailed as exc:
+            # The machine spent the window trying and then said no, so the window is paid here
+            # rather than answered instantly: #312 reads an instant 5xx as an engine mid-swap (#181)
+            # and remembers nothing, which would make this knob silently useless. The slot is held
+            # across it — a load that fails occupies the machine exactly as one that succeeds does.
+            await asyncio.sleep(exc.spent_ms / 1000.0)
+            engine.release(token, time.monotonic())
+            raise OpenAIError(500, f"{profile.name} failed to load model {model!r}",
+                              "server_error") from exc
         decode_ms = profile.latency_ms + (
             random.uniform(0, profile.jitter_ms) if profile.jitter_ms else 0.0
         )
@@ -482,7 +527,7 @@ def build_app(profile: Profile) -> FastAPI:
 _SPEC_KEYS = frozenset({
     "name", "models", "resident", "latency_ms", "jitter_ms", "prefill_ms_per_1k", "cache_ttl_s",
     "cache_mb", "cache_hit_ms", "max_concurrent", "retry_after_cap_s", "stream_chunk_ms",
-    "streaming", "max_echo_tokens", "kv_bytes_per_token",
+    "streaming", "max_echo_tokens", "kv_bytes_per_token", "load_fail_rate",
 })
 
 
@@ -513,6 +558,7 @@ def _profile_from(spec: dict[str, Any], defaults: dict[str, Any], index: int) ->
         streaming=bool(merged.get("streaming", True)),
         max_echo_tokens=int(merged.get("max_echo_tokens", 2048)),
         kv_bytes_per_token=int(merged.get("kv_bytes_per_token", KV_BYTES_PER_TOKEN)),
+        load_fail_rate=float(merged.get("load_fail_rate", 0.0)),
     ), port
 
 
@@ -579,6 +625,9 @@ def main() -> None:
     ap.add_argument("--retry-after-cap-s", type=int, default=DEFAULT_RETRY_AFTER_CAP_S)
     ap.add_argument("--stream-chunk-ms", type=float, default=0.0)
     ap.add_argument("--max-echo-tokens", type=int, default=2048)
+    ap.add_argument("--load-fail-rate", type=float, default=0.0,
+                    help="probability a cold load fails with a slow 5xx (0.0-1.0); "
+                         "reaches warmth's #312 load-failure memory and model_load_failed")
     ap.add_argument("--no-stream", action="store_true", help="refuse stream:true with a 400")
     args = ap.parse_args()
 
@@ -602,6 +651,7 @@ def main() -> None:
         stream_chunk_ms=args.stream_chunk_ms,
         streaming=not args.no_stream,
         max_echo_tokens=args.max_echo_tokens,
+        load_fail_rate=args.load_fail_rate,
     )
     import uvicorn
 

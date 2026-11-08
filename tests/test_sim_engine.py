@@ -15,6 +15,9 @@ simulator:
   (byte pressure, #344's trade), because #368 reports them separately;
 * a saturated engine refuses with the router's own 503 `queue_full` envelope and a `Retry-After`
   drained from the hold it is carrying, which is what makes #312's backoff measurable at all;
+* a cold load can fail instead of completing — and it must fail **slowly**, because #312 remembers a
+  load failure only from a refusal that spent real time, so a fixture that refused instantly would
+  populate `model_load_failed` with nothing while appearing to exercise the path (#384's A4);
 * a stream holds its slot until the stream ends, and releases it then;
 * the wire shape is still #166's echo (same content, same word-count usage), so a run that switches
   fixtures is measuring timing and not a different engine;
@@ -130,6 +133,45 @@ async def test_two_resident_slots_keep_both_and_never_swap():
     assert stats["loads"] == 2 and stats["swaps"] == 0
     again, _ = await _timed(app, "m-a")
     assert again < 0.06
+
+
+async def test_a_failed_load_spends_its_window_and_leaves_the_model_cold():
+    """`--load-fail-rate` (#384's A4): the machine tries, pays for the try, and has nothing to show."""
+    app = _app(models={"m-a": 300.0}, load_fail_rate=1.0)
+    slow, r = await _timed(app, "m-a")
+    assert r.status_code == 500, f"a failed load answered {r.status_code}, not the engine's 5xx"
+
+    stats = await _stats(app)
+    assert stats["resident"] == [], "a load that failed left the model marked resident"
+    assert stats["loads"] == 0, "a load that never completed was counted as a load"
+    assert stats["load_failures"] == 1
+    # The window is what makes #312 remember it at all, so the request must have taken it.
+    assert slow >= 0.25, f"the failed load refused in {slow:.3f}s, under its own 300ms load-ms"
+
+
+async def test_a_failed_load_books_no_load_no_swap_and_no_room():
+    """The failure is decided before anything mutates: `resident=1` must not evict for a load
+    that never happened, or #333's cooldown and #363's churn would count a switch that did not."""
+    app = _app(models={"m-a": 120.0, "m-b": 120.0}, resident=1, load_fail_rate=1.0)
+    await _ask(app, "m-b")
+    stats = await _stats(app)
+    assert stats["load_failures"] == 1
+    assert stats["swaps"] == 0 and stats["loads"] == 0
+    assert stats["resident"] == []
+
+
+async def test_a_failed_load_never_refuses_faster_than_the_router_can_notice():
+    """The floor, and the reason it exists. #312 reads a 5xx inside `warm_instant_failure_ms`
+    (150 ms default) as an engine mid-swap (#181) and records no load failure at all, so a fixture
+    with `--load-ms 0` would exercise the path while populating `model_load_failed` with nothing.
+    """
+    app = _app(models={"m-a": 0.0}, load_fail_rate=1.0)
+    slow, r = await _timed(app, "m-a")
+    assert r.status_code == 500
+    assert slow * 1000 >= sim.MIN_LOAD_FAIL_MS * 0.9, (
+        f"the refusal took {slow * 1000:.0f}ms, under the router's instant-failure signature; "
+        "warmth would not have recorded a load failure from it"
+    )
 
 
 # --------------------------------------------------------------------------- prefill
@@ -355,6 +397,7 @@ resident = 1
 prefill_ms_per_1k = 120
 cache_mb = 1024
 cache_ttl_s = 300
+load_fail_rate = 0.25
 """,
         encoding="utf-8",
     )
@@ -364,6 +407,7 @@ cache_ttl_s = 300
     assert fleet[0][0].max_concurrent == 4
     assert fleet[1][0].models == {"llama-7b": 4000.0, "qwen-3b": 1500.0}
     assert fleet[1][0].resident == 1 and fleet[1][0].cache_mb == 1024.0
+    assert fleet[1][0].load_fail_rate == 0.25 and fleet[0][0].load_fail_rate == 0.0
     assert fleet[0][0].cache_mb == 0.0  # and an engine that wants no cache still has none
 
     # Each engine gets its own state: two apps must not share a resident model (#370.5).

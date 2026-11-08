@@ -1032,6 +1032,7 @@ not the wire shape.
 | Prefill proportional to prompt size | `--prefill-ms-per-1k-tokens 120` | a 10 000-token prompt is slower than a 10-token one, so `prompt_tokens` in the ledger is a variable (#315's `idle_fill`, #165's prefill rate) |
 | KV-cache warmth and eviction | `--cache-ttl-s 300 --cache-mb 1024 --cache-hit-ms 20` | a second request on a resident model within the TTL pays `--cache-hit-ms` instead of its prefill; going over `--cache-mb` pushes a model out and its next request pays the load time again (#344's trade, #368's counts) |
 | Capacity and refusals | `--max-concurrent 2 --retry-after-cap-s 60` | the router's own 503 `queue_full` envelope with a `Retry-After` drained from the holds the engine carries (#312's backoff, #362's hint) |
+| A load that fails | `--load-fail-rate 1.0 --models llama-7b:load-ms=1000 --resident 1` | an attempt to bring a cold model up spends its load window and answers 500, leaving the model not resident — the only shape `warmth` records as a load failure, so later arrivals are refused `model_load_failed` **without** re-asking the engine (#312's memory, #384's A4) |
 | A fleet in one process | `--fleet fleet.toml` | N profiles, one command, so a queue or priority scenario is a spec file |
 
 Switch the cache knobs **off** when the measurement is about time rather than warmth. Measured on
@@ -1044,7 +1045,8 @@ eviction, so `evictions` stays 0 and #344's trade has to come from `--cache-mb` 
 
 `GET /engine/stats` on each engine is the point of the whole thing: it reports the resident model set,
 `loads`, `swaps` (models pushed out to make room — #333's cooldown counts these), `evictions` (models
-pushed out by KV byte pressure — #344's trade), `cache_expiries`, `cache_mb_used`, `refusals`,
+pushed out by KV byte pressure — #344's trade), `load_failures` (cold loads that spent their window
+and came up nowhere — #312's memory), `cache_expiries`, `cache_mb_used`, `refusals`,
 `in_flight`, `mean_hold_ms` and the current `retry_after_s`. Wall clock alone cannot tell a 4 s load
 from a queue wait, so a measurement that has to guess which one it saw is not a measurement.
 
