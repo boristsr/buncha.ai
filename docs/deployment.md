@@ -787,7 +787,10 @@ bug when they are read from the restored dashboard:
   purged is in the older file, so restoring it re-creates PII the router had promised to delete — and
   only the `LLM_ROUTER_PII_SECRET` in force at the backup's point can read it. Read
   `GET /admin/api/v1/users/{id}/pii-vault` after a restore to see what came back and when each row is
-  due again, and hold or wait out the window rather than editing rows by hand.
+  due again, and hold or wait out the window rather than editing rows by hand. Which facts a restored
+  row *means* is a second question, answered in `docs/security.md` §2: its `addresses` are only the ones
+  the ledger had committed when the erasure ran, so an empty list there is not evidence the account
+  carried no traffic (#389).
 
 Back up before you restore, if the live database is still readable: the online backup in this section is
 safe to take while the router runs, and it is the only way back from a restore you did not want.

@@ -757,10 +757,19 @@ class PiiVaultIdentityOut(BaseModel):
 class PiiVaultHoldIn(BaseModel):
     """Why one subject's identity is being kept past the retention window (#293).
 
-    The reason is required and bounded: a hold is an extension of a privacy promise, so "because" is not
-    an acceptable answer, and the sentence is what the next reader of the row — including whoever
-    decides whether to clear it — has to be able to act on. It is recorded in plaintext, because it
-    describes the *operator's* decision rather than the subject's identity.
+    The reason is required and bounded, and the **bound is the only thing validated**: `min_length=3`
+    accepts "because". "because" is not an acceptable *answer*, but that standard is one the operator is
+    being asked to meet, not a check this schema runs — a word list would be stepped over by "abuse" and
+    would push someone holding a real incident into padding it with filler to get past a length check.
+
+    What makes a thin reason expensive instead is that the act is accountable all the way down: the
+    reason is logged in `pii_vault_held` beside the acting admin (`admin/pii_vault.py`), every read of
+    the identity beside it in `pii_vault_read`, and `GET /admin/api/v1/users/{id}/pii-vault` reports the
+    reason and `hold_by` to whoever is deciding whether to clear the hold (#389's first finding). So the
+    sentence matters because of who will read it, not because anything rejects it.
+
+    It is recorded in plaintext, because it describes the *operator's* decision rather than the
+    subject's identity.
     """
 
     reason: str = Field(min_length=3, max_length=300)

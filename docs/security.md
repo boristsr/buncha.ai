@@ -419,14 +419,30 @@ reports existence, age, expiry, hold, read count and the key id with **no decryp
 `GET …/pii-vault/identity?reason=…` is the router's only decrypting route, admin-only, and it requires
 a stated reason (3–300 characters) that is logged in `pii_vault_read` beside the acting admin and the
 subject. The row's `read_count` advances on every attempt, including a failed decrypt, because an
-attempt is a fact worth seeing. A vault row appears in no listing page, no notification, and no config
+attempt is a fact worth seeing. **The length bound is the only thing enforced** (#389): a hold posted
+with the reason `because` is accepted, stored, and reported back verbatim. A word list is deliberately
+not checked in — one step around it is `"abuse"`, and it would push whoever holds a real incident toward
+padding it with filler to get past a length-of-English test. What makes a thin reason expensive is the
+audit trail: `pii_vault_held`, `pii_vault_read` and the hold row itself each name the acting admin
+beside the reason, so whoever decides whether to clear the hold can see what they were given, and an
+accountability that reads as a machine's rule invites a bug report when someone's test posts `because`
+and gets a 200. A vault row appears in no listing page, no notification, and no config
 export (`docs/admin-api.md` §5 documents the four routes): the Users page keeps showing the anonymized
 projection, and nothing in the admin HTML or `admin/config_io.py` touches the table — asserted in
 `tests/test_deletion_vault.py` so a future page cannot quietly put PII in a listing.
 
 **What the vault never holds is traffic.** `RequestLog` stores token counts and not prompt bodies, and
 the vault copies none either: a row says who an account was and where its requests came from, not what
-it asked for. A database backup therefore carries the vault, and `docs/deployment.md` §8's restore
+it asked for. **Which requests "came from" means the ones the ledger had committed.** The vault selects
+addresses from committed `RequestLog` rows, and `routing/log_writer.py` bulk-inserts those rows on a
+two-second loop, so an account erased within that window of its last request keeps an identity row with
+no addresses — measured on one instance with one variable: erase 3.5 s after the traffic and the row
+holds `addresses=['127.0.0.1']` with `counts={'requests': 6}`; erase immediately after two completions
+that both returned 200 and it holds `addresses=[]` with `counts={'requests': 0}` (#389's second finding).
+An empty `addresses` on a recently-active account therefore means *as far as the ledger knew*, not
+*never any traffic* — the difference between clean and unknown, which the reader has to know before
+acting on it. The fix is not to make a GDPR-motivated delete wait behind the request path's write queue.
+A database backup therefore carries the vault, and `docs/deployment.md` §8's restore
 runbook states the two consequences: a restore under another `LLM_ROUTER_PII_SECRET` cannot read the
 rows, and restoring an older file brings back identities the purge had already deleted.
 
