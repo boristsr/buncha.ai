@@ -22,7 +22,7 @@ from sqlmodel import select
 
 from llm_agent.client import connect_and_run
 from llm_router.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
-from llm_router.db import get_session_factory
+from llm_router.db import get_session_factory, session_scope
 from llm_router.main import app as router_app
 from llm_router.models import (
     ClientKey,
@@ -285,6 +285,115 @@ async def test_authorization_reflects_share_scope():
             assert resp.json()["error"]["code"] == "model_not_found"
     finally:
         await _shutdown(engine, router)
+
+
+# --- #395 step 4: the request session must not span the upstream dispatch --------------
+
+# The proxy door takes one `session_scope` per request (shared by auth and eligibility) and used to
+# carry it — open, holding a live SQLite connection under `NullPool` — through a queue wait of up to
+# `queue_wait_timeout_s` and then the engine's whole answer time. #395 commits the session at the end
+# of admission instead. This is the guard that keeps it that way.
+#
+# It can only be tested from inside the dispatch: the fact is "at the instant an engine is dialled,
+# does the request still hold a database connection?", and nothing outside the hop can see it. So the
+# mock engine below answers the question as it answers the request. It reads the *session object*,
+# not a global connection counter, on purpose: the log writer and pin flusher open and close their own
+# connections on their own schedule, and a process-wide count would read their traffic as the
+# request's and fail on a busy run.
+#
+# `_traced_session_scope` wraps the production dependency rather than replacing it: it drives the real
+# generator to completion, so the #175 shielded teardown still runs and the session under observation
+# is the same object the door actually used.
+
+_traced_sessions: list = []
+
+
+async def _traced_session_scope():
+    """The real `session_scope`, with the session it yields recorded for the mock engine to inspect."""
+    inner = session_scope()
+    session = await inner.__anext__()
+    _traced_sessions.append(session)
+    try:
+        yield session
+    finally:
+        # Resume the production generator past its yield so its own commit/rollback/close teardown
+        # runs; the StopAsyncIteration that follows is how it ends.
+        try:
+            await inner.__anext__()
+        except StopAsyncIteration:
+            pass
+
+
+probe_engine = FastAPI()
+# What the engine saw, as it was dialled: the router session's transaction state, plus a control
+# sample proving the probe can read a held transaction at all.
+_probe_state: dict[str, object] = {}
+
+
+@probe_engine.get("/v1/models")
+async def _probe_models(request: Request):
+    port = request.url.port
+    return {"object": "list", "data": [
+        {"id": f"probe-chat-{port}", "object": "model", "owned_by": "mock", "context_length": 4096},
+    ]}
+
+
+@probe_engine.post("/v1/chat/completions")
+async def _probe_chat(request: Request):
+    body = await request.json()
+    _probe_state["held_at_dispatch"] = (
+        _traced_sessions[-1].in_transaction() if _traced_sessions else None
+    )
+    # Control: the same attribute on a session that is mid-read must say True. Without this, the
+    # assertion below would pass equally well on a probe that always answers False.
+    factory = get_session_factory()
+    async with factory() as control:
+        await control.exec(select(Server.id).limit(1))
+        _probe_state["held_control"] = control.in_transaction()
+    return {
+        "id": "chatcmpl-probe", "object": "chat.completion", "model": body.get("model"),
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "held"},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+async def test_proxy_releases_its_db_session_before_dialling_the_engine():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(probe_engine, engine_port)
+    _traced_sessions.clear()
+    _probe_state.clear()
+    router_app.dependency_overrides[session_scope] = _traced_session_scope
+    router = None
+    try:
+        router = await _start(router_app, router_port)
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port)
+
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            chat = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"probe-chat-{engine_port}",
+                      "messages": [{"role": "user", "content": "hi"}]},
+            )
+            # The walk still answers after its session was committed away — the ORM rows it carries
+            # (`choices`, and through them `ch.server` / `ch.sm`) are the risk the seam carries, and
+            # they stay readable because the session factory uses `expire_on_commit=False`.
+            assert chat.status_code == 200
+            assert chat.json()["choices"][0]["message"]["content"] == "held"
+    finally:
+        router_app.dependency_overrides.pop(session_scope, None)
+        await _shutdown(engine, router)
+
+    assert _probe_state.get("held_at_dispatch") is False, (
+        "the request still held a DB transaction when the engine was dialled: the proxy door is "
+        "carrying its session across the queue wait and the upstream hop again (#395)"
+    )
+    assert _probe_state.get("held_control") is True, "the probe cannot see a held transaction"
 
 
 async def test_missing_and_invalid_key_use_openai_envelope():

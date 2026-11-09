@@ -1913,6 +1913,24 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # walk may hop (#314) while the request's own eligibility does not change.
     allowed_ids = frozenset(c.server.id for c in choices)
 
+    # #395: the request's database work ends here. Everything below this line is the walk — a queue
+    # wait that can last `queue_wait_timeout_s` (60 s by default), then an engine hop that lasts as
+    # long as the model takes to answer, plus the whole stream. Under `NullPool` an idle session is
+    # not free: it is a live SQLite connection and its aiosqlite thread, held for all of that, which
+    # is #183's lesson read on the proxy side — a connection checked out across a network hop.
+    # Committing here ends the transaction the eligibility reads opened and gives the connection
+    # back for the duration of the hop. Two facts make that safe, both measured rather than assumed:
+    # the rows the walk still carries — `choices`, and through them `ch.server` / `ch.sm` — stay
+    # readable after the commit because the session factory uses `expire_on_commit=False`; and the
+    # dependency's own teardown commit afterwards costs no new connection at all. Nothing below
+    # touches `db`; if a future path did, SQLAlchemy would simply begin a new transaction, so the
+    # seam degrades to today's behaviour rather than to an error.
+    #
+    # This is also the precondition for swapping `NullPool` for a bounded pool (#395's own step,
+    # measured at +26 % throughput): one session checked out per in-flight request would make any
+    # pool size below the router's own concurrency a deadlock.
+    await db.commit()
+
     attempts = 0  # expensive attempts only — a route-absent answer never spends this (#233)
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
