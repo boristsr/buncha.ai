@@ -1098,6 +1098,16 @@ engine's refusal (#312's backoff, #32's failure window). With the router's cap l
 router's scheduler that refuses — which is the normal case, and the difference between a measured
 router decision and a measured engine one is the whole point of #133's error classes.
 
+One consequence of `--fleet` to know before a run leans on an engine-side number: every engine in the
+spec lives in **one process and one event loop** — that is what the mode exists for, one command and
+nothing to tear down. The simulated waits are `asyncio.sleep`, so waiting is free, but each request
+still pays Python to echo and account, so N engines share one core's worth of that and every one's
+latency stretches as offered load rises. When the run is about a router decision this is fine, and
+#384's B10 ran this exact shape (4 engines one process; the router capped the run at ~60 req/s against
+the 650–750 req/s each engine answers when driven directly, so the shared loop never mattered). When
+the measurement is about an engine's own capacity or its drain hint, give it a process of its own —
+one `sim_engine` per port — so a loop that is busy is not read as a machine that is full.
+
 Use it for the shape, not the absolute: the fixture answers in milliseconds unless you tell it not
 to, so a run's numbers describe the profile you wrote. `tests/test_sim_engine.py` asserts the shapes
 (a non-resident model costs `load-ms`, a warm turn costs less than a cold prefill, an eviction makes
