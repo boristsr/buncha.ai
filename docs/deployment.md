@@ -719,8 +719,9 @@ config restore cannot repair a damaged database.
 The durable state is one directory, so the restore is one file swap — with four steps around the copy
 that are easy to skip and each one is a different failure. Run them in this order:
 
-1. **Stop the router.** SQLite here is single-writer (WAL, `NullPool`, `busy_timeout=5000`, §2.3), so
-   replacing the file under a live process leaves it holding a database that changed underneath it.
+1. **Stop the router.** SQLite here is single-writer (WAL, `busy_timeout=5000`, a bounded connection
+   pool, §2.3), so replacing the file under a live process leaves it holding a database that changed
+   underneath it.
 2. **Write down what is live now** — `GET /admin/api/v1/config`, `GET /admin/api/v1/engine-keys`,
    `GET /admin/api/v1/session-epoch`. A restore is irreversible; these three answers are how you can
    tell afterwards what it took with it.

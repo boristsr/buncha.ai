@@ -290,9 +290,9 @@ async def test_authorization_reflects_share_scope():
 # --- #395 step 4: the request session must not span the upstream dispatch --------------
 
 # The proxy door takes one `session_scope` per request (shared by auth and eligibility) and used to
-# carry it — open, holding a live SQLite connection under `NullPool` — through a queue wait of up to
-# `queue_wait_timeout_s` and then the engine's whole answer time. #395 commits the session at the end
-# of admission instead. This is the guard that keeps it that way.
+# carry it — open, holding a live SQLite connection checked out of the pool for the whole of it —
+# through a queue wait of up to `queue_wait_timeout_s` and then the engine's whole answer time. #395
+# commits the session at the end of admission instead. This is the guard that keeps it that way.
 #
 # It can only be tested from inside the dispatch: the fact is "at the instant an engine is dialled,
 # does the request still hold a database connection?", and nothing outside the hop can see it. So the

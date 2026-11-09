@@ -133,7 +133,7 @@ def test_bearer_settings_update_survives_the_single_writer_db():
     """#183 regression: the bearer branch dirties `last_used_at` on its *dependency*
     session and the autoflush from the next query executes that UPDATE immediately.
     FastAPI keeps the dependency open until after the handler returns, and a file-backed
-    SQLite deployment has exactly one writer slot (NullPool + WAL), so a handler that
+    SQLite deployment has exactly one writer slot (WAL + `busy_timeout`), so a handler that
     opens its own session (set/clear_runtime_setting) was a second writer blocked until
     busy_timeout fired -> 500 "database is locked". This suite's file DB is exactly that
     shape, so a Bearer PUT /settings — both the set and the #121 clear path — pins it.

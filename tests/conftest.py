@@ -74,8 +74,8 @@ def _release_server_names():
     persists for the whole session, but several test modules reuse fixed server names
     ("direct", "tun", …) across test functions. Tombstoning leftovers excludes them from the
     index, so every test starts from a clean active-server slate and names never collide.
-    Done with a plain sqlite3 connection (the app uses NullPool, so no writer is held open at
-    teardown) to stay independent of the async test loop.
+    Done with a plain sqlite3 connection (the app's pooled connections are all returned by
+    teardown, so no writer is held open) to stay independent of the async test loop.
     """
     yield
     db = os.path.join(DATA_DIR, "llm_router.db")

@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import TimeoutError as DBPoolTimeoutError
 
 from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
 from .admin import analytics as admin_analytics
@@ -303,6 +304,37 @@ def create_app() -> FastAPI:
         if proxy_router.protocol_for_request(request) == ANTHROPIC:
             return exc.to_anthropic_response()
         return exc.to_response()
+
+    # #395 step 5: the bounded SQLite pool raises this when all of its connections are checked out
+    # for longer than the pool's own wait. Rendered as a refusal on purpose. `NullPool` could not
+    # raise it — it had no limit — and when the pool was tried anyway the ticket measured what the
+    # unhandled version looked like: 41 % of a run failed, p50 30.4 s, and the rows read as
+    # `500 no_json_body`. A router that cannot get a database connection is **at capacity**, which
+    # is exactly the condition the queue already answers with a named 503, and a client that sees a
+    # 500 has no idea whether its request ran.
+    #
+    # It is handled at the door rather than where it is raised because a checkout is lazy: the
+    # session is created at the start of the request and the connection is taken at its first query,
+    # which is inside the handler, so there is no single caller to catch it.
+    #
+    # The status is 503 and `Retry-After` is `queue_full`'s floor of 1 s, not a drain estimate: the
+    # router has not measured a queue in front of the pool, and #66's rule is that nothing is
+    # invented for something it has not measured.
+    @app.exception_handler(DBPoolTimeoutError)
+    async def _db_pool_exhausted(request, exc: DBPoolTimeoutError):
+        refusal = OpenAIAPIError(
+            503, "Router is at capacity; try again shortly", "rate_limit_error",
+            code="db_pool_exhausted", headers={"retry-after": "1"},
+        )
+        # Only the inference doors answer in an OpenAI-shape error; the admin API and the web UI
+        # keep the FastAPI contract (`{"detail": "…"}`, `admin/api.py:73`), because a caller reading
+        # an admin response schema must not be handed the OpenAI envelope.
+        if not request.url.path.startswith("/v1"):
+            return JSONResponse({"detail": refusal.message}, status_code=refusal.status,
+                                headers=refusal.headers)
+        if proxy_router.protocol_for_request(request) == ANTHROPIC:
+            return refusal.to_anthropic_response()
+        return refusal.to_response()
 
     app.include_router(tunnel_endpoint.router)
     app.include_router(proxy_router.router)  # OpenAI-compatible /v1
