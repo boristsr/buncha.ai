@@ -702,8 +702,10 @@ async def test_a_keyless_waiter_never_takes_the_owner_pass():
     owner = waiter(9, 100, 2)  # the *bottom* credentialed rank, so rank alone cannot decide it
     sched.enqueue(keyless)
     sched.enqueue(owner)
-    assert [e.user_id for e in sched.owner_heap] == [100]
-    assert [e.user_id for e in sched.shared_heap] == [None]
+    # One queue for the fleet (#393), so the owner pass is no longer two heaps: it is the first field of
+    # the award key. Asserted here because the release below can only show the pass working, not that
+    # the key — not a rank coincidence — is what made it.
+    assert sched._owner_order(owner) < sched._owner_order(keyless)
 
     sched.release()  # the freed slot goes to the owner's waiter, not to the keyless one
     assert owner.future.done()

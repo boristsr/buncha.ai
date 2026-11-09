@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import heapq
 import itertools
 import time
 import uuid
@@ -347,7 +346,8 @@ def test_wait_facts_counts_this_servers_live_waiters_for_one_model():
             entry.cancelled = cancelled
             if granted:
                 entry.future.set_result(None)  # granted: no longer waiting
-            heapq.heappush(sched.shared_heap, entry)
+            entry.server_id = sched.server_id
+            sched.wait_queue.put(entry)
 
         push("wanted", 5.0)
         push("wanted", 3.0)
@@ -582,7 +582,9 @@ def _live_scheduler(server_id: int):
 def _park_waiter(sched, model: str, waited_s: float) -> None:
     """A real waiter on this machine, back-dated — the same idiom as #333's starvation floor test,
     because a wait established by sleeping would depend on how loaded the test machine is (#226)."""
-    heapq.heappush(sched.shared_heap, QueueEntry(
+    entry = QueueEntry(
         rank=1, enqueue_time=time.monotonic() - waited_s, seq=next(_seq),
         future=asyncio.get_running_loop().create_future(), model=model,
-    ))
+    )
+    entry.server_id = sched.server_id
+    sched.wait_queue.put(entry)

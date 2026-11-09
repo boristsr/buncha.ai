@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import heapq
 import itertools
 import json
 import os
@@ -1346,15 +1345,17 @@ _seq_for_tests = itertools.count(1)
 def _park_waiter(server: Server, model: str, waited_s: float) -> None:
     """A waiter that has been queued on this machine for `model` for `waited_s` (#314's reader).
 
-    Pushed straight onto the scheduler's heap with a back-dated `enqueue_time`, because the age of a
-    waiter is the fact the starvation floor reads, and making that true by sleeping would make the
-    test's verdict depend on how loaded the machine running it is.
+    Attached straight to the fleet queue with a back-dated `enqueue_time`, because the age of a waiter
+    is the fact the starvation floor reads, and making that true by sleeping would make the test's
+    verdict depend on how loaded the machine running it is.
     """
     sched = scheduler_registry.get(server)
-    heapq.heappush(sched.shared_heap, QueueEntry(
+    entry = QueueEntry(
         rank=1, enqueue_time=time.monotonic() - waited_s, seq=next(_seq_for_tests),
         future=asyncio.get_running_loop().create_future(), model=model,
-    ))
+    )
+    entry.server_id = sched.server_id
+    sched.wait_queue.put(entry)
 
 
 async def test_a_model_the_router_just_evicted_is_not_loaded_back():

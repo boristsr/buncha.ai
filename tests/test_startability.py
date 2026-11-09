@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import heapq
 import importlib.util
 import itertools
 import pathlib
@@ -137,12 +136,13 @@ def _start(server_id: int, model: str):
 
 def _push(sched, *, rank: int, model: str = "m", allowed: frozenset[int],
           waited_s: float = 5.0) -> QueueEntry:
-    """A live waiter on this machine's heap, back-dated — the same idiom as #315's, so the measured
+    """A live waiter parked on this machine, back-dated — the same idiom as #315's, so the measured
     wait does not depend on how loaded the test machine is (#226)."""
     entry = QueueEntry(rank=rank, enqueue_time=time.monotonic() - waited_s, seq=next(_SEQ),
                        future=asyncio.get_running_loop().create_future(), user_id=2,
                        model=model, family="", allowed=allowed)
-    heapq.heappush(sched.shared_heap, entry)
+    entry.server_id = sched.server_id
+    sched.wait_queue.put(entry)
     sched.queued += 1
     return entry
 

@@ -1,13 +1,19 @@
 """Slot manager + priority queue + dispatcher (§6.2, §6.7).
 
-Per-server admission: a request tries a non-blocking slot grab; if the server is at
-`max_concurrent` it enqueues into a `heapq` keyed by `(rank, enqueue_time, seq)` and
-awaits a slot future. When a slot frees, the dispatcher hands it out in two passes —
-the server owner's queued requests first, then everyone else's. No preemption: an
-active request is never terminated for a higher-priority arrival. Queued waiters whose
-client disconnects are cancelled out of the queue immediately (#169): a vanished client
-must not hold queue capacity on a saturated server or draw warm-up effort for a response
-nobody awaits.
+Admission is per-server: a request tries a non-blocking slot grab; if the server is at
+`max_concurrent` it enqueues and awaits a slot future. **The waiters live in one fleet-wide queue**
+(`WaitQueue`, #393) rather than two heaps per machine; what is per-machine is the *selection* the
+dispatcher makes from it, which still answers to the machine the waiter was admitted against until
+`fleet_wide_queue_enabled` turns the ruled award order on. Selection is by a key, not by draining and
+re-pushing a heap, so the order a decision compares on is written down once.
+
+Per-machine the dispatcher still hands a freed slot out in two passes — the server owner's queued
+requests first, then everyone else's (§6.2), with #98's same-model and #154's same-family affinity
+ahead of both. No preemption: an active request is never terminated for a higher-priority arrival.
+Queued waiters whose client disconnects are cancelled out of the queue immediately (#169): a vanished
+client must not hold queue capacity on a saturated server or draw warm-up effort for a response
+nobody awaits. Cancelling drops the waiter from the accounting only; the entry stays in the queue
+until a selection skips it.
 
 Single-model mode (#98): a server flagged `single_model_mode` may only run concurrent
 requests that all target the SAME model (engines that keep one model resident churn —
@@ -46,12 +52,12 @@ today is unmeasurable and is exactly the bar #393's queue rewrite has to clear.
 from __future__ import annotations
 
 import asyncio
-import heapq
 import itertools
 import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..config import get_settings
 from ..logging_config import get_logger
@@ -114,21 +120,126 @@ class QueueEntry:
     # request it describes — including a row written by a refusal that ended its wait. First verdict
     # wins: the slot a waiter missed outranks the one it later took.
     shadow: BacklogShadow | None = field(compare=False, default=None)
+    # #393: the machine this waiter was admitted against, written by `ServerScheduler.enqueue` and read
+    # by every selection that still honours today's "a waiter waits on the machine it chose" rule. It is
+    # not a restriction on which machines *may* serve the request — `allowed` is that — and under
+    # `fleet_wide_queue_enabled` it stops meaning anything to the award: a waiter parked anywhere is a
+    # candidate for every machine in its allowed set. 0 = never parked (a hand-built test waiter).
+    server_id: int = field(compare=False, default=0)
+
+
+class WaitQueue:
+    """**One queue for every waiter in the fleet** (#393).
+
+    What used to be two heaps per machine — an owner's heap and a shared heap — is gone. A waiter parks
+    here, carries the machine it was admitted against, and the dispatcher **selects** from this one
+    queue instead of popping a machine's heap and re-pushing everything that did not match. A selection
+    and the stash-rescan it replaces decide the same waiter for the same slot, because the order they
+    compare on is written down once, here and in the key the caller passes.
+
+    One structure rather than a fleet-wide queue beside the per-machine ones is the ruling on #393:
+    *"build the single queue. Ditch the per machine queue."* The reason it is cheaper than the shared
+    backlog looked is that there is then nothing to **re-home** — a waiter never lives inside a
+    machine's queue, so the slot-release mis-wiring and the re-run of eligibility across machines that
+    made the counterfactual look like a rebuild of admission have no subject. What differs between
+    today's rule and the ruled one is *which predicate selects*, not where the waiter lives.
+
+    Removal is lazy, exactly as it was: #169 takes a departed caller out of the **accounting** the
+    moment its client vanishes (`cancel_waiter`) and leaves the entry here until a selection skips it,
+    so cancelling a waiter never costs a search. Readers therefore filter on `cancelled`, and on a
+    future already resolved — a granted waiter has stopped waiting.
+    """
+
+    def __init__(self) -> None:
+        self._entries: list[QueueEntry] = []
+
+    def put(self, entry: QueueEntry) -> None:
+        self._entries.append(entry)
+
+    def discard(self, entry: QueueEntry) -> None:
+        self._entries.remove(entry)
+
+    def waiting(self, server_id: int | None = None) -> list[QueueEntry]:
+        """Live waiters parked on `server_id`, or every live waiter when it is None.
+
+        A snapshot list on purpose: a selection that removes while iterating would skip entries, and a
+        caller that wants the raw list (`queued` accounting) asks for `parked`.
+        """
+        return [e for e in self._entries
+                if not e.cancelled and not e.future.done()
+                and (server_id is None or e.server_id == server_id)]
+
+    def parked(self, server_id: int) -> list[QueueEntry]:
+        """Entries parked here that have not been cancelled — granted ones included.
+
+        `outranking_waiters` needs this precise set: today it counted the two heaps, which held
+        exactly the not-cancelled entries, because a granted waiter had been popped out of them.
+        """
+        return [e for e in self._entries if not e.cancelled and e.server_id == server_id]
+
+    def all_entries(self) -> list[QueueEntry]:
+        return list(self._entries)
+
+    def take(self, *, where: Callable[[QueueEntry], bool],
+             key: Callable[[QueueEntry], tuple[Any, ...]]) -> QueueEntry | None:
+        """The best live waiter matching `where`, under `key`, removed from the queue.
+
+        `None` means nothing here matches — the same answer an empty heap gave, and every caller that
+        had to handle it still does. `where` carries the machine's capability half (#98's model gate,
+        #103's probe window, and under the fleet rule the machine's allowed-set); `key` carries the
+        award order, which is the only thing the two policies disagree about.
+        """
+        best: QueueEntry | None = None
+        best_key: tuple[Any, ...] | None = None
+        for entry in self._entries:
+            if entry.cancelled or entry.future.done() or not where(entry):
+                continue
+            candidate = key(entry)
+            if best is None or candidate < best_key:  # type: ignore[operator]
+                best, best_key = entry, candidate
+        if best is not None:
+            self.discard(best)
+        return best
+
+    def fail_parked(self, server_id: int, exc: BaseException) -> int:
+        """Fail every waiter parked on `server_id`: the machine went away. Returns how many.
+
+        `fail_all`'s old loop over two heaps, in one place. Under `fleet_wide_queue_enabled` the caller
+        may keep waiting elsewhere, so this is not the only way an entry leaves with an exception.
+        """
+        failed = 0
+        for entry in list(self._entries):
+            if entry.server_id != server_id:
+                continue
+            entry.cancelled = True
+            if not entry.future.done():
+                entry.future.set_exception(exc)
+            self.discard(entry)
+            failed += 1
+        return failed
+
+    def clear(self) -> None:
+        self._entries.clear()
 
 
 class ServerScheduler:
     def __init__(
         self, server_id: int, owner_id: int, max_concurrent: int,
         single_model_mode: bool = False,
+        wait_queue: WaitQueue | None = None,
     ) -> None:
         self.server_id = server_id
         self.owner_id = owner_id
         self.max_concurrent = max(1, max_concurrent)
         self.active = 0
         self.queued = 0
-        self.owner_heap: list[QueueEntry] = []
-        self.shared_heap: list[QueueEntry] = []
         self.closed = False
+        # The queue this machine selects its winners from. `SchedulerRegistry` injects the fleet's one
+        # queue into every scheduler it builds, so all machines draw from the same population (#393).
+        # A scheduler built without one gets its own: `ServerScheduler` is also constructed directly by
+        # tests, and two of those sharing a queue would grant each other's waiters — a fake machine
+        # with the same id would look like a candidate for another's slot.
+        self.wait_queue = wait_queue if wait_queue is not None else WaitQueue()
         # Single-model admission state (#98): in-flight requests counted per model, and
         # the model the dispatcher is currently batching (None when idle). A server whose
         # flag flips mid-batch keeps its in-flight models tracked, so the gate is honored
@@ -217,10 +328,10 @@ class ServerScheduler:
         self._dispatch_next()
 
     def enqueue(self, entry: QueueEntry) -> None:
-        # The owner's heap is an account's privilege (§6.1): a keyless waiter's `user_id` is None,
-        # which matches no owner, so it always lands on the shared heap (#208).
-        heap = self.owner_heap if entry.user_id == self.owner_id else self.shared_heap
-        heapq.heappush(heap, entry)
+        # One queue for every waiter (#393): the entry carries the machine it was admitted against, and
+        # that is what makes it *this* machine's queue depth for every counter and reader that asks.
+        entry.server_id = self.server_id
+        self.wait_queue.put(entry)
         self.queued += 1
         # A single-model deferral can queue while slots are free; if the server drained
         # (or was idle) between the failed grab and this enqueue, hand out immediately.
@@ -241,62 +352,49 @@ class ServerScheduler:
             self.current_model = next(iter(self.active_by_model), None)
         self._dispatch_next()
 
+    def _owner_order(self, entry: QueueEntry) -> tuple[int, int, float, int]:
+        """This machine's award order: §6.2's owner pass first, then plain `(rank, arrival, seq)`.
+
+        Two heaps popped in sequence used to *be* that order. With one queue the order is a key a
+        selection compares on, so it can only be written down once — which is also why #393's fleet rule
+        and today's rule can share every other mechanism: they differ in the predicate they select
+        with, and here and there in the key. A keyless waiter's `user_id` is None, which matches no
+        `owner_id`, so it lands in the second pass and never takes the owner's drain priority (#208).
+        """
+        return (0 if entry.user_id == self.owner_id else 1, entry.rank, entry.enqueue_time, entry.seq)
+
+    def _is_here(self, entry: QueueEntry) -> bool:
+        """The legacy binding: is this waiter parked on **this** machine?"""
+        return entry.server_id == self.server_id
+
     def _pop_next(self, exclude: set[str] | None = None) -> QueueEntry | None:
-        # Owner pass first, then shared pass (§6.2). Cancelled entries are skipped.
-        # `exclude` (probing models, #103) parks matching entries in a stash and re-pushes
-        # them, exactly like _pop_for_model's affinity rescan.
-        stashed: list[tuple[list[QueueEntry], QueueEntry]] = []
-        found: QueueEntry | None = None
-        for heap in (self.owner_heap, self.shared_heap):
-            while heap:
-                entry = heapq.heappop(heap)
-                if entry.cancelled:
-                    continue
-                if exclude and entry.model in exclude:
-                    stashed.append((heap, entry))
-                    continue
-                found = entry
-                break
-            if found is not None:
-                break
-        for heap, entry in stashed:
-            heapq.heappush(heap, entry)
-        return found
+        # Owner pass first, then the shared pass, cancelled waiters skipped (§6.2). `exclude`
+        # (probing models, #103) holds matching waiters back — the stash-and-repush this replaced
+        # existed only because a heap cannot be filtered without draining it; a selection over one
+        # queue leaves a non-matching waiter exactly where it was, in the same order.
+        return self.wait_queue.take(
+            where=lambda e: self._is_here(e) and not (exclude and e.model in exclude),
+            key=self._owner_order,
+        )
 
     def _pop_for_model(self, model: str) -> QueueEntry | None:
         """Owner→shared passes restricted to waiters targeting `model` (#98 affinity).
 
-        The heaps are globally ordered by (rank, time, seq); non-matching entries are
-        drained into a stash and re-pushed to their own heap, so ordering and the two
-        passes are preserved. Queues are bounded (queue_per_server_factor ×
-        max_concurrent), so the rescan is cheap."""
-        stashed: list[tuple[list[QueueEntry], QueueEntry]] = []
-        found: QueueEntry | None = None
-        for heap in (self.owner_heap, self.shared_heap):
-            while heap:
-                entry = heapq.heappop(heap)
-                if entry.cancelled:
-                    continue
-                if entry.model == model:
-                    found = entry
-                    break
-                stashed.append((heap, entry))
-            if found is not None:
-                break
-        for heap, entry in stashed:
-            heapq.heappush(heap, entry)
-        return found
+        Same order as `_pop_next`; the rescan-and-stash this replaces preserved that order by hand
+        because a heap has no way to ask for a subset, and a key does."""
+        return self.wait_queue.take(where=lambda e: self._is_here(e) and e.model == model,
+                               key=self._owner_order)
 
     def wait_facts(self, model: str, *, now: float | None = None) -> tuple[int, float]:
         """How many live waiters on **this server** target `model`, and the wait they have accrued.
 
         The per-server projection of #314's `backlog_by_model()`, for a decision that is about one
         machine rather than the fleet: #344's eviction price asks "how much waiting is this server's
-        queue holding", and the fleet-wide reader is a scan over every server's heaps — the one its
-        own docstring says is not on the request path. Same exclusions as that reader makes, for the
-        same reasons (#169's departed callers stay in the heap until something pops them, and a
-        waiter whose future is already resolved has been granted and is no longer waiting), and the
-        same bound: a server's heaps are capped by `queue_per_server_factor * max_concurrent`.
+        queue holding", and the fleet-wide reader is a scan over the whole queue — the one its own
+        docstring says is not on the request path. Same exclusions as that reader makes, for the same
+        reasons (#169's departed callers stay in the queue until a selection skips them, and a waiter
+        whose future is already resolved has been granted and is no longer waiting), and the same bound:
+        this machine's share of the queue is capped by `queue_per_server_factor * max_concurrent`.
 
         `waited_s` is the *sum* of the waiters' elapsed wait rather than the oldest one: #344 prices
         a swap against the queueing it removes, and that is the whole cohort's wait, not one
@@ -308,12 +406,11 @@ class ServerScheduler:
         now = now if now is not None else time.monotonic()
         waited = 0.0
         waiting = 0
-        for heap in (self.owner_heap, self.shared_heap):
-            for entry in heap:
-                if entry.cancelled or entry.future.done() or entry.model != model:
-                    continue
-                waiting += 1
-                waited += max(0.0, now - entry.enqueue_time)
+        for entry in self.wait_queue.waiting(self.server_id):
+            if entry.model != model:
+                continue
+            waiting += 1
+            waited += max(0.0, now - entry.enqueue_time)
         return waiting, waited
 
     def outranking_waiters(self, rank: int, user_id: int | None) -> int:
@@ -332,47 +429,32 @@ class ServerScheduler:
         is plain-order ahead of rank-aware drain; it answers "is somebody better-ranked waiting",
         not "exactly who goes next".
 
-        Read-only and bounded: the heaps are capped by `queue_per_server_factor * max_concurrent`
-        (§5), so this is a scan over a queue the server is already holding.
+        Read-only and bounded: this machine's share of the queue is capped by
+        `queue_per_server_factor * max_concurrent` (§5), so this is a scan over a queue the server is
+        already holding.
         """
-        heaps = (self.owner_heap,) if user_id == self.owner_id else (self.owner_heap,
-                                                                    self.shared_heap)
-        return sum(1 for heap in heaps
-                   for entry in heap if not entry.cancelled and entry.rank < rank)
+        entries = self.wait_queue.parked(self.server_id)
+        if user_id == self.owner_id:
+            entries = [e for e in entries if e.user_id == self.owner_id]
+        return sum(1 for entry in entries if entry.rank < rank)
 
     def _peek_head(self) -> QueueEntry | None:
-        """Best-ranked live waiter across both heaps, without popping (affinity peek)."""
+        """Best-ranked live waiter on this machine, without taking it (affinity peek)."""
         best: QueueEntry | None = None
-        for heap in (self.owner_heap, self.shared_heap):
-            for entry in heap:
-                if entry.cancelled:
-                    continue
-                if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
-                    best.rank, best.enqueue_time, best.seq
-                ):
-                    best = entry
+        for entry in self.wait_queue.waiting(self.server_id):
+            if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
+                best.rank, best.enqueue_time, best.seq
+            ):
+                best = entry
         return best
 
     def _pop_for_family(self, family: str) -> QueueEntry | None:
         """Owner→shared passes restricted to waiters of `family` (#154 drain affinity).
 
-        Same stash-rescan shape as _pop_for_model: order and the two passes preserved."""
-        stashed: list[tuple[list[QueueEntry], QueueEntry]] = []
-        found: QueueEntry | None = None
-        for heap in (self.owner_heap, self.shared_heap):
-            while heap:
-                entry = heapq.heappop(heap)
-                if entry.cancelled:
-                    continue
-                if entry.family == family:
-                    found = entry
-                    break
-                stashed.append((heap, entry))
-            if found is not None:
-                break
-        for heap, entry in stashed:
-            heapq.heappush(heap, entry)
-        return found
+        Same order and same selection shape as `_pop_for_model`: the rescan that filtered by family
+        existed only because a heap has no way to ask for a subset."""
+        return self.wait_queue.take(where=lambda e: self._is_here(e) and e.family == family,
+                               key=self._owner_order)
 
     def _prefers_family(self, head: QueueEntry | None) -> bool:
         """#154's drain-point preference condition, stated once.
@@ -527,14 +609,15 @@ class ServerScheduler:
             self.queued = max(0, self.queued - 1)
 
     def fail_all(self, exc: BaseException) -> None:
-        """Server went away: fail every queued waiter and stop admitting."""
+        """Server went away: fail every waiter parked on it and stop admitting.
+
+        Today a waiter's only home was this machine's two heaps, so "the server died" and "your wait is
+        over" are the same event. Under #393's fleet rule a waiter may keep waiting for another
+        machine, which is a different act and lives in the registry; this stays the terminal one while
+        the flag is off.
+        """
         self.closed = True
-        for heap in (self.owner_heap, self.shared_heap):
-            for entry in heap:
-                entry.cancelled = True
-                if not entry.future.done():
-                    entry.future.set_exception(exc)
-            heap.clear()
+        self.wait_queue.fail_parked(self.server_id, exc)
         self.queued = 0
         self.active_by_model.clear()
         self.current_model = None
@@ -593,6 +676,11 @@ class SharedBacklogPick:
 class SchedulerRegistry:
     def __init__(self) -> None:
         self._by_server: dict[int, ServerScheduler] = {}
+        # **The fleet's one queue** (#393). Owned here and injected into every scheduler this registry
+        # builds, so "one queue for every waiter" is a property of the live router rather than of the
+        # module — a `ServerScheduler` constructed outside the registry (a test's scratch machine) gets
+        # its own queue and cannot have its waiters granted by, or grant, a real machine's slot.
+        self.wait_queue = WaitQueue()
         # #397: the load-state projection, one machine's worth of facts each. Deliberately *not* keyed
         # inside `ServerScheduler`: schedulers are created on a machine's first admission, and residency
         # has been learnable since #366 from the health cycle alone. A projection hung off the scheduler
@@ -646,6 +734,7 @@ class SchedulerRegistry:
             sched = ServerScheduler(
                 server.id, server.owner_id, server.max_concurrent,
                 single_model_mode=server.single_model_mode,
+                wait_queue=self.wait_queue,
             )
             self._by_server[server.id] = sched
         else:
@@ -664,7 +753,7 @@ class SchedulerRegistry:
     def backlog_by_model(self) -> list[ModelBacklog]:
         """Waiting requests grouped by the model they target, across every server (#314).
 
-        Read from the heaps rather than from the `queued` counters: those say how many waiters a
+        Read from the queue rather than from the `queued` counters: those say how many waiters a
         server holds, not what they are waiting *for*, and the model is the whole point of this
         reader. The scan is bounded by the queue limits themselves (`queue_per_server_factor ×
         max_concurrent` per server, `queue_global_depth` fleet-wide), so it is cheap enough for a
@@ -672,22 +761,16 @@ class SchedulerRegistry:
         the request path.
 
         Two kinds of entry are not a backlog. A cancelled one: #169 drops a waiter from the
-        accounting the moment its client vanishes, but the heap entry itself stays until something
-        pops it (lazy deletion), so a departed caller must be skipped here. And a waiter whose slot
-        future is already resolved: it has been granted, so it is no longer waiting.
+        accounting the moment its client vanishes, but the queue entry itself stays until something
+        selects past it (lazy deletion), so a departed caller must be skipped here. And a waiter
+        whose slot future is already resolved: it has been granted, so it is no longer waiting.
         """
         now = time.monotonic()
         by_model: dict[str, dict[int, tuple[int, float]]] = {}
-        for server_id, sched in self._by_server.items():
-            for heap in (sched.owner_heap, sched.shared_heap):
-                for entry in heap:
-                    if entry.cancelled or entry.future.done():
-                        continue
-                    seen = by_model.setdefault(entry.model, {}).get(server_id)
-                    count, earliest = seen or (0, entry.enqueue_time)
-                    by_model[entry.model][server_id] = (
-                        count + 1, min(earliest, entry.enqueue_time),
-                    )
+        for entry in self.wait_queue.waiting():
+            seen = by_model.setdefault(entry.model, {}).get(entry.server_id)
+            count, earliest = seen or (0, entry.enqueue_time)
+            by_model[entry.model][entry.server_id] = (count + 1, min(earliest, entry.enqueue_time))
         rows: list[ModelBacklog] = []
         for model, per_server in by_model.items():
             rows.append(ModelBacklog(
@@ -709,15 +792,16 @@ class SchedulerRegistry:
 
         This is the counterfactual of the design #315's body records — one queue of waiters, each with
         an allowed-server rule, a freed slot going to the best-ranked waiter whose rule matches the
-        machine and whose model that machine can serve now. It is built from the heaps the router
-        already holds rather than from a second queue, because a shadow that ranked a parallel copy
+        machine and whose model that machine can serve now. It is built from the one queue the router
+        already holds rather than from a second structure, because a shadow that ranked a parallel copy
         of the truth would measure its own bookkeeping.
 
         What it keeps is what today's dispatcher knows about the *machine*: #98's model gate and #103's
-        probe window, through `ServerScheduler._may_take`. What it drops is queue shape — per-server
-        heap locality, §6.2's owner pass, #98's batch order, #154's family preference — so the order is
-        plain `(rank, enqueue_time, seq)` across every server, exactly §6.1's priority with #208's
-        keyless tier below it.
+        probe window, through `ServerScheduler._may_take`. What it drops is queue shape — §6.2's owner
+        pass, #98's batch order, #154's family preference — so the order is plain
+        `(rank, enqueue_time, seq)` across every waiter, exactly §6.1's priority with #208's keyless
+        tier below it. #393's build adds this pick's *selection rule* to the dispatcher, not a second
+        place to look for waiters: the waiters were always one queue's worth.
 
         A waiter with no recorded allowed rule is not a candidate: an unknown rule is neither an
         exclusion nor a guess (#66), and inventing eligibility for it would put a machine in the
@@ -736,19 +820,18 @@ class SchedulerRegistry:
             return None
         best: QueueEntry | None = None
         eligible = 0
-        for sched in self._by_server.values():
-            for heap in (sched.owner_heap, sched.shared_heap):
-                for entry in heap:
-                    # Same two exclusions `backlog_by_model` makes: a departed caller still sitting in
-                    # the heap, and a waiter whose slot has already been granted.
-                    if entry.cancelled or entry.future.done() or not entry.allowed:
-                        continue
-                    if server_id not in entry.allowed or not target._may_take(entry.model):
-                        continue
-                    eligible += 1
-                    if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
-                            best.rank, best.enqueue_time, best.seq):
-                        best = entry
+        for entry in self.wait_queue.waiting():
+            # Same two exclusions `backlog_by_model` makes: a departed caller still sitting in the
+            # queue, and a waiter whose slot has already been granted. `waiting()` has already dropped
+            # both; what remains is the machine's own rules.
+            if not entry.allowed:
+                continue
+            if server_id not in entry.allowed or not target._may_take(entry.model):
+                continue
+            eligible += 1
+            if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
+                    best.rank, best.enqueue_time, best.seq):
+                best = entry
         if best is None:
             return None
         # `best` is counted too, and on the row of the request it describes the interesting number is
@@ -776,6 +859,9 @@ class SchedulerRegistry:
     def clear(self) -> None:
         self._by_server.clear()
         self.load_states.reset()
+        # One queue for the fleet, so one clear has to empty it: a waiter left here between tests would
+        # be selected by the next case's dispatcher and granted a slot it was never admitted against.
+        self.wait_queue.clear()
 
 
 scheduler_registry = SchedulerRegistry()

@@ -135,9 +135,10 @@ def _server_row(server_id: int) -> Server:
     return asyncio.run(_go())
 
 
-def _enqueue(server_id: int, model: str, waited_s: float, *, owner_heap: bool = False,
+def _enqueue(server_id: int, model: str, waited_s: float, *, owner: bool = False,
              cancelled: bool = False, granted: bool = False) -> None:
-    """One waiter as the dispatcher sees it: queued `waited_s` ago, on the owner's heap or the shared one.
+    """One waiter as the dispatcher sees it: queued `waited_s` ago, taking the owner's pass or the
+    shared one (`owner` selects whose waiter it is), parked on this machine.
 
     `queued` is bumped to match, exactly as `ServerScheduler.enqueue` does, so the per-server counter
     the dashboard tiles read stays consistent with what this reader reports.
@@ -147,8 +148,10 @@ def _enqueue(server_id: int, model: str, waited_s: float, *, owner_heap: bool = 
         rank=4, enqueue_time=time.monotonic() - waited_s, seq=0,
         future=_done_future() if granted else _pending_future(),
         cancelled=cancelled, model=model,
+        user_id=sched.owner_id if owner else None,
     )
-    (sched.owner_heap if owner_heap else sched.shared_heap).append(entry)
+    entry.server_id = sched.server_id
+    sched.wait_queue.put(entry)
     sched.queued += 1
 
 
@@ -166,7 +169,7 @@ def test_a_model_backlog_is_reported_as_one_row_with_its_longest_wait():
     mx, my, mz = f"x-{uid}", f"y-{uid}", f"z-{uid}"
     try:
         _enqueue(a, mx, 4.0)
-        _enqueue(a, mx, 1.0, owner_heap=True)   # the owner's pass is still the same backlog
+        _enqueue(a, mx, 1.0, owner=True)        # the owner's pass is still the same backlog
         _enqueue(b, mx, 2.0)
         _enqueue(b, my, 3.0)
         _enqueue(a, mx, 9.0, cancelled=True)    # #169: a vanished client is not a backlog

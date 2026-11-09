@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import heapq
 import importlib.util
 import itertools
 import os
@@ -131,13 +130,16 @@ def _peek(server_id: int) -> ServerScheduler:
 def _push(sched: ServerScheduler, *, rank: int, model: str = "m", user_id: int | None = 2,
           family: str = "", waited_s: float = 1.0,
           allowed: frozenset[int] = frozenset()) -> QueueEntry:
-    """A live waiter parked on this machine's heap, back-dated — the same idiom as #344's parked waiter,
-    because a wait established by sleeping would depend on how loaded the test machine is (#226)."""
+    """A live waiter parked on this machine, back-dated — the same idiom as #344's parked waiter,
+    because a wait established by sleeping would depend on how loaded the test machine is (#226).
+
+    Attaches to the fleet queue without going through `enqueue`, which would immediately dispatch:
+    these cases want a waiter standing still while they ask what a slot *would* have been given."""
     entry = QueueEntry(rank=rank, enqueue_time=time.monotonic() - waited_s, seq=next(_SEQ),
                        future=asyncio.get_running_loop().create_future(), user_id=user_id,
                        model=model, family=family, allowed=allowed)
-    heap = sched.owner_heap if user_id == sched.owner_id else sched.shared_heap
-    heapq.heappush(heap, entry)
+    entry.server_id = sched.server_id
+    sched.wait_queue.put(entry)
     sched.queued += 1
     return entry
 
