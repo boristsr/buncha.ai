@@ -28,7 +28,7 @@
   // the inline Save button above is the no-JS path.
   //
   // #372 adds the other half of what "changed" means: the same snapshot of the page decides which
-  // fields a Save posts. The page is one form over all 18 cards, so a plain submit sends 98 fields
+  // fields a Save posts. The page is one form over all 18 cards, so a plain submit sends 99 fields
   // and the server read the rest of the document as writes — one keystroke in the instance name
   // answered `updated 3 setting(s), reset 96 to env default` and re-created rows nobody had touched.
   (function () {

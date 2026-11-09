@@ -180,16 +180,20 @@ offering the model.
 
 ## 6. Admission and queueing
 
-**Every queue is per-server.** `routing/scheduler.py::ServerScheduler` holds one scheduler per server,
-keyed by server id in `scheduler_registry`. There is **no fleet-wide queue** — #315's single shared
-backlog is approved and not built (§12), and `queue_global_depth` (`256`) is only a fleet-wide refusal
-cap checked at admission. A `ServerScheduler.shared_heap` is that server's non-owner heap, not a
-shared queue.
+**One queue for the fleet; the selection is per-machine.** #393's first commit removed the two heaps
+each `ServerScheduler` used to hold. Waiters now park in a single `WaitQueue` owned by
+`scheduler_registry` and injected into every scheduler it builds, and each entry records the machine it
+was admitted against (`QueueEntry.server_id`). What has stayed per-machine is **which waiter a freed
+slot is awarded**: while `fleet_wide_queue_enabled` is off (the default), a machine selects only from
+the waiters parked against it, so the single queue is a structure and not yet a policy. That is why
+`queue_global_depth` (`256`) is still only a fleet-wide refusal cap checked at admission (§12).
 
 Each server has `max_concurrent` slots (a column on the server row, default 1, #145). A request first
-tries a **non-blocking** slot grab; failing that it is enqueued into a heap ordered
-`(rank, enqueue_time, seq)` and awaits a slot. There is **no preemption** — an active request is never
-terminated for a higher-priority arrival.
+tries a **non-blocking** slot grab; failing that it is enqueued and awaits a slot. A freed slot is
+awarded by **comparing an award key across the queue** — the heaps' pop-into-a-stash-and-repush-everything
+shape is gone, so the order a decision compares on is written down once, and a non-matching waiter stays
+in the queue in the same position. There is **no preemption** — an active request is never terminated for
+a higher-priority arrival.
 
 Queue bounds and drain order:
 
@@ -197,9 +201,16 @@ Queue bounds and drain order:
   saturated, and the next request for it is refused rather than queued.
 * **Fleet-wide**: `scheduler_registry.global_queued()` at `queue_global_depth` (`256`) answers the
   same `503 queue_full`.
-* **Two heaps, two passes**: a slot frees to the server **owner's** waiters first, then everyone else
-  (§6.1/#6.2 — the owner heap is an account privilege). A keyless waiter's `user_id` is null, so it
-  always lands on the shared heap (#208).
+* **Award order, two possible keys** (`ServerScheduler._owner_order` / `_ruled_order`, chosen per
+  selection by `_award_key`): with `fleet_wide_queue_enabled` **off**, `(owner pass, rank, arrival, seq)`
+  — a slot frees to the server **owner's** waiters first, then everyone else, an account privilege that
+  outranks priority itself: the privilege #315 measured against, which #393 was ruled to reverse on
+  2026-11-09. A keyless waiter's `user_id` is null, so it never takes the owner pass (#208). With the
+  flag **on**, `(rank, owner pass, arrival, seq)`: rank wins everywhere, and the owner's account breaks
+  ties only inside an equal rank. Neither key carries a capability: #98's model gate, #103's probe window
+  and #333's swap guard are enforced by the selection **predicate**, ahead of any order, so no priority
+  and no ownership reaches a machine that cannot start the model (#393's invariant, and why the flag
+  cannot raise router-caused swaps).
 * **Single-model gate** (#98): while a `single_model_mode` server is busy, a freed slot goes only to
   waiters for an **in-flight model**. Other-model waiters stay queued until that model has fully
   drained.
@@ -228,20 +239,20 @@ needs, not a queue depth per machine. It is read by the queue view, by #333's st
 #334's pre-warm; it is deliberately not on the request path.
 
 **#315's shadow measures the alternative queue and dispatches nothing** (`backlog_shadow_enabled`,
-`true`). At each freed slot `SchedulerRegistry.shared_backlog_pick` reads **every** server's heaps for
+`true`). At each freed slot `SchedulerRegistry.shared_backlog_pick` reads the fleet's one queue for
 the best-ranked live waiter whose allowed-server rule permits this machine and whose model this machine
 may take now, in plain `(rank, enqueue_time, seq)` order with no owner pass — #315's one shared backlog,
-built from the queues the router already holds rather than from a parallel copy that would measure its
-own bookkeeping. The allowed-server rule is recorded on the waiter at enqueue (`QueueEntry.allowed`, the
-candidate list §4 built for it); a hard route is already inside it, a `<server>/` prefix or a
+computed from the waiters the router already holds rather than from a parallel copy that would measure
+its own bookkeeping. The allowed-server rule is recorded on the waiter at enqueue (`QueueEntry.allowed`,
+the candidate list §4 built for it); a hard route is already inside it, a `<server>/` prefix or a
 `previous_response_id` turn each yielding one machine, while a pin is deliberately not subtracted,
 because §6.4's pin is a preference. A waiter with no recorded rule is not a candidate at all: an unknown
 rule is neither an exclusion nor a guess (#66).
 
-`routing/shared_backlog` then compares that pick with the waiter this server's heap chose and books the
-difference on the waiter's log row (§10). Each verdict names the rule whose removal made the two picks
-differ, so the evidence separates the design's four policy questions instead of counting them as one
-disagreement:
+`routing/shared_backlog` then compares that pick with the waiter this machine's selection chose, and
+books the difference on the waiter's log row (§10). Each verdict names the rule whose removal made the
+two picks differ, so the evidence separates the design's four policy questions instead of counting them
+as one disagreement:
 
 | Verdict | What it says |
 | --- | --- |
@@ -249,12 +260,13 @@ disagreement:
 | `owner_pass` | §6.2's owner pass put this machine's owner ahead of a waiter a global queue would rank or time first — the reversal #315's body records as approved. `backlog_alt_rank` says whether the other waiter beat it on rank or only on arrival. |
 | `batch` | #98 handed the freed slot to the model this engine is batching, ahead of a better-ranked waiter for another model already in flight on it. Removing the batch is what lets two models interleave on an engine that churns when they do. |
 | `affinity` | #154's same-family preference deferred the global queue's pick: the churn-versus-starvation trade, priced by nothing here and readable as a rank difference. |
-| `cross_server` | The global queue preferred a waiter sitting in **another machine's** queue, purely on rank or arrival. Today's dispatcher cannot see it because it only ever looks at its own heap — the locality cost #315 exists to remove, and what #345 turns into an act. |
+| `cross_server` | The global queue preferred a waiter sitting in **another machine's** queue, purely on rank or arrival. Today's dispatcher cannot see it because it only ever selects from the waiters parked on its own machine — the locality cost #315 exists to remove, and what #393's cross-machine half and #345 turn into an act. |
 | `idle_fill` | This machine freed a slot its own queue could not fill while the global backlog held a waiter entitled to it. Booked on the **passed-over** waiter's row, because there is no winner row to carry it; on a `queue_timeout` row it is §6's terminal-wait rule failing in the concrete. |
 
 What the shadow keeps is what today's dispatcher knows about the **machine** — #98's model gate and
 #103's probe window, so which models are admissible at all never shows up as a difference — and what it
-drops is queue shape: heap locality, the owner pass, the batch order, and the family preference. What it
+drops is queue shape: which machine the waiter was admitted against, the owner pass, the batch order,
+and the family preference. What it
 **could not** say, until #397, was whether this machine's engine could have *begun* the preferred
 waiter's model: #305's third axis lived in `routing/warmth` and the scheduler must not reach into it, so
 every verdict above was a reachability claim and an `idle_fill` row could not tell an under-used machine
@@ -503,10 +515,10 @@ time out when a server is saturated. Nothing can mint the keyless tier: the REST
 form and the header parser all refuse `anonymous`, so a client cannot demote itself into it.
 
 Priority does **not** select servers. It affects routing in exactly two places: the queue order above,
-and #6.1's node affinity inside the score (§5). The server owner's heap (§6) is a separate account
-privilege, not a rank. The ledger records `key_priority` on every row and `request_priority` — null for
-a keyless request, because writing the neutral weight it routed on would put a priority in the row that
-no client asked for (#66).
+and #6.1's node affinity inside the score (§5). The server owner's pass (§6) is a separate account
+privilege, not a rank — until `fleet_wide_queue_enabled` makes it the tie-break inside an equal one. The
+ledger records `key_priority` on every row and `request_priority` — null for a keyless request, because
+writing the neutral weight it routed on would put a priority in the row that no client asked for (#66).
 
 ## 10. What routing records
 
@@ -629,14 +641,26 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
 
 * **#315 — one shared backlog of waiters**, each carrying an allowed-server rule, dispatched to
   machines as they become available and only when that machine can serve the waiter now (maintainer,
-  2026-11-02). It supersedes §6's "a queue-timeout waiter is not retried on another server" and would
-  re-derive `queue_per_server_factor` and `queue_wait_timeout_s`. **The act is not built**: §6 describes
-  per-server queues, and #314's part of that direction — never queue when another candidate can start
-  now, `queue_full` falls through — is built and is described in §5 and §6. What *is* built is the
-  measurement half, §6's shadow: the counterfactual queue is computed against live traffic and decides
-  nothing, because the ticket's acceptance bar — no rank's wait grows past today's equivalent — can only
-  be read from rows a fleet produced, and because two written rules (§6's terminal wait, §6.2's absolute
-  owner pass) are reversed by the act rather than by the shadow.
+  2026-11-02; #393's ruling of 2026-11-09 built it, "ditch the per machine queue"). What has landed is
+  the queue itself: waiters park in one fleet-wide `WaitQueue` and every machine selects from it (§6).
+  What has **not** landed is dispatching *across* machines — a freed slot is still only ever awarded to
+  a waiter admitted against that machine — because the grant does not currently travel back: `Slot`
+  binds the machine the caller asked for, so a machine awarding another's waiter would hold a slot
+  nothing releases while the caller forwarded to a machine that granted nothing. Building that half
+  means the grant travelling back on the slot and re-deriving the per-machine facts §4, §5 and §6.4
+  computed for the machine the waiter parked against. `queue_global_depth` remains a fleet-wide refusal
+  cap, and §6's terminal queue timeout stays terminal: in one queue the waiter already contested every
+  machine it was allowed on, so there is nothing left to retry onto — the verdict means "nothing in the
+  fleet could start this within the wait". Also unbuilt here: §6.2's owner pass stays the live award
+  order, while the ruled replacement (rank first, owner breaking ties) exists only as
+  `fleet_wide_queue_enabled`, default **off** — see below.
+* **#393's ruled award order is built and switched off.** `fleet_wide_queue_enabled` on makes rank
+  dominate and the server owner's account break ties inside an equal rank (§6). It is off because the
+  acceptance bar the ruling set is two measurements on a live fleet — router-caused swaps per window
+  must not rise, and no rank's wait may regress on a machine with no owner traffic — and no fleet has
+  produced those rows yet. A reader who finds the flag on should expect exactly one visible change: on
+  a busy owned server, a stranger's high-priority request takes the freed slot ahead of the owner's
+  low-priority one.
 * **#312/#313's replication** — a second resident copy of a model on a second machine when the first is
   saturated. Approved as *react* (pay the load when a compatible server and a queued request exist, no
   predictor while traffic is present); the idle-time half is built as #334 (§7). Two resident copies
@@ -675,6 +699,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315) |
 | `queue_per_server_factor` | `10` | §6 — one server's waiting limit, × `max_concurrent` |
 | `queue_wait_timeout_s` | `60` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling |
+| `fleet_wide_queue_enabled` | `false` | §6 — #393's ruled award order: rank first, the server owner breaking ties inside an equal rank |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |
 | `cancel_inflight_on_disconnect` | `true` | §8 — #322's watch over the **dispatched engine call**; not the warm gate's wait, whose abandoned row #361 classifies as `client_cancelled` (#360 owns the wait) |

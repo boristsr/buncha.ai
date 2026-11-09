@@ -3,10 +3,11 @@ and the slot scheduler (owner pass, FIFO, queue caps)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 import pytest
 
-from llm_router.config import get_settings
+from llm_router.config import Settings, get_settings
 from llm_router.models import (
     ConnectMode,
     KeyPriority,
@@ -251,6 +252,142 @@ async def test_scheduler_owner_pass_then_rank():
     # Owner pass first (owner entries before any shared entry), then rank order.
     assert [e.user_id for e in granted] == [100, 100, 200, 200]
     assert [e.rank for e in granted] == [5, 9, 1, 2]
+
+
+@contextlib.contextmanager
+def _award_order(fleet_wide: bool):
+    """#393's kill switch on the cached settings instance, restored afterwards.
+
+    The award order is read once per selection, so a test that wants one order for one release has to
+    hold the switch steady across that release — which is what this does.
+    """
+    settings = get_settings()
+    old = settings.fleet_wide_queue_enabled
+    settings.fleet_wide_queue_enabled = fleet_wide
+    try:
+        yield
+    finally:
+        settings.fleet_wide_queue_enabled = old
+
+
+async def test_ruled_award_order_puts_rank_first_and_ownership_second():
+    """#393 on: the ruled order — a high-priority stranger outranks the owner's low-priority request.
+
+    Same four waiters as §6.2's owner-pass test above, so the two cases differ **only** by the switch,
+    which is the point of testing them as a pair: the reversal is one field swap in one key, and the
+    pair of tests is the readable statement of what that swap costs.
+    """
+    sched = ServerScheduler(server_id=1, owner_id=100, max_concurrent=1)
+    assert sched.try_acquire()  # one active slot
+
+    loop = asyncio.get_running_loop()
+
+    def entry(rank: int, user_id: int) -> QueueEntry:
+        return QueueEntry(rank=rank, enqueue_time=0.0, seq=rank, future=loop.create_future(),
+                           user_id=user_id)
+
+    shared_hi = entry(1, 200)   # shared, highest priority
+    owner_lo = entry(9, 100)    # owner, lowest priority
+    owner_mid = entry(5, 100)   # owner, mid priority
+    shared_lo = entry(2, 200)   # shared, low priority
+    for e in (shared_hi, owner_lo, owner_mid, shared_lo):
+        sched.enqueue(e)
+
+    granted: list[QueueEntry] = []
+    with _award_order(True):
+        for _ in range(4):
+            sched.release()
+            for e in (shared_hi, owner_lo, owner_mid, shared_lo):
+                if e.future.done() and e not in granted:
+                    granted.append(e)
+
+    # Rank everywhere; the owner's two requests land wherever their rank puts them.
+    assert [e.rank for e in granted] == [1, 2, 5, 9]
+
+
+async def test_ruled_award_order_ownership_is_the_tie_break_inside_equal_rank():
+    """#393 on: ownership still decides, but only inside one rank — that is the whole privilege left."""
+    sched = ServerScheduler(server_id=2, owner_id=100, max_concurrent=1)
+    assert sched.try_acquire()
+    loop = asyncio.get_running_loop()
+
+    # Same rank, the owner's parked *later*: rank ties, so the owner's pass decides, and arrival does
+    # not override it. Arrival is the field after ownership in the ruled key, not before it.
+    stranger = QueueEntry(rank=4, enqueue_time=0.0, seq=1, future=loop.create_future(), user_id=200)
+    owner = QueueEntry(rank=4, enqueue_time=1.0, seq=2, future=loop.create_future(), user_id=100)
+    sched.enqueue(stranger)
+    sched.enqueue(owner)
+
+    with _award_order(True):
+        sched.release()
+
+    assert owner.future.done() and not stranger.future.done()
+
+
+async def test_ruled_award_order_cannot_reach_a_model_this_machine_cannot_start():
+    """#393's invariant, tested rather than asserted in the docstring: the switch reorders **within**
+    what a machine may take, and never reaches past a capability gate to get more.
+
+    #103's probe window is the clearest gate to test this on, because it blocks a waiter whose model
+    this machine is *currently bringing up* — exactly the case an owner bonus would be tempting to
+    override, and exactly the request the engine would refuse (#103's swap window).
+    """
+    sched = ServerScheduler(server_id=3, owner_id=100, max_concurrent=1)
+    assert sched.try_acquire("X")
+    sched.begin_probe("Y")  # Y is mid-warm-up: grants for it are blocked (#103)
+    loop = asyncio.get_running_loop()
+
+    owner_y = QueueEntry(rank=1, enqueue_time=0.0, seq=1, future=loop.create_future(),
+                         user_id=100, model="Y")
+    stranger_x = QueueEntry(rank=9, enqueue_time=1.0, seq=2, future=loop.create_future(),
+                            user_id=200, model="X")
+    sched.enqueue(owner_y)
+    sched.enqueue(stranger_x)
+
+    with _award_order(True):
+        sched.release("X")  # a slot frees while the server is still busy on X
+
+    # #98's busy gate sends the slot to the in-flight model's waiter, rank 9 or not; the owner's
+    # best-ranked request stays queued because this machine cannot start its model at all.
+    assert stranger_x.future.done() and not owner_y.future.done()
+
+
+async def test_outranking_waiters_follows_the_award_order_in_force():
+    """#352's displacement counter describes the line the request is *really* in, under both orders.
+
+    With the owner pass, an owner's request waits behind owner waiters only, so the stranger's
+    better-ranked waiter is not ahead of it. Under the ruled order rank is the first field, so that
+    stranger **is** ahead, and a verdict that kept saying otherwise would be a wrong answer about a
+    client's real wait.
+    """
+    sched = ServerScheduler(server_id=4, owner_id=100, max_concurrent=1)
+    loop = asyncio.get_running_loop()
+
+    def entry(rank: int, user_id: int, seq: int) -> QueueEntry:
+        return QueueEntry(rank=rank, enqueue_time=0.0, seq=seq, future=loop.create_future(),
+                           user_id=user_id)
+
+    owner_behind = entry(9, 100, 1)    # the owner's waiter, worse-ranked than the request below
+    stranger_ahead = entry(1, 200, 2)  # a stranger's waiter, better-ranked than that request
+    sched.active = 1  # saturated: enqueue parks both rather than dispatching either
+    sched.enqueue(owner_behind)
+    sched.enqueue(stranger_ahead)
+
+    with _award_order(False):
+        assert sched.outranking_waiters(rank=6, user_id=100) == 0  # only owner waiters are ahead
+    with _award_order(True):
+        assert sched.outranking_waiters(rank=6, user_id=100) == 1  # rank 1 is ahead of rank 6
+
+
+async def test_the_ruled_award_order_ships_off():
+    """The default is the reversal's guard: this must fail loudly if the switch's default changes.
+
+    The order is ruled and built, but its acceptance bar is two measurements on a running fleet, so
+    the only safe default is today's behaviour. A default flipped in code would move every fleet's
+    queue without anyone having produced those measurements.
+    """
+    assert get_settings().fleet_wide_queue_enabled is False
+    assert Settings.model_fields["fleet_wide_queue_enabled"].default is False
 
 
 async def test_scheduler_no_preemption_and_release_grants_next():

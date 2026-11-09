@@ -352,38 +352,75 @@ class ServerScheduler:
             self.current_model = next(iter(self.active_by_model), None)
         self._dispatch_next()
 
+    def _owner_flag(self, entry: QueueEntry) -> int:
+        """0 for the server owner's waiter, 1 for everyone else. The two orders differ only in where
+        this sits relative to `rank`."""
+        return 0 if entry.user_id == self.owner_id else 1
+
+    def _fleet_order_on(self) -> bool:
+        """#393's switch, read **once per selection** rather than inside the key function.
+
+        `get_settings()` is cached, so this is cheap; the reason to hoist it anyway is that it is read
+        once per award rather than once per waiter scanned, and because an award must compare every
+        waiter on one order. A key function that re-read the switch per entry would let a Save landing
+        mid-scan compare a waiter ranked under one order against one ranked under the other, and hand
+        the slot to whichever happened to sort first under a key nobody chose.
+        """
+        return get_settings().fleet_wide_queue_enabled
+
     def _owner_order(self, entry: QueueEntry) -> tuple[int, int, float, int]:
-        """This machine's award order: §6.2's owner pass first, then plain `(rank, arrival, seq)`.
+        """§6.2's legacy award order: the owner's pass first, then plain `(rank, arrival, seq)`.
 
         Two heaps popped in sequence used to *be* that order. With one queue the order is a key a
-        selection compares on, so it can only be written down once — which is also why #393's fleet rule
-        and today's rule can share every other mechanism: they differ in the predicate they select
-        with, and here and there in the key. A keyless waiter's `user_id` is None, which matches no
-        `owner_id`, so it lands in the second pass and never takes the owner's drain priority (#208).
+        selection compares on, so it can only be written down once. A keyless waiter's `user_id` is
+        None, which matches no `owner_id`, so it lands in the second pass and never takes the owner's
+        drain priority (#208).
         """
-        return (0 if entry.user_id == self.owner_id else 1, entry.rank, entry.enqueue_time, entry.seq)
+        return (self._owner_flag(entry), entry.rank, entry.enqueue_time, entry.seq)
+
+    def _ruled_order(self, entry: QueueEntry) -> tuple[int, int, float, int]:
+        """#393's ruled award order: **rank first, ownership as the tie-break inside equal rank.**
+
+        The order the maintainer settled on 2026-11-09 (#393 comment 12470), which supersedes the
+        absolute owner pass: a higher-ranked stranger takes the freed slot ahead of a lower-ranked
+        owner, and the owner's privilege is to win ties. A deliberately low-priority owner request now
+        loses to a high-priority stranger by design — that is the behaviour the ruling names, and it is
+        why the owner's traffic carries a priority choice at all.
+
+        Rank, then the owner flag, then arrival, then seq: so among equal ranks the owner goes first
+        and, inside that, first-come still holds. Capability gates are *not* in this key and must not
+        be — #98's model gate, #103's probe window and #333's swap guards are enforced by the selection
+        predicate, ahead of any order, so no amount of owner priority can reach a waiter this machine
+        cannot start (#393's invariant: the owner is inside the gate, never above it).
+        """
+        return (entry.rank, self._owner_flag(entry), entry.enqueue_time, entry.seq)
+
+    def _award_key(self) -> Callable[[QueueEntry], tuple[int, int, float, int]]:
+        """The award order in force for this selection."""
+        return self._ruled_order if self._fleet_order_on() else self._owner_order
 
     def _is_here(self, entry: QueueEntry) -> bool:
         """The legacy binding: is this waiter parked on **this** machine?"""
         return entry.server_id == self.server_id
 
     def _pop_next(self, exclude: set[str] | None = None) -> QueueEntry | None:
-        # Owner pass first, then the shared pass, cancelled waiters skipped (§6.2). `exclude`
-        # (probing models, #103) holds matching waiters back — the stash-and-repush this replaced
-        # existed only because a heap cannot be filtered without draining it; a selection over one
-        # queue leaves a non-matching waiter exactly where it was, in the same order.
+        # Cancelled waiters are skipped. `exclude` (probing models, #103) holds matching waiters back —
+        # the stash-and-repush this replaced existed only because a heap cannot be filtered without
+        # draining it; a selection over one queue leaves a non-matching waiter exactly where it was, in
+        # the same order. The order itself is `self._award_key()`: §6.2's owner pass, or #393's ruled
+        # rank-first order with the owner as the tie-break inside equal rank.
         return self.wait_queue.take(
             where=lambda e: self._is_here(e) and not (exclude and e.model in exclude),
-            key=self._owner_order,
+            key=self._award_key(),
         )
 
     def _pop_for_model(self, model: str) -> QueueEntry | None:
-        """Owner→shared passes restricted to waiters targeting `model` (#98 affinity).
+        """Waiters targeting `model` (#98 affinity), in the award order in force.
 
         Same order as `_pop_next`; the rescan-and-stash this replaces preserved that order by hand
         because a heap has no way to ask for a subset, and a key does."""
         return self.wait_queue.take(where=lambda e: self._is_here(e) and e.model == model,
-                               key=self._owner_order)
+                                    key=self._award_key())
 
     def wait_facts(self, model: str, *, now: float | None = None) -> tuple[int, float]:
         """How many live waiters on **this server** target `model`, and the wait they have accrued.
@@ -416,45 +453,53 @@ class ServerScheduler:
     def outranking_waiters(self, rank: int, user_id: int | None) -> int:
         """#352: how many live waiters hold a slot ahead of this request **on rank alone**.
 
-        The queue's order is (rank, enqueue_time, seq) and the owner heap drains before the shared
-        heap (§6.2), so a request's real place in line depends on the heap it would join: an owner's
-        request waits behind owner waiters only, everyone else behind both. That is the order
-        `_pop_next` uses, mirrored here rather than approximated from `queued` — a queue of ten
-        waiters can contain none that outrank this request, and the distinction is the whole
-        question #352 asks ("is this client being outranked here, or merely late?").
+        Mirrors `_pop_next` rather than approximating it from `queued`, because a queue of ten waiters
+        can contain none that outrank this request, and the distinction is the whole question #352 asks
+        ("is this client being outranked here, or merely late?"). What "ahead" means therefore follows
+        whichever award order is in force:
 
-        Equal ranks are deliberately excluded: same-rank waiters are ordered by arrival, so they are
-        fair competition for the next slot rather than the priority displacement the ticket names.
-        #154's family affinity and #98's single-model gate can defer a waiter past its rank, so this
-        is plain-order ahead of rank-aware drain; it answers "is somebody better-ranked waiting",
-        not "exactly who goes next".
+        * §6.2's owner pass — a request's real place in line depends on the pass it would join, so an
+          owner's request waits behind owner waiters only and everyone else behind both.
+        * #393's ruled order — rank is the **first** field, so every better-ranked waiter is ahead
+          regardless of whose account it belongs to, and the owner's tie-break inside equal rank cannot
+          put anyone ahead of this request on rank alone.
+
+        Equal ranks are deliberately excluded under both orders: same-rank waiters are ordered by
+        arrival (and, under the ruled order, by the owner tie-break), so they are fair competition for
+        the next slot rather than the priority displacement the ticket names. #154's family affinity and
+        #98's single-model gate can defer a waiter past its rank, so this is plain-order ahead of
+        rank-aware drain; it answers "is somebody better-ranked waiting", not "exactly who goes next".
 
         Read-only and bounded: this machine's share of the queue is capped by
         `queue_per_server_factor * max_concurrent` (§5), so this is a scan over a queue the server is
         already holding.
         """
         entries = self.wait_queue.parked(self.server_id)
-        if user_id == self.owner_id:
+        if not self._fleet_order_on() and user_id == self.owner_id:
             entries = [e for e in entries if e.user_id == self.owner_id]
         return sum(1 for entry in entries if entry.rank < rank)
 
     def _peek_head(self) -> QueueEntry | None:
-        """Best-ranked live waiter on this machine, without taking it (affinity peek)."""
+        """The waiter that would win this machine's next slot, without taking it (affinity peek).
+
+        Ranked by the award order in force, because #154's family preference acts on this head and
+        #315's shadow reports *why* a pick won: a peek that used plain rank while the dispatcher used
+        the ruled order would have the affinity branch and the verdict disagree about who is next.
+        """
+        key = self._award_key()
         best: QueueEntry | None = None
         for entry in self.wait_queue.waiting(self.server_id):
-            if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
-                best.rank, best.enqueue_time, best.seq
-            ):
+            if best is None or key(entry) < key(best):
                 best = entry
         return best
 
     def _pop_for_family(self, family: str) -> QueueEntry | None:
-        """Owner→shared passes restricted to waiters of `family` (#154 drain affinity).
+        """Waiters of `family` (#154 drain affinity), in the award order in force.
 
         Same order and same selection shape as `_pop_for_model`: the rescan that filtered by family
         existed only because a heap has no way to ask for a subset."""
         return self.wait_queue.take(where=lambda e: self._is_here(e) and e.family == family,
-                               key=self._owner_order)
+                                    key=self._award_key())
 
     def _prefers_family(self, head: QueueEntry | None) -> bool:
         """#154's drain-point preference condition, stated once.

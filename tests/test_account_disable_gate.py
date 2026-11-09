@@ -1019,9 +1019,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # token from boot-only to runtime rows, so the signpost moved to (112, 89); #352 added the two
     # pin-displacement knobs, moving it to (114, 91), and #353's `ui_locale` — the interface language
     # default — took it to (115, 92), #344's eviction shadow switch to (116, 93), #334's pre-warm
-    # switch with its three tuning knobs to (120, 97), and #315's shared-backlog kill switch to
-    # (121, 98). #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (121, 98)
+    # switch with its three tuning knobs to (120, 97), #315's shared-backlog kill switch to (121, 98),
+    # and #393's ruled award-order switch to (122, 99) — that last one is a default-off kill switch for
+    # a ruled reversal, so it adds a field without adding a behaviour an operator gets by default.
+    # #292 itself still adds nothing configurable.
+    assert (fields, runtime) == (122, 99)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

@@ -319,6 +319,18 @@ class Settings(BaseSettings):
     queue_global_depth: int = 256
     queue_per_server_factor: int = 10
     queue_wait_timeout_s: float = 60.0
+    # #393's ruled award order. Off keeps §6.2's owner pass: a freed slot on a server goes to that
+    # account's waiters before anyone else's, whatever the rank. On is the ruled order — **rank first,
+    # always; ownership breaks ties inside equal rank** — so a high-priority stranger takes the freed
+    # slot ahead of the owner's deliberately-low-priority request, and the owner's privilege is the
+    # tie-break rather than an override. Capability gates stay ahead of both either way: #98's
+    # single-model gate, #103's probe window and #333's swap guards are not reordered by this switch,
+    # so an owner bonus can never buy a swap the thrash guard would have refused.
+    #
+    # Default off because this reverses a written rule (§11 rule 14) and its acceptance bar is two
+    # measured numbers — router-caused swaps per window must not rise, and no rank's wait may regress
+    # on machines with no owner traffic — which can only come from a fleet that is really running.
+    fleet_wide_queue_enabled: bool = False
     # Family affinity on single-model servers (#154): how long a drained single-model
     # server may keep preferring the model family (chat vs embedding, …) it just served
     # before plain global queue order wins again. 0 disables the preference. Must stay
