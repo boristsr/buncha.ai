@@ -510,6 +510,24 @@ measures dispatch, not the engine.
 | Bare-id placement under equal offered load | `batchsoak --fair-server --bare-pct 50 --lane-pin bare` | where the router puts each lane's bare load — read `by_model` and the requestlog's `server_id` per lane; a two-candidate id landing almost entirely on one server is the multi-candidate scoring finding, not lane leakage (#200) |
 | Feature breadth | `features` / `reasoning` / `realtime` | capability matrices and comparison tables — deliberately *not* load |
 
+**A routing A/B needs a fresh client key per arm.** Every successful dispatch writes a pin keyed
+`(key_id, requested)` — `pin_table.set` in `proxy/router.py`, called on the ordinary completion path
+and not only for the reasoning/realtime clients #352 was written for — and `_order_choices` reads it
+back and splices that server to the **front** of the candidate list for `pin_ttl_s` (default
+**600 s**). So two arms that differ only in a *request property* and share one key are not two arms:
+arm 1 pins the server it happened to land on, and arm 2 inherits it. The control arm silently repeats
+the experiment arm and reports the agreement as a finding. Measured live on 2026-11-09 while taking
+#64's ranking pass (#394): one profile, two members, pool order chosen so the arms had to disagree,
+six sequential requests each, arms 32 s apart — both arms chose server 9 all six times, and the
+requestlog rows (604422-604433) showed it was the pin, not the capability rule.
+Fixes: **one key per arm** (`POST /admin/api/v1/keys`, key shown once), or a router restart between
+arms, or arms more than `pin_ttl_s` apart. Point at `by_model` and the requestlog's `server_id` per
+arm to see whether the arms actually diverged.
+
+`--lane-pin qualified|bare` (#200) is **unrelated** and is not the fix: it chooses the *id form*
+inside a lane, and the qualified form pins a server only by naming it (`<server>/<model>`) — a lane
+pin never writes or clears a dispatch pin.
+
 **Match client patience to the router's queue settings.** A queued request waits for a slot
 server-side up to `queue_wait_timeout_s` (default 60 s; the waiting depth per server is
 `queue_per_server_factor` × that server's `max_concurrent`, capped overall by
