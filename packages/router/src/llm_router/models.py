@@ -742,9 +742,16 @@ class RequestLog(SQLModel, table=True):
     # row has to say who was preferred and how long that one had already waited. On `idle_fill` the row
     # is the waiter that was passed over and those three describe the row's own request.
     # `backlog_alt_count` is how many *other* live waiters this machine could have served at that
-    # instant — the same verdict means something different with one candidate and with twenty. All five
-    # are NULL when no question was asked: the switch off, nothing waiting anywhere in the fleet when
-    # the slot freed, the request taking a slot without queueing, or a waiter that recorded no
+    # instant — the same verdict means something different with one candidate and with twenty.
+    # `backlog_alt_startable` (#397) is what this machine could actually have done with that waiter's
+    # model — `routing/startability`'s vocabulary, `resident` / `loading` / `loadable` / `held` /
+    # `refused` / `unknown`. Before #397 the two queue picks were compared only on rule-level
+    # reachability, so an `idle_fill` row could not say whether the machine was under-used or idle for a
+    # reason: a slot handed to a model that is not resident there costs a load, and #9's rule is that a
+    # load dwarfs generation speed. Recorded, never acted on — the pick itself is unchanged by it, so
+    # rows written before #397 still read alongside rows written after it.
+    # All six are NULL when no question was asked: the switch off, nothing waiting anywhere in the fleet
+    # when the slot freed, the request taking a slot without queueing, or a waiter that recorded no
     # allowed-server rule (#66 — absent is not "the queues agree"). Nothing here moved, delayed, or
     # reordered a request: #315's acting commit is a separate change, sequenced behind a measured
     # shadow period.
@@ -753,6 +760,7 @@ class RequestLog(SQLModel, table=True):
     backlog_alt_wait_ms: int | None = None
     backlog_alt_model: str | None = None
     backlog_alt_count: int | None = None
+    backlog_alt_startable: str | None = None
 
 
 class ServerMetrics(SQLModel, table=True):

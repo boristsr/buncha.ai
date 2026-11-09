@@ -2074,11 +2074,14 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   machine — the best-ranked waiting request, from any machine's queue, whose allowed-server rule permits
   this machine and whose model this machine may take now, in plain `(rank, enqueue_time, seq)` order with
   no owner pass, no busy-engine batch order and no same-family preference — and records how that differs
-  from the waiter the machine's own queue chose. Five columns carry the answer: `backlog_verdict`,
+  from the waiter the machine's own queue chose. Six columns carry the answer: `backlog_verdict`,
   `backlog_alt_rank` / `backlog_alt_wait_ms` / `backlog_alt_model` (who the shared backlog preferred over
   this request, its priority, how long it had already waited, the model it wanted) and
   `backlog_alt_count` (how many *other* live waiters this machine could have served at that instant — the
-  same verdict means something different with one candidate and with twenty). The verdict names the rule
+  same verdict means something different with one candidate and with twenty) and, since #397,
+  `backlog_alt_startable` — what this machine could actually have done with that waiter's model, in
+  `resident` / `loading` / `loadable` / `held` / `refused` / `unknown` (`routing/startability.py`,
+  mirrored one-way from the warm guard with the guard's own deadlines attached). The verdict names the rule
   whose removal made the two picks differ, so the evidence separates the design's four policy questions
   instead of counting one disagreement: `same` (the two queues agree — the baseline, and the only row that
   distinguishes *"measured, found nothing"* from *"not measured"*), `owner_pass` (§6.2's owner priority on
@@ -2093,12 +2096,14 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   grows past today's equivalent*) is measured. Null where no question was asked (#66), and on every row
   written before #315: the switch off, nothing waiting anywhere in the fleet at that instant, the request
   taking a slot without queueing, or a waiter that recorded no allowed-server rule. Realtime turns (#270)
-  record no such rule, so they are never part of the counterfactual. A verdict measures **queue order**,
-  not startability: the scheduler holds no engine load-state column, so whether this machine could have
-  *begun* the preferred waiter's model is #345's question, not this one. Nothing is dispatched differently
-  either way — `backlog_shadow_enabled` is on by default so the comparison accrues against live traffic,
-  and the commit that dispatches from a shared backlog is a separate one, sequenced behind a measured
-  window.
+  record no such rule, so they are never part of the counterfactual. Until #397 these columns described a
+  comparison of **queue order** only: the scheduler held no engine load-state column, so whether this
+  machine could have *begun* the preferred waiter's model was #345's question rather than this one's. #397
+  supplies that fact, and the shadow only **reports** it — never filters on it — so an `idle_fill` row can
+  now say whether this machine was runnable or merely eligible, while a row written before #397 still
+  reads beside one written after it. Nothing is dispatched differently either way: `backlog_shadow_enabled`
+  is on by default so the comparison accrues against live traffic, and the commit that dispatches from a
+  shared backlog is a separate one, sequenced behind a measured window.
 
 ---
 

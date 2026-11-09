@@ -106,7 +106,13 @@ EVICTION_SHADOW_REVISION = "a3f8d2c6b9e1"
 # candidate for one slot at one instant, and the row is evidence about a dispatch rather than a
 # reference to a key or a server that has to keep existing.
 SHARED_BACKLOG_REVISION = "b4d7e1c9a2f6"
-HEAD_REVISION = SHARED_BACKLOG_REVISION
+# #397: `backlog_alt_startable`, the one column this revision adds. It carries what the shared-backlog
+# shadow could ask but never answer — whether this machine could have *begun* the model it is being
+# said to have deserved the slot for — and it is nullable with no backfill for the same reason #315's
+# five are: a row written by a router that could not see load state must read as "not asked", never as
+# a claim about a machine nobody checked.
+STARTABILITY_REVISION = "c7a4f1d8e2b9"
+HEAD_REVISION = STARTABILITY_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -247,6 +253,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#344 did not extend #353's revision"
     assert revisions[SHARED_BACKLOG_REVISION] == EVICTION_SHADOW_REVISION, \
         "#315 did not extend #344's revision"
+    assert revisions[STARTABILITY_REVISION] == SHARED_BACKLOG_REVISION, \
+        "#397 did not extend #315's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

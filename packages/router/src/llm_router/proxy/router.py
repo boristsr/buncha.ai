@@ -632,18 +632,22 @@ def _admission_note_of(trace: AdmissionTrace | None) -> str | None:
 
 
 def _backlog_fields(shadow: BacklogShadow | None) -> dict[str, object]:
-    """#315's five ledger fields for one shared-backlog verdict, in one place.
+    """#315's six ledger fields for one shared-backlog verdict, in one place.
 
     Both recorders need them — the served row a dispatch wrote and the refusal row a wait ran out on —
-    and the column names are defined here once so the two cannot drift apart. No verdict is all five
+    and the column names are defined here once so the two cannot drift apart. No verdict is all six
     NULL: an unasked question is not a verdict that the two queues agree (#66).
+
+    The sixth is #397's `backlog_alt_startable`: not whether this machine's rules permitted the
+    alternative, which is what the other five describe, but whether it could have begun that model.
     """
     if shadow is None:
         return {"backlog_verdict": None, "backlog_alt_rank": None, "backlog_alt_wait_ms": None,
-                "backlog_alt_model": None, "backlog_alt_count": None}
+                "backlog_alt_model": None, "backlog_alt_count": None,
+                "backlog_alt_startable": None}
     return {"backlog_verdict": shadow.verdict, "backlog_alt_rank": shadow.alt_rank,
             "backlog_alt_wait_ms": shadow.alt_wait_ms, "backlog_alt_model": shadow.alt_model,
-            "backlog_alt_count": shadow.alt_count}
+            "backlog_alt_count": shadow.alt_count, "backlog_alt_startable": shadow.alt_startable}
 
 
 def _record_refusal(

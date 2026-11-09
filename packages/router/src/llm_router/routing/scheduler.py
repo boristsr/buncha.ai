@@ -33,6 +33,15 @@ queue whose allowed-server rule permits this one, in plain global order, with no
 family preference — and records how that differs from the waiter this server's heap actually chose.
 `routing/shared_backlog` decides, `backlog_shadow_enabled` gates it, and the verdict rides the log row
 of the request involved. Nothing here dispatches differently with the switch on and off.
+
+#397 adds the one fact that measurement kept missing. `ServerScheduler._may_take` answers whether this
+machine's *admission rules* permit a waiter; it cannot answer whether the model is resident here or how
+long a load would take, because that state lives in `routing/warmth` and the scheduler must not reach
+into it. `routing/startability` holds a one-way projection of that state, written by warmth at the
+points its own state moves and read here through `SchedulerRegistry.startability` — no import of
+warmth, no I/O, no expiry policy of its own. The first consumer is the shadow itself: a `cross_server`
+or `idle_fill` row now also says whether the machine could *actually have begun* the request, which
+today is unmeasurable and is exactly the bar #393's queue rewrite has to clear.
 """
 from __future__ import annotations
 
@@ -58,6 +67,16 @@ from .shared_backlog import (
     BacklogPick,
     BacklogShadow,
     decide,
+)
+from .startability import (
+    START_HELD,
+    START_LOADING,
+    START_REFUSED,
+    START_RESIDENT,
+    START_UNKNOWN,
+    LoadStateMirror,
+    Startability,
+    retry_after_s,
 )
 
 log = get_logger("scheduler")
@@ -150,9 +169,11 @@ class ServerScheduler:
         #98's model gate and #103's probe window — the *capability* half of #315's "can this machine
         serve this waiter right now". Capacity is deliberately not asked: the only caller is
         `SchedulerRegistry.shared_backlog_pick`, reached from inside `_dispatch_next`, which has a free
-        slot by construction. Engine-side load state (#305's third axis) is not here either — that
-        lives in `routing/warmth`, and the scheduler must not reach into it, which is why a shared-
-        backlog verdict measures queue order rather than startability.
+        slot by construction. Engine-side load state (#305's third axis) is not here either: it is
+        `SchedulerRegistry.startability`, which reads the one-way projection `routing/startability`
+        keeps and never reaches into `routing/warmth`. The two answers are different questions and stay
+        separate — this one is "do my rules permit it", that one is "is it actually here" — and a
+        dispatcher needs both, which is what #397 exists to make possible.
         """
         if model in self.probing:
             return False
@@ -462,7 +483,7 @@ class ServerScheduler:
             return REASON_FAMILY
         return REASON_ORDER
 
-    def _note_backlog_shadow(self, actual: QueueEntry | None, alt: tuple[QueueEntry, int],
+    def _note_backlog_shadow(self, actual: QueueEntry | None, alt: SharedBacklogPick,
                              reason: str = REASON_ORDER) -> None:
         """#315: record what one shared backlog would have handed this slot, deciding nothing.
 
@@ -475,23 +496,28 @@ class ServerScheduler:
         shared backlog would have done differently about a request is the fact worth reading, and
         re-marking it on every later freed slot would report the last miss instead of the first.
         """
-        entry, others = alt
+        entry, others = alt.entry, alt.others
         target = entry if actual is None else actual
         if target.shadow is not None:
             return
         now = time.monotonic()
         decision = decide(
             actual=_backlog_pick(actual, now) if actual is not None else None,
-            alt=_backlog_pick(entry, now), alt_count=others, reason=reason)
+            alt=_backlog_pick(entry, now), alt_count=others, reason=reason,
+            alt_startable=alt.startability.state)
         if decision is None:
             return
         target.shadow = decision
         if decision.verdict != VERDICT_SAME:
             # Same discipline as #352's `pin_flip_shadow` and #344's eviction line: the interesting
             # verdicts are the ones worth a line, and `same` is the fleet's steady state.
+            # #397 adds `alt_startable`: whether this machine could have *begun* the model, which is
+            # the difference between "a waiter was reachable here by rule" and "this slot went unused
+            # while a request that could have run here sat elsewhere".
             log.info("shared_backlog_shadow", server_id=self.server_id, verdict=decision.verdict,
                      reason=reason, alt_rank=decision.alt_rank, alt_wait_ms=decision.alt_wait_ms,
                      alt_model=decision.alt_model, alt_others=decision.alt_count,
+                     alt_startable=decision.alt_startable,
                      filled=actual is not None)
 
     def cancel_waiter(self, entry: QueueEntry) -> None:
@@ -544,9 +570,75 @@ class ModelBacklog:
     servers: list[BacklogServer]
 
 
+@dataclass(frozen=True)
+class SharedBacklogPick:
+    """What one fleet-wide queue would have handed this machine's next free slot (#315, #397).
+
+    `entry` is the best-ranked live waiter whose allowed-machine rule includes this machine and whose
+    model this machine's admission rules permit; `others` counts the *other* live waiters it could also
+    have served at this instant.
+
+    `startability` (#397) is what this machine could actually have **begun** that model, as opposed to
+    being permitted to queue it. It is not a filter — the pick is the same one #315 described — because
+    a shadow that hid the un-startable cases would make the old rows and the new ones incomparable, and
+    the difference between "reachable by rule" and "ready to run" is the measurement. It travels with
+    the pick so a `cross_server` or `idle_fill` row can say which of the two it was.
+    """
+
+    entry: QueueEntry
+    others: int
+    startability: Startability
+
+
 class SchedulerRegistry:
     def __init__(self) -> None:
         self._by_server: dict[int, ServerScheduler] = {}
+        # #397: the load-state projection, one machine's worth of facts each. Deliberately *not* keyed
+        # inside `ServerScheduler`: schedulers are created on a machine's first admission, and residency
+        # has been learnable since #366 from the health cycle alone. A projection hung off the scheduler
+        # would be blind for exactly the machines nobody has routed to yet — the idle machines #393's
+        # idle-fill question is about.
+        self.load_states = LoadStateMirror()
+
+    def startability(self, server_id: int, model: str) -> Startability:
+        """Can machine `server_id` begin `model` right now, and what would that cost (#397)?
+
+        This is the single predicate #393's award order and #345's volunteer act both need, and the
+        only door to the answer: callers ask here rather than assembling it from `warmth` reads, so
+        there is one place that decides what "startable" means. Synchronous, allocation-free on the
+        common path, and it touches neither the engine nor the database — every fact was written by the
+        cycles that already run.
+
+        The scheduler's own state outranks the projection in two places, because those are facts this
+        process holds directly rather than mirrors of anything:
+
+        * a model in flight here (`active_by_model`) is resident here, whatever a warm-window expiry or
+          a native read says, which is the third residency source #333's guard decides with;
+        * a model with a warm probe in flight (`probing`) is *loading*, and rule 16 grants it nothing —
+          not even a free slot.
+
+        A machine with no scheduler at all is asked, not skipped: it may still hold a mirrored
+        residency fact from a health-cycle read (#366), and a machine that has never queued is precisely
+        the machine an idle-fill decision wants to place work on.
+        """
+        if not model:
+            # A model-agnostic waiter (a capability endpoint, or a caller from before #98) names no
+            # model, so there is nothing to be startable *for*: not-a-question, not a refusal (#66).
+            return Startability(START_UNKNOWN)
+        sched = self._by_server.get(server_id)
+        if sched is not None:
+            if sched.active_by_model.get(model, 0) > 0:
+                return Startability(START_RESIDENT)
+            if model in sched.probing:
+                return Startability(START_LOADING, est_load_ms=self.load_states.est_load_ms(server_id, model))
+        fact = self.load_states.claim(server_id, model)
+        est = self.load_states.est_load_ms(server_id, model)
+        if fact is None:
+            return Startability(START_UNKNOWN, est_load_ms=est)
+        if fact.state in (START_HELD, START_REFUSED):
+            return Startability(fact.state, est_load_ms=est,
+                                retry_after_s=retry_after_s(fact.until))
+        return Startability(fact.state, est_load_ms=est)
 
     def get(self, server: Server) -> ServerScheduler:
         sched = self._by_server.get(server.id)
@@ -612,7 +704,7 @@ class SchedulerRegistry:
         rows.sort(key=lambda b: (-b.oldest_wait_s, -b.waiting, b.model))
         return rows
 
-    def shared_backlog_pick(self, server_id: int) -> tuple[QueueEntry, int] | None:
+    def shared_backlog_pick(self, server_id: int) -> SharedBacklogPick | None:
         """#315 shadow: the waiter one fleet-wide queue would hand this machine's next free slot.
 
         This is the counterfactual of the design #315's body records — one queue of waiters, each with
@@ -631,11 +723,13 @@ class SchedulerRegistry:
         exclusion nor a guess (#66), and inventing eligibility for it would put a machine in the
         counterfactual that eligibility had actually ruled out for that request.
 
-        Returns the pick and how many *other* live waiters this machine could have served at this
-        instant, or None when the fleet-wide backlog holds nothing it could take — that is "nothing was
-        held up", not a verdict. Bounded by the queue limits themselves (`queue_per_server_factor ×
-        max_concurrent` per server, `queue_global_depth` fleet-wide), the same as `backlog_by_model`;
-        it runs on the dispatch path only while `backlog_shadow_enabled` is on.
+        Returns the pick — the waiter, how many *other* live waiters this machine could have served at
+        this instant, and what #397's `startability` says about whether this machine could have
+        *begun* its model — or None when the fleet-wide backlog holds nothing it could take: that is
+        "nothing was held up", not a verdict. Bounded by the queue limits themselves
+        (`queue_per_server_factor × max_concurrent` per server, `queue_global_depth` fleet-wide), the
+        same as `backlog_by_model`; it runs on the dispatch path only while `backlog_shadow_enabled` is
+        on.
         """
         target = self._by_server.get(server_id)
         if target is None or target.closed:
@@ -660,7 +754,13 @@ class SchedulerRegistry:
         # `best` is counted too, and on the row of the request it describes the interesting number is
         # how much *else* was available: 0 means the shared backlog had exactly one candidate for this
         # machine, which is the case where the two queues can only agree.
-        return best, eligible - 1
+        return SharedBacklogPick(
+            entry=best,
+            others=eligible - 1,
+            # #397: asked once for the pick this row is about, and never as a filter — see
+            # `SharedBacklogPick`. The mirror read is synchronous and does no I/O.
+            startability=self.startability(server_id, best.model),
+        )
 
     def fail_server(self, server_id: int, exc: BaseException) -> None:
         sched = self._by_server.get(server_id)
@@ -669,9 +769,13 @@ class SchedulerRegistry:
 
     def drop(self, server_id: int) -> None:
         self._by_server.pop(server_id, None)
+        # #397: a deleted server's mirrored residency is a fact about a machine that no longer exists,
+        # and a startability read for it must answer `unknown` rather than serve the old claim.
+        self.load_states.invalidate(server_id)
 
     def clear(self) -> None:
         self._by_server.clear()
+        self.load_states.reset()
 
 
 scheduler_registry = SchedulerRegistry()

@@ -66,6 +66,16 @@ between health cycles — which is what keeps the ranking tier, the pin gate and
 `model_status` from describing an engine that has since changed. The writes go through
 `proxy.discovery.publish_model_status`, so a row has exactly two writers and neither one
 invents a verdict.
+
+They are also mirrored to `routing/startability` (#397), which keeps the dispatcher's one-way copy of
+this module's residency, load, hold and refusal state. That mirror exists because #393's fleet-wide
+queue and #345's volunteer act both have to ask *can machine B begin model M right now, and what would
+that cost*, and the scheduler may not reach into this module for the answer — the same reason
+`ServerModel.status` is published rather than read back. The writes are calls to
+`scheduler_registry.load_states.*`, made at the handful of points where this module's own state moves,
+and each carries **the same deadline this module holds alongside the claim**. That is what makes it a
+projection and not a second residency truth: the mirror cannot outlive a claim, because the claim's own
+expiry is what bounds it, and anything it cannot see degrades to `unknown` rather than to a guess.
 """
 from __future__ import annotations
 
@@ -83,6 +93,13 @@ from ..proxy.engine_state import LOADED, LOADING, NOT_LOADED, load_state_map
 from ..proxy.protocols import OPENAI
 from ..proxy.transport import build_client
 from .scheduler import scheduler_registry
+from .startability import (
+    START_HELD,
+    START_LOADABLE,
+    START_LOADING,
+    START_REFUSED,
+    START_RESIDENT,
+)
 
 log = get_logger("warmth")
 
@@ -164,6 +181,33 @@ def reset() -> None:
     _correction.clear()
     _locks.clear()  # locks bind to the loop they were created on; never reuse across tests
     _probe_gates.clear()
+    # #397: the dispatcher's mirror of everything above. It is a projection, so it has no independent
+    # lifetime to preserve — a test that cleared warmth and left the mirror standing would be reading a
+    # residency claim this module no longer holds.
+    scheduler_registry.load_states.reset()
+
+
+def _mirror_states(states: dict[str, str]) -> dict[str, tuple[str, float | None]]:
+    """Translate an engine's load-state map into #397's projection vocabulary.
+
+    The two vocabularies are deliberately different: `LOADED` / `LOADING` / `NOT_LOADED` are what an
+    engine reports, and `resident` / `loading` / `loadable` are what the dispatcher can act on. A model
+    spelled in a way this router does not read is skipped rather than guessed at (#66) — the same rule
+    `_publish_states` applies when it writes `ServerModel.status`.
+
+    No deadline is carried for a native claim, and that matches what this module itself does: `_engine_states`
+    holds an engine's answer until a better answer arrives, and `resident()` asks it without an expiry.
+    Giving the mirror a shorter life would make it under-claim against the guard it mirrors.
+    """
+    translated: dict[str, tuple[str, float | None]] = {}
+    for model, state in states.items():
+        if state == LOADED:
+            translated[model] = (START_RESIDENT, None)
+        elif state == LOADING:
+            translated[model] = (START_LOADING, None)
+        elif state == NOT_LOADED:
+            translated[model] = (START_LOADABLE, None)
+    return translated
 
 
 def _forget_native(server_id: int, models: list[str]) -> None:
@@ -199,6 +243,12 @@ def _forget_native(server_id: int, models: list[str]) -> None:
             taken,
             {m: (NOT_LOADED if m in models else s) for m, s in states.items()},
         )
+    # #397: the dispatcher's mirror is corrected by exactly the same observation. This is the write that
+    # keeps a projection from being optimistic: a model this module has seen leave the engine must stop
+    # reading as startable in the dispatcher's copy within the same call, not on the next health cycle.
+    mirror = scheduler_registry.load_states
+    for model in models:
+        mirror.note_absent(server_id, model)
 
 
 def note_native_residency(server_id: int, states: dict[str, str] | None,
@@ -234,6 +284,10 @@ def note_native_residency(server_id: int, states: dict[str, str] | None,
                   corrected_after_s=round(corrected - taken, 3))
         return
     _engine_states[server_id] = (taken, states)
+    # #397: the same read is mirrored whole, with whole-map semantics — a model the engine no longer
+    # names must stop reading as resident here too, because that is exactly what `resident()` decides
+    # with. Mirroring only the models present would keep a departed model startable forever.
+    scheduler_registry.load_states.replace(server_id, _mirror_states(states))
 
 
 def _native_resident_rivals(server_id: int, model: str) -> list[str]:
@@ -321,8 +375,15 @@ def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
     hold = max(0.0, settings.model_swap_cooldown_s)
     if hold > 0:
         until = now + hold
+        mirror = scheduler_registry.load_states
         for other in pushed_out:
             _swap_hold[(server_id, other)] = until
+            # #397: a model under the ping-pong hold is not startable *even though it is merely absent*
+            # — the router has decided not to pay that swap yet. Recorded as `held` rather than folded
+            # into `loadable`, because the distinction is what stops #393's award order from choosing a
+            # model this machine has just refused to reload, and `retry_after_s` on the read is the rest
+            # of the hold.
+            mirror.note(server_id, other, START_HELD, until=until)
     log.info("model_swap", server_id=server_id, model=model, pushed_out=pushed_out,
              swaps_in_window=len(times), cooldown_s=hold, window_s=window)
 
@@ -330,8 +391,13 @@ def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
 def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     """Mark `model` warm; return the models the swap inference evicted."""
     settings = get_settings()
-    _warm[(server_id, model)] = time.monotonic() + max(1.0, settings.warm_valid_s)
+    until = time.monotonic() + max(1.0, settings.warm_valid_s)
+    _warm[(server_id, model)] = until
     _last_service[server_id] = time.monotonic()  # #333: this machine did work for a caller
+    # #397: the mirror is given the claim **with this module's own deadline attached**, which is the
+    # whole mechanism behind its acceptance bar — the dispatcher's copy cannot outlive a warm proof,
+    # because the expiry on the proof is what expires the copy.
+    scheduler_registry.load_states.note(server_id, model, START_RESIDENT, until=until)
     if not single_model:
         return []
     # Swap inference: a single-model engine hosts one model at a time, so serving this one
@@ -459,6 +525,17 @@ def invalidate_server(server_id: int) -> None:
     # would refuse a swap over, and it is the same lie #132 cleared the warm flags for.
     residency = _engine_states.pop(server_id, None)
     _correction.pop(server_id, None)
+    # #397: the mirror goes with everything else learned about this machine — a rediscovered server may
+    # sit behind a restarted engine holding nothing, and #132's stale warm flag is exactly the lie this
+    # call exists to clear. One thing is re-pushed rather than dropped: #333's swap memories deliberately
+    # survive this call (see below), so a model still under a ping-pong hold has to stay `held` in the
+    # dispatcher's copy. Dropping it would leave the mirror *more* optimistic than the guard it mirrors,
+    # which is the one direction a projection must never drift.
+    holds = {key[1]: until for key, until in _swap_hold.items() if key[0] == server_id}
+    scheduler_registry.load_states.invalidate(server_id)
+    mirror = scheduler_registry.load_states
+    for model, until in holds.items():
+        mirror.note(server_id, model, START_HELD, until=until)
     if warm or cooldown or failed or native is not None or residency is not None:
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
                  dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
@@ -510,6 +587,11 @@ def record_load_failure(server_id: int, model: str, *, cause: str, latency_ms: i
     """
     until = time.monotonic() + max(0.0, get_settings().warm_cooldown_s)
     _load_failed[(server_id, model)] = until
+    # #397: mirrored with the same deadline. `refused` and `held` are different states because they end
+    # for different reasons — a load failure ends when the engine is asked again and answers, a hold
+    # ends when its window runs out — and a dispatcher deciding whether to pay a load needs to know
+    # which of the two it is waiting for.
+    scheduler_registry.load_states.note(server_id, model, START_REFUSED, until=until)
     log.warning("warm_load_failed", server_id=server_id, model=model, probe=probe,
                 latency_ms=latency_ms, cause=cause,
                 retry_after_s=max(1, math.ceil(until - time.monotonic())))
@@ -518,6 +600,11 @@ def record_load_failure(server_id: int, model: str, *, cause: str, latency_ms: i
 def forget_load_failure(server_id: int, model: str) -> None:
     """Drop one remembered load failure — the router's own current fact about residency (#312)."""
     _load_failed.pop((server_id, model), None)
+    # #397: the refusal is gone, which is not the same as the model being startable. This call is made
+    # when a *different* fact ended the memory (the model proved resident on a stored verdict, #312's
+    # "the memory ends on evidence" clause), and that fact may live outside this module — so the mirror
+    # goes to `unknown`, its honest floor, rather than adopting a claim it did not observe.
+    scheduler_registry.load_states.forget(server_id, model)
 
 
 def _starving(server_id: int, model: str, hold_left_s: float) -> bool:
@@ -574,12 +661,17 @@ def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
         # single-model engine bringing up its first model, and any host that really holds several
         # models, must not pay a cap. The hold is spent by that decision.
         _swap_hold.pop(key, None)
+        # #397: demote the mirrored hold only, not the pair's state — on the resident branch another
+        # write already recorded `resident`, and overwriting it with `unknown` here because a guard
+        # released would lose a fact to tidy the mirror.
+        scheduler_registry.load_states.clear_held(server.id, model)
         return "", 0
     hold_until = _swap_hold.get(key)
     if hold_until is not None:
         left = hold_until - now
         if left <= 0:
             _swap_hold.pop(key, None)
+            scheduler_registry.load_states.clear_held(server.id, model)
         elif not _starving(server.id, model, left):
             return "ping_pong", max(1, math.ceil(left))
     window = max(1.0, settings.model_swap_cooldown_window_s)
@@ -761,6 +853,12 @@ async def _probe_under_gate(
     try:
         if status is not None and status < 400:
             await _publish_warm(server.id, model, True)
+            # #397: a probe that answered *is* the load on an opaque engine — the 1-token request carries
+            # the engine through the swap — so its latency is this pair's observed load time. Recorded
+            # only here and at the native-warm wait, never for a warm hit: an estimate polluted by ~0 ms
+            # admissions would make every cold choice look cheap, which is why #334's pre-warm prices a
+            # load from `warm_gate_ms` rows for the same reason.
+            scheduler_registry.load_states.note_load_ms(server.id, model, latency_ms)
             log.info("warm_probe_ok", server_id=server.id, model=model, latency_ms=latency_ms)
             return True, "probed"
         if status is not None and status < 500:
@@ -768,6 +866,7 @@ async def _probe_under_gate(
                 # The engine spent time on the warmup payload: the model loaded, it only
                 # rejected the synthetic body. Warm enough for real traffic.
                 await _publish_warm(server.id, model, True)
+                scheduler_registry.load_states.note_load_ms(server.id, model, latency_ms)
                 log.info("warm_probe_4xx_warm", server_id=server.id, model=model,
                          status=status, latency_ms=latency_ms)
                 return True, "probe_4xx_warm"
@@ -797,7 +896,14 @@ async def _probe_under_gate(
     # failure signal and keeps the long one.
     busy = status is not None and status >= 500 and latency_ms <= settings.warm_instant_failure_ms
     cooldown_s = settings.warm_busy_cooldown_s if busy else settings.warm_cooldown_s
-    _cooldown[(server.id, model)] = time.monotonic() + cooldown_s
+    cd_until = time.monotonic() + cooldown_s
+    _cooldown[(server.id, model)] = cd_until
+    # #397: a failed probe means this machine declined to bring the model up and will decline again
+    # until the cooldown runs out, which is what `refused` says — regardless of whether the cause was a
+    # load that spent real time failing (#312's memory, recorded below) or the instant 5xx that is an
+    # engine mid-swap (#181). The mirror does not need the distinction; a dispatcher deciding whether to
+    # place a waiter here needs only the deadline, and `retry_after_s` on the read carries it.
+    scheduler_registry.load_states.note(server.id, model, START_REFUSED, until=cd_until)
     # #312: only a failure that spent real time is remembered as a failed load. An instant 5xx is
     # the swap signature (#181) — the engine is busy moving a model, not broken — so it keeps only
     # the short busy cooldown. A slow 5xx, a probe read timeout or a transport error is the engine
@@ -846,13 +952,18 @@ async def ensure_warm(
             # The engine is already swapping (external load, or one we triggered that
             # outlived its probe): wait the load out by polling state — probing now
             # would only poke the swap window.
-            deadline = time.monotonic() + settings.warm_wait_timeout_s
+            loading_seen = time.monotonic()
+            deadline = loading_seen + settings.warm_wait_timeout_s
             interval = max(0.25, settings.warm_state_cache_s)
             while time.monotonic() < deadline:
                 await asyncio.sleep(interval)
                 states = await _native_map(server)
                 if states is not None and states.get(model) == LOADED:
                     await _publish_warm(server.id, model, server.single_model_mode)
+                    # #397: the same price figure as a probe's, measured the same way — the wait this
+                    # router spent while the engine brought the model up is what starting it here costs.
+                    scheduler_registry.load_states.note_load_ms(
+                        server.id, model, int((time.monotonic() - loading_seen) * 1000))
                     log.info("warm_native_warmed", server_id=server.id, model=model)
                     return True, "native_warmed"
             # #312: the engine said "loading" and the wait ran out. On an engine that does not load

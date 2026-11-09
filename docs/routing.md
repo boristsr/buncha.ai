@@ -255,10 +255,51 @@ disagreement:
 What the shadow keeps is what today's dispatcher knows about the **machine** — #98's model gate and
 #103's probe window, so which models are admissible at all never shows up as a difference — and what it
 drops is queue shape: heap locality, the owner pass, the batch order, and the family preference. What it
-**cannot** say is whether this machine's engine could have *begun* the preferred waiter's model: the
-scheduler holds no load-state column, since #305's third axis lives in `routing/warmth` and the
-scheduler must not reach into it. A verdict therefore measures **queue order, not startability**, and
-#345's replication act is sequenced behind #315's for that reason rather than being folded in here.
+**could not** say, until #397, was whether this machine's engine could have *begun* the preferred
+waiter's model: #305's third axis lived in `routing/warmth` and the scheduler must not reach into it, so
+every verdict above was a reachability claim and an `idle_fill` row could not tell an under-used machine
+from one that was idle for a reason.
+
+**#397 adds the fact, and the shadow only reports it** (`routing/startability.py`). `warmth` pushes its
+per-(machine, model) state into `SchedulerRegistry.load_states` at the points its own state moves — a
+warm proof, an engine `LOADED`/`LOADING`/`not-loaded`, a #333 ping-pong hold, a #312 load failure — and
+each push carries **the deadline warmth holds alongside the claim**, so the copy cannot outlive the
+claim it mirrors: when the original's expiry ends, so does the mirror's, and `warmth.reset()` and
+`invalidate_server` move both. `SchedulerRegistry.startability(server_id, model)` is then the one door
+to the answer — synchronous, no engine call, no database read, and readable for a machine that has no
+scheduler yet, which is #366's point that residency is learnable from the health cycle alone.
+
+Six states, because a dispatcher acts on them differently:
+
+| State | What it means | Where it came from |
+| --- | --- | --- |
+| `resident` | Would start this instant, no load paid | A served dispatch or answered probe (`warm_valid_s`), the engine's own `LOADED`, or the model being in flight on this machine right now — the third residency source #333's guard decides with |
+| `loading` | Being brought up; grants nothing, not even a free slot | The engine's `loading`, or #103's warm probe in flight (rule 16) |
+| `loadable` | Positively known not resident, and nothing refuses the load; `est_load_ms` prices it | The engine's `not-loaded`, or a single-model swap the router observed push it out (#226) |
+| `held` | Not resident, and #333's ping-pong guard currently refuses to reload it; `retry_after_s` is the rest of the hold | `model_swap_cooldown_s` |
+| `refused` | This machine failed to bring it up inside #312's window; asking again now repeats the failure | `warm_cooldown_s` |
+| `unknown` | No fact at all — the **permanent** state on an opaque engine (vLLM, oMLX, llama.cpp, hosted) until a probe or a served dispatch | Nothing |
+
+`unknown` is never folded into `loadable`. #375 is parked with the maintainer on whether a single-model
+engine's last-served model is a residency fact or only a hint, and treating an unsourced claim as a fact
+is the guess that ticket refuses — #66's rule spoken in this file's own vocabulary. Nor does
+`loadable` count as ready: rule 9's wording is that *a load dwarfs generation speed*, so a dispatcher
+that treats "one load away" as "startable now" is the dispatcher #9/#103 were written against. Nor does
+an engine saying the model is **absent** lift a `held`: the hold is a router decision ("not worth paying
+that swap back yet") and absence is an engine fact ("it is not in there"), and the second is what the
+first was written about — so only the guard's own release, the hold's expiry, or `invalidate_server`
+takes a machine off `held`. Two things are deliberately **not** in the projection, because both would
+be a decision rather than a fact:
+#333's per-machine swap **rate** cap (a budget across models, not a fact about this pair — it stays where
+it is decided, in `warmth.swap_guard_holds`), and capacity (`headroom`, `queue_full`, which answer a
+different question and stay the scheduler's own arithmetic).
+
+The shadow records the state (`backlog_alt_startable`, §10) and **never filters on it**: the pick a
+verdict describes is the pick #315 defined, so rows written before #397 and rows written after it read in
+the same histogram, and a shadow that dropped the un-startable cases would be a routing change wearing a
+measurement's clothes. #345's volunteer act and #393's award order are the callers that will *decide*
+with it, and both are sequenced behind #397 for exactly that reason.
+
 Three of these verdicts are gated on the fleet's **shape**, not on its load, so a zero against them is a
 statement about the deployment before it is one about the queue. Measured on the #370 `sim_engine` rig
 while gathering #393's evidence, where the first two passes booked *nothing* but `same` at high load and
@@ -486,7 +527,7 @@ no client asked for (#66).
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
-| `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. Records only. |
+| `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, `backlog_alt_startable` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. `backlog_alt_startable` (#397) says what this machine could have done with that waiter's model. Records only. |
 | `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. |
 
 `error_class` values a report must classify, grouped by what they mean:

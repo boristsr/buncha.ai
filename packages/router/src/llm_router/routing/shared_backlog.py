@@ -44,11 +44,20 @@ One limit, stated rather than assumed
 "Can serve right now" has three axes (#305): the origin mounts the route (#197, #233), the model can
 do the request shape (#64), and the model is resident or loadable (#103's load state). The dispatcher
 knows the first two because eligibility already ruled them out before anything queued, and it knows
-#98/#103's admission constraints. It has **no engine-side load-state column** — that lives in
-`routing/warmth`, which the scheduler must not reach into. So a verdict here measures **queue order**,
-not startability: a `cross_server` verdict says a better-ranked waiter was reachable on this machine by
-rule, not that this machine's engine could have begun it without a load. #345's replication rule is the
-half that answers the load question, and it is sequenced behind #315's act for that reason.
+#98/#103's admission constraints. It **still decides nothing with the third**: engine-side load state
+lives in `routing/warmth`, and the scheduler must not reach into it.
+
+What #397 changes is that the third axis can now be **reported**. `routing/startability` mirrors
+warmth's residency facts into the scheduler, so a verdict carries `backlog_alt_startable` — whether
+this machine could have *begun* the model it is being said to have deserved the slot for. That is the
+difference between a `cross_server` row meaning "a better-ranked waiter was reachable here by rule" and
+meaning "this slot went unused while a request that could have run here sat elsewhere", and until #397
+the two were indistinguishable in the ledger. It is recorded and never filtered on: hiding the
+un-startable cases would make rows taken before #397 unreadable next to rows taken after, and the
+whole point of the shadow is that today's routing is untouched by it.
+
+#345's volunteer act and #393's award order are the callers that will *decide* with it, and both are
+sequenced behind #397 for exactly that reason.
 """
 from __future__ import annotations
 
@@ -136,7 +145,12 @@ class BacklogShadow:
     missed waiter and those facts describe the row's own request — the slot it was entitled to.
     `alt_count` is how many *other* live waiters this machine could have served at that instant, so a
     verdict that says "someone else should have had this slot" also says how much choice there was.
-    All four are None on `same`: nothing was preferred over this request, and inventing a value for
+    `alt_startable` (#397) is what this machine could actually have done with that waiter's model — the
+    `routing/startability` vocabulary: `resident`, `loading`, `loadable`, `held`, `refused`, `unknown`.
+    It is the answer to the question the older verdicts could only half ask: rule-level reachability and
+    "ready to run" are different facts, and on `idle_fill` they are the difference between an
+    under-used machine and one that was idle for a reason.
+    All six are None on `same`: nothing was preferred over this request, and inventing a value for
     "no alternative" is the mistake #66 refuses.
     """
 
@@ -145,10 +159,11 @@ class BacklogShadow:
     alt_wait_ms: int | None
     alt_model: str | None
     alt_count: int | None
+    alt_startable: str | None = None
 
 
 def decide(*, actual: BacklogPick | None, alt: BacklogPick | None,
-           alt_count: int, reason: str) -> BacklogShadow | None:
+           alt_count: int, reason: str, alt_startable: str | None = None) -> BacklogShadow | None:
     """Compare what today's queue chose with what one shared backlog would have chosen.
 
     Pure read, the same split as `displacement.decide` and the residency planner: every argument is a
@@ -166,6 +181,11 @@ def decide(*, actual: BacklogPick | None, alt: BacklogPick | None,
     precedence is the dispatcher's real order of decision — owner pass, then the busy-model batch, then
     the family preference, then plain order — reported from the branch it took instead of guessed from
     the queue afterwards. `backlog_alt_rank` still carries the rank difference either way.
+
+    `alt_startable` (#397) is the dispatcher's read of whether this machine could have **begun** the
+    alternative's model — `routing/startability`'s vocabulary, or None when nothing was asked. It is a
+    report and never a filter: `decide` reaches no verdict that `alt_startable` would not have reached
+    on its own, so rows taken before #397 and rows taken after it still mean the same thing.
     """
     if alt is None:
         return None  # nothing in the fleet could have taken this slot: no counterfactual to record
@@ -174,7 +194,7 @@ def decide(*, actual: BacklogPick | None, alt: BacklogPick | None,
     wait_ms = int(max(0.0, alt.waited_s) * 1000)
     model = alt.model or None
     if actual is None:
-        return BacklogShadow(VERDICT_IDLE_FILL, alt.rank, wait_ms, model, alt_count)
+        return BacklogShadow(VERDICT_IDLE_FILL, alt.rank, wait_ms, model, alt_count, alt_startable)
     if reason == REASON_OWNER:
         verdict = VERDICT_OWNER_PASS
     elif reason == REASON_MODEL_BATCH:
@@ -183,4 +203,4 @@ def decide(*, actual: BacklogPick | None, alt: BacklogPick | None,
         verdict = VERDICT_AFFINITY
     else:
         verdict = VERDICT_CROSS_SERVER
-    return BacklogShadow(verdict, alt.rank, wait_ms, model, alt_count)
+    return BacklogShadow(verdict, alt.rank, wait_ms, model, alt_count, alt_startable)

@@ -1976,11 +1976,13 @@ async def recent_requests(
     off, not a single-model host, the wanted model already resident, nothing else resident, a machine
     this router has never queued on, or a refusal that is not about a swap.
 
-    #315 adds the shared-backlog shadow's five (`backlog_verdict`, `backlog_alt_rank`,
-    `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`): what one fleet-wide queue would
-    have handed this machine's freed slot, who it preferred over this request, how long that waiter had
-    waited, the model it wanted, and how many other waiters this machine could have served at that
-    instant. They describe the router's own queue decision, like `error_class` and `admission_note`, so
+    #315 adds the shared-backlog shadow's six (`backlog_verdict`, `backlog_alt_rank`,
+    `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, and since #397
+    `backlog_alt_startable`): what one fleet-wide queue would have handed this machine's freed slot,
+    who it preferred over this request, how long that waiter had waited, the model it wanted, how many
+    other waiters this machine could have served at that instant, and — the #397 addition — whether
+    this machine could have *begun* that model rather than merely being permitted to queue it. They
+    describe the router's own queue decision, like `error_class` and `admission_note`, so
     they survive masking; `backlog_alt_model` names a model rather than a machine, and model ids are
     already public on this listing. `idle_fill` rides the passed-over waiter's row, which on a refusal
     is the row whose wait ran out — the `server_id` there stays NULL (#133) and the verdict is what
@@ -2089,6 +2091,13 @@ async def recent_requests(
             "backlog_alt_wait_ms": log.backlog_alt_wait_ms,
             "backlog_alt_model": log.backlog_alt_model,
             "backlog_alt_count": log.backlog_alt_count,
+            # #397: of that preferred waiter's model, what this machine could actually have done — the
+            # `routing/startability` vocabulary (`resident` / `loading` / `loadable` / `held` /
+            # `refused` / `unknown`). It turns `idle_fill` from "a slot went unused" into "a slot went
+            # unused while something that could have run here was waiting elsewhere", which is the
+            # difference between under-use and a machine that was idle for a reason. Null where the
+            # question was not asked (#66), and on every row written before #397.
+            "backlog_alt_startable": log.backlog_alt_startable,
             "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
             # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
             # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

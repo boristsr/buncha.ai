@@ -79,8 +79,13 @@ VERSIONS_DIR = os.path.abspath(
 )
 BACKLOG_REVISION_FILE = "b4d7e1c9a2f6_shared_backlog_shadow_columns.py"
 
-BACKLOG_COLUMNS = ("backlog_verdict", "backlog_alt_rank", "backlog_alt_wait_ms",
-                   "backlog_alt_model", "backlog_alt_count")
+# The five #315's own revision adds. `backlog_alt_startable` is #397's, in #397's revision: a round trip
+# of this one must not find it, and `test_a_database_written_before_the_columns_upgrades_to_rows_that_read_null`
+# would otherwise be asserting a column this migration never writes.
+SHARED_BACKLOG_COLUMNS = ("backlog_verdict", "backlog_alt_rank", "backlog_alt_wait_ms",
+                          "backlog_alt_model", "backlog_alt_count")
+
+BACKLOG_COLUMNS = (*SHARED_BACKLOG_COLUMNS, "backlog_alt_startable")
 
 
 @contextlib.contextmanager
@@ -221,7 +226,7 @@ def test_a_pick_looks_across_every_queue_and_orders_by_plain_priority():
             also = _push(s2, rank=2, allowed=frozenset({1}))
             picked = scheduler_registry.shared_backlog_pick(1)
             assert picked is not None
-            best, others = picked
+            best, others = picked.entry, picked.others
             assert best.seq == away.seq, "plain global order, not this machine's heap order"
             assert others == 2, f"{here.seq} and {also.seq} were candidates for this machine too"
             assert best.seq != here.seq
@@ -239,7 +244,7 @@ def test_a_pick_keeps_the_machines_admission_rules():
             resident = _push(s2, rank=1, model="resident", allowed=frozenset({1}))
             _push(s2, rank=0, model="other", allowed=frozenset({1}))
             picked = scheduler_registry.shared_backlog_pick(1)
-            assert picked is not None and picked[0].seq == resident.seq, "#98's gate is kept"
+            assert picked is not None and picked.entry.seq == resident.seq, "#98's gate is kept"
 
         with _fleet(_server_row(1), _server_row(2)):
             s1, s2 = _peek(1), _peek(2)
@@ -247,7 +252,7 @@ def test_a_pick_keeps_the_machines_admission_rules():
             _push(s2, rank=1, model="warming", allowed=frozenset({1}))
             live = _push(s2, rank=9, model="ready", allowed=frozenset({1}))
             picked = scheduler_registry.shared_backlog_pick(1)
-            assert picked is not None and picked[0].seq == live.seq, \
+            assert picked is not None and picked.entry.seq == live.seq, \
                 "#103's window is part of 'can this machine serve this waiter now'"
 
     asyncio.run(_go())
@@ -262,7 +267,7 @@ def test_a_pick_drops_queue_shape_including_the_owner_pass():
             owner = _push(s1, rank=9, user_id=1, allowed=frozenset({1}))
             shared = _push(s1, rank=1, user_id=2, allowed=frozenset({1}))
             picked = scheduler_registry.shared_backlog_pick(1)
-            assert picked is not None and picked[0].seq == shared.seq, \
+            assert picked is not None and picked.entry.seq == shared.seq, \
                 "a global queue ranks, and does not rank ownership"
             assert owner.seq != shared.seq
 
@@ -562,9 +567,11 @@ def test_a_refusal_row_can_carry_the_verdict_that_ended_the_wait():
     asyncio.run(_go())
 
 
-def test_the_requests_listing_carries_the_five_fields():
+def test_the_requests_listing_carries_the_six_fields():
     """The shadow period is read through this endpoint (#344's shape): the verdict beside the wait it
-    was measured against, so `backlog_alt_wait_ms` and `queue_wait_ms` can be compared per row."""
+    was measured against, so `backlog_alt_wait_ms` and `queue_wait_ms` can be compared per row — and
+    beside #397's `backlog_alt_startable`, which is what makes an `idle_fill` row say whether the
+    machine was under-used or idle for a reason."""
     uid = uuid.uuid4().hex[:8]
     model = f"sb-list-{uid}"
 
@@ -572,7 +579,7 @@ def test_the_requests_listing_carries_the_five_fields():
         principal = anonymous_principal("127.0.0.1")
         _record_refusal(principal, model, None, status=504, error_class="queue_timeout",
                         request_priority=None, streamed=False, queue_wait_ms=3_000,
-                        backlog_shadow=BacklogShadow(VERDICT_OWNER_PASS, 2, 900, None, 0))
+                        backlog_shadow=BacklogShadow(VERDICT_OWNER_PASS, 2, 900, None, 0, "loadable"))
         await flush_logs()
         factory = get_session_factory()
         async with factory() as session:
@@ -582,6 +589,7 @@ def test_the_requests_listing_carries_the_five_fields():
         assert row["backlog_verdict"] == VERDICT_OWNER_PASS
         assert row["backlog_alt_rank"] == 2 and row["backlog_alt_wait_ms"] == 900
         assert row["backlog_alt_model"] is None and row["backlog_alt_count"] == 0
+        assert row["backlog_alt_startable"] == "loadable", "#397: could this machine have begun it?"
         assert row["queue_wait_ms"] == 3_000
         assert row["anonymous"] is True, "#208: a keyless row is nobody's identity, so never masked"
 
@@ -617,8 +625,10 @@ def test_a_database_written_before_the_columns_upgrades_to_rows_that_read_null(t
             module.upgrade()
         conn.commit()
         columns = {c["name"]: c for c in inspect(conn).get_columns("requestlog")}
-        for name in BACKLOG_COLUMNS:
+        for name in SHARED_BACKLOG_COLUMNS:
             assert name in columns and columns[name]["nullable"] is True, name
+        assert "backlog_alt_startable" not in columns, \
+            "#397's column belongs to #397's revision, not this one"
         assert conn.execute(sa.text(
             "SELECT backlog_verdict, backlog_alt_rank FROM requestlog WHERE id = 1"
         )).all() == [(None, None)], "a pre-#315 row read back as a verdict"
