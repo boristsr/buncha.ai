@@ -23,12 +23,16 @@ from ..db import session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
 from ..engine_keys import active_key_id
 from ..models import AdminApiToken, InviteCode, InviteUse, User, utcnow
+from ..routing.pins import pin_table
 from ..schemas.admin import (
     EngineKeyReencrypt,
     EngineKeyStatus,
     InviteCreate,
     InviteOut,
     MeOut,
+    PinEntryOut,
+    PinsCleared,
+    PinTableStatus,
     SessionEpochBumped,
     SessionEpochOut,
     SettingsOut,
@@ -478,6 +482,68 @@ async def session_epoch_bump(
     """
     epoch = await bump_session_epoch(db)
     return SessionEpochBumped(epoch=epoch, browsers_signed_out=True)
+
+
+# --------------------------------------------------------------------------- dispatch pins (#394)
+@router.get("/pins", response_model=PinTableStatus)
+async def pin_table_status(admin: User = Depends(require_admin)) -> PinTableStatus:
+    """What the dispatch pin table holds right now — the read that makes a contaminated run visible.
+
+    #394 measured the failure this route exists to catch: a routing A/B where both arms share one
+    client key is not an A/B, because arm 1's dispatch pins that key to the server it landed on and
+    the pin jumps the same server to the front of arm 2's candidate list for `pin_ttl_s`. The
+    control arm silently repeats the experiment arm. The panel showed the pin per request after the
+    fact; nothing could inspect the table, so the contamination was only discoverable from the
+    ledger afterwards, by someone who already knew to look.
+
+    A pin is keyed on `(key_id, requested-model)`, so a caller who wants to know whether *their*
+    comparison is contaminated reads their own `key_id` and their model string out of `pins` —
+    which is why the list carries the key, not just a count. `pending` is reported beside `live`
+    because of #396: a pin whose row the background writer has not flushed yet is still a pin
+    routing will honour, so a run that clears pins and reads only the table's rows would conclude
+    it is clean while its pins are still in the queue.
+
+    `ttl_s` is the current `pin_ttl_s`: the wait that would clear a pin by itself. Read it rather
+    than assuming 600 — it is a setting, and the answer to "do I mint a fresh key per arm or wait"
+    depends on it.
+    """
+    from ..config import get_settings
+
+    preview = pin_table.preview()
+    return PinTableStatus(
+        ttl_s=get_settings().pin_ttl_s,
+        live=preview.live,
+        pending=preview.pending,
+        pins=[PinEntryOut(key_id=p.key_id, model=p.model, server_id=p.server_id,
+                          expires_in_s=p.expires_in_s) for p in preview.pins],
+        truncated=preview.truncated,
+    )
+
+
+@router.post("/pins/clear", response_model=PinsCleared)
+async def pin_table_clear(admin: User = Depends(require_admin)) -> PinsCleared:
+    """Drop every dispatch pin — from routing's memory, from the queue, and from the table.
+
+    The reset a routing A/B needs between arms (#394), and deliberately global: a pin is a
+    preference, never a constraint (§6.4), so the whole cost of dropping one is that the next
+    request on that pair is ordered by the ranking instead of by affinity. That is what makes an
+    unscoped drop safe to offer an operator — and what makes it safe to *want*, since a stale pin
+    is exactly the thing that silently repeats an experiment arm.
+
+    All three stores are cleared because `clear` alone would not clear the last one: the rows
+    survive a memory reset, and `load` at startup re-adopts them, so an operator who cleared pins
+    and restarted would get the pins straight back. The queue is dropped with the memory for the
+    same reason #396 gives for `invalidate_server` — a row still waiting to be written is a pin
+    that has not happened yet, and it is what would put them back.
+    """
+    preview = pin_table.preview()
+    cleared_live, cleared_pending = preview.live, preview.pending
+    pin_table.clear()
+    return PinsCleared(
+        cleared_live=cleared_live,
+        cleared_pending=cleared_pending,
+        deleted_rows=await pin_table.clear_persisted(),
+    )
 
 
 # --------------------------------------------------------------------------- config import/export (§10.2)

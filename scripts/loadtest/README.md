@@ -520,9 +520,13 @@ the experiment arm and reports the agreement as a finding. Measured live on 2026
 #64's ranking pass (#394): one profile, two members, pool order chosen so the arms had to disagree,
 six sequential requests each, arms 32 s apart — both arms chose server 9 all six times, and the
 requestlog rows (604422-604433) showed it was the pin, not the capability rule.
-Fixes: **one key per arm** (`POST /admin/api/v1/keys`, key shown once), or a router restart between
-arms, or arms more than `pin_ttl_s` apart. Point at `by_model` and the requestlog's `server_id` per
-arm to see whether the arms actually diverged.
+Fixes: **one key per arm** (`POST /admin/api/v1/keys`, key shown once), or **clear the pins between
+arms** (`POST /admin/api/v1/pins/clear`, admin only — it drops routing's memory, the write queue and
+the rows together, so nothing comes back at the next restart), or a router restart between arms, or
+arms more than `pin_ttl_s` apart. Point at `by_model` and the requestlog's `server_id` per arm to see
+whether the arms actually diverged, and at `GET /admin/api/v1/pins` **before** an arm to see whether
+it is already pinned — a clean run is otherwise only provable after the fact, from the ledger, by
+someone who already knew to look (#394 shipped both routes for exactly that reason).
 
 `--lane-pin qualified|bare` (#200) is **unrelated** and is not the fix: it chooses the *id form*
 inside a lane, and the qualified form pins a server only by naming it (`<server>/<model>`) — a lane

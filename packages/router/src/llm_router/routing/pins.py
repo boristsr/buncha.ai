@@ -19,12 +19,18 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from sqlalchemy import delete
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import select
 
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectionPin, utcnow
+
+# How many pins the admin read lists (#394). The count is the diagnostic — "did my arm pin
+# anything" — and a run that finds 5,000 pins on a shared fleet is not reading them one by one,
+# so the answer is the number plus a head of the list, with `truncated` saying the rest exists.
+PIN_PREVIEW_LIMIT = 200
 
 
 @dataclass
@@ -39,6 +45,32 @@ class _Row:
 
     server_id: int
     expires_at: datetime  # UTC, the column's own type
+
+
+@dataclass
+class PinEntry:
+    """One live pin, in the units an operator reads (#394)."""
+
+    key_id: int
+    model: str
+    server_id: int
+    expires_in_s: float  # wall-clock seconds left, never an absolute deadline to diff against a clock
+
+
+@dataclass
+class PinPreview:
+    """What the pin table holds right now (#394).
+
+    `live` is what routing would honour; `pending` is what has been queued for the database but not
+    written yet (#396's deferral). They differ for a reason, and a run checking whether its own arm
+    pinned anything must see both: a pin in `pending` and not yet in the table is still a pin that
+    will jump a server.
+    """
+
+    live: int
+    pending: int
+    pins: list[PinEntry]
+    truncated: bool
 
 
 class PinTable:
@@ -191,9 +223,49 @@ class PinTable:
         for key in [k for k, r in self._pending.items() if r.server_id == server_id]:
             self._pending.pop(key, None)
 
+    def preview(self, limit: int = PIN_PREVIEW_LIMIT) -> PinPreview:
+        """What the table holds right now, newest deadline first (#394).
+
+        The read that makes a contaminated routing measurement visible instead of merely avoidable.
+        #394 measured the failure: arm B of a two-arm A/B chose exactly what arm A chose because
+        arm A's dispatch had pinned the shared client key to that server, and the pin then jumped
+        that server to the front of arm B's candidate list for `pin_ttl_s`. Nothing outside this
+        process could see the pin, so the run looked like a result.
+
+        Expired pins are read as absent rather than swept — `get` sweeps on its own path, and a
+        diagnostic must not change what routing sees. `pending` is counted whole and listed not at
+        all: it is the queue's size that tells a run whether its pins have reached the table, and
+        each queued row carries no deadline anyone would act on.
+        """
+        now = time.time()
+        live = [(key, pin) for key, pin in self._pins.items() if pin.expires_at > now]
+        live.sort(key=lambda item: item[1].expires_at, reverse=True)
+        shown = [
+            PinEntry(key_id=key[0], model=key[1], server_id=pin.server_id,
+                     expires_in_s=round(pin.expires_at - now, 1))
+            for key, pin in live[:limit]
+        ]
+        return PinPreview(live=len(live), pending=len(self._pending), pins=shown,
+                          truncated=len(live) > limit)
+
     def clear(self) -> None:
         self._pins.clear()
         self._pending.clear()
+
+    async def clear_persisted(self) -> int:
+        """Delete every persisted pin row, returning how many (#394).
+
+        Paired with `clear` by the admin route, and the pairing is the point: `clear` alone would
+        leave the rows behind, and `load` at the next restart would hand back exactly the pins the
+        operator had just dropped. A pin is a preference, never a constraint (§6.4), so dropping
+        one costs a caller its affinity and nothing else — which is what makes a global drop safe
+        for an admin to ask for.
+        """
+        factory = get_session_factory()
+        async with factory() as session:
+            result = await session.exec(delete(ConnectionPin))
+            await session.commit()
+            return int(result.rowcount or 0)
 
 
 pin_table = PinTable()

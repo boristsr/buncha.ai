@@ -1105,6 +1105,8 @@ account's erased identity, and the only one that decrypts),
 `POST /admin/api/v1/engine-keys/re-encrypt`, `GET /admin/api/v1/session-epoch`,
 `POST /admin/api/v1/session-epoch`
 
+**Dispatch pins** (admin only, #394) — `GET /admin/api/v1/pins`, `POST /admin/api/v1/pins/clear`
+
 **Whole-config import / export** (§6) — `GET /admin/api/v1/config`,
 `POST /admin/api/v1/config` (admin only; additive and idempotent; `?restore=true` is #286's declared
 restore, and neither route is a backup — §8's runbook is) — and the account-scoped pair any active
@@ -1730,6 +1732,35 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 - Use it after a leaked admin password or a restored database, where rotating a secret is either
   unnecessary or already done. The Settings page exposes the same action, and the epoch lives in its
   own table so a settings reset (`POST /settings/reset`) does not clear it.
+
+### Dispatch pins (#394) — admin only
+
+- `GET /pins` → `{ttl_s, live, pending, pins: [{key_id, model, server_id, expires_in_s}],
+  truncated}`. What the dispatch pin table holds right now. `live` is what routing would honour,
+  `pending` is pins whose row the background writer has not flushed yet (#396 — a queued pin still
+  jumps a server, so a run checking its own contamination must see both counts), and `ttl_s` is the
+  current `pin_ttl_s`: the wait that would clear a pin by itself. `expires_in_s` counts down the
+  same window rather than carrying a deadline to diff against someone else's clock.
+  - **Why it exists:** every successful dispatch pins `(key_id, requested-model)` to the server it
+    landed on, and a live pin splices that server to the **front** of the candidate list. A routing
+    A/B whose two arms share one client key therefore has arm 2 inherit arm 1's server — the control
+    arm silently repeats the experiment arm and reports the agreement as a finding. #394 measured
+    exactly that live: two arms that had to choose different servers, both chose server 9, all six
+    requests each, and the ledger said it was the pin. Nothing could inspect the table before that,
+    so the contamination was only discoverable after the run, by someone who already knew to look.
+  - `truncated` says the list is a head of `live` pins and more exist (200 listed); the counts are
+    always the whole table.
+- `POST /pins/clear` → `{cleared_live, cleared_pending, deleted_rows}`. Drops every pin from all
+  three stores at once: routing's memory, the queue for the database, and the rows themselves.
+  - All three, because two is not a clear: the rows survive a memory reset and `load` re-adopts
+    them at the next startup, so an operator who cleared pins and then restarted would get the same
+    pins straight back. The queue goes with the memory for the same reason #396's
+    `invalidate_server` gives — a row still waiting to be written is a pin that has not happened yet.
+  - Safe unscoped, and that is a routing fact rather than an operational one: a pin is a preference,
+    never a constraint (§6.4). Dropping one costs the next request on that pair its affinity — it is
+    ordered by the ranking instead — and costs it nothing else.
+- `scripts/loadtest/README.md` carries the measurement-side rule this pair serves: a routing A/B
+  needs one client key per arm, or a clear between arms, or arms further apart than `pin_ttl_s`.
 
 ### Analytics (`/analytics`)
 

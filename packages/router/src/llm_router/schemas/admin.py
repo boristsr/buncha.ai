@@ -621,6 +621,33 @@ class SessionEpochBumped(BaseModel):
     browsers_signed_out: bool  # always True: the bump is what signs browsers out
 
 
+# --------------------------------------------------------------------------- dispatch pins (#394)
+class PinEntryOut(BaseModel):
+    key_id: int
+    model: str  # the model string as the caller requested it — what the pin is keyed on
+    server_id: int
+    expires_in_s: float  # seconds of `pin_ttl_s` left on this pin
+
+
+class PinTableStatus(BaseModel):
+    # `live` and `pending` differ for a reason (#396): a pin whose row has not been written is still
+    # a pin that will jump a server, so a run checking its own contamination must see both counts.
+    ttl_s: int  # the window a contaminated arm is stuck with, when nothing drops the pin
+    live: int
+    pending: int
+    pins: list[PinEntryOut]
+    truncated: bool  # more live pins than the read lists
+
+
+class PinsCleared(BaseModel):
+    # Three numbers because the table has three stores (#394): routing's memory, the queue for the
+    # database, and the rows themselves. Dropping the first and leaving the third would hand the
+    # pins back at the next restart, which is the state an operator clearing pins must not get.
+    cleared_live: int
+    cleared_pending: int
+    deleted_rows: int
+
+
 # --------------------------------------------------------------------------- users (§10.1)
 class UserCreate(BaseModel):
     # #237 put the two minimums in single constants; #246 moved the *check* into one shared
