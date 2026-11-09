@@ -6,6 +6,7 @@ models). Priority queue, scoring, and pinning arrive in Phase 6.
 from __future__ import annotations
 
 import json
+import time
 
 from sqlalchemy import or_
 from sqlmodel import select
@@ -85,19 +86,53 @@ def is_live(server: Server, *, owner_active: bool) -> bool:
     return _is_live(server, owner_active=owner_active)
 
 
+# #395: this set behind the same ≤60 s window the principal cache uses (`auth/keys.py`), which is
+# what `inactive_owner_ids`'s own docstring prescribed as the answer when the read started to
+# matter — and at 60 req/s on the #384 rig it did (#395's profile: this query 1.6 % of the CPU,
+# and asked more than once per request by the refusal-decision path). The window is not new
+# authority: a parked owner's inference keys already age out on the same ≤60 s lookup TTL on every
+# other worker (§13, #168 gap 4), so the account gate was the one place that claimed per-request
+# freshness it could not actually deliver across a fleet.
+#
+# It is cached as a set of ids rather than a per-account boolean, and flushed rather than expired
+# alone, so that a suspension or reactivation by an administrator takes effect on this worker
+# immediately: `clear_owner_gate_cache` is called by both of the two write paths that can change an
+# account's live state (`admin/account_lifecycle.set_account_active`, `admin/cascade.anonymize_user`),
+# and a hand-edited or future-state row is bounded by the TTL. Flushing on **both** directions is
+# not the same discipline as the key cache: `clear_key_cache` can skip a reactivation because a
+# refused key is never stored, while this cache stores the parked ids, so leaving the entry after a
+# reactivation would keep an account's whole fleet out of routing for up to a minute after an
+# administrator said it may serve again.
+_OWNER_GATE_TTL_S = 60.0
+_owner_gate: tuple[float, frozenset[int]] | None = None  # (monotonic deadline, parked ids)
+
+
+def clear_owner_gate_cache() -> None:
+    """Forget the cached parked-owner set (#395).
+
+    Called by every path that can make an account live or parked, and by nothing else: a cache that
+    is expired but never flushed turns an administrator's suspension into a minute of continued
+    serving, which is the opposite of what #292 is for.
+    """
+    global _owner_gate
+    _owner_gate = None
+
+
 async def inactive_owner_ids(db: AsyncSession) -> set[int]:
     """Every account id whose servers cannot route (#292): deactivated or tombstoned.
 
-    One query per request rather than one per candidate. The table is accounts, not requests — a
-    handful of rows on any real deployment — and `authorized_servers` already selects and loops the
-    whole server table per request, so this adds no round trip of consequence next to the engine
-    hop. If a fleet ever made it matter, the answer is to cache this set behind the same ≤60 s
-    window the principal cache uses (`auth/keys.py`), not to loosen the gate.
+    Read from the cache when it is warm, and asked of the database once per ≤60 s otherwise — see
+    the note above for the window, and for why the flush has to follow both halves of an account's
+    state change. The table is accounts, not requests: a handful of rows on any real deployment.
 
     Tombstoned accounts are included because a deleted owner is the same fact to a caller: their
     servers are gone from routing anyway (`deleted_at` excludes the row), and an account that was
     deactivated *and* deleted must read as inactive either way.
     """
+    global _owner_gate
+    now = time.monotonic()
+    if _owner_gate is not None and _owner_gate[0] > now:
+        return set(_owner_gate[1])
     rows = (
         await db.exec(
             select(User.id).where(
@@ -105,7 +140,11 @@ async def inactive_owner_ids(db: AsyncSession) -> set[int]:
             )
         )
     ).all()
-    return {int(row[0] if isinstance(row, tuple) else row) for row in rows}
+    parked = frozenset(
+        int(row[0] if isinstance(row, tuple) else row) for row in rows
+    )
+    _owner_gate = (now + _OWNER_GATE_TTL_S, parked)
+    return set(parked)
 
 
 def owner_is_active(server: Server, inactive_owners: set[int]) -> bool:
@@ -237,6 +276,29 @@ async def authorized_servers(
     """
     servers = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     inactive = await inactive_owner_ids(db)
+    # #395: the `specific` grant check used to ask the database once per candidate the key does not
+    # own — an N+1 whose cost grew with the fleet, and whose answer was the same fact for every row
+    # of the loop. A grant row names its *grantee*, so one read keyed on the caller returns every
+    # server that account may use, and it is bounded by what has been shared to that account rather
+    # than by how many machines exist.
+    #
+    # Keyed on the caller and not on the candidate ids on purpose: no `IN (...)` list that a large
+    # fleet could grow past SQLite's host-parameter ceiling, and one statement shape whatever the
+    # mix of share scopes. A privacy-mode or owner-scope key never consults the result — it is
+    # refused by the checks above — so for the common case this is one indexed read nobody pays for
+    # twice.
+    granted: set[int] = set()
+    if not principal.is_anonymous and principal.user_id is not None:
+        granted = {
+            int(row[0] if isinstance(row, tuple) else row)
+            for row in (
+                await db.exec(
+                    select(ServerUser.server_id).where(
+                        ServerUser.user_id == principal.user_id
+                    )
+                )
+            ).all()
+        }
     out: list[Server] = []
     for server in servers:
         live = owner_is_active(server, inactive)
@@ -263,19 +325,14 @@ async def authorized_servers(
             if trace is not None:
                 trace.exclude(server.id, NOT_SHARED)
             continue
-        if server.share_scope == ShareScope.specific and server.owner_id != principal.user_id:
-            link = (
-                await db.exec(
-                    select(ServerUser).where(
-                        ServerUser.server_id == server.id,
-                        ServerUser.user_id == principal.user_id,
-                    )
-                )
-            ).first()
-            if link is None:
-                if trace is not None:
-                    trace.exclude(server.id, NOT_SHARED)
-                continue
+        if (
+            server.share_scope == ShareScope.specific
+            and server.owner_id != principal.user_id
+            and server.id not in granted  # #395: one batched grant read, not one per candidate
+        ):
+            if trace is not None:
+                trace.exclude(server.id, NOT_SHARED)
+            continue
         # share_scope == all → any active user's key qualifies.
         out.append(server)
     return out

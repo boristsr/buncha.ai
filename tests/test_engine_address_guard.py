@@ -64,7 +64,7 @@ from llm_router.models import (
 from llm_router.notify import EngineAddressBlocked
 from llm_router.notify.manager import _EVENT_FLAGS, NotificationManager
 from llm_router.proxy import ssrf
-from llm_router.proxy.eligibility import authorized_servers
+from llm_router.proxy.eligibility import authorized_servers, clear_owner_gate_cache
 from llm_router.security import hash_password
 from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
 
@@ -113,6 +113,14 @@ def _add_user(username: str) -> int:
 
 
 def _suspend(user_id: int, active: bool) -> None:
+    """Flip an account's flag by hand, which is why the next line matters (#395).
+
+    Production has exactly two write paths for account liveness — `set_account_active` and the delete
+    cascade — and both flush the parked-owner set the routing gate and this guard read. A hand-write
+    is the third shape, the hand-edited row, and it is bounded by that cache's TTL rather than by a
+    flush: so the test says plainly that it is done, exactly as this suite already calls
+    `clear_key_cache()` after changing a credential out of band.
+    """
     async def _go() -> None:
         async with get_session_factory()() as session:
             row = await session.get(User, user_id)
@@ -122,6 +130,7 @@ def _suspend(user_id: int, active: bool) -> None:
             await session.commit()
 
     asyncio.run(_go())
+    clear_owner_gate_cache()
 
 
 def _server(name: str, url: str, *, owner_id: int | None = None,

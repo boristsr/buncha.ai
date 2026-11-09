@@ -159,6 +159,11 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
         db.add(key)
     if keys:
         clear_key_cache()
+    # #395: the parked-owner flush is deliberately *not* here. This function does not commit — its
+    # caller does (`account_lifecycle.delete_account`), so a flush here would land while the tombstone
+    # is still uncommitted and a concurrent reader could repopulate the cache with the pre-deletion
+    # state for the whole window. `clear_owner_gate_cache` is called after that commit instead, beside
+    # the #292 fact it protects: an account that is gone parks its servers (#292).
 
     # Tombstone (do not delete) their servers so ServerMetrics + request history survive.
     for server in (

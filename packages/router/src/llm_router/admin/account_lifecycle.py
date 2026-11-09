@@ -48,6 +48,7 @@ from ..models import (
     utcnow,
 )
 from ..notify import AccountDeleted, AccountDisabled, AccountEnabled
+from ..proxy.eligibility import clear_owner_gate_cache  # #395: the parked-owner set's ≤60 s window
 from .cascade import deactivate_user
 from .credential_revocation import record_account_act
 from .pii_vault import capture
@@ -147,6 +148,11 @@ async def set_account_active(
       instead of aging out (#168 gap 4 — other workers stay bounded by the ≤60 s lookup TTL, §13).
       A reactivation needs no flush: a refused key is never cached, so the next lookup is already
       honest.
+    - `clear_owner_gate_cache()` on **both** directions (#395). The parked-owner set the routing
+      gate consults is cached on the same ≤60 s window, and unlike a key it stores the negative
+      fact — the ids that are parked — so an entry left standing after a reactivation would keep
+      this account's whole fleet out of routing for a minute after an administrator said it may
+      serve again. Same reason a stale entry after a suspension would keep it serving.
     - `sessions_invalidated_at` on a reactivation (#276). Since #292 a suspended account can sign in,
       so a session can be opened *during* the window; without the stamp it would carry on into the
       reactivated account with nobody having to sign in again after the state changed.
@@ -162,6 +168,7 @@ async def set_account_active(
     await db.commit()
     if not active:
         clear_key_cache()
+    clear_owner_gate_cache()  # #395: both directions, see the docstring
 
     announced = actor.id is not None and actor.id != target.id
     if announced:
@@ -320,6 +327,10 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
 
     await deactivate_user(db, target.id or -1)
     await db.commit()
+    # #395: after the commit, not inside the cascade — see the note in `cascade.deactivate_user`.
+    # The tombstone has to be what a reader can see before the parked-owner cache forgets it, or the
+    # next request repopulates the cache with the account still live.
+    clear_owner_gate_cache()
 
     # One trail row per machine the cascade tombstoned (#299). Deleting one server through its own
     # route already leaves this row on that server; deleting its owner did not, so a tombstoned

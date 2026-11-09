@@ -84,7 +84,7 @@ from llm_router.models import (
 )
 from llm_router.notify import EngineGuardReleased, EngineGuardStopped
 from llm_router.notify.manager import _EVENT_FLAGS, NotificationManager
-from llm_router.proxy.eligibility import authorized_servers
+from llm_router.proxy.eligibility import authorized_servers, clear_owner_gate_cache
 from llm_router.proxy.ssrf import policy_violation, validate_engine_url
 from llm_router.security import hash_password
 from llm_router.settings_runtime import (
@@ -204,6 +204,12 @@ def _add_user(username: str, *, active: bool = True) -> int:
 
 
 def _suspend(user_id: int, active: bool) -> None:
+    """Hand-write the flag, so hand-flush the parked-owner set the guard reads (#395).
+
+    Both production write paths for account liveness flush it; a hand-write is the third shape and is
+    bounded by that cache's TTL instead. Same reason this suite already calls `clear_key_cache()`
+    after changing a credential out of band.
+    """
     async def _go() -> None:
         async with get_session_factory()() as session:
             row = await session.get(User, user_id)
@@ -213,6 +219,7 @@ def _suspend(user_id: int, active: bool) -> None:
             await session.commit()
 
     asyncio.run(_go())
+    clear_owner_gate_cache()
 
 
 def _server(name: str, url: str, *, owner_id: int | None = None,
