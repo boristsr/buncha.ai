@@ -214,14 +214,14 @@ def test_virtual_fastest_cost_tiebreaker():
 
 # --------------------------------------------------------------------------- §6.4 pins
 async def test_pin_set_get_and_invalidate():
-    await pin_table.set(key_id=7, model="m", server_id=42, ttl_s=600)
+    pin_table.set(key_id=7, model="m", server_id=42, ttl_s=600)
     assert pin_table.get(7, "m") == 42
     pin_table.invalidate_server(42)
     assert pin_table.get(7, "m") is None
 
 
 async def test_pin_expiry():
-    await pin_table.set(key_id=8, model="m", server_id=43, ttl_s=0)
+    pin_table.set(key_id=8, model="m", server_id=43, ttl_s=0)
     assert pin_table.get(8, "m") is None
 
 

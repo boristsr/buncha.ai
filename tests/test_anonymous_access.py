@@ -758,12 +758,13 @@ def test_a_keyless_request_holds_no_pin():
         server_id = _seed_server("pin-server", _admin_id(), ShareScope.all)
         key_id = c.post("/admin/api/v1/keys", json={"name": "pin-key"}).json()["id"]
 
-    asyncio.run(pin_table.set(None, "m", server_id, 30))
+    pin_table.set(None, "m", server_id, 30)
     assert pin_table.get(None, "m") is None
     assert _row_count(ConnectionPin) == 0
     # A real key is unaffected: the same call with an id still pins and persists.
-    asyncio.run(pin_table.set(key_id, "m", server_id, 30))
+    pin_table.set(key_id, "m", server_id, 30)
     assert pin_table.get(key_id, "m") == server_id
+    assert asyncio.run(pin_table.flush_pending()) == 1  # #396: the persist is deferred to the writer
     assert _row_count(ConnectionPin) == 1
 
 

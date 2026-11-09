@@ -368,11 +368,11 @@ def test_a_pin_holds_a_server_for_its_own_model_and_nothing_else():
     """`holds` answers about the machine, so it scans live pins rather than looking one key up."""
     async def _go() -> None:
         pin_table.clear()
-        await pin_table.set(key_id=11, model="big", server_id=71, ttl_s=600)
+        pin_table.set(key_id=11, model="big", server_id=71, ttl_s=600)
         assert pin_table.holds(71, "big") is True
         assert pin_table.holds(71, "other") is False      # another model's pin says nothing here
         assert pin_table.holds(72, "big") is False        # another machine's pin either
-        await pin_table.set(key_id=12, model="expired", server_id=71, ttl_s=-1)
+        pin_table.set(key_id=12, model="expired", server_id=71, ttl_s=-1)
         assert pin_table.holds(71, "expired") is False, "expired reads absent, not held"
         pin_table.clear()
 

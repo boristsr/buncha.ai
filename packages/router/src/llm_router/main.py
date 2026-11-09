@@ -45,7 +45,7 @@ from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.errors import OpenAIAPIError
 from .proxy.protocols import ANTHROPIC
-from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
+from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writer_loop
 from .routing.metrics import metrics_snapshot_loop
 from .routing.pins import pin_table
 from .routing.prewarm import prewarm_loop
@@ -193,6 +193,7 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
     await flush_logs()
+    await flush_pins()  # #396: pins ride the same writer, so the last seconds still reach the table
     await dispose_engine()
     log.info("shutdown_complete")
 

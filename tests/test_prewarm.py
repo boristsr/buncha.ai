@@ -530,7 +530,7 @@ async def test_a_pinned_resident_model_is_not_evicted():
     sid = await _machine(["popular", "other"])
     await _served(sid, "popular", count=4, warm_gate_ms=600)
     key_id = await _key()
-    await pin_table.set(key_id, "other", sid, 600)
+    pin_table.set(key_id, "other", sid, 600)
     warmth.confirm(sid, "other", True)  # the machine now holds `other`
     assert warmth.resident(sid, "other") and warmth.resident_rivals(sid, "popular") == ["other"]
     with _settings(), _engine() as calls:

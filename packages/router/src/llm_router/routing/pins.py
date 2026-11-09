@@ -3,11 +3,21 @@
 In-memory `(key_id, model) -> (server_id, expires_at)` for the hot path, persisted to
 `ConnectionPin` so pins survive a restart. Pins are a preference, never a hard
 constraint, and are invalidated immediately when a server goes offline.
+
+**The persist is deferred and coalesced (#396).** `set` writes memory and records the row; the
+`log_writer` background task upserts whatever has piled up on its next tick, and shutdown flushes
+the rest. `set` used to open its own session inside `_complete_success`, which made every completed
+dispatch a second writer competing for SQLite's one write slot: on a 55 req/s sim run **243 of
+20,000 served requests — 1.2 % — logged `pin_persist_failed` and lost the pin**, while the client
+got a normal answer. Coalescing by `(key_id, model)` is what makes the moved write better rather
+than merely elsewhere: a same-model batch re-pins one key to one machine on every completion, and
+500 of those now go out as one statement.
 """
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import select
@@ -23,17 +33,32 @@ class _Pin:
     expires_at: float  # wall-clock deadline (time.time())
 
 
+@dataclass
+class _Row:
+    """A pin row the database has not been given yet: the `ConnectionPin` payload, minus the key."""
+
+    server_id: int
+    expires_at: datetime  # UTC, the column's own type
+
+
 class PinTable:
     def __init__(self) -> None:
         self._pins: dict[tuple[int, str], _Pin] = {}
+        self._pending: dict[tuple[int, str], _Row] = {}
 
     async def load(self) -> None:
-        """Reload non-expired pins from the DB (called at startup)."""
+        """Reload non-expired pins from the DB (called at startup).
+
+        Also drops anything still queued for the database: a `load` is the process adopting the
+        database's state, and a row that never got written belongs to no state anyone can see.
+        Tests reset through here, which is why buffered pins cannot survive it either.
+        """
         factory = get_session_factory()
         async with factory() as session:
             rows = (await session.exec(select(ConnectionPin))).all()
         now = time.time()
         self._pins.clear()
+        self._pending.clear()
         for row in rows:
             deadline = row.expires_at.timestamp()
             if deadline > now:
@@ -71,8 +96,14 @@ class PinTable:
             for key, pin in self._pins.items()
         )
 
-    async def set(self, key_id: int | None, model: str, server_id: int, ttl_s: int) -> None:
-        """Set/refresh a pin (TTL reset) in memory and persist it.
+    def set(self, key_id: int | None, model: str, server_id: int, ttl_s: int) -> None:
+        """Set/refresh a pin (TTL reset) in memory, and queue its row. No database work.
+
+        Synchronous and database-free on purpose (#396): this runs at the end of a dispatch, and it
+        used to spend its own `INSERT` there. A file-backed SQLite deployment has one write slot, and
+        the dispatch's own session is still open when this returns, so the two writers contended —
+        and the loser logged `pin_persist_failed` and lost the pin on a request the client was
+        happily reading. Now the request path writes a dict, and `flush_pending` writes the table.
 
         A caller with no key records nothing (#208): ``key_id`` is part of the row's primary key,
         and a single ``(None, model)`` entry would pin every keyless client to whichever server the
@@ -81,35 +112,88 @@ class PinTable:
         if key_id is None:
             return
         self._pins[(key_id, model)] = _Pin(server_id, time.time() + ttl_s)
-        try:
-            factory = get_session_factory()
-            async with factory() as session:
-                from datetime import timedelta
-                expires_at = utcnow() + timedelta(seconds=ttl_s)
-                # Atomic upsert on the (key_id, model) primary key. A same-model batch
-                # completes concurrently, and a check-then-insert can have two sessions
-                # both see "no row" and collide on INSERT with a UNIQUE error.
-                stmt = sqlite_insert(ConnectionPin).values(
-                    key_id=key_id, model=model, server_id=server_id, expires_at=expires_at
+        # Last write wins on the queue's own key, which is the row's primary key: 500 completions of
+        # one same-model batch coalesce into the one row that expresses them.
+        self._pending[(key_id, model)] = _Row(server_id, utcnow() + timedelta(seconds=ttl_s))
+
+    async def flush_pending(self, chunk: int = 500) -> int:
+        """Persist queued pin rows in batches of `chunk`. Returns the number of rows written.
+
+        Called by the `log_writer` background task and at shutdown — the only writers of this table,
+        which is the point: one task holds the write slot instead of every completing request
+        contending for it (#396).
+
+        **A failed batch stays queued.** The rows go back into `_pending` (under any write made while
+        the flush was in flight), so a database that is briefly locked costs a pin its *durability*,
+        not the pin — which is exactly the distinction the 1.2 % failure rate blurred. The queue is
+        keyed by `(key_id, model)` and holds no more than the live pins, so a wedged database cannot
+        make it grow.
+
+        Rows that expired while queued are dropped rather than written: `load` would skip them, and
+        `get` would, so writing them would only accrue dead rows.
+        """
+        if not self._pending:
+            return 0
+        batch, self._pending = self._pending, {}
+        now = utcnow()
+        entries = [(key, row) for key, row in batch.items() if row.expires_at > now]
+        if not entries:
+            return 0
+        written = 0
+        for start in range(0, len(entries), chunk):
+            part = entries[start:start + chunk]
+            try:
+                await self._upsert(part)
+            except Exception as exc:  # database busy, schema gate, disk: keep them queued
+                get_logger("pins").warning(
+                    "pin_persist_failed", rows=len(entries) - written, written=written, error=str(exc)
                 )
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=["key_id", "model"],
-                    set_={
-                        "server_id": stmt.excluded.server_id,
-                        "expires_at": stmt.excluded.expires_at,
-                    },
-                )
-                await session.exec(stmt)
-                await session.commit()
-        except Exception as exc:  # pragma: no cover - pins are best-effort persistence
-            get_logger("pins").warning("pin_persist_failed", error=str(exc))
+                # Re-queue everything the database never got — this part and every part after it,
+                # since the loop stopped here. Anything recorded while the flush was in flight is
+                # newer than this batch, so `setdefault` keeps that newer write instead of the older.
+                for key, row in entries[start:]:
+                    self._pending.setdefault(key, row)
+                return written
+            written += len(part)
+        return written
+
+    @staticmethod
+    async def _upsert(entries: list[tuple[tuple[int, str], _Row]]) -> None:
+        """One multi-row atomic upsert for `entries`, on the `(key_id, model)` primary key."""
+        factory = get_session_factory()
+        async with factory() as session:
+            # `ON CONFLICT DO UPDATE`, not check-then-insert: two writers, or a restart racing a
+            # flush, would otherwise collide on the primary key with a UNIQUE error.
+            stmt = sqlite_insert(ConnectionPin).values([
+                {"key_id": key_id, "model": model,
+                 "server_id": row.server_id, "expires_at": row.expires_at}
+                for (key_id, model), row in entries
+            ])
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["key_id", "model"],
+                set_={
+                    "server_id": stmt.excluded.server_id,
+                    "expires_at": stmt.excluded.expires_at,
+                },
+            )
+            await session.exec(stmt)
+            await session.commit()
 
     def invalidate_server(self, server_id: int) -> None:
+        """Drop this server's pins — from memory, and from what is queued for the database.
+
+        Both halves are needed (#396): a row still waiting to be written would otherwise arrive
+        after the server had been forgotten, and `load` at the next restart would hand the
+        preference straight back.
+        """
         for key in [k for k, p in self._pins.items() if p.server_id == server_id]:
             self._pins.pop(key, None)
+        for key in [k for k, r in self._pending.items() if r.server_id == server_id]:
+            self._pending.pop(key, None)
 
     def clear(self) -> None:
         self._pins.clear()
+        self._pending.clear()
 
 
 pin_table = PinTable()

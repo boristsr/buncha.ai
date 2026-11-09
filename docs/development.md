@@ -202,10 +202,14 @@ Match these when adding code; several are backed by DB constraints or shared hel
   handlers stay unchanged. Respect `prefers-reduced-motion` for animations.
 - **structlog.** Use `get_logger("area")` from `logging_config.py`; log structured key/value pairs,
   not f-strings.
-- **The log-writer queue.** The hot path never writes the DB synchronously. Completion calls
-  `routing.log_writer.enqueue_log({...})`; a background task bulk-inserts `RequestLog` rows every
-  couple of seconds and on shutdown. If you add a request field, add it to the row dict *and* the
-  model *and* a migration.
+- **The background writer.** The hot path never writes the DB synchronously. Completion calls
+  `routing.log_writer.enqueue_log({...})`, and one background task performs every queued write — it
+  bulk-inserts `RequestLog` rows and upserts the pin rows `routing/pins.py` coalesced
+  (`pin_table.flush_pending()`, also called by `flush_logs`/`flush_pins` at shutdown) every couple of
+  seconds. Keep it that way: a file-backed SQLite deployment has one write slot, so a second writer
+  opened inside a request contends with that request's own open session and loses — the pin persist
+  did, on 1.2 % of served requests (#396). If you add a request field, add it to the row dict *and*
+  the model *and* a migration.
 - **Two error envelopes — do not mix them.** The proxy (`/v1`) returns the OpenAI error envelope so
   SDKs parse it blindly. The admin API (`/admin/api/v1`) returns FastAPI's `{"detail": "..."}`.
 

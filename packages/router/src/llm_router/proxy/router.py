@@ -962,7 +962,7 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
              latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
              cached_tokens=cached_tokens)
-    await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
+    pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
     if ctx.path in RESPONSES_FAMILY and isinstance(data, dict):
         rid = data.get("id")
         # A keyless turn records no chain (#208): a response id is a capability, and recording it
@@ -1029,7 +1029,7 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
                 last_used_registry.record(ch.server.id, resolved)  # stickiness signal for virtual pools (#82)
                 # Raw (non-SSE) streams never fire on_first_chunk; confirm warmth here too.
                 warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode)
-            await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
+            pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
 
     return on_complete, on_first_chunk, on_usage
 
