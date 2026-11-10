@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from itertools import pairwise
 
 import pytest
 
@@ -61,22 +62,27 @@ def _mk(
     return server, sm
 
 
-# --------------------------------------------------------------------------- §6.1 rank table
+# --------------------------------------------------------------------------- §9 rank table
 def test_rank_table_all_nine_levels():
+    # Tier-major since #402: the key's tier picks the block of three, the header the place in it.
     assert priority_rank(KeyPriority.high, KeyPriority.high) == 1
     assert priority_rank(KeyPriority.high, KeyPriority.medium) == 2
-    assert priority_rank(KeyPriority.medium, KeyPriority.high) == 3
-    assert priority_rank(KeyPriority.medium, KeyPriority.medium) == 4
-    assert priority_rank(KeyPriority.low, KeyPriority.high) == 5
-    assert priority_rank(KeyPriority.high, KeyPriority.low) == 6
-    assert priority_rank(KeyPriority.medium, KeyPriority.low) == 7
+    assert priority_rank(KeyPriority.high, KeyPriority.low) == 3
+    assert priority_rank(KeyPriority.medium, KeyPriority.high) == 4
+    assert priority_rank(KeyPriority.medium, KeyPriority.medium) == 5
+    assert priority_rank(KeyPriority.medium, KeyPriority.low) == 6
+    assert priority_rank(KeyPriority.low, KeyPriority.high) == 7
     assert priority_rank(KeyPriority.low, KeyPriority.medium) == 8
     assert priority_rank(KeyPriority.low, KeyPriority.low) == 9
 
 
 def test_rank_high_key_beats_all_low_key():
-    # Ranks 1-2 (high key, high/medium request) beat every low-key rank (5, 8, 9).
-    for req in (KeyPriority.high, KeyPriority.medium):
+    """#402's point in one line: the credential decides, and every high-tier rank beats every low-tier one.
+
+    Before the clamp these two blocks overlapped — a low key asking loudly reached 5, ahead of a high key
+    that asked for `low` at 6 — so a caller could mint urgency their credential had not issued.
+    """
+    for req in KeyPriority.high, KeyPriority.medium, KeyPriority.low:
         assert priority_rank(KeyPriority.high, req) < priority_rank(KeyPriority.low, KeyPriority.high)
         assert priority_rank(KeyPriority.high, req) < priority_rank(KeyPriority.low, KeyPriority.medium)
         assert priority_rank(KeyPriority.high, req) < priority_rank(KeyPriority.low, KeyPriority.low)
@@ -88,10 +94,23 @@ def test_rank_request_priority_dominates_within_key():
         assert priority_rank(key, KeyPriority.medium) < priority_rank(key, KeyPriority.low)
 
 
-def test_rank_low_request_high_key_below_high_request_low_key():
-    # A low-priority request from a high key (6) ranks below a high-priority
-    # request from a low key (5).
-    assert priority_rank(KeyPriority.high, KeyPriority.low) > priority_rank(KeyPriority.low, KeyPriority.high)
+def test_rank_never_exceeds_the_key_tier():
+    """The clamp the maintainer ruled on #402, stated as the property rather than as a table.
+
+    *min(key_priority, request_priority) so a request can never exceed a keys priority* — with rank
+    inverted (lower dispatches first) that is "the front of your tier is the most urgent you can be".
+    The header still orders inside the tier, which is the amendment that keeps "this one can wait"
+    distinguishable from "this one is urgent", so the property is about crossing tiers and not about
+    the header losing its voice: every rank of a higher tier beats every rank of a lower one, whatever
+    either asks for.
+    """
+    tiers = [KeyPriority.high, KeyPriority.medium, KeyPriority.low]
+    for above, below in pairwise(tiers):
+        for req_a in tiers:
+            for req_b in tiers:
+                assert priority_rank(above, req_a) < priority_rank(below, req_b)
+    # The headline case the old cross-product table got backwards.
+    assert priority_rank(KeyPriority.high, KeyPriority.low) < priority_rank(KeyPriority.low, KeyPriority.high)
 
 
 def test_parse_request_priority():

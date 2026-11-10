@@ -1,9 +1,10 @@
-"""Priority model (§6.1).
+"""Priority model (§9).
 
 Combined rank from (key priority, request priority) → 9 levels, lower dispatches
-first. Request priority comes from the `x-priority` header (default medium).
-A request with no key has no key priority to combine, and queues below all nine
-levels with its header ignored (#208).
+first. **The key's tier bounds the rank; the request's `x-priority` header (default
+medium) orders within that tier and can never lift a caller above the entitlement
+their credential carries** (#402). A request with no key has no key priority to
+bound it, and queues below all nine levels with its header ignored (#208).
 """
 from __future__ import annotations
 
@@ -15,15 +16,27 @@ from ..models import KeyPriority
 # all of them and is the first traffic to time out when a server is saturated.
 ANONYMOUS_RANK = 10
 
-# (key_priority, request_priority) -> rank. Lower rank dispatches first (§6.1 table).
+# (key_priority, request_priority) -> rank. Lower rank dispatches first (§9 table).
+#
+# #402 makes the key's tier the **leading digit** of the rank and the header the trailing one, so a
+# credential bounds where its traffic sits: the front of a tier is the most urgent that tier can be, and
+# every rank in a higher tier stays ahead of it. A medium-tier key sending `x-priority: high` reaches 4,
+# the head of its tier, and cannot reach ranks 1-3 — which are reachable only by a high-tier key. A low-tier key
+# shouting as loud as it can reaches 7 and cannot pass a high-tier caller that asked politely for `low`,
+# at 3. Before #402 the table was a cross product, which is how `(low, high)` reached 5, ahead of
+# `(high, low)` at 6: a caller could mint urgency they had not been issued.
+#
+# Inside a tier the header still orders, which is the half of the rule that keeps "this one can wait"
+# distinguishable from "this one is urgent" without either one reaching outside its entitlement: 7, 8, 9
+# are all low-tier traffic, at three different speeds.
 _RANK: dict[tuple[KeyPriority, KeyPriority], int] = {
     (KeyPriority.high, KeyPriority.high): 1,
     (KeyPriority.high, KeyPriority.medium): 2,
-    (KeyPriority.medium, KeyPriority.high): 3,
-    (KeyPriority.medium, KeyPriority.medium): 4,
-    (KeyPriority.low, KeyPriority.high): 5,
-    (KeyPriority.high, KeyPriority.low): 6,
-    (KeyPriority.medium, KeyPriority.low): 7,
+    (KeyPriority.high, KeyPriority.low): 3,
+    (KeyPriority.medium, KeyPriority.high): 4,
+    (KeyPriority.medium, KeyPriority.medium): 5,
+    (KeyPriority.medium, KeyPriority.low): 6,
+    (KeyPriority.low, KeyPriority.high): 7,
     (KeyPriority.low, KeyPriority.medium): 8,
     (KeyPriority.low, KeyPriority.low): 9,
     # Every pair touching the keyless tier resolves to it (#208). Nothing can mint this priority —
@@ -42,6 +55,11 @@ _RANK: dict[tuple[KeyPriority, KeyPriority], int] = {
 
 def priority_rank(key_priority: KeyPriority | None, request_priority: KeyPriority) -> int:
     """Return the 1..9 combined rank for a (key, request) priority pair, or the keyless tier.
+
+    The rank is tier-major (#402): the key's tier picks which block of three the request lands in, and
+    the header picks its place inside that block. So no header value can move a request above the block
+    its credential entitles it to — that is the whole of the ticket — while a caller can still ask for
+    the front of their own tier or deliberately queue at the back of it.
 
     ``key_priority is None`` is #208's anonymous principal: no entitlement to combine with the
     header, so it lands on ``ANONYMOUS_RANK`` whatever the request asks for. Passing a None key

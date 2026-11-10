@@ -508,8 +508,25 @@ path, and #322's polling does not run there.
 
 ## 9. Prioritisation
 
-`routing/priority.py`. Key priority × request priority (`x-priority`, default medium) → nine ranks,
-lower dispatches first. A caller with no key has no key priority to combine with: it lands on
+`routing/priority.py`. The key's priority tier **bounds** the rank, and the request's `x-priority` header
+(default `medium`) orders **within** that tier (#402): three tiers of three, nine ranks, lower dispatches
+first.
+
+| key tier | `x-priority: high` | `medium` | `low` |
+| --- | --- | --- | --- |
+| high | 1 | 2 | 3 |
+| medium | 4 | 5 | 6 |
+| low | 7 | 8 | 9 |
+| *(no key)* | `ANONYMOUS_RANK` (`10`) — the header is ignored (#208) | | |
+
+So the front of a tier is the most urgent a credential can be. A medium-tier key asking loudly reaches 4 and
+cannot reach 1–3; a low-tier key shouting cannot pass a high-tier caller that asked politely for `low`, at
+3. The header keeps its voice inside the tier — "this one can wait" and "this one is urgent" stay
+distinguishable — but it mints no entitlement. Before #402 the table was the cross product of the two
+axes, which is how `(low, high)` reached 5, ahead of `(high, low)` at 6. `x-priority` is our own extension,
+not an OpenAI field: see `docs/api.md` §3.
+
+A caller with no key has no tier to bound it: it lands on
 `ANONYMOUS_RANK` (`10`), below all nine, with its header ignored (#208) — and it is the first traffic to
 time out when a server is saturated. Nothing can mint the keyless tier: the REST key schema, the admin
 form and the header parser all refuse `anonymous`, so a client cannot demote itself into it.

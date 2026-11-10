@@ -214,6 +214,16 @@ like a direct one. A client that falls more than the cap behind is refused rathe
 router hold the difference, and on a stream already underway that arrives as the mid-stream failure it
 is: the terminal error event naming the cap (§7), since the status line has been sent.
 
+**The one request header the router itself reads is `x-priority`** — `high`, `medium` or `low`, default
+`medium` — and it says where the request sits in its server's dispatch queue. **It is our extension, not an
+OpenAI field.** OpenAI's nearest spelling of a similar idea is a *body* field, `priority: auto | low`, on
+the Responses API, and it means something different again; `service_tier: priority` is paid reserved
+capacity. This router reads neither. The header cannot buy urgency a client key does not carry: it moves a
+request only inside the band its key's priority tier entitles it to (#402), so a `low`-tier key asking for
+`high` never overtakes a `high`-tier key that asked for `low`. Anything unrecognised, `anonymous` included,
+is read as `medium`; a keyless request's header is ignored outright and it queues below all credentialed
+traffic (#208). The realtime socket takes the same header on its upgrade handshake.
+
 ---
 
 ## 4. Model resolution
