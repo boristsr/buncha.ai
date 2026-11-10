@@ -17,10 +17,10 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from llm_router import models
+from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app as router_app
-from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.models import (
     ClientKey,
     ConnectionPin,
