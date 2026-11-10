@@ -20,8 +20,12 @@ from llm_router import models
 from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app as router_app
+from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.models import (
+    ClientKey,
+    ConnectionPin,
     ConnectMode,
+    KeyPriority,
     RequestLog,
     ResponseState,
     Server,
@@ -221,12 +225,30 @@ async def test_retention_prunes_old_logs_and_expired_state():
         session.add(ResponseState(
             response_id="live-resp", server_id=sid, model="m", expires_at=now + timedelta(hours=1)
         ))
+        # #401: `connection_pin` had foreign keys but no rule, so an expired pin row was permanent.
+        # Seeded through a real key because the pair *is* the pin's identity — a row for a key that
+        # does not exist is the bug the writer already refuses to create.
+        key = ClientKey(
+            user_id=owner, name="retention-pin-key", key_hash=hash_token(generate_client_key()),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
+        )
+        session.add(key)
         await session.commit()
+        await session.refresh(key)
+        session.add(ConnectionPin(
+            key_id=key.id, model="old-pin", server_id=sid, expires_at=now - timedelta(seconds=10)
+        ))
+        session.add(ConnectionPin(
+            key_id=key.id, model="live-pin", server_id=sid, expires_at=now + timedelta(hours=1)
+        ))
+        await session.commit()
+        key_id, pin_sid = key.id, sid
 
     counts = await prune_expired()
     assert counts["request_log"] >= 1
     assert counts["server_metrics"] >= 1
     assert counts["response_state"] >= 1
+    assert counts["connection_pin"] >= 1
 
     async with factory() as session:
         assert (await session.exec(
@@ -237,6 +259,13 @@ async def test_retention_prunes_old_logs_and_expired_state():
         )).all()) == 1
         assert await session.get(ResponseState, "old-resp") is None
         assert await session.get(ResponseState, "live-resp") is not None
+        kept = (await session.exec(
+            select(ConnectionPin).where(ConnectionPin.key_id == key_id)
+        )).all()
+        assert [p.model for p in kept] == ["live-pin"], (
+            f"#401: retention pruned or kept the wrong pins for key {key_id}: "
+            f"{[(p.model, p.server_id) for p in kept]} on server {pin_sid}"
+        )
 
 
 # --------------------------------------------------------------------------- dashboard / analytics

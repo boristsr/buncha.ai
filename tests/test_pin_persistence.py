@@ -201,8 +201,12 @@ async def test_a_server_forgotten_now_forgets_what_it_had_queued():
 
 @pytest.mark.asyncio
 async def test_a_pin_that_expired_before_the_flush_is_not_written():
-    """Writing a row `load` would skip and `get` would drop only accrues dead rows: nothing prunes
-    `connection_pin`, so the writer is the only place that ever could."""
+    """Writing a row `load` would skip and `get` would drop only accrues dead rows.
+
+    Retention now prunes expired pins (#401), but that is the hourly backstop, not an excuse to write
+    a row this process will never read: between two retention ticks it is still dead weight, and the
+    writer is the only place that can decline to create it in the first place.
+    """
     key_id, server_id = await _seed_pair("expired")
     pin_table.set(key_id, f"pin-expired-{uuid.uuid4().hex[:8]}", server_id, -1)
     assert await pin_table.flush_pending() == 0
