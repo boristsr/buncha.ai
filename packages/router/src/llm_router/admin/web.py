@@ -107,11 +107,11 @@ from ..proxy.route_matrix import load_matrices, matrix_view
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..security import (
     MIN_PASSWORD_LEN,
-    hash_password,
+    hash_password_async,
     needs_rehash,
     new_invite_code,
-    verify_login_password,
-    verify_password,
+    verify_login_password_async,
+    verify_password_async,
 )
 from ..settings_runtime import (
     LENGTH_BOUNDS,
@@ -606,7 +606,9 @@ async def login_submit(
     # be reachable at all). What a suspension stops is producing work, and that is enforced at the
     # gates (`auth/account_state.py`), not here. A deleted row still refuses: `deactivate_user`
     # anonymized it and made its credentials inert.
-    password_ok = verify_login_password(user.password_hash if user is not None else None, password)
+    password_ok = await verify_login_password_async(
+        user.password_hash if user is not None else None, password
+    )
     if user is None or user.deleted_at is not None or not password_ok:
         # Guessed names that are not accounts are recorded too: it is the same attack, and the
         # Users page showing them is how an operator sees a run that targets nothing real.
@@ -617,7 +619,7 @@ async def login_submit(
     refund_login_address(ip)
     record_sign_in_success(username)
     if needs_rehash(user.password_hash):
-        user.password_hash = hash_password(password)
+        user.password_hash = await hash_password_async(password)
         db.add(user)
         await db.commit()
     response = RedirectResponse("/", status_code=303)
@@ -814,7 +816,7 @@ async def signup_submit(
                       status_code=422)
 
     if not code and not auto_approve:
-        db.add(PendingSignup(username=username, email=email, password_hash=hash_password(password)))
+        db.add(PendingSignup(username=username, email=email, password_hash=await hash_password_async(password)))
         await db.commit()
         # The request did what the form asked for, so the address gets its token back (#290): a
         # parked request is a real applicant, and the next one must not be squeezed for it.
@@ -828,7 +830,7 @@ async def signup_submit(
 
     # Active account created immediately: via a valid invite code, or public signup with
     # auto-approval enabled (#39).
-    user = User(username=username, email=email, password_hash=hash_password(password), is_admin=False)
+    user = User(username=username, email=email, password_hash=await hash_password_async(password), is_admin=False)
     db.add(user)
     await db.commit()
     await db.refresh(user)
@@ -945,7 +947,7 @@ async def profile_password(
     validate_csrf(request, csrf_token)
 
     errors: list[str] = []
-    if not verify_password(user.password_hash, current_password):
+    if not await verify_password_async(user.password_hash, current_password):
         errors.append("Current password is incorrect.")
     if len(new_password) < MIN_PASSWORD_LEN:
         errors.append(f"New password must be at least {MIN_PASSWORD_LEN} characters.")
@@ -960,7 +962,7 @@ async def profile_password(
                       locale_options=i18n.locale_options(),
                       default_locale=get_settings().ui_locale)
 
-    user.password_hash = hash_password(new_password)
+    user.password_hash = await hash_password_async(new_password)
     # #276: the change is also the revocation. Every browser that signed in before this moment is
     # refused from its next request, which is why rotating a password is the recovery step for an
     # account someone else has reached. The caller's own cookie is stamped with it — signing in
@@ -1059,7 +1061,7 @@ async def profile_delete(
             request, "/profile", category="error",
             message="Tick the confirmation: deleting an account cannot be undone (#294).",
         )
-    if not verify_password(user.password_hash, password):
+    if not await verify_password_async(user.password_hash, password):
         return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
     if await _has_other_admin(db, user):
         facts = await delete_account(db, user, user)
@@ -2996,7 +2998,7 @@ async def users_create(
     if email and await email_taken(db, email):
         return await _redirect(request, "/users", category="error", message="That email is already registered.")
     db.add(User(
-        username=username, email=email, password_hash=hash_password(password),
+        username=username, email=email, password_hash=await hash_password_async(password),
         is_admin=is_admin is not None,
     ))
     await db.commit()

@@ -35,7 +35,7 @@ from ..schemas.admin import (
     UserOut,
     UserUpdate,
 )
-from ..security import hash_password, verify_password
+from ..security import hash_password_async, verify_password_async
 from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
 from .credential_revocation import invalidate_credentials, revocation_history
 from .name_checks import email_taken, username_taken
@@ -192,7 +192,7 @@ async def create_user(
     user = User(
         username=username,
         email=payload.email,
-        password_hash=hash_password(payload.password),
+        password_hash=await hash_password_async(payload.password),
         is_admin=payload.is_admin,
     )
     db.add(user)
@@ -278,7 +278,7 @@ async def update_user(
         # panel's toggle calls the same function, so both surfaces do all of it identically.
         await set_account_active(db, user, admin, active=payload.is_active)
     if payload.password:
-        user.password_hash = hash_password(payload.password)
+        user.password_hash = await hash_password_async(payload.password)
         # #276: a reset is the evict-the-attacker path, so it signs the account's browsers out at
         # the same moment. An administrator resetting somebody else's password is deliberately not
         # required to warn the owner first: the only consequence of *this* half is that the owner has
@@ -533,7 +533,7 @@ async def delete_own_account(
     """
     if user.deleted_at is not None:
         raise HTTPException(status_code=410, detail="Account has already been deleted")
-    if not payload.password or not verify_password(user.password_hash, payload.password):
+    if not payload.password or not await verify_password_async(user.password_hash, payload.password):
         raise HTTPException(status_code=400, detail=SELF_DELETE_REFUSAL)
     await _ensure_not_last_admin(db, user)
     facts = await delete_account(db, user, user)

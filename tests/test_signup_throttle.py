@@ -325,18 +325,18 @@ def test_a_throttled_submission_costs_no_work_at_all():
     username = "quiet-" + uuid.uuid4().hex[:8]
     hashed: list[str] = []
     looked_up: list[str] = []
-    real_hash = web.hash_password
+    real_hash = web.hash_password_async
     real_mx = email_validation.check_email_deliverability
 
-    def _counting_hash(password: str) -> str:
+    async def _counting_hash(password: str) -> str:
         hashed.append(password)
-        return real_hash(password)
+        return await real_hash(password)
 
     async def _counting_mx(email: str) -> str:
         looked_up.append(email)
         return email_validation.DELIVERABLE
 
-    web.hash_password = _counting_hash  # type: ignore[assignment]
+    web.hash_password_async = _counting_hash  # type: ignore[assignment]
     email_validation.check_email_deliverability = _counting_mx  # type: ignore[assignment]
     try:
         with _settings(signup_ip_limit_per_min=1, email_check_deliverability=True):
@@ -349,7 +349,7 @@ def test_a_throttled_submission_costs_no_work_at_all():
                 refused = _signup(c, username + "-real", email="someone@example.invalid")
                 assert refused.status_code == 429
     finally:
-        web.hash_password = real_hash  # type: ignore[assignment]
+        web.hash_password_async = real_hash  # type: ignore[assignment]
         email_validation.check_email_deliverability = real_mx
 
     assert hashed == [], "a throttled submission still paid the argon2 hash"

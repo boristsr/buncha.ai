@@ -768,6 +768,19 @@ before being refused, so absent, disabled and wrong-password attempts cost the s
 is random, never compared against anything, and its value is public — the cost is the mechanism, not a
 secret. A stored hash this hasher cannot read pays the decoy cost too, rather than answering cheaply.
 
+**That cost is paid off the event loop (#398).** At these parameters one verify is about 44 ms and one hash
+about 49 ms of work inside the argon2 C extension, and every route handler in this build is `async def`, so
+a synchronous call pays it on the loop that admits inference traffic and relays every stream already in
+flight — measured at roughly 2.6 requests' worth of the router's whole per-request CPU budget for a single
+login attempt, and a flood of wrong passwords costs the attacker nothing on the engine side. The password
+primitives now run through `asyncio.to_thread`, which is genuinely parallel here because the extension
+releases the GIL: 16 verifies serial measured 178 ms against 397 ms across 4 threads — memory-bandwidth
+contention from four simultaneous 64 MiB scrubs, which is the signature of real concurrency rather than of
+serialization. Because that work is bandwidth-bound rather than core-bound, **at most three run at once**:
+unbounded concurrency makes every sign-in slower, the operator's included, so a flood now queues instead of
+multiplying. The constant-cost rule above is untouched — the decoy arm still runs, it runs on a worker
+thread.
+
 **Failed attempts are visible, not just logged.** Past the threshold the router emits `login_storm` on
 the notification bus — one event per username per ten minutes, carrying the username and the count,
 never the password or the address (gated by `notify_login_storm_enabled`). The Users page lists every

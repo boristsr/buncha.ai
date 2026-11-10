@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import secrets
@@ -74,6 +75,44 @@ def verify_login_password(password_hash: str | None, password: str) -> bool:
     equal the random decoy password, which is not an authentication path.
     """
     return verify_password(password_hash or _DECOY_HASH, password)
+
+
+# argon2 runs in its C extension and releases the GIL, but it is still about **44 ms of wall time per
+# verify and 49 ms per hash** at the parameters above (64 MiB, t=3, p=4). Every route handler in this
+# build is `async def`, so a synchronous call pays that cost on the shared event loop — the loop that
+# admits inference traffic and relays every stream in flight (#398). One login attempt is roughly 2.6
+# requests' worth of the router's measured admission CPU (#395: 22 ms per request), and a flood of wrong
+# passwords costs the attacker nothing on the engine side.
+#
+# `asyncio.to_thread` moves the wait off the loop. The GIL is genuinely released here: 16 verifies serial
+# measured 178 ms, the same 16 across 4 threads measured 397 ms — memory-bandwidth contention from four
+# simultaneous 64 MiB scrubs, which is the signature of real concurrency rather than of serialization.
+# That same measurement is why the semaphore below exists: the operation is bandwidth-bound, not
+# core-bound, so *unbounded* concurrency makes every sign-in slower, the operator's included. Three at a
+# time keeps one login cheap while a flood is in progress, and turns an attacker's cost from free to
+# queued.
+#
+# The sync primitives stay: `bootstrap.py` hashes the first admin before any loop exists, `cascade.py`
+# calls them from teardown paths, and tests drive them directly. A handler should use the `_async` form
+# below rather than call these and hold the loop.
+_PASSWORD_WORKERS = asyncio.Semaphore(3)
+
+
+async def hash_password_async(password: str) -> str:
+    """`hash_password` off the event loop (#398). Every `async def` caller uses this form."""
+    async with _PASSWORD_WORKERS:
+        return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(password_hash: str, password: str) -> bool:
+    """`verify_password` off the event loop (#398). Constant-cost rules are unchanged."""
+    async with _PASSWORD_WORKERS:
+        return await asyncio.to_thread(verify_password, password_hash, password)
+
+
+async def verify_login_password_async(password_hash: str | None, password: str) -> bool:
+    """The sign-in form's constant-cost credential check (#261), off the loop (#398)."""
+    return await verify_password_async(password_hash or _DECOY_HASH, password)
 
 
 def needs_rehash(password_hash: str) -> bool:

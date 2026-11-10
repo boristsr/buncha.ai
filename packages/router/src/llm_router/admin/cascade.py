@@ -41,7 +41,7 @@ from ..models import (
     utcnow,
 )
 from ..proxy.route_gaps import GAP_FORGOT_RESET, route_gaps
-from ..security import hash_password
+from ..security import hash_password_async
 from ..tunnel.registry import registry
 
 
@@ -140,7 +140,7 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
     user.email = None
     # A well-formed but unknown hash: verify_password can never succeed, and
     # needs_rehash never sees a malformed value.
-    user.password_hash = hash_password(secrets.token_urlsafe(24))
+    user.password_hash = await hash_password_async(secrets.token_urlsafe(24))
     user.is_admin = False
     user.is_active = False
     user.deleted_at = now

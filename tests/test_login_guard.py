@@ -394,14 +394,17 @@ def test_every_refused_sign_in_runs_a_password_verification(monkeypatch) -> None
     `deleted_at`, so the timing shape this test guards survives the change: a suspended account now
     signs in when the verify passes (pinned in `tests/test_account_disable_gate.py`), and a refused
     attempt still costs one verification whatever the reason.
+
+    The spy is a coroutine because #398 moved the verify off the event loop; what this pins is
+    unchanged — three refusals, three verifications, and only the absent-name arm carries no hash.
     """
     seen: list[str | None] = []
 
-    def spy(password_hash: str | None, password: str) -> bool:
+    async def spy(password_hash: str | None, password: str) -> bool:
         seen.append(password_hash)
         return False
 
-    monkeypatch.setattr(web, "verify_login_password", spy)
+    monkeypatch.setattr(web, "verify_login_password_async", spy)
     _seed_user("inactive.one", is_active=False)
     with TestClient(app) as c:
         assert _attempt(c, ADMIN_USER, "wrong-password").status_code == 401

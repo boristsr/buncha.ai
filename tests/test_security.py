@@ -934,3 +934,82 @@ def test_credentials_are_refused_on_every_save_surface():
         assert counters["servers_created"] == 1 and counters["servers_skipped"] == 1, counters
         exported = c.get("/admin/api/v1/config").json()
         assert [s["name"] for s in exported["servers"] if "cred-" in s["name"]] == ["cred-base"]
+
+
+# --------------------------------------------------------------------- #398: argon2 off the event loop
+@pytest.mark.parametrize(
+    "call_name, args",
+    [("verify_password_async", ("hash", "password")), ("hash_password_async", ("password",))],
+)
+def test_password_primitives_do_not_stall_the_event_loop(monkeypatch, call_name, args):
+    """#398: at these parameters argon2 costs ~44 ms of C-level work per call, and every route
+    handler in this build is `async def`, so a synchronous call pays it on the loop that admits
+    inference traffic and relays every stream in flight. One login was about 2.6 requests' worth of
+    the router's measured admission CPU.
+
+    The blocker stands in for argon2 so the test measures the *placement* of the work rather than its
+    cost: if the primitive were still called directly, the ticker below would not turn while it ran.
+    """
+    from llm_router import security
+
+    def blocker(*_args):
+        time.sleep(0.25)
+        return True
+
+    monkeypatch.setattr(security, "verify_password", blocker)
+    monkeypatch.setattr(security, "hash_password", blocker)
+    primitive = getattr(security, call_name)
+
+    async def main():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        spinning = asyncio.create_task(ticker())
+        started = time.monotonic()
+        await primitive(*args)
+        waited = time.monotonic() - started
+        spinning.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await spinning
+        return ticks, waited
+
+    ticks, waited = asyncio.run(main())
+    assert waited >= 0.2, "the blocking primitive did not actually run"
+    # ~25 ticks at 10 ms over a 250 ms call. Half of that means the loop was parked for most of it.
+    assert ticks >= 12, f"event loop stalled for the password op: only {ticks} ticks in {waited:.3f}s"
+
+
+def test_password_work_is_capped_at_three_concurrent(monkeypatch):
+    """The GIL is released for this work, so threads genuinely run — and that is also why the
+    semaphore exists. #398 measured 16 verifies serial at 178 ms and the same 16 across 4 threads at
+    397 ms: the operation is memory-bandwidth-bound (four simultaneous 64 MiB scrubs), so *unbounded*
+    concurrency makes every sign-in slower, the operator's included. Capping at three keeps a single
+    login cheap while a wrong-password flood is in progress.
+    """
+    from llm_router import security
+
+    running = 0
+    peak = 0
+
+    def blocker(*_args):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        time.sleep(0.1)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(security, "verify_password", blocker)
+
+    async def main():
+        await asyncio.gather(*(security.verify_password_async("x", "y") for _ in range(12)))
+        return peak
+
+    peak_seen = asyncio.run(main())
+    assert peak_seen <= 3, f"password work ran {peak_seen}-wide; the cap is 3"
+    assert peak_seen > 1, "the primitive is not actually running concurrently"
