@@ -493,8 +493,12 @@ def test_the_swap_the_cooldown_refused_is_priced_on_the_refusal():
     async def _go() -> list:
         engine, router, key, sid, client = await _boot_jit({keep: 0.3, swap: 0.3}, events)
         try:
-            assert (await wg._chat(client, key, keep)).status_code == 200
-            assert (await wg._chat(client, key, swap)).status_code == 200  # the swap that arms the hold
+            # The hold this test prices is armed by a swap, so the swap has to happen now: #400's quiet
+            # clock would hold this second request in the queue for its period first. The refusal below
+            # is #333's ping-pong hold, which the guard reports ahead of the quiet period either way.
+            with wg._settings(model_swap_quiet_period_s=0.0):
+                assert (await wg._chat(client, key, keep)).status_code == 200
+                assert (await wg._chat(client, key, swap)).status_code == 200  # the swap that arms it
             pin_table.clear()
             # 5 s of waiting is far below #333's 60 s hold, so the starvation floor does not release
             # it (#314's yield is for a caller that has been waiting out the hold, not one that just
@@ -516,6 +520,43 @@ def test_the_swap_the_cooldown_refused_is_priced_on_the_refusal():
     assert refusal[0].shadow_conv_eligible is None, "the residency shadow is a separate switch"
 
 
+def test_a_swap_the_quiet_period_deferred_is_priced_not_labelled_a_refusal():
+    """#400's quiet period defers a swap, so #344's ledger must not record it as a refused one.
+
+    `shadow_evict_verdict` is the column the maintainer reads to decide eviction policy, and
+    `cooldown` there means "no price was taken, because #333 declined the swap". On this row the router
+    goes on to queue the request and pay the eviction, so the row must carry the price, not #333's veto:
+    the shadow is handed the guard's reason only when that reason *is* a refusal. Which guard held the
+    swap stays on the log line, where naming it helps and mislabelling nothing.
+    """
+    uid = uuid.uuid4().hex[:8]
+    keep, swap = f"ev-quiet-keep-{uid}", f"ev-quiet-swap-{uid}"
+    events: list = []
+
+    async def _go() -> list:
+        engine, router, key, _sid, client = await _boot_jit({keep: 0.3, swap: 0.3}, events)
+        try:
+            # `model_swap_cooldown_s: 0` so nothing else in #333 has a say: the only guard that may
+            # act on this second request is the quiet period, which is 1 s rather than the shipped 10
+            # so the test states the rule without paying it.
+            with wg._settings(model_swap_quiet_period_s=1.0, model_swap_cooldown_s=0.0):
+                assert (await wg._chat(client, key, keep)).status_code == 200
+                pin_table.clear()
+                assert (await wg._chat(client, key, swap)).status_code == 200
+            return await wg._log_rows(swap)
+        finally:
+            await wg._teardown(client, engine, router)
+
+    rows = asyncio.run(_go())
+    served = [r for r in rows if r.server_id is not None and r.error_class is None]
+    assert served, "the swap is served, one quiet period later"
+    assert served[0].queue_wait_ms is not None and served[0].queue_wait_ms >= 800, \
+        "it waited in the router's own queue, which is the whole of #400's ruling"
+    assert served[0].shadow_evict_verdict != VERDICT_COOLDOWN, \
+        "a deferred swap carries a price, not #333's veto"
+    assert served[0].shadow_evict_model == keep, "the model it nearly pushed out is still the one priced"
+
+
 def test_the_swap_with_nothing_measured_reports_unknown_not_a_guess():
     """Conversation telemetry off means there is no chain size to rebuild: the row says `unknown`
     rather than a price invented from a default (#66), and the swap is still served normally."""
@@ -526,7 +567,11 @@ def test_the_swap_with_nothing_measured_reports_unknown_not_a_guess():
     async def _go() -> list:
         engine, router, key, _sid, client = await _boot_jit({keep: 0.3, swap: 0.3}, events)
         try:
-            with wg._settings(conv_telemetry_enabled=False):
+            # `model_swap_quiet_period_s=0`: this test is about the price being unknown, and #400's
+            # clock would defer this immediately-successive swap before any price is taken — the row
+            # would then say `cooldown`, which is true but is not the fact under test. The quiet case
+            # has its own test.
+            with wg._settings(conv_telemetry_enabled=False, model_swap_quiet_period_s=0.0):
                 assert (await wg._chat(client, key, keep)).status_code == 200
                 pin_table.clear()
                 assert (await wg._chat(client, key, swap)).status_code == 200
@@ -553,7 +598,10 @@ def test_the_switch_off_leaves_the_five_columns_empty_and_the_answer_identical()
     async def _go() -> list:
         engine, router, key, _sid, client = await _boot_jit({keep: 0.3, swap: 0.3}, events)
         try:
-            with wg._settings(model_evict_shadow_enabled=False):
+            # `model_swap_quiet_period_s: 0` for the same reason as the test above: "served exactly as
+            # before" is the claim, and #400 would make the second request wait out its period first —
+            # still a 200, but not the before-answer this row is being compared against.
+            with wg._settings(model_evict_shadow_enabled=False, model_swap_quiet_period_s=0.0):
                 assert (await wg._chat(client, key, keep)).status_code == 200
                 assert (await wg._chat(client, key, swap)).status_code == 200
             return await wg._log_rows(swap)

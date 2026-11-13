@@ -523,12 +523,36 @@ class Settings(BaseSettings):
     # machine evicted is not loaded back onto it for this long, so two callers alternating between
     # two models cannot each pay a load and neither ever get a warm answer.
     model_swap_cooldown_s: float = 60.0
+    # #400: the quiet period. The two axes above refuse a swap; this one **waits** for it. A model this
+    # machine has served is not pushed out for another model until it has served nothing for this long,
+    # so the resident model gets its own window to attract the next request that would have been served
+    # warm, instead of losing its cache to whichever caller arrived first. Measured, not inferred: three
+    # days of the #344 shadow on this fleet weighed about a thousand candidate swaps and found 629 that
+    # should not have happened — 338 of them because the resident model was serving at that very moment,
+    # 178 already held by #333, 99 whose price was too high, 14 wanted by a waiter still on the machine —
+    # against 335 worth paying, and the remainder with no measurement to price them on. The single largest
+    # reason not to evict was that the resident was *busy now*, which is the fact this rule turns into a
+    # wait rather than a veto.
+    # The maintainer ruled the shape on #400: *"eviction waits out a quiet period, it is not a
+    # refusal"*. So a request held here queues, in the router's own queue, bounded by
+    # `queue_wait_timeout_s` like every other wait — it is never answered 503 for this reason, and the
+    # hold releases early when a waiter has already waited as long as the hold has left to run.
+    # 10 s rather than the 5 s end of the ruled range because it is the safer half and the setting
+    # exists, so 5 is a Save on the Settings page rather than a build. 0 turns the rule off.
+    model_swap_quiet_period_s: float = 10.0
     # Rate axis: at most `model_swap_cooldown_max_swaps` router-caused swaps per machine per window.
     # Both defaults come from the measured healthy rate rather than from a guess — the 2026-11-04
     # 30-minute run averaged one switch per ~225 s and served 182 of 199 — so these caps bind the
     # pathological shape and leave that run untouched. They are settings, not policy.
     model_swap_cooldown_window_s: float = 300.0
-    model_swap_cooldown_max_swaps: int = 4
+    # #400 moves this default from 4 to 12, and moves what the cap *is*: the quiet period above is now
+    # the mechanism that protects a resident model's cache, and it binds per swap rather than as a
+    # budget. The cap's remaining job is the pathological shape only — the 2026-11-05 run that made 99
+    # swaps in 1 200 s on one 2-slot machine is about 25 per 300 s window, while the run this fleet
+    # calls healthy is about 1.3. 12 sits an order of magnitude above the traffic the cap must never
+    # touch and below the churn it exists to stop, so the cap stops being the line of defence and
+    # starts being the backstop it was always described as.
+    model_swap_cooldown_max_swaps: int = 12
     # Idle-time pre-warm (#334): while a model has waiters, its load happens because a waiter is
     # standing there (#312's rules 2 and 3). A load paid for a model with **no** waiters is allowed
     # only when a machine is doing nothing else, and then it targets the model the fleet actually

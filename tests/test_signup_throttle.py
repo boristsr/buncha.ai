@@ -527,9 +527,10 @@ def test_the_documented_rules_match_the_code():
     assert "`6`" in env_row and "#290" in env_row
     # The signpost sentence, restated (#290 added no field; #352's two shadow knobs moved the pair
     # from (112, 89) to (114, 91), #353's interface language to (115, 92), #344's eviction shadow to
-    # (116, 93), #334's pre-warm switch with its three tuning knobs to (120, 97), and #315's
-    # shared-backlog kill switch to (121, 98), which is what `test_docs_currency.py` derives).
-    assert "Of the 122 settings fields, 99 are runtime-editable" in deployment
+    # (116, 93), #334's pre-warm switch with its three tuning knobs to (120, 97), #315's shared-backlog
+    # kill switch to (121, 98), and #400's model-swap quiet period to (123, 100), which is what
+    # `test_docs_currency.py` derives).
+    assert "Of the 123 settings fields, 100 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

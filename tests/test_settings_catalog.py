@@ -120,13 +120,13 @@ def test_the_catalogue_covers_every_settings_field():
         "a settings field has no meaning line: add it to the catalogue, or the reference omits a "
         "field it claims to name"
     )
-    assert len(fields) == 122 and len(RUNTIME_SETTINGS) == 99, (
-        "the 122-field / 99-runtime-editable signposts in the guides need restating (#106; #293 "
+    assert len(fields) == 123 and len(RUNTIME_SETTINGS) == 100, (
+        "the 123-field / 100-runtime-editable signposts in the guides need restating (#106; #293 "
         "added the vault's window and its own boot secret, #322 the dispatched cancel switch, #325 "
         "Gotify's URL and app token, #333 the model-swap cooldown's two windows and its cap, #352 "
         "the pin-displacement shadow's switch and its window, #353 the interface language, #344 "
         "the resident-model eviction shadow, #334 the idle-time pre-warm and its three tuning knobs, "
-        "#315 the shared-backlog shadow's kill switch)"
+        "#315 the shared-backlog shadow's kill switch, #400 the model-swap quiet period)"
     )
     for key in fields - set(RUNTIME_SETTINGS):
         assert settings_catalog.SETTING_MEANINGS[key], key

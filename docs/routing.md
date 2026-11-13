@@ -281,7 +281,7 @@ claim it mirrors: when the original's expiry ends, so does the mirror's, and `wa
 to the answer — synchronous, no engine call, no database read, and readable for a machine that has no
 scheduler yet, which is #366's point that residency is learnable from the health cycle alone.
 
-Six states, because a dispatcher acts on them differently:
+Seven states, because a dispatcher acts on them differently:
 
 | State | What it means | Where it came from |
 | --- | --- | --- |
@@ -289,6 +289,7 @@ Six states, because a dispatcher acts on them differently:
 | `loading` | Being brought up; grants nothing, not even a free slot | The engine's `loading`, or #103's warm probe in flight (rule 16) |
 | `loadable` | Positively known not resident, and nothing refuses the load; `est_load_ms` prices it | The engine's `not-loaded`, or a single-model swap the router observed push it out (#226) |
 | `held` | Not resident, and #333's ping-pong guard currently refuses to reload it; `retry_after_s` is the rest of the hold | `model_swap_cooldown_s` |
+| `quiet` | Not resident, and this machine's resident model has served something inside the quiet period, so the router will not push it out yet (#400); `retry_after_s` is the rest of the wait, and unlike the two rows around it this wait is a **queue wait**, never a refusal | `model_swap_quiet_period_s` |
 | `refused` | This machine failed to bring it up inside #312's window; asking again now repeats the failure | `warm_cooldown_s` |
 | `unknown` | No fact at all — the **permanent** state on an opaque engine (vLLM, oMLX, llama.cpp, hosted) until a probe or a served dispatch | Nothing |
 
@@ -297,10 +298,14 @@ engine's last-served model is a residency fact or only a hint, and treating an u
 is the guess that ticket refuses — #66's rule spoken in this file's own vocabulary. Nor does
 `loadable` count as ready: rule 9's wording is that *a load dwarfs generation speed*, so a dispatcher
 that treats "one load away" as "startable now" is the dispatcher #9/#103 were written against. Nor does
-an engine saying the model is **absent** lift a `held`: the hold is a router decision ("not worth paying
-that swap back yet") and absence is an engine fact ("it is not in there"), and the second is what the
-first was written about — so only the guard's own release, the hold's expiry, or `invalidate_server`
-takes a machine off `held`. Two things are deliberately **not** in the projection, because both would
+an engine saying the model is **absent** lift a `held` or a `quiet`: both are router decisions ("not
+worth paying that swap back yet", "not worth paying it yet, and I will ask again when this machine goes
+quiet"), absence is an engine fact ("it is not in there"), and the second is what the first two were
+written about — so only the guard's own release, the hold's or the quiet period's expiry, or
+`invalidate_server` takes a machine off them. `quiet` is also the one state whose deadline **moves**:
+#400 measures it from the last thing this machine served, so every serve re-stamps every quiet claim on
+that machine, and a copy that kept the original deadline would release a wait the rule has not finished.
+Two things are deliberately **not** in the projection, because both would
 be a decision rather than a fact:
 #333's per-machine swap **rate** cap (a budget across models, not a fact about this pair — it stays where
 it is decided, in `warmth.swap_guard_holds`), and capacity (`headroom`, `queue_full`, which answer a
@@ -402,7 +407,7 @@ time, no probe, no engine round trip and no attempt row:
    refusal is never remembered.
 3. **The swap cooldown** (#333): serving this request would mean evicting a model the machine holds,
    and either the ping-pong hold (`model_swap_cooldown_s`, `60`) or the swap-rate cap
-   (`model_swap_cooldown_max_swaps` `4` per `model_swap_cooldown_window_s` `300`) says not yet. Two
+   (`model_swap_cooldown_max_swaps` `12` per `model_swap_cooldown_window_s` `300`) says not yet. Two
    guards decide nothing when there is nothing to evict — a load that pushes out no model is not a
    swap — and both release when a waiter on that machine for that model has already waited at least as
    long as the router still intends to hold it (#333's starvation floor, read through #314's backlog).
@@ -416,6 +421,39 @@ time, no probe, no engine round trip and no attempt row:
    but this process had never proved warm: the rival set has to be the engine's current one in both
    directions, or the guard refuses a load over a model that is already gone.
 4. **A proven-absent route** (#327/#330) — excluded at eligibility (§4), so it never reaches the walk.
+
+**The fifth rule about a swap defers it instead of declining it (#400).** A model this machine has
+served is not pushed out for another model until it has served nothing for `model_swap_quiet_period_s`
+(`10`), so the resident model gets the window in which the next request it could have served warm would
+have arrived, rather than losing its cache to whichever caller happened to arrive first. Placement is
+measured, not inferred: three days of #344's eviction shadow on this fleet weighed about a thousand
+candidate swaps and found **629 that should not have happened** — 338 of them because the resident model
+was serving at that very moment, 178 already held by #333, 99 whose price was too high, 14 wanted by a
+waiter still on that machine — against **335 worth paying**, and the remainder with no measurement to
+price them on. The largest single reason not to evict was that the resident was *busy now*, which is the
+fact this rule turns into a wait instead of a veto.
+
+Unlike the four above, a quiet period passes no machine over and produces no refusal. The request is
+admitted to that machine's **queue** like any other busy-server wait — `queue_wait_ms` on its row, and
+`504 queue_timeout` only if it waits past `queue_wait_timeout_s` — and the dispatcher hands it the slot
+when the deadline runs out. It has to bind at the dispatch as well as in the walk, because the eviction
+happens there: a waiter that reached this machine's queue before the rule had anything to say about it
+would otherwise be granted the freed slot and walk straight into the eviction. So the wait is mirrored as
+`quiet` (§6), and a machine left idle by it re-runs its own dispatcher at the deadline — nothing else
+would, since an idle machine has no release coming and no arrival may be assumed. #344's eviction shadow
+keeps its meaning through this: a swap the quiet period defers is **priced**, never written as #333's
+`cooldown` veto, because the eviction is what the row goes on to pay.
+
+Two details keep the guard from becoming the thing it protects against. Its clock **restarts** on every
+serve, so a resident model with steady traffic is not evicted the moment the *first* window expires; and
+it releases early when a waiter on that machine has already waited as long as the hold has left to run —
+#333's starvation floor, read from this machine's own queue. It is consulted **last**, only after both
+#333 axes would allow the swap, so a pair already refused on its cooldown or its rate cap keeps the
+reason, the hint and the `503` shape it had before this rule existed. `0` turns it off, and so does
+`warm_guard_enabled`. The swap-rate cap's own default moved from `4` to `12` in the same change: the
+quiet period is now what protects a resident model's cache, so the cap is the backstop for pathological
+churn only (the 2026-11-05 run that made 99 swaps in 1 200 s is ~25 per window; the run this fleet calls
+healthy is ~1.3).
 
 The gate itself runs **after** the slot is granted, and its window is `warm_gate_ms` on the row
 (#211): `queue_wait_ms + warm_gate_ms + latency_ms` is the client's wall time. A candidate the gate
@@ -440,6 +478,9 @@ is not `model_warming`) → `model_swap_cooldown` (the router has decided *not* 
 `Retry-After` is the rest of the hold, and whether it was the ping-pong hold or the rate cap is the
 operator's fact, not the caller's, #206) → `model_warming` (a load is happening; wait) → `queue_full`
 on every candidate → `endpoint_not_supported` → `server_misconfigured` (#247) → the `502` fallback.
+A quiet period (#400) is absent from this list by design: it is the one swap rule that queues instead of
+answering, so the wait it causes shows up as `queue_wait_ms`, or as `queue_timeout` if the caller waits
+past the router's own patience.
 Which machines were declined rides the log line, never the refusal: a shared server's load state is not
 a stranger's fact (#206). Each refusal is one null-server row (#133), with its own `admission_note`.
 
@@ -458,7 +499,9 @@ The load is **priced before it is paid for**: that exact server-and-model pair's
 tried — an unknown cost is not a cheap one (#66). Above `prewarm_max_warm_ms` (`30000`) the machine is
 left alone. A resident is never evicted when a live pin holds it (#344's same rule), when a waiter
 wants it, or when it appears in this pass's own demand ranking; a swap that survives those checks is
-still judged by #333. One engine ask per model per pass, one ask per machine, at most three machines
+still judged by #333, and since #400 by the quiet period too — a background job has no business evicting
+a model the router would make a real caller wait ten seconds to evict, so a pre-warm inside the window
+simply declines and waits for the next pass. One engine ask per model per pass, one ask per machine, at most three machines
 put into a cold load per pass. A fast engine refusal or an unreadable key is memoised for
 `warm_cooldown_s` so the cadence stops re-asking a question that engine will never answer. Each **ask**
 writes one ledger row (§10); declines write none, because nothing reached an engine.
@@ -754,7 +797,8 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `warm_instant_failure_ms` | `150` | §7 — what separates a swap signature from a failed load |
 | `model_swap_cooldown_s` | `60` | §7 — #333's ping-pong hold |
 | `model_swap_cooldown_window_s` | `300` | §7 — #333's rate window |
-| `model_swap_cooldown_max_swaps` | `4` | §7 — #333's router-caused swaps per window |
+| `model_swap_cooldown_max_swaps` | `12` | §7 — #333's router-caused swaps per window, now the pathological-churn backstop (#400) |
+| `model_swap_quiet_period_s` | `10` | §7 — #400's wait before a resident model is pushed out; `0` off |
 | `prewarm_enabled` | `false` | §7 — off until an operator asks (#334) |
 | `prewarm_interval_s` | `30` | §7 — the cadence |
 | `prewarm_window_s` | `3600` | §7 — the demand window |

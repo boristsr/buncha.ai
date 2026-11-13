@@ -54,6 +54,18 @@ that is starving: the ping-pong hold gives way to a waiter on that machine for t
 already waited as long as the hold still has to run (#314's backlog reader), and the rate cap gives
 way once the machine has served nothing for a whole window.
 
+The fifth cooldown is #400's **quiet period**, and it is the only one of the five that is not a refusal.
+A model this machine has served is not pushed out for another model until it has served nothing for
+`model_swap_quiet_period_s` (`10`), so the resident model gets the window in which the next request it
+could have served warm would have arrived, instead of losing its cache to whichever caller happened to
+arrive first. A caller it holds is admitted to that machine's **queue** like any other busy-server wait
+— bounded by `queue_wait_timeout_s`, answered `504 queue_timeout` if it waits past the router's own
+patience, never 503 for this reason — and the fact that has to reach the dispatcher as well as the
+candidate walk is mirrored as `quiet` in #397's projection, because the eviction a queued waiter walks
+into happens at the dispatch, not at the admission that put it in the queue. Its deadline moves: every
+serve restarts the clock, since what the state mirrors is "this machine has been busy on something else
+for less than the period", and it releases early on the same starvation floor #333's guards use.
+
 All state is in-memory: a restart re-derives it from the engines (native state) or the
 first probe (opaque). `warm_guard_enabled: False` is a kill switch, and it switches off #333's caps
 too — turning the guard off means "route exactly as before #103", which is not a sentence that
@@ -97,11 +109,20 @@ from .startability import (
     START_HELD,
     START_LOADABLE,
     START_LOADING,
+    START_QUIET,
     START_REFUSED,
     START_RESIDENT,
 )
 
 log = get_logger("warmth")
+
+QUIET_REASON = "quiet"
+"""The reason `swap_guard_holds` gives when #400's quiet period defers a swap.
+
+Named apart from `"ping_pong"` and `"rate"` because the candidate walk treats the three differently: those
+two pass a machine over before its slot and can end as 503 `model_swap_cooldown`; this one admits the
+caller to that machine's queue and lets the dispatcher hand it over when the deadline runs out. The
+difference is the whole shape of the ruling on #400 — a quiet period is a wait, not a refusal."""
 
 # (server_id, model) → monotonic deadline. `_warm`: proven warm (probe/native/served).
 # `_cooldown`: probe just failed — do not re-probe until the deadline.
@@ -137,6 +158,13 @@ _swap_refusals: dict[int, list[float]] = {}
 # answered). The rate guard's starvation floor reads it: #165's lesson is that a guard protecting a
 # cache must never turn into a refusal that hurts a real caller.
 _last_service: dict[int, float] = {}
+# server_id → {model → monotonic instant this machine last served *that* model} (#400).
+# `_last_service` above says a machine was busy; it cannot say what for, and #400's quiet period is
+# about the model, not the machine: the rule is "do not push out a model that has served something
+# within this period", which needs the per-model stamp. Kept per server rather than as flat
+# (server, model) keys because the read is a max over one machine's models, and a machine has a
+# handful of them.
+_served_at: dict[int, dict[str, float]] = {}
 # server_id → (monotonic fetch time, native map or None when the engine is opaque). This is the
 # **gate's** cache: its timestamp is the promise that the map is fresh enough to admit traffic without
 # asking the engine again, so only a read taken for an admission decision may write it (#366).
@@ -176,6 +204,7 @@ def reset() -> None:
     _swap_times.clear()
     _swap_refusals.clear()
     _last_service.clear()
+    _served_at.clear()
     _native.clear()
     _engine_states.clear()
     _correction.clear()
@@ -372,10 +401,18 @@ def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
     times = [t for t in _swap_times.get(server_id, []) if now - t < window]
     times.append(now)
     _swap_times[server_id] = times
+    # #400: the quiet period ends on this pair either way. The model being pushed out is now this
+    # machine's *rival*, and the rule that was holding it off — "the resident model has been busy" —
+    # has just been spent: the swap the quiet period was protecting against has now happened. What keeps
+    # it off the machine from here is #333's ping-pong hold below, whose deadline does not move. Leaving
+    # a quiet claim in place would hand a model that is not resident a clock that restarts every time
+    # something else is served, which is a way of never loading it.
+    mirror = scheduler_registry.load_states
+    for other in pushed_out:
+        mirror.clear_quiet(server_id, other)
     hold = max(0.0, settings.model_swap_cooldown_s)
     if hold > 0:
         until = now + hold
-        mirror = scheduler_registry.load_states
         for other in pushed_out:
             _swap_hold[(server_id, other)] = until
             # #397: a model under the ping-pong hold is not startable *even though it is merely absent*
@@ -391,9 +428,15 @@ def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
 def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     """Mark `model` warm; return the models the swap inference evicted."""
     settings = get_settings()
-    until = time.monotonic() + max(1.0, settings.warm_valid_s)
+    now = time.monotonic()
+    until = now + max(1.0, settings.warm_valid_s)
     _warm[(server_id, model)] = until
-    _last_service[server_id] = time.monotonic()  # #333: this machine did work for a caller
+    _last_service[server_id] = now  # #333: this machine did work for a caller
+    # #400: the per-model stamp, and with it the restart of every quiet clock this machine is holding.
+    # Serving X says X has just proved it wants this machine, which is exactly the fact the rule reads:
+    # a model with live traffic does not lose its cache to the first arrival for something else.
+    _served_at.setdefault(server_id, {})[model] = now
+    _restart_quiet_clocks(server_id, model, now, settings)
     # #397: the mirror is given the claim **with this module's own deadline attached**, which is the
     # whole mechanism behind its acceptance bar — the dispatcher's copy cannot outlive a warm proof,
     # because the expiry on the proof is what expires the copy.
@@ -532,10 +575,18 @@ def invalidate_server(server_id: int) -> None:
     # dispatcher's copy. Dropping it would leave the mirror *more* optimistic than the guard it mirrors,
     # which is the one direction a projection must never drift.
     holds = {key[1]: until for key, until in _swap_hold.items() if key[0] == server_id}
+    # #400: the same argument as the ping-pong holds below. `_served_at` survives this call (see the
+    # #333 note at the end), so a machine whose quiet clock is still running has a guard in this process
+    # that will refuse the swap on the next arrival — and a mirror that dropped the claim would read
+    # *more* startable than the guard holding it, which is the one direction #397's projection must not
+    # drift.
+    quiet = scheduler_registry.load_states.quiet_claims(server_id)
     scheduler_registry.load_states.invalidate(server_id)
     mirror = scheduler_registry.load_states
     for model, until in holds.items():
         mirror.note(server_id, model, START_HELD, until=until)
+    for model, until in quiet.items():
+        mirror.note(server_id, model, START_QUIET, until=until)
     if warm or cooldown or failed or native is not None or residency is not None:
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
                  dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
@@ -637,15 +688,119 @@ def _starving(server_id: int, model: str, hold_left_s: float) -> bool:
     return False
 
 
-def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
-    """Does #333's cooldown decline to make this machine swap in order to serve `model`?
+def _last_rival_service(server_id: int, model: str) -> float | None:
+    """The most recent instant this machine served a model **other than** `model` (#400), or None
+    when it has never served anything else. Bounded by the handful of models one machine holds, and it
+    is only consulted once a swap is actually contemplated."""
+    stamps = _served_at.get(server_id)
+    if not stamps:
+        return None
+    latest = None
+    for other, at in stamps.items():
+        if other == model:
+            continue
+        if latest is None or at > latest:
+            latest = at
+    return latest
 
-    Returns `("", 0)` when the load may proceed, else the reason (`"ping_pong"` / `"rate"`) and the
-    seconds the caller should wait — the `Retry-After` of the refusal a caller gets when no other
-    candidate answers. Synchronous and cheap by construction, so the candidate walk can consult it
-    **before taking a slot** (#312's shape: no queue time, no warm-up probe, no engine round trip, no
-    attempt row). It reads only this process's memories; the one call that could be expensive,
-    #314's backlog scan, happens only when a guard is already about to bite.
+
+def _quiet_starved(server_id: int, model: str, left_s: float, *, event: str) -> bool:
+    """#400's starvation floor: has a waiter on this machine already waited as long as the quiet period
+    still has left to run?
+
+    The same rule #333 applies to its own hold (#165: a guard protecting a cache must never become a
+    refusal that hurts a real caller), read the cheap way — this machine's own queue through
+    `ServerScheduler.oldest_wait_s`, not #314's fleet scan, because a quiet wait is by construction on
+    this machine: the caller that is held here is queued here.
+    """
+    sched = scheduler_registry.peek(server_id)
+    if sched is None:
+        return False
+    waited = sched.oldest_wait_s(model)
+    if waited is None or waited < left_s:
+        return False
+    log.info(event, server_id=server_id, model=model, waited_s=round(waited, 1),
+             quiet_left_s=round(left_s, 1))
+    return True
+
+
+def _quiet_verdict(server: Server, model: str, now: float) -> tuple[str, int]:
+    """Has #400's quiet period not yet run out on this machine's resident model?
+
+    Returns `("", 0)` when nothing is being served here inside the period — or when a waiter has already
+    waited as long as the period has left, which is the same starvation floor #333's guards use. When it
+    binds, the mirror is stamped `quiet` with the deadline, because the dispatcher, not only this walk,
+    has to decline the pair: a request that reached this machine's queue would otherwise be handed a
+    freed slot and walk straight into the eviction the rule exists to defer.
+    """
+    quiet = max(0.0, get_settings().model_swap_quiet_period_s)
+    if quiet <= 0:
+        return "", 0
+    last = _last_rival_service(server.id, model)
+    if last is None:
+        return "", 0
+    left = last + quiet - now
+    if left <= 0:
+        scheduler_registry.load_states.clear_quiet(server.id, model)
+        return "", 0
+    if _quiet_starved(server.id, model, left, event="model_swap_quiet_starved"):
+        scheduler_registry.load_states.clear_quiet(server.id, model)
+        return "", 0
+    scheduler_registry.load_states.note(server.id, model, START_QUIET, until=last + quiet)
+    log.info("model_swap_quiet_hold", server_id=server.id, model=model,
+             served_s_ago=round(now - last, 1), retry_after_s=max(1, math.ceil(left)))
+    return QUIET_REASON, max(1, math.ceil(left))
+
+
+def _restart_quiet_clocks(server_id: int, served: str, now: float, settings) -> None:
+    """Push every quiet deadline this machine holds out to `now + period` (#400).
+
+    The quiet period is measured from the last thing this machine served, so the deadlines the mirror
+    holds have to move with the fact they mirror. Without this a model with steady traffic would lose
+    its cache the moment the *first* quiet window expired, however busy it had been since — which is the
+    opposite of the rule the maintainer ruled on #400.
+
+    `served` itself is skipped: this call happens beside the `resident` write for the model that was
+    just served, and a resident model has no quiet period to wait out on the machine it is on.
+
+    Costs a scan of this machine's mirrored pairs on every served request, which is empty in the common
+    case (nobody is being held away from this machine), and bounded by the handful of models one engine
+    holds when it is not. Each held model is weighed against the same starvation floor the guard uses,
+    so a waiter that has already paid the period is not pushed back behind a fresh one.
+    """
+    quiet = max(0.0, settings.model_swap_quiet_period_s)
+    if not settings.warm_guard_enabled or quiet <= 0:
+        return
+    mirror = scheduler_registry.load_states
+    mirror.clear_quiet(server_id, served)
+    held = list(mirror.quiet_claims(server_id))
+    if not held:
+        return
+    until = now + quiet
+    for other in held:
+        if _quiet_starved(server_id, other, quiet, event="model_swap_quiet_starved"):
+            mirror.clear_quiet(server_id, other)
+            continue
+        mirror.note(server_id, other, START_QUIET, until=until)
+
+
+def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
+    """Does the router decline to make this machine swap *right now* in order to serve `model`?
+
+    Returns `("", 0)` when the load may proceed, else the reason and the seconds the caller should wait:
+
+    * `"ping_pong"` / `"rate"` — #333's two axes. The walk **passes the candidate over** on these,
+      before its slot, and a caller with no other answer gets 503 `model_swap_cooldown`.
+    * `"quiet"` — #400's quiet period: this machine served another model inside
+      `model_swap_quiet_period_s`, so pushing it out is deferred rather than declined. The walk does
+      **not** skip on this reason: the caller is admitted to that machine's queue and the dispatcher
+      holds the pair until the deadline, which is the difference the maintainer ruled on #400 —
+      *"eviction waits out a quiet period, it is not a refusal"*.
+
+    Synchronous and cheap by construction, so the candidate walk can consult it **before taking a slot**
+    (#312's shape: no queue time, no warm-up probe, no engine round trip, no attempt row). It reads only
+    this process's memories; the one call that could be expensive, #314's backlog scan, happens only when
+    a guard is already about to bite.
     """
     settings = get_settings()
     if not settings.warm_guard_enabled or not server.single_model_mode:
@@ -663,8 +818,10 @@ def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
         _swap_hold.pop(key, None)
         # #397: demote the mirrored hold only, not the pair's state — on the resident branch another
         # write already recorded `resident`, and overwriting it with `unknown` here because a guard
-        # released would lose a fact to tidy the mirror.
+        # released would lose a fact to tidy the mirror. #400: same for a quiet wait — a load that
+        # evicts nothing has no resident model to keep quiet.
         scheduler_registry.load_states.clear_held(server.id, model)
+        scheduler_registry.load_states.clear_quiet(server.id, model)
         return "", 0
     hold_until = _swap_hold.get(key)
     if hold_until is not None:
@@ -680,12 +837,16 @@ def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
         _swap_times[server.id] = times
     else:
         _swap_times.pop(server.id, None)
+    # #400: both of #333's axes having said "go", the quiet period gets the last word. It is checked
+    # last rather than first on purpose: a pair already refused on its cooldown keeps the reason, the
+    # hint and the refusal shape it had before this rule existed, and the quiet period only ever defers
+    # a swap that #333 would have allowed. Nothing here is softer than what was already binding.
     if len(times) < max(1, settings.model_swap_cooldown_max_swaps):
-        return "", 0
+        return _quiet_verdict(server, model, now)
     if now - _last_service.get(server.id, 0.0) >= window:
         # The rate guard's starvation floor: this machine has done nothing for a whole window, so
         # what the cap is protecting is a cache nobody is waiting for.
-        return "", 0
+        return _quiet_verdict(server, model, now)
     # The honest hint: the moment the oldest swap leaves the window is when the cap opens, which is
     # strictly better information than "1 second" (#362 measured what that floor costs a polite
     # client). Floored at 1 because the window is a float and a hint of 0 asks the client to retry

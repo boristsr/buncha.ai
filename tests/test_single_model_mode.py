@@ -19,6 +19,7 @@ at once) lives in tests/test_routing_integration.py.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
 import uuid
@@ -36,6 +37,7 @@ from llm_router.routing.scheduler import (
     acquire_slot,
     scheduler_registry,
 )
+from llm_router.routing.startability import START_QUIET
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -218,6 +220,82 @@ async def test_multi_model_servers_admit_mixed_models():
     assert sched.try_acquire("Y")   # different model, admitted immediately
     assert sched.active == 2
     assert sched.headroom("Z") == 0  # full is full — for every model
+
+
+# --------------------------------------------------------------------------- the quiet period (#400)
+@contextlib.contextmanager
+def _quiet_hold(server_id: int, model: str, left_s: float):
+    """A live #400 quiet claim on this pair, written straight to #397's projection.
+
+    The scheduler's whole contract is "read the projection and decline", so that is what the fixture
+    supplies. The rule that *produces* a quiet claim belongs to `routing/warmth` — serving a model
+    within `model_swap_quiet_period_s` — and has its own tests there.
+    """
+    scheduler_registry.load_states.note(
+        server_id, model, START_QUIET, until=time.monotonic() + left_s)
+    try:
+        yield
+    finally:
+        scheduler_registry.load_states.invalidate(server_id)
+
+
+async def test_a_quiet_model_is_declined_even_though_slots_are_free():
+    """#400 at the slot grab: the machine may not *begin* this model yet, and free slots are not the
+    question. Same shape as #103's probe window — the request is not refused, it is not admitted."""
+    sched = ServerScheduler(server_id=98010, owner_id=100, max_concurrent=3, single_model_mode=True)
+    with _quiet_hold(98010, "Y", 10.0):
+        assert not sched.try_acquire("Y")
+        assert sched.active == 0, "declining must not spend a slot"
+        # The hold is on one pair, not on the machine: an untouched model still runs.
+        assert sched.try_acquire("X")
+
+
+async def test_a_quiet_waiter_is_granted_by_the_deadline_without_anything_else_happening():
+    """The difference between a wait and a refusal, in the scheduler.
+
+    A machine held at its own drain point has no next event coming: nothing in flight to release, no new
+    arrival to enqueue, and a single-slot engine will not drain itself. So the quiet deadline has to wake
+    the dispatcher. If it does not, the waiter sleeps to `queue_wait_timeout_s` (60 s) for a hold that
+    ended seconds ago — which is exactly #165's "a guard must never become the refusal".
+    """
+    sid = 98014
+    server = _registry_server(sid, max_concurrent=1)
+    try:
+        with _quiet_hold(sid, "Y", 0.3):
+            slot = await asyncio.wait_for(
+                acquire_slot(server, user_id=100, rank=3, model="Y"), timeout=5.0)
+            assert slot is not None
+            slot.release()
+    finally:
+        scheduler_registry.drop(sid)
+
+
+async def test_the_family_preference_does_not_swallow_a_quiet_waiter():
+    """#154's affinity pop picks by family and #400's hold is on a model, so the two rules can point at
+    the same waiter. The hold has to be applied **inside** the selection: a waiter lifted out of the
+    queue for a model this machine will not start, then granted nothing, is a waiter nothing can answer
+    afterwards — `fail_all` at a drain cannot fail an entry that is no longer in the queue.
+
+    Fixture is the shape #154 exists for: the machine just served an embedding, the head of the line is
+    a chat request, so the same-family preference is on and would take the embedding waiter — and that
+    is the one model the quiet period is holding.
+    """
+    sched = ServerScheduler(server_id=98016, owner_id=100, max_concurrent=1, single_model_mode=True)
+    sched.last_family = "embed"
+    assert sched.try_acquire("embed-model", "embed"), "the machine is busy on the family it just served"
+    chat = _entry(3, "chat-model", family="chat", enqueue_time=time.monotonic())
+    embed = _entry(5, "embed-model", family="embed", enqueue_time=time.monotonic())
+    sched.enqueue(chat)
+    sched.enqueue(embed)
+    with _quiet_hold(98016, "embed-model", 10.0):
+        # The drain point, with the slot about to come free: head of the line is the chat request and it
+        # is of the other family, so #154's preference is on and would take the embedding waiter — and
+        # that is the one model the quiet period holds.
+        assert sched._pop_affine({"embed-model"}) is chat, "the preference declines, the drain runs"
+        assert sched._pop_affine({"embed-model"}) is None, "and the held model is not picked twice either"
+        assert {e.model for e in sched.wait_queue.waiting(98016)} == {"embed-model"}, \
+            "the held waiter is still queued, which is what keeps it answerable"
+        assert not embed.future.done()
 
 
 # --------------------------------------------------------------------------- acquire_slot + registry

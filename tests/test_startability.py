@@ -56,6 +56,7 @@ from llm_router.routing.startability import (
     START_HELD,
     START_LOADABLE,
     START_LOADING,
+    START_QUIET,
     START_REFUSED,
     START_RESIDENT,
     START_STATES,
@@ -149,13 +150,16 @@ def _push(sched, *, rank: int, model: str = "m", allowed: frozenset[int],
 
 # --------------------------------------------------------------------------- the vocabulary
 def test_the_state_vocabulary_is_the_set_the_ledger_column_holds():
-    """Six states, and each one is something a dispatcher can act on differently.
+    """Seven states, and each one is something a dispatcher can act on differently.
 
     Stored verbatim in `RequestLog.backlog_alt_startable`, so this is a wire format: a row has to be
-    readable years later without the code that wrote it.
+    readable years later without the code that wrote it. #400 added `quiet`, which is why the list is
+    asserted as a literal rather than a length: adding a state is a wire-format decision, and this line
+    is where it has to be made deliberately.
     """
     assert START_STATES == (
-        START_RESIDENT, START_LOADING, START_LOADABLE, START_HELD, START_REFUSED, START_UNKNOWN)
+        START_RESIDENT, START_LOADING, START_LOADABLE, START_HELD, START_QUIET, START_REFUSED,
+        START_UNKNOWN)
     assert len(set(START_STATES)) == len(START_STATES)
 
 
@@ -402,6 +406,101 @@ def test_a_released_hold_does_not_erase_a_residency_fact():
         mirror.note(718, "a", START_RESIDENT, until=now + 30.0)
         mirror.clear_held(718, "a")
         assert _start(718, "a").state == START_RESIDENT, "a fact lost to tidy the mirror is a worse mirror"
+
+
+# --------------------------------------------------------------------------- the quiet period (#400)
+def test_a_quiet_hold_arrives_as_quiet_with_the_rest_of_the_wait():
+    """#400's state, as the dispatcher sees it: the model is not resident and is *not* merely loadable,
+    because this machine's resident model has served something inside the period. `retry_after_s` is the
+    rest of that wait, so #393's award order and the shadow row can tell "free to load" from "loadable
+    but the router is not asking yet" — which is the whole difference between filling a slot and paying a
+    swap into a machine someone else is using."""
+    with _clean(), _settings(model_swap_quiet_period_s=10.0):
+        server = _server_row(741, single_model=True)
+        warmth._confirm(741, "a", True)
+        assert warmth.swap_guard_holds(server, "b") == (warmth.QUIET_REASON, 10)
+        state = _start(741, "b")
+        assert state.state == START_QUIET and state.can_begin_now is False
+        assert 1 <= state.retry_after_s <= 10, "the hint is the rest of the wait, never a guess (#362)"
+        # The model that *has* been serving is untouched: the rule defers pushing it out, it does not
+        # make it unstartable on the machine it is resident on.
+        assert _start(741, "a").state == START_RESIDENT
+        # And another serve pushes the wait the dispatcher reads back out to a full period. This is the
+        # only place `quiet` differs from every other state in the projection: its deadline is measured
+        # from the last thing the machine served, so a model with steady traffic never loses its machine
+        # to the first window that happens to expire.
+        _mirror().note(741, "b", START_QUIET, until=time.monotonic() + 3.0)
+        warmth._confirm(741, "a", True)
+        moved = _start(741, "b")
+        assert moved.state == START_QUIET and moved.retry_after_s >= 9, \
+            "the serve re-stamped the wait, it did not let it run down"
+
+
+def test_an_absence_does_not_lift_a_quiet_hold():
+    """Same rule as the ping-pong hold, and for the same reason: `loadable` is the engine saying "it is
+    not in there", and that is the state a quiet period was written *about*."""
+    with _clean():
+        now = time.monotonic()
+        mirror = _mirror()
+        mirror.note(742, "b", START_QUIET, until=now + 10.0)
+        mirror.note_absent(742, "b")
+        assert _start(742, "b").state == START_QUIET, "an engine fact does not reverse a router decision"
+        mirror.note(742, "b", START_RESIDENT, until=now + 30.0)
+        assert _start(742, "b").state == START_RESIDENT, "the engine having loaded it is the one that can"
+
+
+def test_quiet_and_held_are_cleared_apart():
+    """Two rules, two releases. A caller that means "the ping-pong cooldown is over" must not silently
+    release a quiet wait it knows nothing about, and vice versa."""
+    with _clean():
+        now = time.monotonic()
+        mirror = _mirror()
+        mirror.note(743, "m", START_QUIET, until=now + 10.0)
+        mirror.clear_held(743, "m")
+        assert _start(743, "m").state == START_QUIET
+        mirror.clear_quiet(743, "m")
+        assert _start(743, "m").state == START_UNKNOWN
+
+        mirror.note(743, "m", START_HELD, until=now + 60.0)
+        mirror.clear_quiet(743, "m")
+        assert _start(743, "m").state == START_HELD
+
+
+def test_quiet_claims_carry_their_deadline_because_the_guard_has_to_move_them():
+    """The guard re-stamps a quiet deadline every time the resident model serves, so the read it needs is
+    `model → deadline`, not `model → state`: a caller that has to ask the expiry separately would be
+    guessing it from a clock it cannot see. Expired claims are absent rather than reported."""
+    with _clean():
+        now = time.monotonic()
+        mirror = _mirror()
+        mirror.note(744, "a", START_QUIET, until=now + 10.0)
+        mirror.note(744, "b", START_HELD, until=now + 60.0)
+        mirror.note(744, "c", START_QUIET, until=now - 1.0)
+        claims = mirror.quiet_claims(744)
+        assert list(claims) == ["a"], "live quiet only: neither the ping-pong hold nor an expired claim"
+        assert claims["a"] is not None and claims["a"] > now
+
+        moved = mirror.quiet_claims(744)
+        assert list(moved) == ["a"], "live quiet only: neither the ping-pong hold nor an expired claim"
+        assert moved["a"] is not None and moved["a"] > now
+        # Re-stating the claim is how the guard moves it (a serve calls `note` with a fresh deadline),
+        # so that is what the fixture does — and the neighbour's #333 hold is untouched by it.
+        mirror.note(744, "a", START_QUIET, until=now + 20.0)
+        assert _start(744, "a").retry_after_s >= 19, "the deadline the dispatcher reads moved"
+        assert _start(744, "b").state == START_HELD, "re-stating a quiet clock does not touch #333's"
+
+
+def test_the_mirror_is_never_more_optimistic_than_the_quiet_rule_it_mirrors():
+    """`invalidate_server` keeps #333's swap memories across a reconnect, and #400's `_served_at` with
+    them: a machine that only lost the network is still the machine that was busy seconds ago. So the
+    projection has to keep the quiet claim too, or it would offer the swap the guard still refuses."""
+    with _clean(), _settings(model_swap_quiet_period_s=10.0):
+        server = _server_row(745, single_model=True)
+        warmth._confirm(745, "a", True)
+        assert warmth.swap_guard_holds(server, "b") == (warmth.QUIET_REASON, 10)
+        warmth.invalidate_server(745)
+        assert warmth.resident(745, "a") is False, "the residency belief went with everything else"
+        assert _start(745, "b").state == START_QUIET, "and the wait the guard still holds is held here"
 
 
 # --------------------------------------------------------------------------- what a load costs

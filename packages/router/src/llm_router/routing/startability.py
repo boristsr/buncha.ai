@@ -37,7 +37,7 @@ outlive the claim it mirrors, which is the acceptance bar this ticket sets. When
 mirror cannot see, the honest fallback is `unknown`, which degrades a decision toward "we cannot say"
 rather than toward a false "ready".
 
-Six states, and why *unknown* is one of them
+Seven states, and why *unknown* is one of them
 --------------------------------------------
 `resident` — proven by a served request, a probe that answered, or the engine's own `LOADED`; or the
 model is in flight on this machine right now (the third residency source #333's guard decides with,
@@ -48,6 +48,12 @@ which lives in the scheduler and therefore needs no mirroring).
 swap pushed it out. A load is possible; `est_load_ms` says roughly what it costs.
 `held` — not resident, and #333's ping-pong guard currently refuses to load it back; `retry_after_s` is
 the rest of the hold. Distinct from a refusal on evidence, because the two end for different reasons.
+`quiet` — not resident, and this machine's resident model has served something inside
+`model_swap_quiet_period_s`, so the router will not push it out yet (#400). Unlike `held` the deadline
+moves: every time the resident model serves, the quiet period restarts, because the fact the state
+mirrors is "this machine has been busy on something else for less than the period", not "the router
+decided once, for N seconds". It is the one state here whose wait is *not* a refusal — a caller held by
+`quiet` is queued on that machine, and the dispatcher declines the pair until the deadline passes.
 `refused` — #312's load-failure memory: this machine failed to bring this model up inside its window,
 and a queue must not pay the same doomed attempt twice.
 `unknown` — no fact at all, which on an **opaque** engine (vLLM, oMLX, llama.cpp, hosted
@@ -90,13 +96,21 @@ START_LOADABLE = "loadable"
 """Known not resident, with nothing refusing the load: bringing it up is possible and costs `est_load_ms`."""
 START_HELD = "held"
 """Not resident, and #333's ping-pong guard refuses to load it back until `retry_after_s` runs out."""
+START_QUIET = "quiet"
+"""Not resident, and this machine's resident model has served something inside
+`model_swap_quiet_period_s`, so the router will not push it out for this model yet (#400). The wait is a
+queue wait rather than a refusal, which is why it is its own state and not folded into `held`: the two
+end for different reasons — `held` expires on a cooldown the router chose once at the swap, `quiet` runs
+out when this machine's resident model has served nothing for the period, and it is pushed **back** every
+time that model serves again."""
 START_REFUSED = "refused"
 """#312: this machine failed to load this model inside its window; asking again now repeats the failure."""
 START_UNKNOWN = "unknown"
 """No fact. On an opaque engine this is the normal state, and it must never be read as `loadable`."""
 
 START_STATES: tuple[str, ...] = (
-    START_RESIDENT, START_LOADING, START_LOADABLE, START_HELD, START_REFUSED, START_UNKNOWN,
+    START_RESIDENT, START_LOADING, START_LOADABLE, START_HELD, START_QUIET, START_REFUSED,
+    START_UNKNOWN,
 )
 
 # How many observed load times a pair remembers. Five is enough to damp one slow outlier — a load
@@ -184,20 +198,21 @@ class LoadStateMirror:
         `LOADED` keeps saying so until it says otherwise, and the mirror must not expire it earlier or
         it would under-claim against the guard it mirrors.
 
-        One rule binds here rather than at each call site: **a live `held` is not lifted by a claim that
-        the model is merely absent.** #333's hold is a router decision ("not worth paying that swap back
-        yet"), while `loadable` is an engine fact ("it is not in there"), and the second does not undo
-        the first — the model leaving the engine is what the hold was written about. The guard's own
-        `clear_held` is the only thing that ends it, plus expiry and `invalidate`. A claim of `resident`
-        or `loading` does override a hold, because that is the engine saying the swap already happened,
-        which is exactly when `warmth.swap_guard_holds` clears it too.
+        One rule binds here rather than at each call site: **a live `held` or `quiet` is not lifted by a
+        claim that the model is merely absent.** #333's hold and #400's quiet period are both router
+        decisions ("not worth paying that swap yet"), while `loadable` is an engine fact ("it is not in
+        there"), and the second does not undo the first — the model leaving the engine is what both were
+        written about. The guard's own `clear_held` / `clear_quiet` are the only things that end them,
+        plus expiry and `invalidate`. A claim of `resident` or `loading` does override either, because
+        that is the engine saying the swap already happened, which is exactly when
+        `warmth.swap_guard_holds` clears them too.
         """
         if not model or state not in START_STATES:
             return  # a state this module does not know is a caller bug; silence is safer than a guess
         pair = self._pair(server_id, model)
         if state == START_LOADABLE:
             live = self.claim(server_id, model)
-            if live is not None and live.state == START_HELD:
+            if live is not None and live.state in (START_HELD, START_QUIET):
                 return
         pair.fact = _Fact(state, until)
 
@@ -213,9 +228,16 @@ class LoadStateMirror:
         pair's real state is already recorded by another write, and overwriting it with `unknown`
         because a hold ended would lose a fact to tidy the mirror.
         """
-        pair = self._pairs(server_id).get(model)
-        if pair is not None and pair.fact is not None and pair.fact.state == START_HELD:
-            pair.fact = None
+        self._clear_state(server_id, model, START_HELD)
+
+    def clear_quiet(self, server_id: int, model: str) -> None:
+        """#400's quiet period no longer binds this pair: demote `quiet` and only `quiet`.
+
+        The mirror of `clear_held`, and separate from it rather than shared, because the two are written
+        by different rules and a caller that means "the cooldown is over" must not release a quiet wait
+        it knows nothing about.
+        """
+        self._clear_state(server_id, model, START_QUIET)
 
     def forget(self, server_id: int, model: str) -> None:
         """No claim survives: the honest answer becomes `unknown`. Cost history is kept (#334)."""
@@ -308,6 +330,29 @@ class LoadStateMirror:
             if fact is not None and (fact.until is None or fact.until > now):
                 out[model] = fact.state
         return out
+
+    def quiet_claims(self, server_id: int) -> dict[str, float | None]:
+        """This machine's live `quiet` claims as `model → deadline` (#400).
+
+        Read-side for the guard, which has to *extend* the deadlines it finds, so the expiry travels with
+        the model rather than being re-derived by a caller that cannot see `_Fact`. Empty in the common
+        case: nobody is being held away from most machines most of the time.
+        """
+        now = time.monotonic()
+        out: dict[str, float | None] = {}
+        for model, pair in self._by_server.get(server_id, {}).items():
+            fact = pair.fact
+            if fact is not None and fact.state == START_QUIET and (
+                    fact.until is None or fact.until > now
+            ):
+                out[model] = fact.until
+        return out
+
+    def _clear_state(self, server_id: int, model: str, state: str) -> None:
+        """Drop this pair's claim, and only when it *is* `state`."""
+        pair = self._pairs(server_id).get(model)
+        if pair is not None and pair.fact is not None and pair.fact.state == state:
+            pair.fact = None
 
     def _pairs(self, server_id: int) -> dict[str, _Pair]:
         return self._by_server.setdefault(server_id, {})

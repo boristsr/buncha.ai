@@ -49,7 +49,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 122 settings fields, 99 are runtime-editable — settable on the Settings page or through
+Of the 123 settings fields, 100 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -69,11 +69,11 @@ outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-0
 process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
 template edit visible without a restart during development.
 
-The Settings page shows all 99 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 100 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
 pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence,
 `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more (#251) —
-inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 99 stay
+inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 100 stay
 runtime-editable, stay
 listed by `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below,
 whether

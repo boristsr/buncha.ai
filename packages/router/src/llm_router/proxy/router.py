@@ -1333,6 +1333,14 @@ def _shadow_eviction(ctx: _Ctx, server: Server, wanted: str,
         rival = sched.current_model if sched.current_model in rivals else rivals[0]
         rival_waiters, _ = sched.wait_facts(rival)
         wanted_waiters, wanted_waited = sched.wait_facts(wanted)
+        # #400: `cooldown` in the planner means **refused** — it stops the weighing and writes
+        # VERDICT_COOLDOWN, "no price was taken because the guard declined the swap". A quiet period does
+        # not decline it: the request is queued on this machine and the load happens when the period ends,
+        # so writing that verdict here would put #333's veto on a row where the router goes on to pay the
+        # eviction. That column is the evidence this whole shadow exists to produce, so a deferred swap is
+        # priced like the un-refused swap it is. Which guard held it is the operator's fact and still rides
+        # the log line below, where naming it is useful and mislabelling nothing.
+        refused = "" if swap_reason == warmth.QUIET_REASON else swap_reason
         decision = residency_planner.evict_verdict(
             server.id,
             rival,
@@ -1341,7 +1349,7 @@ def _shadow_eviction(ctx: _Ctx, server: Server, wanted: str,
             rival_waiters=rival_waiters,
             wanted_waiters=wanted_waiters,
             wanted_waited_s=wanted_waited,
-            cooldown=swap_reason,
+            cooldown=refused,
         )
     except Exception:  # shadow telemetry is never allowed to break a request, as in #165 and #352
         return None
@@ -2065,7 +2073,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 evicted = _shadow_eviction(ctx, ch.server, resolved, swap_reason)
                 if evicted is not None and evict_note is None:
                     evict_note = evicted
-            if swap_reason:
+            if swap_reason and swap_reason != warmth.QUIET_REASON:
                 warmth.note_swap_refusal(ch.server.id)
                 swap_cooldown_servers.append(ch.server.name)
                 trace.exclude(ch.server.id, SWAP_COOLDOWN)  # #341: a hold, not a fault (#333)
@@ -2074,6 +2082,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 log.info("model_swap_cooldown_skip", server_id=ch.server.id, server=ch.server.name,
                          model=resolved, reason=swap_reason, retry_after_s=swap_hold)
                 continue
+            if swap_reason:
+                # #400: the quiet period. Deliberately **not** a pass-over — the candidate is kept and
+                # the request is admitted to this machine's queue below, where `acquire_slot` finds the
+                # slot declined and parks it, and the dispatcher hands it over when the deadline passes.
+                # So the caller pays `queue_wait_ms` and is answered `504 queue_timeout` only if it waits
+                # past `queue_wait_timeout_s`, exactly like any other busy-server wait — never 503 for
+                # this reason. That is the ruling on #400: *"eviction waits out a quiet period, it is not
+                # a refusal"*. Nothing is counted in the refusal accumulators below and no machine is
+                # excluded from the trace, because the candidate was not declined.
+                log.info("model_swap_quiet_queue", server_id=ch.server.id, server=ch.server.name,
+                         model=resolved, retry_after_s=swap_hold)
         forward_body = raw_body
         rewrite_model = requested is not None and resolved != requested
         # #150: generation defaults stored on this candidate's model row. Fill-missing only:

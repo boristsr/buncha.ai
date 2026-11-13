@@ -1022,8 +1022,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # switch with its three tuning knobs to (120, 97), #315's shared-backlog kill switch to (121, 98),
     # and #393's ruled award-order switch to (122, 99) — that last one is a default-off kill switch for
     # a ruled reversal, so it adds a field without adding a behaviour an operator gets by default.
+    # #400's model-swap quiet period then took it to (123, 100): unlike a kill switch, this one is a
+    # shipped behaviour change, so both numbers move.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (122, 99)
+    assert (fields, runtime) == (123, 100)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

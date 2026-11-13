@@ -77,6 +77,7 @@ from .shared_backlog import (
 from .startability import (
     START_HELD,
     START_LOADING,
+    START_QUIET,
     START_REFUSED,
     START_RESIDENT,
     START_UNKNOWN,
@@ -256,6 +257,12 @@ class ServerScheduler:
         # model is probing, no slot — even a free one — may be granted to a request for it:
         # the engine is mid-load, and a real request landing in that window is refused.
         self.probing: set[str] = set()
+        # #400: the one pending re-dispatch this machine owes a model it is declining because its
+        # resident model has not been quiet long enough. A release re-runs the dispatcher, an
+        # `end_probe` re-runs it, an enqueue re-runs it — but a machine held at its own drain point has
+        # no next event coming, so the quiet deadline has to call the dispatcher itself or the waiter
+        # sleeps until `queue_wait_timeout_s` ends it. One handle per machine, replaced not stacked.
+        self._wake: asyncio.TimerHandle | None = None
 
     def headroom(self, model: str | None = None) -> int:
         free = max(0, self.max_concurrent - self.active)
@@ -277,18 +284,65 @@ class ServerScheduler:
     def _may_take(self, model: str) -> bool:
         """Could this machine admit a waiter for `model` right now, on its own admission rules?
 
-        #98's model gate and #103's probe window — the *capability* half of #315's "can this machine
-        serve this waiter right now". Capacity is deliberately not asked: the only caller is
-        `SchedulerRegistry.shared_backlog_pick`, reached from inside `_dispatch_next`, which has a free
-        slot by construction. Engine-side load state (#305's third axis) is not here either: it is
-        `SchedulerRegistry.startability`, which reads the one-way projection `routing/startability`
+        #98's model gate, #103's probe window and #400's quiet period — the *capability* half of #315's
+        "can this machine serve this waiter right now". Capacity is deliberately not asked: the only
+        caller is `SchedulerRegistry.shared_backlog_pick`, reached from inside `_dispatch_next`, which
+        has a free slot by construction. Engine-side load state (#305's third axis) is not here either:
+        it is `SchedulerRegistry.startability`, which reads the one-way projection `routing/startability`
         keeps and never reaches into `routing/warmth`. The two answers are different questions and stay
         separate — this one is "do my rules permit it", that one is "is it actually here" — and a
         dispatcher needs both, which is what #397 exists to make possible.
+
+        #400's quiet period belongs here rather than in the startability read for the same reason #103's
+        probe window does: it is a rule about what this machine may *begin*, and it has to bind at the
+        dispatch as well as at the candidate walk, or a waiter that reached this machine's queue before
+        the rule had anything to say about it walks straight into the eviction.
         """
         if model in self.probing:
             return False
+        if self._quiet_left(model) > 0:
+            return False
         return not (self.single_model_mode and self._model_gate_closed(model))
+
+    def _quiet_left(self, model: str) -> float:
+        """Seconds left on #400's quiet hold for this pair, or 0 when nothing holds it.
+
+        Read from the projection, never computed here: the projection is the only sanctioned door to
+        warmth's state and the scheduler owning this decision would be the second notion of "may this
+        machine swap" that #397's boundary exists to prevent. A model in flight here is resident here and
+        cannot be held off it, so `startability`'s residency override already covers it.
+        """
+        fact = scheduler_registry.load_states.claim(self.server_id, model)
+        if fact is None or fact.state != START_QUIET or fact.until is None:
+            return 0.0
+        return max(0.0, fact.until - time.monotonic())
+
+    def quiet_models(self) -> set[str]:
+        """The models this machine is currently being kept off (#400). Empty on the common path.
+
+        One read of the mirror's claims, for the dispatcher's exclusion sets: popping a waiter and then
+        putting it back is correct but wasteful, and the exclusion is what makes the drain point choose a
+        model it can actually start.
+        """
+        claims = scheduler_registry.load_states.quiet_claims(self.server_id)
+        return set(claims) if claims else set()
+
+    def oldest_wait_s(self, model: str, *, now: float | None = None) -> float | None:
+        """The longest live wait on **this machine** targeting `model`, or None when nothing waits.
+
+        #400's starvation-floor read. `wait_facts` already answers "how much waiting is this queue
+        holding" for #344's price, but that is a *sum*, and a floor about one caller's patience needs
+        the oldest wait. Bounded by the same queue limits §5 sets, and consulted only when a hold is
+        about to bite.
+        """
+        now = now if now is not None else time.monotonic()
+        earliest: float | None = None
+        for entry in self.wait_queue.waiting(self.server_id):
+            if entry.model != model:
+                continue
+            if earliest is None or entry.enqueue_time < earliest:
+                earliest = entry.enqueue_time
+        return None if earliest is None else max(0.0, now - earliest)
 
     def _occupy(self, model: str, family: str | None = None) -> None:
         self.active += 1
@@ -306,12 +360,18 @@ class ServerScheduler:
         A single-model server rejects a different-model grab even when slots are free:
         that request must wait for the current model's batch to drain (#98). A model
         with a warm-up probe in flight is also rejected (#103): the probe itself is
-        the request that triggers the engine-side load. `family` records the target's
-        model family for #154 drain-point affinity ("" = unclassified).
+        the request that triggers the engine-side load. #400 adds a third: a model this
+        machine's resident model has not been quiet about long enough is rejected too,
+        which is what makes a quiet period a **queue wait** rather than an eviction or a
+        refusal — the caller falls through to `acquire_slot`'s enqueue and is dispatched
+        when the deadline passes. `family` records the target's model family for #154
+        drain-point affinity ("" = unclassified).
         """
         if self.closed or self.active >= self.max_concurrent:
             return False
         if model in self.probing:
+            return False
+        if self._quiet_left(model) > 0:
             return False
         if self.single_model_mode and self._model_gate_closed(model):
             return False
@@ -493,13 +553,21 @@ class ServerScheduler:
                 best = entry
         return best
 
-    def _pop_for_family(self, family: str) -> QueueEntry | None:
+    def _pop_for_family(self, family: str, exclude: set[str] | None = None) -> QueueEntry | None:
         """Waiters of `family` (#154 drain affinity), in the award order in force.
 
         Same order and same selection shape as `_pop_for_model`: the rescan that filtered by family
-        existed only because a heap has no way to ask for a subset."""
-        return self.wait_queue.take(where=lambda e: self._is_here(e) and e.family == family,
-                                    key=self._award_key())
+        existed only because a heap has no way to ask for a subset. `exclude` (#400) is the same
+        hold-back `_pop_next` takes, for the same reason: a pop is what commits the slot, so a model
+        this machine will not start has to be left in the queue by the selection rather than taken out
+        of it and put back — a waiter removed from the queue and not granted is a waiter nothing can
+        answer, not even `fail_all` at a drain.
+        """
+        return self.wait_queue.take(
+            where=lambda e: (self._is_here(e) and e.family == family
+                             and not (exclude and e.model in exclude)),
+            key=self._award_key(),
+        )
 
     def _prefers_family(self, head: QueueEntry | None) -> bool:
         """#154's drain-point preference condition, stated once.
@@ -516,7 +584,7 @@ class ServerScheduler:
             < get_settings().family_affinity_max_wait_s
         )
 
-    def _pop_affine(self) -> QueueEntry | None:
+    def _pop_affine(self, extra_excluded: set[str] | None = None) -> QueueEntry | None:
         """Idle/drain-point admission, #98 base + #154 family affinity.
 
         Base: best-ranked waiter across all models (_pop_next, unchanged). Exception:
@@ -527,15 +595,26 @@ class ServerScheduler:
         window, 503 model_warming + instant 500/502s). Starvation bound: once the
         best-ranked cross-family waiter has waited `family_affinity_max_wait_s`, plain
         global order wins again, so a family can be preferred, never monopolised.
+
+        `extra_excluded` (#400) holds back models this machine has been kept off by the quiet period,
+        alongside `probing`. It is applied **inside the selection**, on both pops below, because a pop
+        commits: taking a waiter out of the queue for a model this machine will not start and then
+        granting nothing would leave a caller whose future nothing can resolve, and whom even `fail_all`
+        at a drain cannot fail — the waiter is no longer in the queue to fail. Selecting around it is
+        also what `_pop_next` already does for `probing`, for the same reason: a non-matching waiter
+        stays in the queue, in the same order.
         """
         head = self._peek_head()
         if head is None:
             return None
+        blocked = set(self.probing)
+        if extra_excluded:
+            blocked |= extra_excluded
         if self._prefers_family(head):
-            entry = self._pop_for_family(self.last_family or "")
+            entry = self._pop_for_family(self.last_family or "", blocked)
             if entry is not None:
                 return entry
-        return self._pop_next(exclude=self.probing or None)
+        return self._pop_next(exclude=blocked or None)
 
     def _active_model_order(self) -> list[str]:
         # Batch the model just served first, then any other in-flight models (only
@@ -555,6 +634,15 @@ class ServerScheduler:
         # itself made, and a reason guessed afterwards from the queue would describe a queue the
         # dispatcher had already changed.
         shadow_on = get_settings().backlog_shadow_enabled
+        # #400: the models this machine is being kept off by the quiet period. The guard that decides it
+        # lives in `routing/warmth`, which the scheduler must not reach into; the projection is the
+        # sanctioned door, and this is the point where it matters. Before #397's projection existed the
+        # guard was consulted only when the router chose *which machine* to admit against, so a waiter
+        # already in this machine's queue was handed the freed slot and walked straight into the
+        # eviction — #400's original finding, that on a one-slot machine with a queue the cap bounded
+        # nothing that mattered. Read once per dispatch, not per pop: nothing inside this loop can move
+        # a quiet deadline, because nothing inside it serves anything.
+        held = self.quiet_models()
         while self.active < self.max_concurrent:
             head = self._peek_head() if shadow_on else None
             alt = scheduler_registry.shared_backlog_pick(self.server_id) if shadow_on else None
@@ -565,7 +653,7 @@ class ServerScheduler:
                 # waiters stay queued until that model has fully drained (#98). A model with
                 # a warm probe in flight is skipped too — the engine is mid-load (#103).
                 for model in self._active_model_order():
-                    if model in self.probing:
+                    if model in self.probing or model in held:
                         continue
                     entry = self._pop_for_model(model)
                     if entry is not None:
@@ -573,7 +661,7 @@ class ServerScheduler:
             else:
                 # Idle/drain point (or multi-model mode): #98 global order, with the #154
                 # same-family preference on single-model servers.
-                entry = self._pop_affine()
+                entry = self._pop_affine(held)
             if entry is None:
                 # Nothing this machine's own queue could put in the freed slot. If the shared backlog
                 # had a waiter entitled to this machine, that is `idle_fill` — a slot unused while
@@ -581,6 +669,11 @@ class ServerScheduler:
                 # waiter's row, because there is no winner row to carry it.
                 if alt is not None:
                     self._note_backlog_shadow(None, alt)
+                if held:
+                    # #400: the slot is empty because of a deadline, not because of an empty queue, and
+                    # no future event is coming to fill it — the machine is idle, so nothing will release,
+                    # and no new arrival may be assumed. The quiet deadline itself wakes the dispatcher.
+                    self._arm_quiet_wake()
                 break
             if alt is not None:
                 self._note_backlog_shadow(entry, alt, self._pick_reason(entry, head, busy=busy))
@@ -591,6 +684,35 @@ class ServerScheduler:
             # One release normally frees exactly one slot, so the loop guard ends the
             # dispatch there. A single-model server that just drained can grant several
             # same-model waiters at once — they must run concurrently, not one per release.
+
+    def _arm_quiet_wake(self) -> None:
+        """Wake the dispatcher when this machine's earliest quiet deadline runs out (#400).
+
+        A machine held at its own drain point has no next event: nothing in flight to release, nothing
+        arriving to enqueue. Without this the waiter would sleep to `queue_wait_timeout_s` for a hold
+        that ended seconds ago, which is the guard becoming the refusal #165 says it must never be.
+
+        One handle per machine, replaced rather than stacked, and cancelled whenever the machine stops
+        existing: a timer that outlives `registry.drop` would grant a slot on a scheduler nothing routes
+        to any more, for waiters that still sit in the fleet's one queue.
+        """
+        left = min((self._quiet_left(model) for model in self.quiet_models()), default=0.0)
+        if self._wake is not None:
+            self._wake.cancel()
+            self._wake = None
+        if self.closed or left <= 0:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # synchronous harness with no loop: a release or an enqueue will re-run the dispatcher
+        self._wake = loop.call_later(left, self._dispatch_next)
+
+    def cancel_wake(self) -> None:
+        """Drop any pending #400 re-dispatch for this machine."""
+        if self._wake is not None:
+            self._wake.cancel()
+            self._wake = None
 
     def _pick_reason(self, entry: QueueEntry, head: QueueEntry | None, *, busy: bool) -> str:
         """Which of today's mechanisms handed the slot to `entry`, reported from the branch it came
@@ -662,6 +784,7 @@ class ServerScheduler:
         the flag is off.
         """
         self.closed = True
+        self.cancel_wake()  # #400: no re-dispatch for a machine that has stopped existing
         self.wait_queue.fail_parked(self.server_id, exc)
         self.queued = 0
         self.active_by_model.clear()
@@ -768,7 +891,7 @@ class SchedulerRegistry:
         est = self.load_states.est_load_ms(server_id, model)
         if fact is None:
             return Startability(START_UNKNOWN, est_load_ms=est)
-        if fact.state in (START_HELD, START_REFUSED):
+        if fact.state in (START_HELD, START_QUIET, START_REFUSED):
             return Startability(fact.state, est_load_ms=est,
                                 retry_after_s=retry_after_s(fact.until))
         return Startability(fact.state, est_load_ms=est)
@@ -896,12 +1019,19 @@ class SchedulerRegistry:
             sched.fail_all(exc)
 
     def drop(self, server_id: int) -> None:
-        self._by_server.pop(server_id, None)
+        sched = self._by_server.pop(server_id, None)
+        if sched is not None:
+            # #400: a pending quiet re-dispatch belongs to a scheduler nothing routes to any more. Its
+            # waiters live in the fleet's one queue, so a timer that outlived the drop would fill a slot
+            # on a machine that no longer exists and resolve their futures with it.
+            sched.cancel_wake()
         # #397: a deleted server's mirrored residency is a fact about a machine that no longer exists,
         # and a startability read for it must answer `unknown` rather than serve the old claim.
         self.load_states.invalidate(server_id)
 
     def clear(self) -> None:
+        for sched in self._by_server.values():
+            sched.cancel_wake()  # #400: same reason as `drop`, for a test or shutdown that drops all
         self._by_server.clear()
         self.load_states.reset()
         # One queue for the fleet, so one clear has to empty it: a waiter left here between tests would

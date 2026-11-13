@@ -140,6 +140,9 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "model_swap_cooldown_s": (float, 0.0, 3600.0),
     "model_swap_cooldown_window_s": (float, 1.0, 3600.0),
     "model_swap_cooldown_max_swaps": (int, 1, 1000),
+    # #400: the quiet period before a resident model is pushed out. Read per admission and per serve
+    # like the two above, so a Settings edit applies to the next request; 0 turns the rule off.
+    "model_swap_quiet_period_s": (float, 0.0, 3600.0),
     # Idle-time pre-warm (#334), read per pass of the background loop rather than per request: an edit
     # takes effect on the next wake-up, and `prewarm_enabled` off means the loop asks nothing at all.
     # The window's lower bound is a minute because the count below is a *window*, not a rate: a

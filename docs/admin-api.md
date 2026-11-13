@@ -1576,9 +1576,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 99 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 100 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **99 of the 122 settings fields**, and
+  **100 of the 123 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2051,7 +2051,9 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   and `window` are each one condition the resident fails, `cooldown` is #333 still holding, `unknown`
   means there was no measurement to price with (conversation telemetry off, so no chain size), and
   `costly` / `evict` are the priced answer at the same 2× ratio the thrash report enforces a residency
-  hold by. They ride the rows where the question was actually asked — an attempt on a single-model
+  hold by. A quiet-period hold (#400) is never `cooldown`: that rule queues the request and then pays the
+  eviction, so its row carries a price like any other un-refused swap. These columns ride the rows where the
+  question was actually asked — an attempt on a single-model
   machine that was warm on a rival model, the `model_swap_cooldown` refusal, and the refusals that
   ended a wait — and are NULL on every other row, which reads *not evaluated*, never *nothing worth
   evicting* (#66): the switch off, not a single-model host, the wanted model already resident, nothing

@@ -73,6 +73,7 @@ from llm_router.proxy.router import _pin_has_capacity
 from llm_router.routing import warmth
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
+from llm_router.routing.startability import START_HELD, START_QUIET
 from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 
@@ -472,9 +473,13 @@ async def test_native_cold_model_is_probed_real_traffic_never_hits_swap_window()
     engine_app = _make_jit_engine({m_a: 0.4, m_b: 0.45}, events, kind="lmstudio")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        r_b = await _chat(client, key, m_b)
-        r_a = await _chat(client, key, m_a)
-        assert r_b.status_code == 200 and r_a.status_code == 200, (r_b.text, r_a.text)
+        # `model_swap_quiet_period_s: 0` because #400 would hold the second request in the queue for the
+        # quiet period before it ever reached the gate — and what this test pins is the probe carrying
+        # each load, which is the guard's own downstream path, not the guard.
+        with _settings(model_swap_quiet_period_s=0.0):
+            r_b = await _chat(client, key, m_b)
+            r_a = await _chat(client, key, m_a)
+            assert r_b.status_code == 200 and r_a.status_code == 200, (r_b.text, r_a.text)
         assert _kinds(events) == [
             (m_b, "probe"), (m_b, "real"),   # first arrival for B: probe carries the load
             (m_a, "probe"), (m_a, "real"),   # swap to A: same protection
@@ -568,9 +573,13 @@ async def test_ollama_residency_is_read_from_api_ps():
     )
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        r1 = await _chat(client, key, m_1)
-        r2 = await _chat(client, key, m_2)
-        assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
+        # #400's quiet period is off here for the same reason as the native-cold test above: this one
+        # pins which read answers "is it resident", and a second-model arrival would otherwise queue
+        # behind the quiet clock before the router ever asked the engine.
+        with _settings(model_swap_quiet_period_s=0.0):
+            r1 = await _chat(client, key, m_1)
+            r2 = await _chat(client, key, m_2)
+            assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
         assert _kinds(events) == [
             (m_1, "real"),                 # resident per /api/ps → admitted directly
             (m_2, "probe"), (m_2, "real"),  # absent → probed, then served
@@ -586,9 +595,10 @@ async def test_opaque_engine_probes_then_reprobes_after_a_model_swap():
     the previous warm verdict (a single-model engine swapped away from it) → re-probe.
 
     `model_swap_cooldown_s: 0` here because #333 turns this test's own shape — coming back to the
-    model that was just evicted — into a refusal before the slot. The re-probe path below is the
-    demotion behaviour this test exists to pin; the guard on that path is
-    `test_a_model_the_router_just_evicted_is_not_loaded_back`.
+    model that was just evicted — into a refusal before the slot, and `model_swap_quiet_period_s: 0`
+    because #400 would queue each swap for the quiet period before the probe that carries it. The
+    re-probe path below is the demotion behaviour this test exists to pin; the guards on that path are
+    `test_a_model_the_router_just_evicted_is_not_loaded_back` and the quiet-period tests.
     """
     uid = uuid.uuid4().hex[:8]
     m_a, m_b = f"opaque-a-{uid}", f"opaque-b-{uid}"
@@ -596,7 +606,7 @@ async def test_opaque_engine_probes_then_reprobes_after_a_model_swap():
     engine_app = _make_jit_engine({m_a: 0.3, m_b: 0.3}, events, kind="opaque")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        with _settings(model_swap_cooldown_s=0.0):
+        with _settings(model_swap_cooldown_s=0.0, model_swap_quiet_period_s=0.0):
             for model in (m_a, m_a, m_b, m_a):
                 r = await _chat(client, key, model)
                 assert r.status_code == 200, r.text
@@ -619,8 +629,9 @@ async def test_embedding_requests_also_pass_the_warm_gate():
     instant 500/502 embedding rows were landing unprotected in exactly this window.
 
     As on the chat re-probe test, `model_swap_cooldown_s: 0` keeps #333's ping-pong guard out of
-    the way: the returning embedding model is what this test is about, and #333 refuses exactly
-    that arrival when its hold is open.
+    the way, and `model_swap_quiet_period_s: 0` keeps #400's quiet clock out of it too: the returning
+    embedding model is what this test is about, and both guards act on exactly that arrival — #333
+    refuses it when its hold is open, #400 queues it for the period.
     """
     uid = uuid.uuid4().hex[:8]
     m_e, m_c = f"embed-wg-{uid}", f"llm-wg-{uid}"
@@ -628,7 +639,7 @@ async def test_embedding_requests_also_pass_the_warm_gate():
     engine_app = _make_jit_engine({m_e: 0.3, m_c: 0.3}, events, kind="opaque")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        with _settings(model_swap_cooldown_s=0.0):
+        with _settings(model_swap_cooldown_s=0.0, model_swap_quiet_period_s=0.0):
             r = await _embed(client, key, m_e)
             assert r.status_code == 200, r.text
             assert r.json()["data"][0]["embedding"] == [0.1, 0.2, 0.3]
@@ -775,29 +786,34 @@ async def test_warm_traffic_queues_behind_a_load_and_rechecks_on_the_drain():
     )
     engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=2)
     try:
-        r0 = await _chat(client, key, warm)       # resident model: served, verdict learned
-        assert r0.status_code == 200, r0.text
-        task_cold = asyncio.create_task(_chat(client, key, cold))
-        # A hang guard, not a timing bound: the parked load is held until this test lets go,
-        # and the warm request therefore queues while the engine is verifiably mid-load.
-        await asyncio.wait_for(entered.wait(), timeout=20)
-        task_warm = asyncio.create_task(_chat(client, key, warm))
-        holding.set()
-        r_cold, r_warm = await asyncio.gather(task_cold, task_warm)
-        assert r_cold.status_code == 200, r_cold.text
-        # The drain must not ride the stale verdict into the swap window. Without #226's
-        # cache correction this is the 500: dispatch admitted on a cached read that predates
-        # the swap, engine has already evicted the model.
-        assert r_warm.status_code == 200, r_warm.text
-        assert _kinds(events) == [
-            (warm, "real"),    # resident before anything else arrived
-            (cold, "probe"),   # the parked load completed after the release
-            (cold, "real"),
-            (warm, "probe"),   # drained behind the load, re-verified: the cached LOADED is gone
-            (warm, "real"),
-        ], events
-        assert not [ev for ev in events if ev[1] == "real" and ev[2] >= 400], events
-        # Client traffic never landed in the swap window — the guard's whole contract.
+        # #400's quiet period is off: this test's ordering — resident served, cold load parked, warm
+        # traffic queued behind it, drain re-verifies — is the shape it exists to pin, and a cold
+        # arrival one request after a serve would now wait out the quiet period before the parked load
+        # was even offered to the engine.
+        with _settings(model_swap_quiet_period_s=0.0):
+            r0 = await _chat(client, key, warm)   # resident model: served, verdict learned
+            assert r0.status_code == 200, r0.text
+            task_cold = asyncio.create_task(_chat(client, key, cold))
+            # A hang guard, not a timing bound: the parked load is held until this test lets go,
+            # and the warm request therefore queues while the engine is verifiably mid-load.
+            await asyncio.wait_for(entered.wait(), timeout=20)
+            task_warm = asyncio.create_task(_chat(client, key, warm))
+            holding.set()
+            r_cold, r_warm = await asyncio.gather(task_cold, task_warm)
+            assert r_cold.status_code == 200, r_cold.text
+            # The drain must not ride the stale verdict into the swap window. Without #226's
+            # cache correction this is the 500: dispatch admitted on a cached read that predates
+            # the swap, engine has already evicted the model.
+            assert r_warm.status_code == 200, r_warm.text
+            assert _kinds(events) == [
+                (warm, "real"),    # resident before anything else arrived
+                (cold, "probe"),   # the parked load completed after the release
+                (cold, "real"),
+                (warm, "probe"),   # drained behind the load, re-verified: the cached LOADED is gone
+                (warm, "real"),
+            ], events
+            assert not [ev for ev in events if ev[1] == "real" and ev[2] >= 400], events
+            # Client traffic never landed in the swap window — the guard's whole contract.
     finally:
         await _teardown(client, engine, router)
 
@@ -1372,10 +1388,15 @@ async def test_a_model_the_router_just_evicted_is_not_loaded_back():
     engine_app = _make_jit_engine({keep: 0.3, swap: 0.3}, events, kind="opaque")
     engine, router, key, sid, client = await _boot(engine_app)
     try:
-        assert (await _chat(client, key, keep)).status_code == 200
-        # A first load onto an idle engine evicts nothing, so it is not a swap and pays no cap.
-        assert warmth.swap_counters(sid)["swaps_in_window"] == 0
-        assert (await _chat(client, key, swap)).status_code == 200
+        # The swap must reach the engine *now* for this test's shape to exist at all, so #400's quiet
+        # clock is off while it is set up: without it the second request waits out the period in the
+        # queue before evicting anything, and there is no eviction left to hold. The refusal below is
+        # #333's ping-pong hold, which binds before the quiet period does.
+        with _settings(model_swap_quiet_period_s=0.0):
+            assert (await _chat(client, key, keep)).status_code == 200
+            # A first load onto an idle engine evicts nothing, so it is not a swap and pays no cap.
+            assert warmth.swap_counters(sid)["swaps_in_window"] == 0
+            assert (await _chat(client, key, swap)).status_code == 200
         assert warmth.swap_counters(sid)["swaps_in_window"] == 1
         assert (sid, keep) in warmth._swap_hold
 
@@ -1412,8 +1433,47 @@ async def test_a_model_the_router_just_evicted_is_not_loaded_back():
         await _teardown(client, engine, router)
 
 
+async def test_a_request_the_quiet_period_holds_is_queued_then_served_not_refused():
+    """The ruling on #400 in one request: *eviction waits out a quiet period, it is not a refusal*.
+
+    Served `keep`, then asked for `wanted` one request later — the shape the maintainer's shadow said
+    should usually not evict. So the caller is admitted to that machine's queue like any other busy-server
+    wait, and served when the period runs out: 200, not 503; `queue_wait_ms` on its row, not a refusal
+    row; and the swap still happens, one period later. The period is 1.5 s here rather than the shipped
+    10 so the test states the rule without paying it.
+    """
+    uid = uuid.uuid4().hex[:8]
+    keep = f"quiet-keep-{uid}"
+    wanted = f"quiet-wanted-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({keep: 0.3, wanted: 0.3}, events, kind="opaque")
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        with _settings(model_swap_quiet_period_s=1.5):
+            assert (await _chat(client, key, keep)).status_code == 200
+            assert warmth.swap_counters(sid)["swaps_in_window"] == 0
+            r = await _chat(client, key, wanted)
+            assert r.status_code == 200, r.text
+        assert warmth.swap_counters(sid)["swaps_in_window"] == 1, "the swap happened, after the period"
+        rows = await _log_rows(wanted)
+        assert not [row for row in rows if row.error_class == "model_swap_cooldown"], \
+            "a quiet period never produces the cooldown refusal"
+        served = [row for row in rows if row.error_class is None and row.server_id is not None]
+        assert served, "and the request was served"
+        assert served[0].queue_wait_ms is not None and served[0].queue_wait_ms >= 1_200, \
+            "it paid its wait in the router's queue, which is where the wait is recorded"
+    finally:
+        await _teardown(client, engine, router)
+
+
 async def test_the_ping_pong_hold_ends_and_the_model_answers_again():
-    """A clock, not a grudge (#333's own wording): past the window the same request is served."""
+    """A clock, not a grudge (#333's own wording): past the window the same request is served.
+
+    `model_swap_quiet_period_s: 0` keeps #400 out of the way: every arrival for the other model in this
+    sequence is one request after a serve, so the quiet clock would hold each of them in the queue for
+    its period — and the hold this test expires by hand is #333's, the one with a deadline that does not
+    move.
+    """
     uid = uuid.uuid4().hex[:8]
     keep = f"thrash-expire-{uid}"
     swap = f"thrash-expire-b-{uid}"
@@ -1421,14 +1481,15 @@ async def test_the_ping_pong_hold_ends_and_the_model_answers_again():
     engine_app = _make_jit_engine({keep: 0.3, swap: 0.3}, events, kind="opaque")
     engine, router, key, sid, client = await _boot(engine_app)
     try:
-        assert (await _chat(client, key, keep)).status_code == 200
-        assert (await _chat(client, key, swap)).status_code == 200
-        assert (await _chat(client, key, keep)).status_code == 503
-        # Expire the hold rather than sleep it out: the guard's rule is "the deadline has passed",
-        # and a sleep of the full window would fail on a starved loop for the wrong reason.
-        warmth._swap_hold[(sid, keep)] = time.monotonic() - 0.1
-        assert (await _chat(client, key, keep)).status_code == 200
-        assert [e for e in events if e[0] == keep and e[1] == "real"][-1][2] == 200
+        with _settings(model_swap_quiet_period_s=0.0):
+            assert (await _chat(client, key, keep)).status_code == 200
+            assert (await _chat(client, key, swap)).status_code == 200
+            assert (await _chat(client, key, keep)).status_code == 503
+            # Expire the hold rather than sleep it out: the guard's rule is "the deadline has passed",
+            # and a sleep of the full window would fail on a starved loop for the wrong reason.
+            warmth._swap_hold[(sid, keep)] = time.monotonic() - 0.1
+            assert (await _chat(client, key, keep)).status_code == 200
+            assert [e for e in events if e[0] == keep and e[1] == "real"][-1][2] == 200
     finally:
         await _teardown(client, engine, router)
 
@@ -1471,8 +1532,11 @@ def test_the_swap_rate_cap_bites_only_past_the_limit():
     scheduler_registry.clear()
     server = _thrash_server(942)
     try:
+        # `model_swap_quiet_period_s=0` because this test measures the *rate* axis alone. #400's quiet
+        # period defers a swap immediately after a serve — which is the state between two of these
+        # confirms — so leaving it on would report the quiet hold where the cap is being measured.
         with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=2,
-                       model_swap_cooldown_window_s=300.0):
+                       model_swap_cooldown_window_s=300.0, model_swap_quiet_period_s=0.0):
             warmth._warm[(server.id, "m1")] = time.monotonic() + 120
             assert warmth.swap_guard_holds(server, "m2") == ("", 0)
             warmth._confirm(server.id, "m2", True)          # swap 1
@@ -1492,14 +1556,211 @@ def test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for():
     scheduler_registry.clear()
     server = _thrash_server(943)
     try:
+        # Quiet period off for the same reason as the test above: this one is about the rate cap's own
+        # starvation floor, and #400's clock would bind between the swap and the assertion.
         with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=1,
-                       model_swap_cooldown_window_s=300.0):
+                       model_swap_cooldown_window_s=300.0, model_swap_quiet_period_s=0.0):
             warmth._warm[(server.id, "m1")] = time.monotonic() + 120
             warmth._confirm(server.id, "m2", True)          # swap 1 — cap reached
             assert warmth.swap_guard_holds(server, "m3")[0] == "rate"
             # Nothing served for a whole window: the cache the cap protects belongs to no caller.
             warmth._last_service[server.id] = time.monotonic() - 301.0
             assert warmth.swap_guard_holds(server, "m3") == ("", 0)
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+# --------------------------------------------------------------------------- the quiet period (#400)
+
+
+def test_a_model_this_machine_just_served_is_not_pushed_out_for_another():
+    """The quiet period (#400): a resident model gets the window in which the next request it could
+    have served warm would have arrived, instead of losing its cache to whichever caller arrived first.
+
+    The maintainer's ruling is the whole shape of this assertion: *eviction waits out a quiet period, it
+    is not a refusal*. So the reason is the quiet one — which the candidate walk treats as "keep this
+    machine and queue on it", not as a pass-over — and the wait is mirrored to the dispatcher with its
+    deadline, because the eviction an already-queued waiter walks into happens at the dispatch.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(951)
+    try:
+        with _settings(model_swap_quiet_period_s=10.0):
+            warmth._confirm(server.id, "m1", True)   # a real serve of m1: resident, and stamped
+            reason, wait_s = warmth.swap_guard_holds(server, "m2")
+            assert reason == warmth.QUIET_REASON
+            assert 1 <= wait_s <= 10, "the hint is the rest of the wait, never a guess (#362)"
+            fact = scheduler_registry.load_states.claim(server.id, "m2")
+            assert fact is not None and fact.state == START_QUIET, \
+                "the dispatcher has to decline the pair too, or a queued waiter pays the eviction"
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_the_quiet_period_binds_only_when_a_swap_would_evict_something():
+    """#333 scope 4's rule first, and for the same reason: a load that evicts nothing is not a swap.
+
+    An idle single-model engine bringing up its first model has no resident model to protect, and a
+    host that really holds several models is not being pushed anywhere. Taxing either would make the
+    quiet period a delay on the one thing it is not about.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    idle = _thrash_server(952)
+    multi = _thrash_server(953, single_model=False)
+    try:
+        with _settings(model_swap_quiet_period_s=10.0):
+            assert warmth.swap_guard_holds(idle, "m1") == ("", 0), "nothing resident: nothing to protect"
+            warmth._warm[(multi.id, "m1")] = time.monotonic() + 120
+            assert warmth.swap_guard_holds(multi, "m2") == ("", 0), "multi-model: a load evicts nothing"
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_the_quiet_clock_restarts_while_the_resident_model_keeps_serving():
+    """What the period measures is *time since this machine last served*, so the clock restarts on every
+    serve. Without that, a model with steady traffic would lose its cache the moment the *first* window
+    expired, however busy it had been since — the opposite of the rule, and the failure mode #165's
+    residency floor was written against: a guard protecting a cache starving a cache.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(954)
+    try:
+        with _settings(model_swap_quiet_period_s=10.0):
+            warmth._confirm(server.id, "m1", True)   # a real serve: resident, and stamped for the clock
+            assert warmth.swap_guard_holds(server, "m2") == (warmth.QUIET_REASON, 10)
+            # Most of the period ago, m1 served again — the wait is now nearly over.
+            warmth._served_at[server.id]["m1"] = time.monotonic() - 9.5
+            reason, wait_s = warmth.swap_guard_holds(server, "m2")
+            assert reason == warmth.QUIET_REASON and 1 <= wait_s <= 3, \
+                "the hint shrank with the clock: about half a second of hold left, not ten"
+            # m1 serves once more, and the wait is a full period again.
+            warmth._confirm(server.id, "m1", True)
+            assert warmth.swap_guard_holds(server, "m2") == (warmth.QUIET_REASON, 10)
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_an_expired_quiet_period_is_released_from_the_mirror_as_well_as_the_walk():
+    """The period running out has to clear *both* halves. The candidate walk re-reads `_served_at` every
+    time, so the walk would let the load through; but the dispatcher reads only the mirror, so a claim
+    left behind would keep declining the pair after the wait it stands for had ended.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(955)
+    try:
+        with _settings(model_swap_quiet_period_s=10.0):
+            warmth._confirm(server.id, "m1", True)   # a real serve: resident, and stamped for the clock
+            assert warmth.swap_guard_holds(server, "m2")[0] == warmth.QUIET_REASON
+            assert scheduler_registry.load_states.claim(server.id, "m2") is not None
+            warmth._served_at[server.id]["m1"] = time.monotonic() - 11.0
+            assert warmth.swap_guard_holds(server, "m2") == ("", 0)
+            assert scheduler_registry.load_states.claim(server.id, "m2") is None
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_the_quiet_period_never_replaces_what_the_swap_guards_were_already_refusing():
+    """The quiet period is evaluated **last**, only when both #333 axes would let the swap through.
+
+    A pair already refused on its cooldown or its rate cap keeps the reason, the hint and the 503 shape
+    it had before this rule existed. That ordering is what makes the change safe to read: nothing here
+    is softer than what was already binding, and no refusal is re-attributed to a guard that is not the
+    one stopping it.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(956)
+    try:
+        with _settings(model_swap_quiet_period_s=10.0, model_swap_cooldown_s=60.0):
+            warmth._warm[(server.id, "a")] = time.monotonic() + 120
+            warmth._confirm(server.id, "b", True)              # a pushed out; both guards now apply to a
+            assert warmth.swap_guard_holds(server, "a")[0] == "ping_pong", \
+                "a model the router itself just evicted is refused for the older, harder reason"
+        with _settings(model_swap_quiet_period_s=10.0, model_swap_cooldown_s=0.0,
+                       model_swap_cooldown_max_swaps=1, model_swap_cooldown_window_s=300.0):
+            # Fresh machine: one swap booked, so the cap binds — and it keeps the reason.
+            server2 = _thrash_server(957)
+            warmth._warm[(server2.id, "m1")] = time.monotonic() + 120
+            warmth._confirm(server2.id, "m2", True)            # swap 1, cap reached
+            assert warmth.swap_guard_holds(server2, "m3")[0] == "rate"
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_a_swap_that_happened_leaves_the_pushed_out_model_on_a_fixed_hold_not_a_moving_clock():
+    """The quiet period ends on the model it was protecting the moment the swap happens — the eviction it
+    guarded has been paid. What keeps that model off the machine from then on is #333's ping-pong hold,
+    whose deadline does *not* move on every serve: a clock that restarted each time something else was
+    served would be a way of never loading a model back at all.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(958)
+    try:
+        with _settings(model_swap_quiet_period_s=10.0, model_swap_cooldown_s=60.0):
+            warmth._warm[(server.id, "a")] = time.monotonic() + 120
+            warmth._confirm(server.id, "b", True)              # swap: a out, b in
+            assert warmth.swap_guard_holds(server, "a")[0] == "ping_pong"
+            # A serve of the new model must not convert the fixed hold into a renewable one.
+            warmth._confirm(server.id, "b", True)
+            reason, wait_s = warmth.swap_guard_holds(server, "a")
+            assert reason == "ping_pong" and wait_s <= 61
+            fact = scheduler_registry.load_states.claim(server.id, "a")
+            assert fact is not None and fact.state == START_HELD
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_the_quiet_period_is_off_at_zero_and_with_the_warm_guard():
+    """Two switches, both honoured. `0` is the operator's off-switch on the Settings page, and
+    `warm_guard_enabled: false` means "route exactly as before #103" — a new delay could not be true of
+    a router whose warm-handoff behaviour is the pre-#103 one.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(959)
+    try:
+        warmth._warm[(server.id, "m1")] = time.monotonic() + 120
+        with _settings(model_swap_quiet_period_s=0.0):
+            assert warmth.swap_guard_holds(server, "m2") == ("", 0)
+        with _settings(model_swap_quiet_period_s=10.0, warm_guard_enabled=False):
+            assert warmth.swap_guard_holds(server, "m2") == ("", 0)
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+async def test_the_quiet_period_yields_to_a_waiter_that_has_already_paid_it():
+    """#165's residency floor applies to a quiet period as it does to #333's holds: a guard that
+    protects a cache must never become the reason a real caller waits longer than it would have taken to
+    load. A waiter here is queued on *this* machine, so the read is this machine's own queue rather than
+    #314's fleet scan.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(960)
+    try:
+        with _settings(model_swap_quiet_period_s=10.0):
+            warmth._confirm(server.id, "m1", True)   # a real serve: resident, and stamped for the clock
+            assert warmth.swap_guard_holds(server, "m2")[0] == warmth.QUIET_REASON
+            # Younger than the wait has left to run: the period still protects something.
+            _park_waiter(server, "m2", 4.0)
+            assert warmth.swap_guard_holds(server, "m2")[0] == warmth.QUIET_REASON
+            # Older than the whole period: it has already paid it, and making it wait more buys nothing.
+            _park_waiter(server, "m2", 20.0)
+            assert warmth.swap_guard_holds(server, "m2") == ("", 0)
+            assert scheduler_registry.load_states.claim(server.id, "m2") is None
     finally:
         warmth.reset()
         scheduler_registry.clear()
@@ -1578,8 +1839,11 @@ async def test_the_swap_counters_reach_the_owner_only_live_rows():
     engine_app = _make_jit_engine({keep: 0.3, swap: 0.3}, events, kind="opaque")
     engine, router, key, sid, client = await _boot(engine_app)
     try:
-        assert (await _chat(client, key, keep)).status_code == 200
-        assert (await _chat(client, key, swap)).status_code == 200
+        # #400's quiet clock is off: which account may read the counters is the whole of this test, and
+        # the second request would otherwise sit in the queue for the period before the swap was booked.
+        with _settings(model_swap_quiet_period_s=0.0):
+            assert (await _chat(client, key, keep)).status_code == 200
+            assert (await _chat(client, key, swap)).status_code == 200
 
         factory = get_session_factory()
         async def _rows(user_id: int | None, is_admin: bool) -> list[dict]:
@@ -1609,10 +1873,15 @@ async def test_the_swap_counters_reach_the_owner_only_live_rows():
         await _teardown(client, engine, router)
 
 
-def test_the_three_swap_settings_are_runtime_knobs_on_the_warm_card():
-    """Scope 5: settings, not policy — editable live, grouped with the warm guard they complement."""
+def test_the_swap_settings_are_runtime_knobs_on_the_warm_card():
+    """Scope 5: settings, not policy — editable live, grouped with the warm guard they complement.
+
+    #400's quiet period joins the list. It is not a refusal knob, but it is the knob that decides how
+    long a request waits before a machine swaps, so an operator reading the log line
+    `model_swap_quiet_queue` has to find it on the same card as the two guards that produced it.
+    """
     for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
-                "model_swap_cooldown_max_swaps"):
+                "model_swap_cooldown_max_swaps", "model_swap_quiet_period_s"):
         assert key in RUNTIME_SETTINGS, key
         assert key in settings_catalog.SETTING_LABELS, key
         assert key in settings_catalog.SETTING_MEANINGS, key
@@ -1622,7 +1891,7 @@ def test_the_three_swap_settings_are_runtime_knobs_on_the_warm_card():
         assert key not in settings_catalog.TUNING_DEFAULTS, key
     warm_keys = {name: keys for name, _title, _blurb, keys in settings_catalog.ROUTING_GROUPS}["warm"]
     for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
-                "model_swap_cooldown_max_swaps"):
+                "model_swap_cooldown_max_swaps", "model_swap_quiet_period_s"):
         assert key in warm_keys, key
 
 
