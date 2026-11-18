@@ -112,7 +112,11 @@ SHARED_BACKLOG_REVISION = "b4d7e1c9a2f6"
 # five are: a row written by a router that could not see load state must read as "not asked", never as
 # a claim about a machine nobody checked.
 STARTABILITY_REVISION = "c7a4f1d8e2b9"
-HEAD_REVISION = STARTABILITY_REVISION
+# #413: `modelbenchmark`, a new table rather than ledger columns — a benchmark run is a measurement the
+# router took deliberately, and it must not be reachable from any traffic aggregate. The revision adds
+# the table and no column to `requestlog`, which is the point: nothing in §10's readers can pick it up.
+BENCHMARK_REVISION = "d5a9c2f7b1e8"
+HEAD_REVISION = BENCHMARK_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -255,6 +259,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#315 did not extend #344's revision"
     assert revisions[STARTABILITY_REVISION] == SHARED_BACKLOG_REVISION, \
         "#397 did not extend #315's revision"
+    assert revisions[BENCHMARK_REVISION] == STARTABILITY_REVISION, \
+        "#413 did not extend #397's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

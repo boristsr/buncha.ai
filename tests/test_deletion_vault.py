@@ -711,8 +711,9 @@ def test_the_table_is_declared_with_the_columns_the_purge_needs():
     assert table.columns["hold_reason"].nullable is True
 
 
-def test_the_revision_chain_stays_linear_and_ends_at_the_eviction_shadow():
-    """One head, and it has moved past #353's locale column: **#344**'s eviction columns extend it.
+def test_the_revision_chain_stays_linear_and_ends_at_the_benchmark_table():
+    """One head, and it has moved past #353's locale column and #397's startability column: **#413**'s
+    `modelbenchmark` table extends it.
 
     The tip is asserted rather than any one revision's own position, because a revision that forks the
     chain or a head left behind is what this catches. Every revision's place in the order is guarded in
@@ -720,4 +721,4 @@ def test_the_revision_chain_stays_linear_and_ends_at_the_eviction_shadow():
     """
     from llm_router.schema_gate import head_revision
 
-    assert head_revision() == "c7a4f1d8e2b9"  # #397
+    assert head_revision() == "d5a9c2f7b1e8"  # #413
