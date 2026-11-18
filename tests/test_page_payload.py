@@ -126,7 +126,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     # what `style.css`'s `.measured-cell` is for.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 200 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
+    "/settings": 210 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
     # posts through, the sentence naming its four answers, the warning line a mis-pointed Gotify URL
     # earns, and a longer tooltip on `notify_gotify_url` saying why a trailing fragment delivers
     # nothing. 198,272 bytes with all of that on the fixture, against the 192 KB this line used to
@@ -143,6 +143,16 @@ REVIEW_BUDGETS: dict[str, int] = {
     # #378 turns the `ui_locale` text box into the select this comment already described, and states the
     # whole chain the default sits at the end of: 195,947 bytes before that, 196,323 after (+376). The
     # budget stands, so the guard is now 0.1 % from its ceiling — the next control on this page raises it.
+    #
+    # It did, and nobody raised it. With #413 stashed out of the tree this page measured 205,094 bytes
+    # against the 204,800 ceiling above — 294 over, so the guard has been red on this machine since before
+    # #413 and the suite has been carrying exactly that one failure. #413's three knobs on the Warm-handoff
+    # guard card (`benchmark_prompt_chars`, `benchmark_output_tokens`, `benchmark_max_runs_per_day` — each
+    # a label, a control and the tooltip that says what it does) add 5,105 on top, for 210,199 here. Raised
+    # to 210 KB by #416, which is also the ticket that asks for what this comment stopped carrying after
+    # #378: the figures for #393's, #400's and #409's controls, one of which is what actually crossed the
+    # ceiling. Nothing was shortened to fit, and nothing should be — these are the knobs an operator reads
+    # from a tablet in a container they cannot shell into.
     "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about
