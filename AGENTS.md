@@ -151,6 +151,14 @@ Pick the mode by the question being asked, not by how hard you want to push:
   Investigate and work the ticket only when the user explicitly asks to **work on** it (#158).
 - **Secrets are shown once** (`tunnel_token`, `key`, `docker_command`, admin `token`).
   Capture them from the create response; they cannot be re-read.
+- **Working files go in `secure_content/`, never in `/tmp` and never beside the code.** The repo
+  root has a git-ignored directory `secure_content/` (keep it mode 700, its files 0600) for the
+  things an agent otherwise leaves lying around: the admin token it minted against the live instance,
+  the helper that re-signs it in, repro scripts, notes, screenshots. `/tmp` is wiped by every system
+  reboot — it has cost the agent its admin token twice — and anything else an agent writes either
+  dirties `git status`, where the next `git add -A` commits it, or hides a secret in a place the
+  repo's ignore rules were never written to cover. Name what you put there, and never print the
+  contents into a reply, a ticket comment, or a commit message.
 - **Ownership is enforced** (owner-or-admin) on every object; an admin acting on someone else's
   server may **narrow** sharing but never widen it (#141). A normal-user token is
   already blocked from users/settings/invites — use a dedicated operator account for

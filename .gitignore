@@ -187,4 +187,6 @@ certs-webroot/
 .coverage
 htmlcov/
 .pytest_cache/
+# Agent working files: live-instance tokens, sign-in helpers, repro notes (AGENTS.md)
+secure_content/
 
