@@ -931,6 +931,11 @@ was written:
 | `start_state` | what the router believed about this pair beforehand (#397's vocabulary: `resident`, `loadable`, `loading`, …) — it is what decides whether the first answer contains a load at all |
 | `observed_load_ms` | this pair's median load from live traffic, read at the moment of the run |
 
+The response also carries the stored row's `id` and the `requested_by` account. A press is history rather
+than a side effect — one immutable row per ask, kept independently of `request_log_retention_days` — so a
+caller scripting a sweep has a handle a later read can follow, and a measurement of somebody's GPU time
+names who asked for it.
+
 **Measured and observed are two numbers and are never averaged.** `observed_load_ms` is returned
 *beside* the measured ones on purpose: a benchmark runs with nothing waiting, while every figure the
 routing decisions spend are figures *about* contention. A row's `ok` is the whole run, not one attempt.

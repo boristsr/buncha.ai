@@ -1135,6 +1135,7 @@ async def benchmark_server_model(
         # raise the bound, or stop asking about a model this machine does not serve.
         raise HTTPException(status_code=refused.status_code, detail=refused.message) from None
     return BenchmarkOut(
+        id=row.id, requested_by=row.requested_by,
         server_id=row.server_id, model_id=row.model_id, at=row.at, ok=row.ok, status=row.status,
         note=row.note, prompt_chars=row.prompt_chars, output_tokens=row.output_tokens,
         start_state=row.start_state, observed_load_ms=row.observed_load_ms,

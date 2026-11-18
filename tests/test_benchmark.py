@@ -850,6 +850,11 @@ async def test_the_rest_route_returns_the_row_and_its_derived_figures() -> None:
     assert out.prefill_ms_per_kchar == round(COLD_MS / (PROMPT_CHARS / 1000.0), 1)
     assert out.decode_tps == DECODE_TPS
     assert out.decode_ms == DECODE_MS
+    # The row's own identity and the account that asked ride along, not just the figures: the caller who
+    # spent a machine's slot has a handle to re-read it by, and a measurement of someone's GPU time that
+    # cannot say who asked is the anonymous work this feature is not.
+    assert out.id is not None and out.id > 0
+    assert out.requested_by == OWNER_ID
     # A figure this run did not produce would be `None` here too — the schema allows it and `derived`
     # returns None rather than 0, which is the #66 rule surviving the serialization boundary.
     assert out.note == ""

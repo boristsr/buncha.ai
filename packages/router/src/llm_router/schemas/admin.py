@@ -466,8 +466,15 @@ class BenchmarkOut(BaseModel):
     disagreement rather than have it averaged away. `start_state` is what the router believed about
     this pair immediately beforehand (#397's vocabulary), which is what decides whether *first answer*
     includes a model load at all. `ok` is the whole run, not one attempt.
+
+    `id` is the stored row's identity and `requested_by` is the account that asked. Both are in the
+    response rather than only in the database because a press is history, not a side effect: a caller
+    scripting a sweep needs the handle a later read can follow, and a measurement of somebody's GPU time
+    that does not say who asked for it is the anonymous work #413 deliberately is not.
     """
 
+    id: int
+    requested_by: int | None = None
     server_id: int
     model_id: str
     at: datetime
