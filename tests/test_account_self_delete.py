@@ -682,9 +682,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # it to (114, 91), #353's `ui_locale` to (115, 92), #344's eviction shadow to (116, 93), #334's
     # idle-time pre-warm plus its three tuning knobs to (120, 97), #315's shared-backlog kill switch to
     # (121, 98), #393's ruled award-order switch to (122, 99), and #400's model-swap quiet period to
-    # (123, 100) — a shipped behaviour change, not another default-off switch, so both numbers move.
+    # (123, 100) — a shipped behaviour change, not another default-off switch, so both numbers move,
+    # and #413's three benchmark-job knobs (fixed prompt, fixed output, presses per machine per day)
+    # to (126, 103): a benchmark compares machines only if every machine is asked the same question.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (123, 100)
+    assert (fields, runtime) == (126, 103)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

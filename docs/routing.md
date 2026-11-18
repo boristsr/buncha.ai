@@ -603,6 +603,45 @@ put into a cold load per pass. A fast engine refusal or an unreadable key is mem
 `warm_cooldown_s` so the cadence stops re-asking a question that engine will never answer. Each **ask**
 writes one ledger row (§10); declines write none, because nothing reached an engine.
 
+**On-demand benchmarking (#413) is the one place a *person* spends engine time for a number.**
+`routing/benchmark.py`, reached from a server card's model table or
+`POST /admin/api/v1/servers/{id}/benchmark`, for one (server, model) pair per press. It exists because
+everything above prices itself from **observed** traffic: on a `single_model_mode` fleet a model nobody
+asked a machine for has no load, prefill or decode figure anywhere, an observed figure is conditional on
+whatever the queue depth and residency were when it was taken, and the term a hand-over really costs —
+**the prefill cache a swap discards** — cannot be observed at all, because traffic by definition never
+re-sends the same prompt across a state change. That term is currently `conv_prefill_ms_per_kchar`
+(`250`): a constant standing in for a fact about the hardware.
+
+The measurement is therefore deliberate, and it is a **fixed job** rather than a sample — the same
+prompt of `benchmark_prompt_chars` (`4000`) characters and the same `benchmark_output_tokens` (`64`) on
+every machine, because two numbers from two machines are only comparable if both were asked the same
+question. Three identical non-streaming round trips of that one prompt are timed: the first with
+`max_tokens: 1` (it pays any load and a cold prefix), the same request again immediately (it pays
+neither), and the prompt again at the fixed output size. Their differences are the figures —
+**first − second** is the load plus the discarded prefix cache, **third − second** over the tokens the
+engine reports is a decode rate — which is why no new first-token primitive was added: measuring prefill
+as a difference of whole round trips cancels the transport's own overhead and avoids a second answer to
+"when did the first token arrive" (§10's single-answer rule).
+
+A press is a load, so it is guarded as one. It is refused while the machine has anything in flight or
+**queued** — read live from the scheduler, not from the minute-stale `ServerMetrics` snapshot — it holds
+the pair on the warm gate's own probe lock (#180) so same-model arrivals wait behind the measurement
+instead of being refused, it aborts and marks the run unusable if real traffic arrives mid-measurement,
+and `benchmark_max_runs_per_day` (`4`, `0` off) bounds presses per machine per rolling 24 hours for the
+reason #338 is a cautionary tale. It writes **no ledger row at all**: the figures go in `modelbenchmark`,
+one immutable row per press, because a benchmark probe never enters the proxy and traffic aggregates must
+not learn to subtract router-owned rows they were never meant to contain.
+
+**Measured and observed are never averaged, anywhere they are read.** A benchmark runs with nobody
+waiting, while every figure the routing rules above spend is a figure *about* contention. The server card
+puts the two in adjacent columns and `GET /digest` prints them as separate blocks; the row itself carries
+`observed_load_ms` — this pair's median load from traffic at the moment of the run — beside the measured
+figures so the disagreement is legible on the row. #411 wants these as calibration input and #381 wants
+the discarded-prefix figure for a lease ceiling; whether a measured number may *set* that ceiling is
+open, and #414 asks it.
+
+
 ## 8. Upstream call, failover, and the caller leaving
 
 **Two attempts is the budget** (`_MAX_ATTEMPTS`). An upstream `404`/`405`/`406`/`501`, and a `200`
@@ -939,6 +978,9 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `prewarm_interval_s` | `30` | §7 — the cadence |
 | `prewarm_window_s` | `3600` | §7 — the demand window |
 | `prewarm_max_warm_ms` | `30000` | §7 — the price cap above which a machine is left alone |
+| `benchmark_prompt_chars` | `4000` | §7 — the fixed prompt size #413 measures prefill against |
+| `benchmark_output_tokens` | `64` | §7 — the fixed output size a decode rate is measured at (#413) |
+| `benchmark_max_runs_per_day` | `4` | §7 — presses one machine may take per rolling day; `0` off (#413) |
 | `failover_backoff_s` | `0.25` | §8 — the pause before the next candidate (#104) |
 | `health_check_interval_s` | `60` | §8 — the probe cadence, and #289's standing address check |
 | `health_failure_threshold` | `3` | §8 — failures that mark a server degraded (#121) |

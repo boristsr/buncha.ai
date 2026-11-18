@@ -1023,9 +1023,14 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # and #393's ruled award-order switch to (122, 99) — that last one is a default-off kill switch for
     # a ruled reversal, so it adds a field without adding a behaviour an operator gets by default.
     # #400's model-swap quiet period then took it to (123, 100): unlike a kill switch, this one is a
-    # shipped behaviour change, so both numbers move.
+    # shipped behaviour change, so both numbers move. #413's on-demand benchmark took it to (126, 103)
+    # — three knobs describing the *job* a benchmark runs (fixed prompt, fixed output, presses per
+    # machine per day), because a benchmark is only comparable across machines if every machine is
+    # asked the same question, and the only way to make that question adjustable at all is to make it
+    # configurable. It adds no behaviour an operator gets by default: the button is the switch, and
+    # owner-or-admin plus the idle-only rule are its guards.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (123, 100)
+    assert (fields, runtime) == (126, 103)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

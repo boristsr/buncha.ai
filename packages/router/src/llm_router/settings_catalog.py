@@ -106,6 +106,10 @@ SETTING_LABELS: dict[str, str] = {
     "prewarm_interval_s": "Pre-warm cadence",
     "prewarm_window_s": "Pre-warm demand window",
     "prewarm_max_warm_ms": "Pre-warm load cap",
+    # #413: the benchmark's fixed job, and the bound on how often a machine may be asked for one.
+    "benchmark_prompt_chars": "Benchmark prompt size",
+    "benchmark_output_tokens": "Benchmark output size",
+    "benchmark_max_runs_per_day": "Benchmark runs per machine per day",
     "failover_backoff_s": "Failover backoff",
     "request_log_retention_days": "Request log retention",
     # #293: the vault's window. Named apart from the request-log row because it is a different promise
@@ -293,6 +297,13 @@ ROUTING_HELP: dict[str, str] = {
     "prewarm_interval_s": "How often the router looks for an idle machine to pre-warm (#334). It changes only how often the same decision is re-asked, never the decision, and one pass warms at most a few machines so a fleet with many idle engines fills over several passes instead of putting every machine into a cold load at once — that shape is what leaves no machine able to answer if traffic arrives mid-pass.",
     "prewarm_window_s": "How far back the request log is counted to decide which model is the most used one to pre-warm (#334). Counted on served attempts only, so a refusal or a route gap never ranks a model and the router's own pre-warm rows never rank their own model. Below a minute this stops being a window and becomes a snapshot of the last few requests, which pre-warms whatever happened to happen last; the lower bound is there for that reason.",
     "prewarm_max_warm_ms": "The most a machine may be asked to spend loading a model for nobody (#334). The price is that exact server-and-model pair's own history: the median load window of real served loads for it inside the window above. A pair with no load history is unpriced and skipped rather than tried, because an unknown cost is not a cheap one — that is what keeps a first run from loading a 26 B model on a card that took 120 s last time someone asked. A machine whose measured loads exceed the cap is left alone.",
+    # #413. These three describe a *job*, because a benchmark's value is entirely that two machines
+    # were asked the same question; the caveat that a benchmark runs with nobody waiting belongs here
+    # rather than only in the docs, since this is the text a reader is looking at when they decide
+    # whether to trust the number.
+    "benchmark_prompt_chars": "How long a prompt the *Benchmark* button asks an engine with (#413). Fixed rather than taken from traffic on purpose: a prefill figure measured against one caller's prompt cannot be compared with another machine's, and the router's 1-token warm-up probe — the thing that measures a load — cannot measure prefill at all, because the load dwarfs it. The prompt is a fixed passage of known size, never a caller's text, and no prompt or completion is stored. Too short and the figure is the round trip's own overhead, which is what the floor is for.",
+    "benchmark_output_tokens": "How many tokens a benchmark run asks for. Decode rate is the one benchmark figure that means nothing without a fixed output size: a decode rate mined from the request log is the rate of whatever reply each caller happened to want, while this asks every machine for the same number of tokens and compares the answers. Kept modest so a benchmark on a CPU-only engine still finishes in seconds rather than minutes.",
+    "benchmark_max_runs_per_day": "How many benchmark runs one machine may be asked for in a rolling 24 hours (#413). A press is a load, and it is a load taken on a machine whose owner may not be the person pressing: a warm benchmark of a model that is not resident is the eviction #344 prices. The bound is the shape #338 was about — one runaway loop with no bound produced 140,742 ledger rows in an hour on this fleet. 0 turns it off. Every run also refuses outright while the machine has anything in flight or anything queued, so a press cannot displace a caller.",
     "failover_backoff_s": "Pause before transparently retrying the next server after an upstream 5xx or connection failure, so failover never hammers an engine that is mid-swap or wedged. 0 disables the pause.",
     "request_log_retention_days": "How many days of request logs and server metrics to keep before the retention job prunes older rows.",
     # #293. The wording has to carry both halves of the promise in one line: that erasure is immediate
@@ -542,6 +553,9 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "warm_probe_timeout_s", "warm_probe_wait_s", "warm_wait_timeout_s", "warm_cooldown_s",
             "warm_busy_cooldown_s", "warm_instant_failure_ms",
             "prewarm_interval_s", "prewarm_window_s", "prewarm_max_warm_ms",
+            # #413: the benchmark asks the same question the pre-warm asks — what does a load cost here
+            # — except deliberately, for one named pair, with the answer kept as a measurement.
+            "benchmark_prompt_chars", "benchmark_output_tokens", "benchmark_max_runs_per_day",
         ),
     ),
     (
@@ -608,6 +622,10 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     "warm_state_cache_s", "warm_valid_s", "warm_probe_timeout_s", "warm_probe_wait_s",
     "warm_wait_timeout_s", "warm_cooldown_s", "warm_busy_cooldown_s", "warm_instant_failure_ms",
     "prewarm_interval_s", "prewarm_window_s", "prewarm_max_warm_ms",
+    # #413's benchmark job is the same kind of tuning: an operator presses *Benchmark* on a card, and
+    # the size of the job it runs and the number of presses a machine may take are not first-week
+    # knobs. The button needs no switch here — owner-or-admin and the idle-only rule are its switch.
+    "benchmark_prompt_chars", "benchmark_output_tokens", "benchmark_max_runs_per_day",
     # Scoring internals: researched weights, and a wrong value quietly changes server selection.
     # Virtual profiles ignore them entirely, which is the other reason they are not first-week
     # knobs.

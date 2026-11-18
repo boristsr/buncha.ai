@@ -37,6 +37,7 @@ ADMIN_OPS = [
     ("post", "/admin/api/v1/servers/{server_id}/revoke"),
     ("post", "/admin/api/v1/servers/{server_id}/regenerate-token"),
     ("get", "/admin/api/v1/servers/{server_id}/models"),  # #99
+    ("post", "/admin/api/v1/servers/{server_id}/benchmark"),  # #413
     ("get", "/admin/api/v1/tokens"),
     ("post", "/admin/api/v1/tokens"),
     ("get", "/admin/api/v1/settings"),

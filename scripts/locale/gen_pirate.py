@@ -347,6 +347,19 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # word a cell prints, exactly as it already does for `Tok/s avg`, whose header wears the
     # decoration while the legend speaks of it plain.
     "cold", "no text",
+    # The two strings #413's *Measured* column adds, and they go here for two different reasons that
+    # both end in the same place. `Measured` is the column header beside `Tok/s avg`: a header names
+    # what the column holds, a person scans a table by it, and unnamed it arrives as "Measured, arrr"
+    # from the prose fallback — noise on a header, and the same byte pattern the fallback gave
+    # `Tok/s avg` before that one was named. Naming both means the pair of columns a reader is meant to
+    # compare wear one decoration rather than one decorated by decision and its neighbour by accident.
+    #
+    # `run incomplete` is what the cell prints when a press reached the engine but did not finish, so it
+    # is the same kind of string as `cold` and `no text` just above: not a label, the reason a numeric
+    # cell has no number, met inside a measurement column and parsed as a value. It belongs here rather
+    # than with the status chips for that reason, and it must not read as a *server* state — the machine
+    # is fine, the measurement is not.
+    "Measured", "run incomplete",
     # `of %(cap)s` is the tail of the Active/Queued cell (`0 / 0 of 1`) — a unit riding on a number,
     # reached as its own message so a locale can put the cap wherever its grammar wants it rather than
     # after a translated phrase. It was arriving here from the fallback; naming it makes that so.
@@ -546,6 +559,15 @@ CONTROL_VERBS: frozenset[str] = frozenset({
     # The neighbouring `("Register one", "Enlist one")` phrase rule is untouched by this: it matches a
     # two-word phrase, this matches a one-word id, and neither reaches the other's text.
     "Register",
+    # The per-model *Benchmark* press on the server card's model table (#413). A verb on a control, so
+    # it takes this group's phrase rule rather than a noun's decoration: the button is an instruction
+    # being given — go and measure this — and "Yer Benchmark" is not English.
+    #
+    # The same word also sits inside the longer tooltip sentences on that column ("Press *Benchmark* in
+    # the cell to ask for one…"), which is exactly the case this group's whole-id matching exists for:
+    # naming the button cannot reach into those sentences, and they take the prose flourish on their
+    # own. One word, three ids, no interference — the `Search` / "Search model or server" pattern again.
+    "Benchmark",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).

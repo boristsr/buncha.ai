@@ -106,7 +106,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 166 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 186 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and 🎲 rolls another. Both are the copy this ticket asked for; nothing else
@@ -115,6 +115,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # rolled or typed, and a spaced placeholder in place of the slug suggestion: 164,478 bytes on the
     # fixture fleet before that, 168,674 after. The +4,196 bytes is the button and its copy on each
     # card; nothing was shortened to fit.
+    #
+    # #413 adds the **Measured** column to every owned card's model table: one `<th>`, and per model
+    # row a figure cell (or the `run incomplete` badge, or three em dashes) plus the *Benchmark* form
+    # that produced it — 167,732 bytes on the same fixture fleet without the column, 186,527 with it.
+    # The +18,795 is the two tooltips that keep a measured cost from being read as an observed one
+    # (`Tok/s avg` is what traffic paid; this is what the machine said with nothing waiting), once per
+    # model row, which is the only way that distinction survives being pasted into a chat. Nothing was
+    # shortened to fit; the column is stacked inside its cell rather than widening the table, which is
+    # what `style.css`'s `.measured-cell` is for.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 200 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it

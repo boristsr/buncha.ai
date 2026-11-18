@@ -705,6 +705,12 @@
                     <th title="{% trans trimmed %}How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
                     <th class="num" title="{% trans trimmed %}Dollars per million prompt tokens and per million completion tokens, as priced for this model on this server. Each cell's own tooltip keeps the exact stored value: rounding the printed money is a display choice, not a re-pricing. An unpriced model reads an em dash, and cost analytics then calls it unpriced rather than free.{% endtrans %}">{% trans %}Cost in / out ($/Mtok){% endtrans %}</th>
                     <th class="num" title="{% trans trimmed %}The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216). The prose above this table states the gates this server used.{% endtrans %}">{% trans hours=speed_hours %}Tok/s avg ({{ hours }} h){% endtrans %}</th>
+                     {# #413: the column beside `Tok/s avg` is a *measured* figure, and the two must never
+                        be read as one. That column is what traffic paid on this machine, at whatever queue
+                        depth and with whatever else resident; this is what the machine said about one fixed
+                        job with nothing waiting. Separate columns, never averaged — which is also why the
+                        digest prints its load windows and its measured block apart. #}
+                     <th class="num" title="{% trans trimmed %}What a benchmark measured on this machine for this model, as three figures: `first answer` (a fixed prompt asked once, so it pays any model load plus a cold prefix), `prefill` (that cost per thousand prompt characters) and `decode` (tokens per second over a fixed output size). Three em dashes means nobody has ever benchmarked this pair. A benchmark is a deliberate ask, taken with the machine held and nothing waiting, so these figures are never averaged with the `Tok/s avg` beside them, which is what traffic happened to pay (#413). Press Benchmark in the cell to ask for one: it is refused while this machine has anything in flight or queued, and presses per machine per day are bounded.{% endtrans %}">{% trans %}Measured{% endtrans %}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -739,6 +745,34 @@
                          is not ranked on one request; #216 names which gate is missing. #}
                       {% set sp = model_speeds.get((s.id, m.model_id)) %}
                       <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
+                      {# #413: the measured column, beside the observed one above and never merged with it. All
+                           em dashes means nobody has ever asked about this pair. A run that did not finish prints
+                           that rather than the two figures it happened to get: a half-measured hand-over cost is
+                           worse than no measurement, because it reads as one. #}
+                      {% set bm = (benchmark_facts or {}).get((s.id, m.model_id)) %}
+                      <td class="num measured-cell">
+                        {% if bm %}
+                          {% if bm.ok %}
+                            <span title="{% trans first=(bm.first_answer_ms | dur_ms), prefill=(bm.prefill_ms_per_kchar | nsep), decode=(bm.decode_tps | nsep), observed=(bm.observed_load_ms | dur_ms), at=(bm.at | iso_utc) %}First answer {{ first }}; prefill {{ prefill }} ms per thousand characters; decode {{ decode }} tok/s. Traffic's own median load for this pair, as it stood when this ran: {{ observed }}. Measured at {{ at }} — with nothing waiting, so read it beside `Tok/s avg`, never merged with it (#413).{% endtrans %}">
+                              {{ bm.first_answer_ms | dur_ms }} · {{ bm.prefill_ms_per_kchar | nsep }} · {{ bm.decode_tps | nsep }}
+                            </span>
+                          {% else %}
+                            {# Amber, not red: nothing here says the machine is down, only that this
+                               measurement did not finish. Red on this page means `offline` (#140), and a
+                               row whose engine answered 500 once is not that. #}
+                            <span class="status status-degraded" title="{{ bm.note }}">{% trans %}run incomplete{% endtrans %}</span>
+                          {% endif %}
+                        {% else %}
+                          <span class="muted">—</span>
+                        {% endif %}
+                        {% if not m.deleted_at %}
+                          <form method="post" action="/servers/{{ s.id }}/benchmark">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="model" value="{{ m.model_id }}">
+                            <button type="submit" class="btn-secondary" title="{% trans name=m.model_id %}Measure what {{ name }} costs on this machine now: load, prefill and decode, from one fixed prompt asked three times. Refused while this server has anything in flight or queued (#413).{% endtrans %}">{% trans %}Benchmark{% endtrans %}</button>
+                          </form>
+                        {% endif %}
+                      </td>
                     </tr>
                   {% endfor %}
                 </tbody>

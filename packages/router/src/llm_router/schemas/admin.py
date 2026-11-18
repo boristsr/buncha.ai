@@ -429,6 +429,66 @@ class ServerEditOut(BaseModel):
     source: str | None = None
 
 
+class BenchmarkRequest(BaseModel):
+    """What a benchmark call names: the one model to measure on this server (#413).
+
+    One model per call, deliberately, rather than a fleet sweep. A benchmark press takes a machine's
+    only slot, and on a `single_model_mode` engine asking for a model that is not resident *is* the
+    eviction #344 exists to price — so the operation that spends someone's GPU minutes is the one
+    operation the caller has to be explicit about, and a loop that sweeps a fleet should be written by
+    someone who can see what each press costs. The job's shape (prompt and output size) is the
+    router's, not the caller's: a benchmark is only comparable across machines if every machine is
+    asked the same question, and that is what #411's calibration needs.
+    """
+
+    model: str = Field(
+        description="The model to measure, as this server advertises it (its bare engine id). "
+                    "Must be a model this server serves, or the call is refused 422 — benchmarking a "
+                    "name the engine does not have would measure nothing and say it measured something.",
+    )
+
+
+class BenchmarkOut(BaseModel):
+    """One on-demand benchmark of one (server, model) pair (#413).
+
+    Every duration is a whole round trip measured against this server, so a `null` means that attempt
+    did not happen or did not answer — never a fast one (#66). The three together are what the figures
+    mean on their own: *first answer* is the fixed prompt asked once (it pays any load and a cold
+    prefix), *resident answer* is the same request asked again immediately (it pays neither), and
+    *generate* is that prompt asked for the fixed output size. So `discarded_prefill_ms` is the first
+    minus the second — the prefill cache a hand-over throws away, which is the term #381's lease
+    ceiling has never had a measurement for — and `decode_tps` is the third minus the second over the
+    tokens the engine reports.
+
+    `observed_load_ms` is this pair's median load time from live traffic at the moment of the run, and
+    it is **not** the same kind of number as the measured ones: a benchmark runs with nothing waiting,
+    while traffic's figures are all about contention. Both are returned so a caller can see the
+    disagreement rather than have it averaged away. `start_state` is what the router believed about
+    this pair immediately beforehand (#397's vocabulary), which is what decides whether *first answer*
+    includes a model load at all. `ok` is the whole run, not one attempt.
+    """
+
+    server_id: int
+    model_id: str
+    at: datetime
+    ok: bool
+    status: int | None = None
+    note: str = ""
+    prompt_chars: int
+    output_tokens: int
+    start_state: str | None = None
+    observed_load_ms: int | None = None
+    first_answer_ms: int | None = None
+    resident_answer_ms: int | None = None
+    generate_ms: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    discarded_prefill_ms: int | None = None
+    prefill_ms_per_kchar: float | None = None
+    decode_ms: int | None = None
+    decode_tps: float | None = None
+
+
 class ServerModelAvailabilityOut(BaseModel):
     """One discovered model of a server, flagged with its #99 availability under the mode."""
 

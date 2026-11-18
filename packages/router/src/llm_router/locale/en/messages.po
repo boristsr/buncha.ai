@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-18 22:54+1100\n"
+"POT-Creation-Date: 2026-11-19 01:03+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -225,7 +225,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/models.html:161
 #: packages/router/src/llm_router/templates/request_detail.html:27
 #: packages/router/src/llm_router/templates/requests.html:80
-#: packages/router/src/llm_router/templates/servers.html:799
+#: packages/router/src/llm_router/templates/servers.html:833
 #: packages/router/src/llm_router/templates/settings.html:290
 #: packages/router/src/llm_router/templates/tokens.html:83
 #: packages/router/src/llm_router/templates/tokens.html:141
@@ -883,8 +883,8 @@ msgstr ""
 #: packages/router/src/llm_router/templates/model_costs.html:91
 #: packages/router/src/llm_router/templates/requests.html:78
 #: packages/router/src/llm_router/templates/servers.html:700
-#: packages/router/src/llm_router/templates/servers.html:761
-#: packages/router/src/llm_router/templates/servers.html:798
+#: packages/router/src/llm_router/templates/servers.html:795
+#: packages/router/src/llm_router/templates/servers.html:832
 msgid "Model"
 msgstr "Model"
 
@@ -1246,7 +1246,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:295
 #: packages/router/src/llm_router/templates/dashboard.html:172
 #: packages/router/src/llm_router/templates/requests.html:81
-#: packages/router/src/llm_router/templates/servers.html:800
+#: packages/router/src/llm_router/templates/servers.html:834
 msgid "Error class"
 msgstr "Error class"
 
@@ -2445,7 +2445,7 @@ msgstr "Recent activity"
 
 #: packages/router/src/llm_router/templates/dashboard.html:168
 #: packages/router/src/llm_router/templates/requests.html:74
-#: packages/router/src/llm_router/templates/servers.html:797
+#: packages/router/src/llm_router/templates/servers.html:831
 msgid "Time"
 msgstr "Time"
 
@@ -5429,7 +5429,7 @@ msgid "· last %(hours)s hours"
 msgstr "· last %(hours)s hours"
 
 #: packages/router/src/llm_router/templates/servers.html:184
-#: packages/router/src/llm_router/templates/servers.html:831
+#: packages/router/src/llm_router/templates/servers.html:865
 #, python-format
 msgid "Public-id prefix: clients address %(name)s/&lt;model&gt;"
 msgstr "Public-id prefix: clients address %(name)s/&lt;model&gt;"
@@ -6294,7 +6294,7 @@ msgstr ""
 " happy to serve; hiding never removes it from the engine."
 
 #: packages/router/src/llm_router/templates/servers.html:702
-#: packages/router/src/llm_router/templates/servers.html:762
+#: packages/router/src/llm_router/templates/servers.html:796
 msgid "Routing"
 msgstr "Routing"
 
@@ -6330,20 +6330,48 @@ msgstr ""
 "zero — a measured rate prints as a number (#216). The prose above this "
 "table states the gates this server used."
 
-#: packages/router/src/llm_router/templates/servers.html:717
+#: packages/router/src/llm_router/templates/servers.html:713
+msgid ""
+"What a benchmark measured on this machine for this model, as three figures:"
+" `first answer` (a fixed prompt asked once, so it pays any model load plus "
+"a cold prefix), `prefill` (that cost per thousand prompt characters) and "
+"`decode` (tokens per second over a fixed output size). Three em dashes "
+"means nobody has ever benchmarked this pair. A benchmark is a deliberate "
+"ask, taken with the machine held and nothing waiting, so these figures are "
+"never averaged with the `Tok/s avg` beside them, which is what traffic "
+"happened to pay (#413). Press Benchmark in the cell to ask for one: it is "
+"refused while this machine has anything in flight or queued, and presses "
+"per machine per day are bounded."
+msgstr ""
+"What a benchmark measured on this machine for this model, as three figures:"
+" `first answer` (a fixed prompt asked once, so it pays any model load plus "
+"a cold prefix), `prefill` (that cost per thousand prompt characters) and "
+"`decode` (tokens per second over a fixed output size). Three em dashes "
+"means nobody has ever benchmarked this pair. A benchmark is a deliberate "
+"ask, taken with the machine held and nothing waiting, so these figures are "
+"never averaged with the `Tok/s avg` beside them, which is what traffic "
+"happened to pay (#413). Press Benchmark in the cell to ask for one: it is "
+"refused while this machine has anything in flight or queued, and presses "
+"per machine per day are bounded."
+
+#: packages/router/src/llm_router/templates/servers.html:713
+msgid "Measured"
+msgstr "Measured"
+
+#: packages/router/src/llm_router/templates/servers.html:723
 msgid "The engine stopped advertising this model; it may come back."
 msgstr "The engine stopped advertising this model; it may come back."
 
-#: packages/router/src/llm_router/templates/servers.html:717
+#: packages/router/src/llm_router/templates/servers.html:723
 msgid "may be available later"
 msgstr "may be available later"
 
-#: packages/router/src/llm_router/templates/servers.html:727
-#: packages/router/src/llm_router/templates/servers.html:772
+#: packages/router/src/llm_router/templates/servers.html:733
+#: packages/router/src/llm_router/templates/servers.html:806
 msgid "routable"
 msgstr "routable"
 
-#: packages/router/src/llm_router/templates/servers.html:729
+#: packages/router/src/llm_router/templates/servers.html:735
 #, python-format
 msgid ""
 "Blocked by this server's model availability control (%(mode)s; selected). "
@@ -6352,7 +6380,7 @@ msgstr ""
 "Blocked by this server's model availability control (%(mode)s; selected). "
 "It stays on the engine; toggle its checkbox (or the mode) to re-enable it."
 
-#: packages/router/src/llm_router/templates/servers.html:729
+#: packages/router/src/llm_router/templates/servers.html:735
 #, python-format
 msgid ""
 "Blocked by this server's model availability control (%(mode)s). It stays on"
@@ -6361,15 +6389,47 @@ msgstr ""
 "Blocked by this server's model availability control (%(mode)s). It stays on"
 " the engine; toggle its checkbox (or the mode) to re-enable it."
 
-#: packages/router/src/llm_router/templates/servers.html:729
+#: packages/router/src/llm_router/templates/servers.html:735
 msgid "blocked"
 msgstr "blocked"
 
-#: packages/router/src/llm_router/templates/servers.html:747
+#: packages/router/src/llm_router/templates/servers.html:756
+#, python-format
+msgid ""
+"First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
+"decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
+"stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
+"waiting, so read it beside `Tok/s avg`, never merged with it (#413)."
+msgstr ""
+"First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
+"decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
+"stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
+"waiting, so read it beside `Tok/s avg`, never merged with it (#413)."
+
+#: packages/router/src/llm_router/templates/servers.html:763
+msgid "run incomplete"
+msgstr "run incomplete"
+
+#: packages/router/src/llm_router/templates/servers.html:772
+#, python-format
+msgid ""
+"Measure what %(name)s costs on this machine now: load, prefill and decode, "
+"from one fixed prompt asked three times. Refused while this server has "
+"anything in flight or queued (#413)."
+msgstr ""
+"Measure what %(name)s costs on this machine now: load, prefill and decode, "
+"from one fixed prompt asked three times. Refused while this server has "
+"anything in flight or queued (#413)."
+
+#: packages/router/src/llm_router/templates/servers.html:772
+msgid "Benchmark"
+msgstr "Benchmark"
+
+#: packages/router/src/llm_router/templates/servers.html:781
 msgid "No models discovered yet."
 msgstr "No models discovered yet."
 
-#: packages/router/src/llm_router/templates/servers.html:756
+#: packages/router/src/llm_router/templates/servers.html:790
 msgid ""
 "The ids this server offers you, and whether the router will dispatch them. "
 "Its load state, context, capabilities, cost and speed are its owner's, and "
@@ -6379,7 +6439,7 @@ msgstr ""
 "Its load state, context, capabilities, cost and speed are its owner's, and "
 "so is its error log (#206)."
 
-#: packages/router/src/llm_router/templates/servers.html:761
+#: packages/router/src/llm_router/templates/servers.html:795
 msgid ""
 "The model id on this engine, as the engine advertises it — not the public "
 "id a client pastes, which puts the server's name and a slash in front of "
@@ -6389,7 +6449,7 @@ msgstr ""
 "id a client pastes, which puts the server's name and a slash in front of "
 "it."
 
-#: packages/router/src/llm_router/templates/servers.html:762
+#: packages/router/src/llm_router/templates/servers.html:796
 msgid ""
 "Whether a request carrying this id reaches the engine: `routable`, or "
 "`hidden` by the server's own model availability control (#99). A hidden "
@@ -6399,7 +6459,7 @@ msgstr ""
 "`hidden` by the server's own model availability control (#99). A hidden "
 "model is still loaded on the engine; only its owner can put it back."
 
-#: packages/router/src/llm_router/templates/servers.html:774
+#: packages/router/src/llm_router/templates/servers.html:808
 msgid ""
 "Hidden by this server's model availability control (#99). The model stays "
 "on the engine; only its owner can make it routable."
@@ -6407,19 +6467,19 @@ msgstr ""
 "Hidden by this server's model availability control (#99). The model stays "
 "on the engine; only its owner can make it routable."
 
-#: packages/router/src/llm_router/templates/servers.html:774
+#: packages/router/src/llm_router/templates/servers.html:808
 msgid "hidden"
 msgstr "hidden"
 
-#: packages/router/src/llm_router/templates/servers.html:782
+#: packages/router/src/llm_router/templates/servers.html:816
 msgid "Nothing routable here yet."
 msgstr "Nothing routable here yet."
 
-#: packages/router/src/llm_router/templates/servers.html:793
+#: packages/router/src/llm_router/templates/servers.html:827
 msgid "Recent errors (24h)"
 msgstr "Recent errors (24h)"
 
-#: packages/router/src/llm_router/templates/servers.html:797
+#: packages/router/src/llm_router/templates/servers.html:831
 msgid ""
 "When the attempt was logged, in UTC; your browser shows local time once "
 "JavaScript runs (#40)."
@@ -6427,11 +6487,11 @@ msgstr ""
 "When the attempt was logged, in UTC; your browser shows local time once "
 "JavaScript runs (#40)."
 
-#: packages/router/src/llm_router/templates/servers.html:798
+#: packages/router/src/llm_router/templates/servers.html:832
 msgid "The model id this failed attempt was attributed to, on this server."
 msgstr "The model id this failed attempt was attributed to, on this server."
 
-#: packages/router/src/llm_router/templates/servers.html:799
+#: packages/router/src/llm_router/templates/servers.html:833
 msgid ""
 "The HTTP status the attempt ended with. A `0` means the engine never "
 "answered at all — a transport failure — rather than a status a client saw "
@@ -6441,7 +6501,7 @@ msgstr ""
 "answered at all — a transport failure — rather than a status a client saw "
 "(#125)."
 
-#: packages/router/src/llm_router/templates/servers.html:800
+#: packages/router/src/llm_router/templates/servers.html:834
 msgid ""
 "Why it failed, in the router's terms (#125): `upstream_5xx` the engine "
 "answered 5xx, `upstream_4xx` the engine rejected the request, "
@@ -6455,30 +6515,30 @@ msgstr ""
 "up probe was aborted because the model load was failing, `other` an abort "
 "before dispatch."
 
-#: packages/router/src/llm_router/templates/servers.html:819
+#: packages/router/src/llm_router/templates/servers.html:853
 msgid "No servers match these filters."
 msgstr "No servers match these filters."
 
-#: packages/router/src/llm_router/templates/servers.html:819
+#: packages/router/src/llm_router/templates/servers.html:853
 msgid "No live servers."
 msgstr "No live servers."
 
-#: packages/router/src/llm_router/templates/servers.html:825
+#: packages/router/src/llm_router/templates/servers.html:859
 #, python-format
 msgid "Deleted servers (%(count)s)"
 msgstr "Deleted servers (%(count)s)"
 
-#: packages/router/src/llm_router/templates/servers.html:832
+#: packages/router/src/llm_router/templates/servers.html:866
 #: packages/router/src/llm_router/templates/users.html:229
 #: packages/router/src/llm_router/templates/virtual.html:284
 msgid "deleted"
 msgstr "deleted"
 
-#: packages/router/src/llm_router/templates/servers.html:835
+#: packages/router/src/llm_router/templates/servers.html:869
 msgid "anonymized"
 msgstr "anonymized"
 
-#: packages/router/src/llm_router/templates/servers.html:837
+#: packages/router/src/llm_router/templates/servers.html:871
 msgid "Deleted server — its metrics and request history are retained for analytics."
 msgstr "Deleted server — its metrics and request history are retained for analytics."
 

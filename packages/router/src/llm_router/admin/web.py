@@ -105,6 +105,7 @@ from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
 from ..proxy.route_matrix import load_matrices, matrix_view
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..routing import benchmark
 from ..security import (
     MIN_PASSWORD_LEN,
     hash_password_async,
@@ -132,7 +133,7 @@ from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
 from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
-from .digest import digest_text
+from .digest import digest_text, human_ms
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
 from .keys import last_used_by_key
 from .login_guard import (
@@ -346,6 +347,14 @@ def _nsep(v) -> str:
 
 
 templates.env.filters["nsep"] = _nsep
+
+
+templates.env.filters["dur_ms"] = human_ms
+# ^ #413: the same duration reader the plain-text digest uses, now available to the templates. The
+# server card's measured column and `/digest` must not be two implementations of "what does 8123 ms
+# look like when a person reads it" — one of them would drift, and a card that says `8s` beside a
+# digest that says `8.1s` for the same measurement invites exactly the argument about precision that
+# #112 settled for numbers.
 
 
 def _nfield(v) -> str:
@@ -1198,6 +1207,38 @@ async def _speed_maps(
     return by_server_model, by_model, report
 
 
+async def _benchmark_cells(db: AsyncSession, server_ids: list[int]) -> dict[tuple[int, str], dict[str, Any]]:
+    """The last measured cost of each (server, model), as the server card's own column (#413).
+
+    Separate from `_speed_maps` on purpose, and rendered in a separate column beside it. `Tok/s avg`
+    above is what traffic did on this machine at whatever queue depth it happened to have; this column
+    is what the machine said about a fixed job when nothing was waiting. They are printed next to each
+    other so the disagreement is visible, and never merged into one figure — the same separation the
+    digest keeps between its *observed* load windows and its *measured* block.
+
+    Values are numbers with their units in the template, not sentences built here: a card that composed
+    English in Python would put untranslatable prose into a translated surface (#353).
+    """
+    rows = await benchmark.latest_benchmarks(db, server_ids)
+    out: dict[tuple[int, str], dict[str, Any]] = {}
+    for (server_id, model_id), row in rows.items():
+        cell = {
+            "at": row.at,
+            "ok": row.ok,
+            "status": row.status,
+            "note": row.note,
+            "start_state": row.start_state,
+            "first_answer_ms": row.first_answer_ms,
+            "resident_answer_ms": row.resident_answer_ms,
+            "observed_load_ms": row.observed_load_ms,
+            "prompt_chars": row.prompt_chars,
+            "output_tokens": row.output_tokens,
+        }
+        cell.update(benchmark.derived(row))
+        out[(server_id, model_id)] = cell
+    return out
+
+
 async def _model_speed_rows(db: AsyncSession, user: User) -> list[dict]:
     """Average tokens/sec for every advertised model, for the Dashboard (#216).
 
@@ -1597,12 +1638,15 @@ async def _read_digest(request: Request, window: int, db: AsyncSession) -> dict[
     start, until, note = _period(request)
     since = start or utcnow() - timedelta(hours=window)
     data = await analytics.routing_digest(db, since=since, until=until, user_id=None)
+    # #413's measured block comes from its own table, and is passed separately for the same reason it
+    # is printed separately: these are costs an operator asked for, not costs traffic paid.
+    measured = await benchmark.measured_facts(db, since=since, until=until)
     return {
         # Only the rendered block and the period labels go to the template: the numbers themselves are
         # in the text, and a second rendering of them from the dict would be a second answer to the
         # same question for a reviewer to reconcile.
         "digest_text": digest_text(data, period=_period_in(since, until, window),
-                                   switches=_shadow_switches()),
+                                   switches=_shadow_switches(), measured=measured),
         "window": window,
         "note": note,
         "period": _period_label(since, until),
@@ -1915,6 +1959,12 @@ async def _render_servers(
     model_speeds, _bare_speeds, speed_report = await _speed_maps(db, user)
     speed_min_samples = speed_report["min_samples"]
     speed_min_text_tokens = speed_report["min_text_tokens"]
+    # #413: the measured column beside those observed ones, for the cards this viewer may act on. Same
+    # scope as the eight-column table above — a benchmark figure describes how an owner runs their
+    # engine, so it is #206's read rule that a grantee does not get it.
+    benchmark_facts = await _benchmark_cells(
+        db, [s.id for s in servers if s.id is not None and (user.is_admin or s.owner_id == user.id)]
+    )
     # #204: the shared per-server stat set, so this page shows runtime state as well as config.
     # Same fixed window as the model speeds and the recent-error tables above.
     server_rows = await analytics.server_rollup(
@@ -1937,6 +1987,8 @@ async def _render_servers(
         parked_owners=parked_owners,
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,
         speed_min_samples=speed_min_samples, speed_min_text_tokens=speed_min_text_tokens,
+        # #413: measured costs, in their own column beside the observed ones above.
+        benchmark_facts=benchmark_facts,
         protocols_map=protocols_map,
         # #197: the route matrix's read-only view (the badge row on the card).
         route_matrix_map=route_matrix_map,
@@ -2641,6 +2693,71 @@ async def servers_refresh(
         return await _redirect(request, "/servers", category="success", message=f"Models refreshed for {server.name}.")
     return await _redirect(
         request, "/servers", category="error", message=f"Refresh failed: {server.name} is unreachable."
+    )
+
+
+@router.post("/servers/{server_id}/benchmark")
+async def servers_benchmark(
+    request: Request,
+    server_id: int,
+    model: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Measure what one model costs on this machine, now, on demand (#413).
+
+    The relationship this button has to the engine is the one *Refresh models* has to discovery's
+    cadence: a deliberate override of a measurement the router otherwise only takes from traffic. Three
+    identical round trips against one fixed prompt answer what a load costs here, what prefill costs per
+    kilobyte of prompt, **what a hand-over throws away in prefix cache** — the last of which traffic can
+    never show, because traffic never re-sends the same prompt across a swap.
+
+    Which is also why it is guarded rather than merely convenient. A press takes this machine's only
+    slot, and asking for a model that is not resident *is* an eviction: the router refuses while
+    anything is in flight or queued, holds the pair on the warm gate's own lock so same-model arrivals
+    wait instead of being refused, aborts the run if real traffic arrives mid-measurement, and bounds
+    presses per machine per day. A benchmark that displaced a caller's warm answer would be the router
+    spending someone else's cache to fill in a number for itself.
+
+    One model per press, like the admin route. Nothing here sweeps a fleet.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    if not await owner_account_active(db, server.owner_id):
+        # #292, for the same reason *Refresh models* says it: the router does not dial a suspended
+        # account's engine, so "the engine did not answer" would describe a call nobody made.
+        return await _redirect(
+            request, "/servers", category="error",
+            message=f"Not benchmarked: the account that owns {server.name} is deactivated, so the "
+                    "router does not ask its engine anything. An administrator has to reactivate the "
+                    "account first (#292).",
+        )
+    try:
+        row = await benchmark.run_benchmark(db, server, model, user_id=user.id)
+    except benchmark.BenchmarkRefused as refused:
+        # Every refusal says which one it was, because the four have different answers: wait and press
+        # again, raise the bound, or stop asking for a model this machine does not have.
+        return await _redirect(request, "/servers", category="error", message=refused.message)
+    if row.ok:
+        # The flash names one figure and points at the column. A flash is read while the page reloads, so
+        # the card is where the three figures belong — and a gap there prints as `—`, which a flash
+        # building a sentence out of all three would have to invent a word for.
+        return await _redirect(
+            request, "/servers", category="success",
+            message=f"Measured {model} on {server.name}: first answer {human_ms(row.first_answer_ms)}. "
+                    f"It is in the Measured column on {server.name}'s card now — read it beside the "
+                    "Tok/s column, never merged with it: a benchmark runs with nothing waiting (#413).",
+        )
+    detail = f"the engine answered {row.status}" if row.status is not None else "the engine never answered"
+    return await _redirect(
+        request, "/servers", category="error",
+        message=f"Benchmark of {model} on {server.name} did not complete ({detail}): {row.note} "
+                "The run is recorded, with no figures where none were measured.",
     )
 
 

@@ -775,6 +775,69 @@ class ServerMetrics(SQLModel, table=True):
     queued: int = 0
 
 
+class ModelBenchmark(SQLModel, table=True):
+    """One operator-asked measurement of what one model costs on one machine (#413).
+
+    The router already times load, prefill and generation — but only on rows traffic happened to
+    produce, so a model nobody asked a machine for has no number anywhere, and the term the routing
+    work most needs (**the prefill cache a swap throws away**) cannot come from traffic at all: it
+    only exists if someone deliberately re-sends the same prompt across a state change. This table is
+    where that deliberate measurement lands, one immutable row per press of *Benchmark*, so a figure
+    carries the job that produced it (prompt size, output size, the moment it was taken) and cannot
+    silently read as current forever after.
+
+    **Measured and observed are not the same column and are never averaged.** `observed_load_ms` is
+    this pair's median load time from live traffic at the moment of the run, kept here beside the
+    measured figures precisely so the two can be read against each other: a benchmark runs with
+    nobody waiting, and every number #381 spends a hand-over on is a number *about* contention. The
+    reader that prints them does so in separate blocks.
+
+    Every measurement column is NULL when that attempt did not happen or did not answer — never 0
+    (#66). `ok` says the whole run completed, not that one attempt did: a run interrupted by real
+    traffic is recorded with `ok` false and a `note` naming what interrupted it, because the absence
+    of a number is the answer a caller has to be able to see.
+    """
+
+    __table_args__ = (Index("ix_modelbenchmark_server_model_at", "server_id", "model_id", "at"),)
+    id: int | None = Field(default=None, primary_key=True)
+    server_id: int = Field(foreign_key="server.id", index=True)
+    model_id: str
+    at: datetime = Field(default_factory=utcnow)
+    # Who asked. A benchmark is not anonymous work like a pre-warm: it spends GPU minutes on someone's
+    # machine because a named person pressed a button, and on a shared fleet that has to be traceable.
+    requested_by: int | None = Field(default=None, foreign_key="user.id", index=True)
+    # --- the job, as much as the measurement. Both prompt and output are fixed by the benchmark's own
+    # settings, so two machines measured a week apart were asked the same question.
+    prompt_chars: int = 0
+    output_tokens: int = 0
+    # --- what the machine said about itself before the run, in #397's vocabulary (`resident`,
+    # `loadable`, `loading`, …). NULL means the router held no claim for this pair at all — "not
+    # known", which is a different answer from "resident" and changes how the numbers below read: a
+    # first answer that took 9 s on a pair known to be resident is a load the router did not know
+    # about, and on a pair it never claimed, it is simply the cost of the model.
+    start_state: str | None = None
+    # This pair's median load time from live traffic, read at run time (#411's source). Stored rather
+    # than joined later: the comparison is between what traffic said *then* and what this press said.
+    observed_load_ms: int | None = None
+    # --- the three answers, each one a whole round trip measured engine-side with the machine held
+    # (see `routing/benchmark.py`). `first_answer_ms` is the fixed prompt asked once, which pays any
+    # load the engine had to do plus a cold prefill; `resident_answer_ms` is the same request asked
+    # again immediately, paying neither, so their difference **is** the discarded-prefill term the
+    # maintainer's hand-over ruling named, and `generate_ms` is the same prompt asked with the fixed
+    # output size, from which decode time falls out.
+    first_answer_ms: int | None = None
+    resident_answer_ms: int | None = None
+    generate_ms: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    # --- outcome. `status` is the engine's HTTP answer on the attempt that stopped the run, and NULL
+    # means the engine was never reached at all (a transport or tunnel failure), which is a different
+    # sentence from a 500.
+    ok: bool = False
+    status: int | None = None
+    note: str = ""
+
+
 class ConnectionPin(SQLModel, table=True):
     __tablename__ = "connection_pin"
     key_id: int = Field(foreign_key="clientkey.id", primary_key=True)

@@ -52,7 +52,10 @@ from ..proxy.route_matrix import (
     stored_matrix,
 )
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..routing import benchmark
 from ..schemas.admin import (
+    BenchmarkOut,
+    BenchmarkRequest,
     ServerConnectOut,
     ServerCreate,
     ServerCreated,
@@ -1066,6 +1069,79 @@ async def refresh_server(
         await _model_count(db, server),
         owner_active=await _owner_active(db, server),
         route_matrix=await load_matrix(db, server.id),
+    )
+
+
+@router.post("/{server_id}/benchmark", response_model=BenchmarkOut)
+async def benchmark_server_model(
+    server_id: int,
+    body: BenchmarkRequest,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> BenchmarkOut:
+    """Measure what one model costs on this machine, now, on demand (#413).
+
+    Three identical round trips of one fixed prompt, timed against this server:
+
+    - **first answer** — the prompt with ``max_tokens: 1``. Pays any model load the engine had to do,
+      plus a cold prefill of this prompt (traffic never put its prefix in the cache, because nobody
+      sent it);
+    - **resident answer** — the same request asked again immediately, paying neither. The difference
+      between the two **is** the term #381's hand-over ruling has never had a number for: the load and
+      the prefix cache a swap discards;
+    - **generate answer** — the same prompt with a fixed output size, whose difference from the second
+      is a decode rate measured on a job every machine is given the same way.
+
+    The job's shape (prompt size, output size) is the router's settings, not the caller's, because a
+    benchmark is only comparable across machines if every machine is asked the same question — which is
+    what #411's calibration needs. Nothing about the prompt or the reply is stored, only its size and
+    the timings.
+
+    **Measured is not observed, and the response says so on its own row.** `observed_load_ms` is this
+    pair's median load from live traffic as it stood at the moment of the run; the measured figures are
+    what the machine said when nothing was waiting. Every figure the routing work spends a decision on
+    is a figure *about* contention, so the two are returned side by side and never averaged.
+    `start_state` (#397's vocabulary) is what decides whether the first answer includes a load at all.
+
+    A press is a load, so the guards are part of the contract. It is refused with **422** for a model
+    this server does not advertise — measuring a name the engine does not have would report a figure
+    for nothing; **409** while the machine has anything in flight or queued, because it is the owner's
+    traffic that would pay for the slot; and **429** once the machine has taken its bound of presses in
+    the rolling 24 hours (#338 is the reason that bound exists). The pair is held on the warm gate's own
+    probe lock, so same-model arrivals wait behind the run rather than being refused, and a run that
+    real traffic interrupts mid-measurement is stored with `ok` false and a `note` saying so — its
+    unfinished figures are not reported as a cost.
+
+    A run that *reached* the engine and was answered 5xx is stored and returned as an incomplete
+    measurement rather than an HTTP error: "the engine answered 500 in 20 ms" is a fact about this pair,
+    and a caller who asked for a benchmark is the right reader of it. Refusals above store nothing,
+    because a refused press costs no engine time and recording it would let a hammering loop exhaust
+    the very budget that bounds engine minutes.
+
+    A 403 precedes all of them when the owner account is deactivated (#292): the router does not dial a
+    suspended account's engine, so every figure below would describe a call nobody made.
+    """
+    server = await _get_owned(server_id, user, db)
+    if not await owner_account_active(db, server.owner_id):
+        raise HTTPException(
+            status_code=403,
+            detail="The account that owns this server is deactivated, so the router does not ask its "
+                   "engine anything. An administrator has to reactivate the account first (#292).",
+        )
+    try:
+        row = await benchmark.run_benchmark(db, server, body.model, user_id=user.id)
+    except benchmark.BenchmarkRefused as refused:
+        # The status code is the refusal's own, because the three answers differ: wait and ask again,
+        # raise the bound, or stop asking about a model this machine does not serve.
+        raise HTTPException(status_code=refused.status_code, detail=refused.message) from None
+    return BenchmarkOut(
+        server_id=row.server_id, model_id=row.model_id, at=row.at, ok=row.ok, status=row.status,
+        note=row.note, prompt_chars=row.prompt_chars, output_tokens=row.output_tokens,
+        start_state=row.start_state, observed_load_ms=row.observed_load_ms,
+        first_answer_ms=row.first_answer_ms, resident_answer_ms=row.resident_answer_ms,
+        generate_ms=row.generate_ms, prompt_tokens=row.prompt_tokens,
+        completion_tokens=row.completion_tokens,
+        **benchmark.derived(row),
     )
 
 

@@ -591,6 +591,25 @@ class Settings(BaseSettings):
     # an unknown cost is not a cheap one (#66), which is what keeps a first run from loading whatever
     # it happens to have advertised.
     prewarm_max_warm_ms: int = 30_000
+    # --- On-demand benchmarking (#413). The pre-warm above spends GPU minutes for *nobody* and is off
+    # until asked; a benchmark spends them for the person who pressed the button, on a machine they
+    # own. These three settings are what makes the job comparable across machines and the spend
+    # bounded: the prompt and the output size are fixed by the router rather than taken from whoever
+    # asked, because two numbers measured against different jobs answer different questions.
+    # The fixed prompt's size in characters. It has to be long enough that prefill dominates the
+    # round trip — a 1-token warm-up measures the load and nothing else, which is exactly why the
+    # warmth probe cannot answer #411's prefill question — and short enough that one press costs
+    # seconds rather than minutes on a small engine. 4,000 characters is roughly 1,000 tokens.
+    benchmark_prompt_chars: int = 4000
+    # The fixed output size, in tokens. Decode rate is the one figure that is meaningless without it:
+    # a decode rate mined from traffic is the rate of whatever reply that caller happened to want.
+    # 64 tokens is long enough that the generation window dwarfs the request's own overhead and short
+    # enough that a benchmark on a slow CPU box still finishes in seconds.
+    benchmark_output_tokens: int = 64
+    # How many benchmark runs one machine may be asked for in a rolling 24 hours. A press is a load,
+    # and #338's lesson is that an unbounded retry loop is how one throwaway key produced 140,742
+    # ledger rows in an hour. 0 turns the bound off, in the direction #407 says every cap must have.
+    benchmark_max_runs_per_day: int = 4
     # Failover backoff (#104): pause before transparently retrying the next candidate after
     # an upstream 5xx / transport failure, so a retry never hammers a mid-swap engine.
     # 0 disables the pause.

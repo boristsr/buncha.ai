@@ -151,6 +151,15 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "prewarm_interval_s": (float, 1.0, 3600.0),
     "prewarm_window_s": (float, 60.0, 86_400.0),
     "prewarm_max_warm_ms": (int, 1_000, 600_000),
+    # #413: on-demand benchmarking. All three are read per press of *Benchmark* rather than per
+    # request, so an edit applies to the next press and nothing in flight changes. The prompt and
+    # output bounds are what keep a benchmark *measuring* something rather than sampling the machine:
+    # a fixed job is the only way two machines can be compared, so the floor is not cosmetic — under a
+    # few hundred characters the round trip's own overhead is the number. The run bound is a window
+    # count for the same reason #338 is a cautionary tale, and 0 removes it (#407's off value).
+    "benchmark_prompt_chars": (int, 200, 200_000),
+    "benchmark_output_tokens": (int, 1, 4096),
+    "benchmark_max_runs_per_day": (int, 0, 96),
     "failover_backoff_s": (float, 0.0, 30.0),
     "request_log_retention_days": (int, 1, 3650),
     # #293: `0` disables the vault (erasure stays immediate), and the ceiling is the ticket's rule

@@ -599,6 +599,14 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 .models-head { display: flex; align-items: center; gap: 0.75rem; }
 .models-head h3 { margin: 0; }
 .models-cadence { font-size: 0.8rem; margin: 0.15rem 0 0.5rem; }
+/* #413: the measured column holds a figure line and the one press that produced it. Stacked rather
+   than side by side, because a model table that already scrolls sideways must not get wider still, and
+   the press is secondary to the figures: it is refused whenever the machine is busy, so it is never the
+   thing a reader is scanning the row for. Compact padding for the same reason — this button appears once
+   per model, not once per page. */
+.measured-cell { white-space: nowrap; }
+.measured-cell form { margin-top: 0.25rem; }
+.measured-cell .btn-secondary { padding: 0.15rem 0.45rem; font-size: 0.75rem; font-weight: 400; }
 
 /* Soft-delete tombstones + list filters (§16.8) */
 .filterbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1rem; }

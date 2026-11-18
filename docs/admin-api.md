@@ -346,6 +346,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 |---|---|---|
 | Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
+| Measure one model here | `POST /servers/{id}/benchmark` (#413) | `{"model": "…"}` — three identical round trips of one **fixed** prompt, with the machine held and nothing waiting: `first_answer_ms` (pays any load plus a cold prefix), `resident_answer_ms` (pays neither), and `generate_ms` at a fixed output size. The response derives `discarded_prefill_ms` (`first − resident` — the prefill cache a hand-over throws away, which is #381's term and had never been measured), `prefill_ms_per_kchar` and `decode_tps`. `observed_load_ms` is this pair's median load from traffic at the moment of the run, returned **beside** the measured figures and never averaged with them. Refused 422 (model not advertised), 409 (anything in flight or queued), 429 (this machine's presses in 24 h — `benchmark_max_runs_per_day`), 403 (#292). Full contract in 4.4g |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
@@ -892,6 +893,80 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
 - **Stated decision (not a leak):** a grantee's *own* traffic rows keep the foreign server's name
   (`/analytics/servers` — it is their own routing view of where their requests went).
 
+### 4.4g Benchmarking one model on demand (`POST /servers/{id}/benchmark`, #413)
+
+Every engine cost the router prices itself from is *observed* — taken from whatever traffic happened to
+arrive. That has three holes, and the routing work falls into all three: on a `single_model_mode` fleet a
+model nobody asked a machine for has no load time, no prefill rate and no decode rate anywhere in the
+database; an observed figure is conditional on everything else that was true when it was taken; and the
+term a hand-over actually costs — **the prefill cache a swap discards** — cannot be observed at all,
+because traffic by definition never re-sends the same prompt across a state change. Today that term is
+`conv_prefill_ms_per_kchar`, a constant in a settings table standing in for a fact about the hardware.
+
+So the measurement is deliberate, and it is a **fixed job** rather than a sample: the same fixed prompt
+and the same fixed output size on every machine, so two numbers taken a week apart, or on two boxes, are
+answers to the same question. The job's shape is the router's settings, not the caller's.
+
+```bash
+curl -s -X POST "$BASE/admin/api/v1/servers/9/benchmark" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"model": "qwen2.5-7b-instruct"}'
+```
+
+One model per call, deliberately: there is no fleet sweep, because a press spends a machine's only slot
+and someone should have to look at each one.
+
+The call runs three identical non-streaming round trips of that one prompt and reports the durations.
+The differences are the quantities, which is why no new timing primitive and no second first-token parser
+was written:
+
+| Field | What it is |
+|---|---|
+| `first_answer_ms` | the prompt with `max_tokens: 1` — pays any model load the engine had to do, plus a cold prefill of this prompt |
+| `resident_answer_ms` | the same request asked again immediately — pays neither |
+| `discarded_prefill_ms` | `first − resident`: **the load and the prefix cache a swap throws away**, which is #381's lease-ceiling term |
+| `generate_ms` | the same prompt with the fixed output size |
+| `decode_ms` / `decode_tps` | `generate − resident`, over the tokens the engine reports — a decode rate on a job both machines were given |
+| `prefill_ms_per_kchar` | `first` over the prompt's size: what a lost prefix costs per thousand characters |
+| `start_state` | what the router believed about this pair beforehand (#397's vocabulary: `resident`, `loadable`, `loading`, …) — it is what decides whether the first answer contains a load at all |
+| `observed_load_ms` | this pair's median load from live traffic, read at the moment of the run |
+
+**Measured and observed are two numbers and are never averaged.** `observed_load_ms` is returned
+*beside* the measured ones on purpose: a benchmark runs with nothing waiting, while every figure the
+routing decisions spend are figures *about* contention. A row's `ok` is the whole run, not one attempt.
+
+Every duration is `null` when that attempt did not happen or did not answer — never `0`. A run that
+*reached* the engine and was answered 5xx comes back as a 200 with `ok: false`, `status: 500` and a
+`note`: "the engine answered 500 in 20 ms" is a fact about this pair, and the person who asked for a
+benchmark is the right reader of it. Refusals answer in HTTP and store nothing at all:
+
+- **422** — a model this server does not advertise. Benchmarking a name the engine does not have would
+  report a figure for nothing.
+- **409** — the machine is not idle (`active + queued > 0`, read live from the scheduler and not from the
+  `ServerMetrics` snapshot, which is a minute stale by exactly the margin that would displace a caller).
+  A press takes a single-slot engine's only slot, and asking for a model that is not resident *is* the
+  eviction #344 exists to price.
+- **429** — this machine has taken its bound of presses in the rolling 24 hours
+  (`benchmark_max_runs_per_day`, `0` removes it). #338's runaway loop is why the bound exists.
+- **403** — the owner account is deactivated (#292): the router does not dial a suspended account's
+  engine, so any figure below would describe a call nobody made.
+
+While a run is in progress the pair is held on the **warm gate's own probe lock**, so same-model
+arrivals wait behind the measurement instead of being refused by a machine that looks full — this is the
+same lock #180 single-flights warm-up probes on, not a second notion of "the router is busy here". A run
+that real traffic interrupts mid-measurement is stored with `ok: false` and a `note` naming what arrived,
+with the attempts it already paid for kept as durations: an interrupted run is not a smaller benchmark,
+it is a benchmark of a machine that was no longer idle.
+
+The row is history, not state — one immutable row per press in the `modelbenchmark` table, so the
+freshness of a figure is readable from its `at` rather than assumed. Read it back three ways: the
+**Measured column** on the server card's model table (owner and admin only — the figure describes how an
+owner runs their engine, so #206's read rule applies), the **`MEASURED` block of `GET /digest`** for a
+whole window, and this call's own response. The web surface is
+`POST /servers/{server_id}/benchmark` with `model` and `csrf_token` as form fields, and its button sits
+in that same column.
+
+
 ### 4.5 Model discovery cadence + manual refresh (#81)
 
 Model discovery is not a separate poller — it rides on the health check. A background loop probes
@@ -1048,6 +1123,7 @@ is in its own section.
 a shared server gets 404, #206),
 `GET /admin/api/v1/servers/{server_id}/connect-instructions`,
 `POST /admin/api/v1/servers/{server_id}/refresh`,
+`POST /admin/api/v1/servers/{server_id}/benchmark` (measure one model here on demand, #413),
 `POST /admin/api/v1/servers/{server_id}/regenerate-token` (owner-only, #243 A),
 `POST /admin/api/v1/servers/{server_id}/enable` (owner-only, #194),
 `POST /admin/api/v1/servers/{server_id}/disable`,
@@ -1576,9 +1652,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 100 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 103 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **100 of the 123 settings fields**, and
+  **103 of the 126 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —

@@ -37,7 +37,7 @@ def _count(value: Any) -> str:
     return f"{int(value):,}"
 
 
-def _dur(ms: Any) -> str:
+def human_ms(ms: Any) -> str:
     """A duration in the unit that reads without arithmetic: 456ms, 4.6s, 6.7m, 1.2h.
 
     Chosen per value rather than per column, so a table of waits is easy to scan; the unit is always
@@ -72,6 +72,24 @@ def _rate(part: int, whole: int) -> str:
     return f"{100.0 * part / whole:.1f} %"
 
 
+def _rate_per_kchar(value: Any) -> str:
+    """A prefill cost as `N ms/kchar`, the unit #381 and #411 both price a lost prefix in.
+
+    The number is printed with its unit because the digest is read as a block of text, not as a table
+    with headers: `2031` on its own is neither a duration nor a rate until someone counts columns.
+    """
+    if value is None:
+        return "-"
+    return f"{float(value):,.1f} ms/kchar"
+
+
+def _tps(value: Any) -> str:
+    """A token rate with its unit, or a dash when the run never got a generation window to divide by."""
+    if value is None:
+        return "-"
+    return f"{float(value):,.1f} tok/s"
+
+
 def _verdict_line(label: str, block: dict[str, Any], verdicts: dict[str, Any]) -> str:
     """`label  judged N rows: v1 n1, v2 n2 …`, with the vocabulary's own order kept."""
     evaluated = block.get("evaluated", 0)
@@ -96,8 +114,59 @@ def _name(value: Any, limit: int) -> str:
     return text[:limit - 3] + "..."
 
 
+def _measured_lines(measured: list[dict[str, Any]] | None) -> list[str]:
+    """The `MEASURED` block (#413), as its own function because it is the one section the digest cannot
+    skip when the ledger is empty.
+
+    Every other section is a reading of traffic, so a window with no requests has nothing to say and
+    says so. Benchmarks are not: a press happened because someone asked, and its figures are facts about
+    the machine rather than about the traffic — which is precisely the case #413 exists for, a model
+    nobody routes to. Skipping the block because the ledger was empty would hide the only measured
+    numbers a quiet machine has.
+
+    Deliberately never merged with the load windows above. Those are what traffic happened to pay, at
+    whatever depth the queue was and with whatever was resident; these are what one machine said when it
+    was asked a fixed job with nothing waiting. The two answer different questions and an average of them
+    answers neither — which is why `observed_load_ms` is printed *beside* the measured figure on each run
+    rather than replacing it. A run that did not finish is printed with its note, because "the engine
+    answered 500" and "nobody ever asked" are the two facts a reader needs to tell apart here (#66).
+    """
+    lines: list[str] = []
+    lines.append("")
+    lines.append("MEASURED - on-demand benchmarks (#413), asked rather than observed")
+    if not measured:
+        lines.append("  no benchmark has been asked for in this window, so none of the costs below")
+        lines.append("  (or #381's lease ceiling, or #411's calibration) has a measured figure")
+        lines.append("  press *Benchmark* on a server card, or POST /admin/api/v1/servers/{id}/benchmark")
+        return lines
+
+    lines.append(f"  {len(measured)} run(s), newest first. Each was asked with the machine held and")
+    lines.append("  nothing waiting, which is what makes them *measured* and not the observed load")
+    lines.append("  windows above. They are printed separately and never averaged with them.")
+    for m in measured:
+        job = f"{_count(m['prompt_chars'])} chars"
+        if m["output_tokens"]:
+            job += f" -> {m['output_tokens']} tok"
+        lines.append("")
+        lines.append(f"  {m['server']}  {m['model']}   {_stamp(m['at'])}   job {job}")
+        start = m["start_state"] or "unknown"
+        observed = human_ms(m["observed_load_ms"])
+        lines.append(f"    before: {start:<12} observed load from traffic {observed}")
+        lines.append(f"    first answer {human_ms(m['first_answer_ms']):<10} resident answer"
+                     f" {human_ms(m['resident_answer_ms'])}")
+        lines.append(f"    prefill {_rate_per_kchar(m['prefill_ms_per_kchar']):<12}"
+                     f" discarded prefill {human_ms(m['discarded_prefill_ms'])}")
+        lines.append(f"    decode {_tps(m['decode_tps']):<12} generation window"
+                     f" {human_ms(m['generate_ms'])}")
+        if not m["ok"]:
+            detail = f"status {m['status']}" if m["status"] is not None else "engine never answered"
+            lines.append(f"    INCOMPLETE ({detail}): {m['note']}")
+    return lines
+
+
 def digest_text(
     digest: dict[str, Any], *, period: str, switches: dict[str, bool] | None = None,
+    measured: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render one window's digest as the plain-text block the operator copies.
 
@@ -106,6 +175,12 @@ def digest_text(
     pasted into a chat three hours later. `switches` names the shadow settings this router is running
     with, because "the eviction shadow judged 0 rows" and "the eviction shadow is off" are the same
     number, and only one of them is a fact about the fleet.
+
+    `measured` is this window's on-demand benchmark runs (#413), as `routing.benchmark.measured_facts`
+    returns them. It is a *parameter* rather than a key of `digest` because the two come from different
+    tables with different meanings — traffic on one side, deliberate measurement on the other — and a
+    caller who forgets it gets a digest that says so out loud rather than one that silently omits the
+    half an operator might be reading the page for.
     """
     totals = digest["totals"]
     lines: list[str] = []
@@ -145,8 +220,11 @@ def digest_text(
                                       f"   last row {_stamp(totals['last_ts'])} UTC"))
     if not totals["requests"]:
         lines.append("")
-        lines.append("  No requests in this window. Everything below is therefore 'not measured',")
-        lines.append("  not 'nothing happened': an empty ledger answers none of these questions.")
+        lines.append("  No requests in this window. Everything read from the ledger below is therefore")
+        lines.append("  'not measured', not 'nothing happened': an empty ledger answers none of these")
+        lines.append("  questions. The measured block is different in kind — those figures came from a")
+        lines.append("  press, not from traffic, so an empty ledger does not silence them.")
+        lines.extend(_measured_lines(measured))
         lines.append("")
         return "\n".join(lines)
 
@@ -177,11 +255,11 @@ def digest_text(
         if not block["rows"]:
             lines.append(f"  {label:<10}  no rows waited")
             continue
-        quantiles = (f"p50 {_dur(block['p50_ms'])}  p90 {_dur(block['p90_ms'])}"
-                     f"  p99 {_dur(block['p99_ms'])}" if block.get("p50_ms") is not None else
-                     f"avg {_dur(block['avg_ms'])}")
+        quantiles = (f"p50 {human_ms(block['p50_ms'])}  p90 {human_ms(block['p90_ms'])}"
+                     f"  p99 {human_ms(block['p99_ms'])}" if block.get("p50_ms") is not None else
+                     f"avg {human_ms(block['avg_ms'])}")
         lines.append(f"  {label:<10}  {_count(block['rows']):>10} rows  {quantiles}"
-                     f"  max {_dur(block['max_ms'])}")
+                     f"  max {human_ms(block['max_ms'])}")
     lines.append("  where the waits land (served / refused inside each bucket):")
     for bucket in wait["buckets"]:
         bar = "#" * min(40, bucket["count"] * 40 // max(1, max(b["count"] for b in wait["buckets"])))
@@ -200,13 +278,16 @@ def digest_text(
         lines.append(f"  gate ran on {_count(gated['rows'])} rows; {_count(loads['rows'])} of them paid a load"
                      f" ({_rate(loads['rows'], gated['rows'])})")
         if loads["rows"]:
-            lines.append(f"  a load cost  p50 {_dur(loads['p50_ms'])}  p90 {_dur(loads['p90_ms'])}"
-                         f"  p99 {_dur(loads['p99_ms'])}  max {_dur(loads['max_ms'])}"
-                         f"  avg {_dur(loads['avg_ms'])}")
+            lines.append(f"  a load cost  p50 {human_ms(loads['p50_ms'])}  p90 {human_ms(loads['p90_ms'])}"
+                         f"  p99 {human_ms(loads['p99_ms'])}  max {human_ms(loads['max_ms'])}"
+                         f"  avg {human_ms(loads['avg_ms'])}")
             for bucket in load["buckets"]:
                 lines.append(f"    {bucket['bucket']:<10} {_count(bucket['count']):>10}")
         else:
             lines.append("  every gated row found its model already resident: no swap to price")
+
+    # --- measured costs (#413). Its own function, and its own block: see `_measured_lines`.
+    lines.extend(_measured_lines(measured))
 
     # --- the shadows. This is the section #381, #393 and #355 will be tuned from, and the only section
     # where "0" and "off" are different answers, so the switch states are printed beside it.
@@ -220,8 +301,8 @@ def digest_text(
                                       verdicts["backlog"]["verdicts"]))
     idle = verdicts["backlog"]["idle_fill"]
     if idle["rows"]:
-        lines.append(f"      the passed-over rows waited {_dur(idle['avg_wait_ms'])} on average; the"
-                     f" waiter preferred over them had waited {_dur(idle['avg_alt_wait_ms'])}")
+        lines.append(f"      the passed-over rows waited {human_ms(idle['avg_wait_ms'])} on average; the"
+                     f" waiter preferred over them had waited {human_ms(idle['avg_alt_wait_ms'])}")
         lines.append(f"      candidates that machine could have served: avg {idle['avg_alt_count']},"
                      f" max {_count(idle['max_alt_count'])}")
     startability = verdicts["backlog"].get("startability") or {}
@@ -240,8 +321,8 @@ def digest_text(
                      f" over {_count(conv['conversations'])} conversations"
                      f" ({_count(conv['chained_rows'])} chained turns, max turn {conv['max_turn']})")
         lines.append(f"      a hold would have covered {_count(conv['shadow_eligible'])} of them,"
-                     f" saving {_dur(conv['saved_ms'])} of re-prefill at a mean hold of"
-                     f" {_dur(conv['avg_hold_ms'])}; {_count(conv['interrupts'])} interruptions")
+                     f" saving {human_ms(conv['saved_ms'])} of re-prefill at a mean hold of"
+                     f" {human_ms(conv['avg_hold_ms'])}; {_count(conv['interrupts'])} interruptions")
     else:
         lines.append("  conversations     no conversation identity in this window"
                      " (no chat traffic, or the telemetry is off)")
@@ -257,8 +338,8 @@ def digest_text(
             name = _name(row["server_name"] or f"#{row['server_id']}", 24)
             lines.append(f"  {name:<24} {_count(row['requests']):>9} {_count(row['served']):>9}"
                          f" {_count(row['faults']):>8} {_count(row['abandoned']):>6}"
-                         f" {_count(row['swaps']):>7} {_dur(row['swap_ms']):>9}"
-                         f" {_dur(row['avg_wait_ms']):>9} {_dur(row['max_wait_ms']):>9}")
+                         f" {_count(row['swaps']):>7} {human_ms(row['swap_ms']):>9}"
+                         f" {human_ms(row['avg_wait_ms']):>9} {human_ms(row['max_wait_ms']):>9}")
             extra = []
             if row["backlog_cross_server"]:
                 extra.append(f"cross-server {row['backlog_cross_server']}")
@@ -277,7 +358,7 @@ def digest_text(
             lines.append(f"  {_name(row['model'], 44):<44} {_count(row['requests']):>9}"
                          f"  served {_count(row['served']):>9}  faults {_count(row['faults']):>7}"
                          f"  refused {_count(row['refusals']):>8}  gone {_count(row['abandoned']):>5}"
-                         f"  swaps {_count(row['swaps']):>6}  max wait {_dur(row['max_wait_ms'])}")
+                         f"  swaps {_count(row['swaps']):>6}  max wait {human_ms(row['max_wait_ms'])}")
     lines.append("")
     lines.append(rule())
     lines.append("Counts are computed by the database over the window above; the router's own pre-warm")
