@@ -89,6 +89,13 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # There is no tuning knob beside it: unlike #352's flip window it has nothing to limit, because it
     # moves no client and dispatches nothing — the acting half is #315 itself.
     "backlog_shadow_enabled": (bool, None, None),  # #315 shadow kill switch, read per dispatch
+    # Rotation-lease shadow (#381 Phase 1): read per candidate beside #344's, records-only like the four
+    # shadows above. Off means the lease question is never asked and the six `shadow_lease_*` columns
+    # stay NULL. There is no tuning knob beside it either, and deliberately so: the grace it measures is
+    # `model_swap_quiet_period_s`, which #400 shipped as an acting knob, and a shadow does not get to
+    # invent a second grace beside the one the router enforces. Its ceiling — the number that would end
+    # a burst — is #381's acting commit, and it has to come from a measured hand-over cost (#413).
+    "lease_shadow_enabled": (bool, None, None),  # #381 shadow kill switch, read per candidate
     # Pin displacement shadow (#352): also read per dispatch, and also records-only. The switch off
     # means the planner asks nothing and the three flip columns stay NULL; the window is the
     # flip-rate limit the verdicts are measured against, and 0 turns the limit off without turning

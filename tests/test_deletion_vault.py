@@ -711,14 +711,13 @@ def test_the_table_is_declared_with_the_columns_the_purge_needs():
     assert table.columns["hold_reason"].nullable is True
 
 
-def test_the_revision_chain_stays_linear_and_ends_at_the_benchmark_table():
-    """One head, and it has moved past #353's locale column and #397's startability column: **#413**'s
-    `modelbenchmark` table extends it.
+def test_the_revision_chain_stays_linear():
+    """One head, and the tip is pinned rather than derived: a revision that forks the chain, or a head
+    left behind beside it, is what this catches.
 
-    The tip is asserted rather than any one revision's own position, because a revision that forks the
-    chain or a head left behind is what this catches. Every revision's place in the order is guarded in
-    `tests/test_warm_gate_ledger.py`.
+    The literal below moves with every migration — that is the point, and the reason the name does not
+    name the tip. Every revision's *place* in the order is guarded in `tests/test_warm_gate_ledger.py`.
     """
     from llm_router.schema_gate import head_revision
 
-    assert head_revision() == "d5a9c2f7b1e8"  # #413
+    assert head_revision() == "e7b3c4a8d1f5"  # #381

@@ -61,6 +61,7 @@ SERVER_A = f"digest-srv-a-{_TAG}"     # owned by the non-admin viewer
 SERVER_B = f"digest-srv-b-{_TAG}"     # owned by the stranger
 CONV_A = "c0ffee" + _TAG[:26]         # conversation ids are hashes; these are opaque to the router
 CONV_B = "beef" + _TAG[:28]
+LEASE_RESIDENT = f"digest-resident-{_TAG}"  # the model #381's lease rows name as the machine's holder
 
 
 def _seed() -> dict:
@@ -154,6 +155,10 @@ def _seed() -> dict:
                     conversation_id=CONV_A, conv_turn_no=3, conv_prefix_blocks=2,
                     conv_chain_chars=4_000, shadow_conv_eligible=True,
                     shadow_hold_ms=60_000, shadow_saved_ms=1_234,
+                    # #381: deliberately no lease columns. This row's `warm_gate_ms` is 0 — the model was
+                    # already on the machine, so there was no hand-over for the rule to weigh and every
+                    # column stays NULL (#66). `evaluated` is therefore 2 of the 4 rows on machine A, and
+                    # the digest has to say so rather than counting a silent row as agreement.
                 ),
                 # Another account's request on the viewer's machine, and the only row that paid for a
                 # load. Its eviction verdict and its first turn are what the masked detail page shows.
@@ -164,6 +169,14 @@ def _seed() -> dict:
                     shadow_evict_verdict="evict", shadow_evict_model=f"digest-evicted-{_TAG}",
                     shadow_evict_cost_ms=900, shadow_evict_saved_ms=5_000, shadow_evict_waiters=3,
                     conversation_id=CONV_B, conv_turn_no=1,
+                    # #381: the machine changed hands for this request — `warm_gate_ms` 6 500 is the load
+                    # it paid — and the lease rule agrees with that: the resident's burst had run out, so
+                    # there was nothing to hold and the hand-over was granted. The waiting spent here
+                    # belongs to the model being pushed out, which is why the granted column is read
+                    # apart from the held one rather than added to it.
+                    shadow_lease_verdict="granted", shadow_lease_owner=LEASE_RESIDENT,
+                    shadow_lease_wait_ms=4_000, shadow_lease_waiters=2,
+                    shadow_lease_age_ms=45_000,
                 ),
                 # The stranger's own machine: invisible to the A owner, so it is the row the scope test
                 # expects to find *not* in their digest.
@@ -212,6 +225,15 @@ def _seed() -> dict:
                     backlog_alt_model=MODEL, backlog_alt_count=4, backlog_alt_startable="loadable",
                     conversation_id=CONV_A, conv_turn_no=4,
                     shadow_conv_eligible=False, shadow_interrupt_id=CONV_B,
+                    # #381: the shape the ceiling exists to break, and the one row in this dataset that
+                    # shows the shadow writing on a *served* row. The machine was asked straight back to
+                    # the model its last swap dropped 22 s ago — `age_ms` is that interval — so the lease
+                    # rule would have kept it there and this caller waited 8 s behind the hold before it
+                    # was admitted anyway. That is the interval #381's acting default has to sit above,
+                    # and the reason `age_ms` is the one column the digest gets exact quantiles for.
+                    shadow_lease_verdict="rotation", shadow_lease_owner=LEASE_RESIDENT,
+                    shadow_lease_hold_ms=2_000, shadow_lease_wait_ms=8_000,
+                    shadow_lease_waiters=1, shadow_lease_age_ms=22_000,
                 ),
             }
             for row in rows.values():
@@ -427,6 +449,14 @@ def test_digest_reports_what_a_shadow_actually_judged():
     assert verdicts["evict"]["evaluated"] == 1
     assert verdicts["evict"]["verdicts"]["evict"] == 1
 
+    # #381's lease: two rows carried a verdict, one on each side of the trade the ceiling has to be
+    # priced from. The other four verdicts are printed as zeroes rather than omitted, because a reader
+    # deciding whether a fleet ping-pongs wants the absence stated.
+    lease = verdicts["lease"]
+    assert lease["evaluated"] == 2
+    assert lease["verdicts"] == {
+        "burst": 0, "rotation": 1, "released": 0, "granted": 1, "cooldown": 0, "unknown": 0}
+
     backlog = verdicts["backlog"]
     assert backlog["evaluated"] == 2
     assert backlog["verdicts"]["same"] == 1
@@ -459,6 +489,49 @@ def test_digest_prices_the_conversations_a_lease_would_hold():
     assert conv["interrupts"] == 1
 
 
+def test_the_lease_block_shows_both_sides_of_the_trade_a_ceiling_would_make():
+    """The verdict counts cannot answer the question #381 Phase 1 exists to answer.
+
+    `rotation 1` says a machine was asked straight back to what its last swap dropped; it does not say
+    *how long ago that swap was*, and the interval is the only population a ceiling can be chosen from —
+    a ceiling below it breaks nothing, a ceiling above it holds machines the fleet does not want held.
+    So the digest gets exact quantiles of that interval, and the two sums the ceiling has to be worth:
+    what a hold costs the caller it delays, and what it saves the cohort it protects. Both sides are
+    printed because a rule that holds every machine forever is as expensive as one that never holds, and
+    the ledger cannot tell those fleets apart from its held count alone.
+    """
+    lease = _digest()["verdicts"]["lease"]
+
+    # One `rotation` row, 22 s between the swap that dropped the wanted model and the swap asked for now.
+    age = lease["rotation_age"]
+    assert age["rows"] == 1 and age["max_ms"] == 22_000
+    assert age["p50_ms"] == 22_000 and age["p90_ms"] == 22_000
+
+    # The one held row: a caller with 2 s of quiet period still to run, in front of one waiter who had
+    # already waited 8 s on this machine for the model the answer declined.
+    assert lease["held_rows"] == 1
+    assert lease["hold_left"]["rows"] == 1 and lease["hold_left"]["max_ms"] == 2_000
+    assert lease["wait_spent"]["rows"] == 1 and lease["wait_spent"]["max_ms"] == 8_000
+    assert lease["held_wait_ms"] == 8_000 and lease["held_waiters"] == 1
+    assert lease["max_hold_left_ms"] == 2_000
+
+    # And the hand-over side: the `granted` row spent 4 s of waiting belonging to the model it pushed
+    # out, across two callers — read against the hold's 8 s, this is a window where holding cost more
+    # than handing over did.
+    assert lease["granted_rows"] == 1
+    assert lease["granted_wait_ms"] == 4_000 and lease["granted_waiters"] == 2
+    # The max is over every judged row, not per side, which is what makes it a fleet figure.
+    assert lease["max_waiters"] == 2
+
+    # A window with no `rotation` row must say the fleet did not ping-pong, and not print an empty
+    # distribution — a reader of a container they cannot log into reads absence as a finding (#66).
+    blank = copy.deepcopy(_digest())
+    blank["verdicts"]["lease"]["rotation_age"] = {"rows": 0, "avg_ms": None, "max_ms": None,
+                                                  "p50_ms": None, "p90_ms": None, "p99_ms": None}
+    text = digest_text(blank, period="in the last 24 hours", switches={})
+    assert "no machine was asked straight back to what its last swap dropped" in text
+
+
 def test_a_window_with_no_traffic_reports_nothing_measured_not_zero():
     """An empty ledger and a quiet fleet are different sentences, and #397's acting commit is chosen
     from the difference between `judged 0` and `not measured`."""
@@ -468,7 +541,7 @@ def test_a_window_with_no_traffic_reports_nothing_measured_not_zero():
     totals = digest["totals"]
     assert totals["requests"] == 0 and totals["served"] == 0
     assert totals["first_ts"] is None and totals["last_ts"] is None
-    for name in ("flip", "evict", "backlog"):
+    for name in ("flip", "evict", "backlog", "lease"):
         assert digest["verdicts"][name]["evaluated"] == 0
     assert digest["verdicts"]["conversation"]["rows"] == 0
     assert digest["queue_wait"]["all"]["rows"] == 0
@@ -492,11 +565,20 @@ def test_digest_groups_by_machine_and_by_name():
     assert a["avg_wait_ms"] == 6_500.0 and a["max_wait_ms"] == 8_000
     assert a["backlog_idle_fill"] == 1 and a["backlog_cross_server"] == 0
     assert a["pin_displaced"] == 1 and a["evict_worth_it"] == 1
+    # #381: both of this machine's lease rows are on it, so the held and rotation counts and the worst
+    # ping-pong interval are read per machine rather than off the fleet's average — a fleet where one
+    # box thrashes between two models every turn looks mild in an aggregate and terrible here.
+    assert a["lease_held"] == 1 and a["lease_rotation"] == 1
+    assert a["max_rotation_age_ms"] == 22_000
 
     b = by_server[SERVER_B]
     assert b["requests"] == 3 and b["served"] == 1 and b["faults"] == 1
     # The gap row sits on B and is not a fault beside B's real 5xx (#234).
     assert b["swaps"] == 0 and b["max_swap_ms"] is None
+    # B never had a hand-over decided on it, so both counts are zero and the interval is absent — a
+    # machine that has not rotated, not a machine whose rotation went unmeasured (#66).
+    assert b["lease_held"] == 0 and b["lease_rotation"] == 0
+    assert b["max_rotation_age_ms"] is None
 
     by_model = {r["model"]: r for r in digest["per_model"]}
     # Nine of the ten rows asked this one name — the starved row asked the other — so a table grouped by
@@ -602,6 +684,12 @@ def test_owner_sees_a_strangers_row_on_their_machine_without_the_identity():
     assert mine["warm_gate_ms"] == 6_500
     assert mine["prompt_tokens"] == 50
     assert mine["shadow_evict_verdict"] == "evict"
+    # #381: the lease columns survive masking for the same reason #344's do — every one describes the
+    # machine the request landed on, and that machine's owner is allowed to know what their own engine
+    # was being kept on. What the stranger's key and name were is not in the same category.
+    assert mine["shadow_lease_verdict"] == "granted"
+    assert mine["shadow_lease_owner"] == LEASE_RESIDENT
+    assert mine["shadow_lease_age_ms"] == 45_000
     assert mine["server_name"] == SERVER_A
 
 
@@ -691,6 +779,13 @@ def test_request_detail_is_linked_from_the_log_and_shows_the_verdicts():
         assert "idle_fill" in detail.text
         assert "loadable" in detail.text
         assert "Could it start there?" in detail.text
+        # #381: the lease block, on the one row in this dataset whose verdict is `rotation`. The four
+        # figures the digest prints as a window's distribution are printed here for one request, because
+        # the question a reader brings to a single strange row is "which model was this machine being
+        # kept on, and what did that cost me".
+        assert "Rotation-lease shadow" in detail.text
+        assert "rotation" in detail.text
+        assert LEASE_RESIDENT in detail.text
 
     # A row a normal user has no claim on answers the same sentence as a row that does not exist.
     with TestClient(app) as c:

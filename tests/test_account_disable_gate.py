@@ -1028,9 +1028,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # machine per day), because a benchmark is only comparable across machines if every machine is
     # asked the same question, and the only way to make that question adjustable at all is to make it
     # configurable. It adds no behaviour an operator gets by default: the button is the switch, and
-    # owner-or-admin plus the idle-only rule are its guards.
+    # owner-or-admin plus the idle-only rule are its guards. #381 Phase 1's rotation-lease kill switch
+    # then took it to (127, 104): one field, and unlike the residency and eviction shadows it defaults
+    # **on**, so a field really is a behaviour — the intervals a future rotation ceiling is chosen from
+    # start being recorded the moment the image is deployed.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (126, 103)
+    assert (fields, runtime) == (127, 104)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

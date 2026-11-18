@@ -730,6 +730,32 @@ class RequestLog(SQLModel, table=True):
     shadow_evict_cost_ms: int | None = None
     shadow_evict_saved_ms: int | None = None
     shadow_evict_waiters: int | None = None
+    # Rotation-lease shadow (#381 Phase 1), evaluated at the same instant as the five above — where
+    # #333's guard decides whether this machine may change hands at all — and acted on by nothing.
+    # #344 asks a pairwise question ("is pushing *this* resident out worth *this* load"); these six
+    # columns ask the per-machine one #381's ruling called for: **who owns this machine next, and who
+    # waits**. `shadow_lease_verdict` is the vocabulary `routing/lease` defines (`burst` / `rotation` /
+    # `released` / `granted` / `cooldown` / `unknown`), each name saying both what the grace half of the
+    # rule would do and whether today's guard agrees. `shadow_lease_owner` is the model the rule names
+    # as the machine's current holder — the model the rule keeps it on or releases it from; the
+    # model pushed out on a hand-over is already on this same row as `shadow_evict_model`, so nothing
+    # here repeats it. `shadow_lease_hold_ms` is how long this caller would wait for that answer: the
+    # grace still running. `shadow_lease_wait_ms` and `shadow_lease_waiters` are the waiting that answer
+    # spends — the live waiters on this machine for the model the answer declines to serve, as accrued
+    # seconds and as callers, because the same milliseconds mean different things at one request and at
+    # twenty. `shadow_lease_age_ms` is the rotation clock: how long since this machine's last
+    # router-caused swap, and on a `rotation` row the interval between the swap that let the wanted model
+    # go and the one being asked for now — which is the distribution #381's ceiling has to be chosen
+    # from, and the reason the phase ships with no ceiling of its own. NULL on a row means the question
+    # was never asked: the switch off, not a single-model host, the wanted model already resident,
+    # nothing else resident, or a machine never queued on for the two wait columns (#66 — absent, never
+    # zero). Nothing held, delayed or reordered anything.
+    shadow_lease_verdict: str | None = None
+    shadow_lease_owner: str | None = None
+    shadow_lease_hold_ms: int | None = None
+    shadow_lease_wait_ms: int | None = None
+    shadow_lease_waiters: int | None = None
+    shadow_lease_age_ms: int | None = None
     # Shared-backlog shadow (#315), computed at each freed slot and acted on by nothing: what one
     # fleet-wide queue would have handed this machine's slot, beside what the machine's own queue
     # actually chose. `backlog_verdict` is the vocabulary `routing/shared_backlog` defines

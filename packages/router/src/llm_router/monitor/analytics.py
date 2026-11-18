@@ -38,6 +38,12 @@ from ..routing.displacement import (
     VERDICT_DISPLACED,
     VERDICTS,
 )
+from ..routing.lease import (
+    HELD_VERDICTS,
+    LEASE_VERDICTS,
+    VERDICT_GRANTED,
+    VERDICT_ROTATION,
+)
 from ..routing.metrics import metrics_registry
 from ..routing.residency import _EVICT_ENFORCE_RATIO, EVICT_VERDICTS, VERDICT_COSTLY, VERDICT_EVICT
 # #408's digest counts both shadow vocabularies in one dict, and both modules call theirs `VERDICTS`.
@@ -2033,6 +2039,7 @@ async def routing_digest(
         "flip": await _verdict_counts(db, RequestLog.flip_verdict, VERDICTS, conds),
         "evict": await _verdict_counts(db, RequestLog.shadow_evict_verdict, EVICT_VERDICTS, conds),
         "backlog": await _verdict_counts(db, RequestLog.backlog_verdict, BACKLOG_VERDICTS, conds),
+        "lease": await _verdict_counts(db, RequestLog.shadow_lease_verdict, LEASE_VERDICTS, conds),
     }
 
     # #315's cross-tab, and the one column that decides whether #397's acting commit has evidence yet.
@@ -2074,6 +2081,55 @@ async def routing_digest(
         "max_alt_count": int(idle_row[3]) if idle_row[3] is not None else None,
         "avg_alt_count": round(idle_row[4], 1) if idle_row[4] is not None else None,
     }
+
+    # --- #381 Phase 1: the lease's own shape, which the verdict histogram above cannot give. Counting
+    # `rotation` rows says how often machines ping-pong; only the *interval* between the swap that let a
+    # model go and the swap asked for now says what a ceiling would have to be to break that ping-pong
+    # without holding a machine longer than its traffic wants. So `rotation_age` carries exact quantiles:
+    # it is the one distribution #381's acting default is chosen from, and the reason the phase ships
+    # with no default at all — the maintainer turned down arithmetic done by hand from a single observed
+    # warm-gate figure, and this is the arithmetic he asked for instead.
+    #
+    # The other two columns are read for their mean and max rather than percentiles: a reader deciding
+    # whether the rule costs anything wants "how long does a held caller wait, and how much waiting does
+    # the hold buy", not a tail. Both are over the verdicts where the rule keeps the machine where it is
+    # (`HELD_VERDICTS`), because the waiting on a `granted` row belongs to a different model — the one
+    # being pushed out — and reading the two sums together would turn the trade the ceiling is priced from
+    # into one total. Granted is therefore summed beside held, never into it.
+    lease = out["verdicts"]["lease"]
+    held = cast("ColumnElement[Any]", RequestLog.shadow_lease_verdict.in_(HELD_VERDICTS))
+    granted = cast("ColumnElement[Any]", RequestLog.shadow_lease_verdict == VERDICT_GRANTED)
+    lease["rotation_age"] = await _distribution(
+        db, RequestLog.shadow_lease_age_ms, conds,
+        extra=[RequestLog.shadow_lease_verdict == VERDICT_ROTATION],
+    )
+    lease["hold_left"] = await _distribution(
+        db, RequestLog.shadow_lease_hold_ms, conds, extra=[held], quantiles=())
+    lease["wait_spent"] = await _distribution(
+        db, RequestLog.shadow_lease_wait_ms, conds, extra=[held], quantiles=())
+    # Both sides of the trade in one pass: what a hold costs the caller it delays, and what it saves the
+    # cohort it protects, as callers and as accrued seconds. Held and granted sit in the same row because
+    # the interesting finding is their *ratio* — a fleet where holds buy far more waiting than they cost
+    # is the fleet that wants a ceiling, and one where they do not is the fleet that should not have one.
+    lease_sums = (await db.exec(
+        select(
+            _flag(held), _flag(granted),
+            func.coalesce(func.sum(case((held, RequestLog.shadow_lease_wait_ms), else_=0)), 0),
+            func.coalesce(func.sum(case((held, RequestLog.shadow_lease_waiters), else_=0)), 0),
+            func.max(RequestLog.shadow_lease_waiters),
+            func.coalesce(func.sum(case((granted, RequestLog.shadow_lease_wait_ms), else_=0)), 0),
+            func.coalesce(func.sum(case((granted, RequestLog.shadow_lease_waiters), else_=0)), 0),
+            func.max(RequestLog.shadow_lease_hold_ms),
+        ).where(*conds, RequestLog.shadow_lease_verdict.is_not(None))
+    )).one()
+    lease["held_rows"] = int(lease_sums[0] or 0)
+    lease["granted_rows"] = int(lease_sums[1] or 0)
+    lease["held_wait_ms"] = int(lease_sums[2] or 0)
+    lease["held_waiters"] = int(lease_sums[3] or 0)
+    lease["max_waiters"] = int(lease_sums[4]) if lease_sums[4] is not None else None
+    lease["granted_wait_ms"] = int(lease_sums[5] or 0)
+    lease["granted_waiters"] = int(lease_sums[6] or 0)
+    lease["max_hold_left_ms"] = int(lease_sums[7]) if lease_sums[7] is not None else None
 
     # --- #165 Phase 1/2's conversation columns: how much of the window's traffic is chat-shaped enough
     # to carry a conversation identity at all, and what the residency shadow thought holding would have
@@ -2126,6 +2182,19 @@ async def routing_digest(
                 _flag(RequestLog.backlog_verdict == VERDICT_IDLE_FILL),
                 _flag(RequestLog.flip_verdict == VERDICT_DISPLACED),
                 _flag(RequestLog.shadow_evict_verdict == VERDICT_EVICT),
+                # #381: the lease verdicts here for the same reason the backlog ones are — "this machine
+                # is being kept on one model while its queue wants another" is a fact about the machine
+                # that chose to, and a fleet-wide held count that looks mild can be one machine thrashing
+                # between two models every turn. `lease_held` covers every verdict that keeps the machine
+                # where it is; `lease_rotation` is the subset being asked straight back to what its last
+                # swap let go, and `lease_max_rotation_age_ms` is that machine's own worst ping-pong
+                # interval — the number its ceiling has to be bigger than, read per machine rather than
+                # off the fleet's aggregate, because a 3-model box and a 12-model box do not want one
+                # number.
+                _flag(RequestLog.shadow_lease_verdict.in_(HELD_VERDICTS)),
+                _flag(RequestLog.shadow_lease_verdict == VERDICT_ROTATION),
+                func.max(case((RequestLog.shadow_lease_verdict == VERDICT_ROTATION,
+                               RequestLog.shadow_lease_age_ms))),
             )
             .outerjoin(Server, RequestLog.server_id == Server.id)
             .where(*conds, RequestLog.server_id.is_not(None))
@@ -2145,9 +2214,13 @@ async def routing_digest(
             "max_wait_ms": int(max_wait) if max_wait is not None else None,
             "backlog_cross_server": int(cross), "backlog_idle_fill": int(idle_fill),
             "pin_displaced": int(displaced), "evict_worth_it": int(evictable),
+            "lease_held": int(lease_held), "lease_rotation": int(lease_rotation),
+            "max_rotation_age_ms": (int(max_rotation_age)
+                                    if max_rotation_age is not None else None),
         }
         for (sid, name, count, served, faults, abandoned, swaps, swap_ms, max_swap,
-             avg_wait, max_wait, cross, idle_fill, displaced, evictable) in server_rows
+             avg_wait, max_wait, cross, idle_fill, displaced, evictable,
+             lease_held, lease_rotation, max_rotation_age) in server_rows
     ]
 
     # --- per name. A waiting bound is a per-name decision (#393's per-model depth bound), so "is one
@@ -2509,6 +2582,25 @@ def _request_row(
         "shadow_evict_cost_ms": log.shadow_evict_cost_ms,
         "shadow_evict_saved_ms": log.shadow_evict_saved_ms,
         "shadow_evict_waiters": log.shadow_evict_waiters,
+        # #381 Phase 1: the rotation lease — which model the grace half of the rule keeps this machine
+        # on, how long the caller wanting the other one waits for that answer, the waiting on this
+        # machine that answer spends, and how long the machine has been rotating. Where #344's five
+        # columns above ask whether pushing the resident out was *worth it*, these six say what the
+        # rule does with the machine regardless: #344's question only exists when something is resident
+        # to push, and a machine held by #333's ping-pong timer answers that question with `cooldown`
+        # and stops there. Same masking rule as the five above — every one describes the machine the
+        # request landed on, which is what that machine's owner is allowed to know about their own
+        # engine (#206). NULL where the rule had nothing to say (#66): the switch off, not a
+        # single-model host, the wanted model already resident, nothing else resident, and for the two
+        # wait columns a machine this router has never queued on or a verdict with no side to spend.
+        # Read `shadow_lease_hold_ms` against `queue_wait_ms` on the same row: on a request the quiet
+        # period queued, the second is the first acting.
+        "shadow_lease_verdict": log.shadow_lease_verdict,
+        "shadow_lease_owner": log.shadow_lease_owner,
+        "shadow_lease_hold_ms": log.shadow_lease_hold_ms,
+        "shadow_lease_wait_ms": log.shadow_lease_wait_ms,
+        "shadow_lease_waiters": log.shadow_lease_waiters,
+        "shadow_lease_age_ms": log.shadow_lease_age_ms,
         # #315: the shared-backlog counterfactual for this row's dispatch — who one global queue
         # would have put in this machine's slot instead, and how long that waiter had already been
         # waiting. The verdict and its rank are the router's own queue decision, so they survive
@@ -2601,6 +2693,17 @@ async def recent_requests(
     which is most of the ledger. They are NULL on the rows where no question was asked: the switch
     off, not a single-model host, the wanted model already resident, nothing else resident, a machine
     this router has never queued on, or a refusal that is not about a swap.
+
+    #381 adds the rotation lease's six (`shadow_lease_verdict`, `shadow_lease_owner`,
+    `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms`): of
+    the models this machine's traffic moves between, which one the grace half of the lease rule names as
+    the machine holds now and keeps or releases, how long the caller wanting the other waits, how much
+    waiting on that machine the answer spends — as accrued seconds and as callers — and how long the
+    machine has been on its current owner. On a `rotation` row that last figure is the interval between
+    the swap that let this request's model go and the swap being asked for now, which is the number a
+    rotation ceiling has to be chosen from. Like #344's five, all six describe the machine rather than
+    the caller's routing map and are never masked; unlike them they are also written on rows where no
+    swap was worth anything, because the lease asks about the machine, not about the price.
 
     #315 adds the shared-backlog shadow's six (`backlog_verdict`, `backlog_alt_rank`,
     `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, and since #397

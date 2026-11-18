@@ -189,6 +189,43 @@
     <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this is not a single-model host, the wanted model was already resident, nothing else was resident, or the row predates #344.{% endtrans %}</p>
   {% endif %}
 
+  <h2>{% trans %}Rotation-lease shadow{% endtrans %} (#381)</h2>
+  {% if row.shadow_lease_verdict %}
+    <table class="data kv">
+      <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.shadow_lease_verdict }}</td></tr>
+      <tr>
+        <th>{% trans %}Model held or released{% endtrans %}</th>
+        <td>{{ row.shadow_lease_owner or '—' }}
+          <div class="hint">{% trans trimmed %}The model the grace rule keeps this machine on while its burst is still arriving, or the one it hands over to once the burst closes. Recorded, never acted on: the machine went where #333's guard and #400's quiet period sent it.{% endtrans %}</div>
+        </td>
+      </tr>
+      <tr>
+        <th>{% trans %}Hold left for this caller{% endtrans %}</th>
+        <td>
+          {% if row.shadow_lease_hold_ms is not none %}{{ row.shadow_lease_hold_ms | nsep }} ms{% else %}—{% endif %}
+          <div class="hint">{% trans trimmed %}How much of the quiet period was still running when this request asked for the other model. On a request the quiet period queued, read it against the queue wait: the second is the first acting.{% endtrans %}</div>
+        </td>
+      </tr>
+      <tr>
+        <th>{% trans %}Waiting it spends{% endtrans %}</th>
+        <td>
+          {% if row.shadow_lease_wait_ms is not none %}{{ row.shadow_lease_wait_ms | nsep }} ms{% else %}—{% endif %}
+          {% if row.shadow_lease_waiters is not none %}({{ row.shadow_lease_waiters | nsep }} waiting){% endif %}
+          <div class="hint">{% trans trimmed %}The waiting on this machine belonging to the model the answer declines to serve — the one being asked for while the machine is held, the one being pushed out on a hand-over. Same machine, not the whole fleet: #393's shared backlog is what turns it into fleet-wide demand.{% endtrans %}</div>
+        </td>
+      </tr>
+      <tr>
+        <th>{% trans %}Rotation clock{% endtrans %}</th>
+        <td>
+          {% if row.shadow_lease_age_ms is not none %}{{ row.shadow_lease_age_ms | nsep }} ms{% else %}—{% endif %}
+          <div class="hint">{% trans trimmed %}How long since this machine last changed hands. On a <code>rotation</code> row it is also the interval between the swap that let this request's model go and the swap being asked for now — the number a rotation ceiling has to be chosen from.{% endtrans %}</div>
+        </td>
+      </tr>
+    </table>
+  {% else %}
+    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this is not a single-model host, the wanted model was already resident, nothing else was resident for the machine to hand over, or the row predates #381. Absent is not "the rule would have let it go".{% endtrans %}</p>
+  {% endif %}
+
   <h2>{% trans %}Pin-displacement shadow{% endtrans %} (#352)</h2>
   {% if row.flip_verdict %}
     <table class="data kv">

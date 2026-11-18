@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-19 01:03+1100\n"
+"POT-Creation-Date: 2026-11-19 02:32+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -1780,7 +1780,7 @@ msgstr ""
 " arrr."
 
 #: packages/router/src/llm_router/templates/analytics.html:438
-#: packages/router/src/llm_router/templates/request_detail.html:197
+#: packages/router/src/llm_router/templates/request_detail.html:234
 msgid "Pinned server"
 msgstr "Pinned server, arrr"
 
@@ -2473,7 +2473,7 @@ msgstr "No requests logged in the ship's book, arrr."
 
 #: packages/router/src/llm_router/templates/digest.html:2
 #: packages/router/src/llm_router/templates/digest.html:7
-#: packages/router/src/llm_router/templates/request_detail.html:255
+#: packages/router/src/llm_router/templates/request_detail.html:292
 msgid "Routing digest"
 msgstr "Ye Olde Routing digest"
 
@@ -4367,6 +4367,7 @@ msgstr "Shared-backlog shadow, arrr"
 #: packages/router/src/llm_router/templates/request_detail.html:137
 #: packages/router/src/llm_router/templates/request_detail.html:170
 #: packages/router/src/llm_router/templates/request_detail.html:195
+#: packages/router/src/llm_router/templates/request_detail.html:232
 msgid "Verdict"
 msgstr "Verdict, arrr"
 
@@ -4455,14 +4456,92 @@ msgstr ""
 "predates #344, arrr."
 
 #: packages/router/src/llm_router/templates/request_detail.html:192
+msgid "Rotation-lease shadow"
+msgstr "Rotation-lease shadow, arrr"
+
+#: packages/router/src/llm_router/templates/request_detail.html:197
+msgid "Model held or released"
+msgstr "Model held or released, arrr"
+
+#: packages/router/src/llm_router/templates/request_detail.html:199
+msgid ""
+"The model the grace rule keeps this machine on while its burst is still "
+"arriving, or the one it hands over to once the burst closes. Recorded, "
+"never acted on: the machine went where #333's guard and #400's quiet period"
+" sent it."
+msgstr ""
+"The model the grace rule keeps this machine on while its burst be still "
+"arriving, or the one it hands over to once the burst closes. Recorded, "
+"ne'er acted on: the machine went where #333's guard and #400's quiet period"
+" sent it, arrr."
+
+#: packages/router/src/llm_router/templates/request_detail.html:203
+msgid "Hold left for this caller"
+msgstr "Hold left fer this caller"
+
+#: packages/router/src/llm_router/templates/request_detail.html:206
+msgid ""
+"How much of the quiet period was still running when this request asked for "
+"the other model. On a request the quiet period queued, read it against the "
+"queue wait: the second is the first acting."
+msgstr ""
+"How much of the quiet period was still running when this request asked fer "
+"the other model. On a request the quiet period queued, read it against the "
+"queue wait: the second be the first acting, arrr."
+
+#: packages/router/src/llm_router/templates/request_detail.html:210
+msgid "Waiting it spends"
+msgstr "Waiting it spends, arrr"
+
+#: packages/router/src/llm_router/templates/request_detail.html:214
+msgid ""
+"The waiting on this machine belonging to the model the answer declines to "
+"serve — the one being asked for while the machine is held, the one being "
+"pushed out on a hand-over. Same machine, not the whole fleet: #393's shared"
+" backlog is what turns it into fleet-wide demand."
+msgstr ""
+"The waiting on this machine belonging to the model the answer declines to "
+"serve — the one being asked fer while the machine be held, the one being "
+"pushed out on a hand-over. Same machine, nay the whole fleet: #393's shared"
+" backlog be what turns it into fleet-wide demand, arrr."
+
+#: packages/router/src/llm_router/templates/request_detail.html:218
+msgid "Rotation clock"
+msgstr "Rotation clock, arrr"
+
+#: packages/router/src/llm_router/templates/request_detail.html:221
+msgid ""
+"How long since this machine last changed hands. On a <code>rotation</code> "
+"row it is also the interval between the swap that let this request's model "
+"go and the swap being asked for now — the number a rotation ceiling has to "
+"be chosen from."
+msgstr ""
+"How long since this machine last changed hands. On a <code>rotation</code> "
+"row it be also the interval between the swap dat let this request's model "
+"go and the swap being asked fer now — the number a rotation ceiling has to "
+"be chosen from, arrr."
+
+#: packages/router/src/llm_router/templates/request_detail.html:226
+msgid ""
+"Not evaluated: the switch is off, this is not a single-model host, the "
+"wanted model was already resident, nothing else was resident for the "
+"machine to hand over, or the row predates #381. Absent is not \"the rule "
+"would have let it go\"."
+msgstr ""
+"Nay evaluated: the switch be off, this be nay a single-model host, the "
+"wanted model was already resident, nothing else was resident fer the "
+"machine to hand over, or the row predates #381. Absent be nay \"the rule "
+"would have let it go\", arrr."
+
+#: packages/router/src/llm_router/templates/request_detail.html:229
 msgid "Pin-displacement shadow"
 msgstr "Pin-displacement shadow, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:201
+#: packages/router/src/llm_router/templates/request_detail.html:238
 msgid "Cost of moving"
 msgstr "Plunder of moving"
 
-#: packages/router/src/llm_router/templates/request_detail.html:203
+#: packages/router/src/llm_router/templates/request_detail.html:240
 msgid ""
 "What rebuilding this client's prompt elsewhere would spend, read against "
 "the queue wait the move would have removed — the wait is in the Timings "
@@ -4472,7 +4551,7 @@ msgstr ""
 "the queue wait the move would have removed — the wait be in the Timings "
 "table above, arrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:208
+#: packages/router/src/llm_router/templates/request_detail.html:245
 msgid ""
 "Not evaluated: the switch is off, this attempt had no pin, the pinned "
 "server could start it at once, or the row predates #352."
@@ -4480,15 +4559,15 @@ msgstr ""
 "Nay evaluated: the switch be off, this attempt had no pin, the pinned "
 "server could start it at once, or the row predates #352, arrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:211
+#: packages/router/src/llm_router/templates/request_detail.html:248
 msgid "Conversation and residency"
 msgstr "Conversation and residency, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:215
+#: packages/router/src/llm_router/templates/request_detail.html:252
 msgid "Conversation"
 msgstr "Conversation, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:217
+#: packages/router/src/llm_router/templates/request_detail.html:254
 msgid ""
 "An identity the router derived from the request's shape, never from its "
 "content. No prompt, completion or turn text is stored anywhere in the "
@@ -4498,35 +4577,35 @@ msgstr ""
 "content. No prompt, completion or turn text be stored anywhere in the "
 "router (§11), arrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:220
+#: packages/router/src/llm_router/templates/request_detail.html:257
 msgid "Turn"
 msgstr "Turn, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:221
+#: packages/router/src/llm_router/templates/request_detail.html:258
 msgid "Prefix blocks"
 msgstr "Prefix blocks, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:222
+#: packages/router/src/llm_router/templates/request_detail.html:259
 msgid "Chain length"
 msgstr "Chain length, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:225
+#: packages/router/src/llm_router/templates/request_detail.html:262
 msgid "Hold would help?"
 msgstr "Hold would help, matey?"
 
-#: packages/router/src/llm_router/templates/request_detail.html:229
+#: packages/router/src/llm_router/templates/request_detail.html:266
 msgid "Hold"
 msgstr "Hold, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:233
+#: packages/router/src/llm_router/templates/request_detail.html:270
 msgid "Re-prefill saved"
 msgstr "Re-prefill saved, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:238
+#: packages/router/src/llm_router/templates/request_detail.html:275
 msgid "Conversation interrupted"
 msgstr "Conversation interrupted, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:244
+#: packages/router/src/llm_router/templates/request_detail.html:281
 msgid ""
 "The residency shadow did not weigh this dispatch (#165 Phase 2b), so it has"
 " no hold and no saving to report."
@@ -4534,7 +4613,7 @@ msgstr ""
 "The residency shadow did nay weigh this dispatch (#165 Phase 2b), so it has"
 " no hold and no saving to report, arrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:249
+#: packages/router/src/llm_router/templates/request_detail.html:286
 msgid ""
 "No conversation identity on this row: the door does not carry one, the "
 "telemetry is off, or the request was the first turn of something the router"
@@ -4544,7 +4623,7 @@ msgstr ""
 "telemetry be off, or the request was the first turn of something the router"
 " could nay identify, arrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:253
+#: packages/router/src/llm_router/templates/request_detail.html:290
 msgid "Back to the request log"
 msgstr "Back to the request log, arrr"
 
@@ -8452,4 +8531,7 @@ msgstr "· owner deleted user, arrr"
 
 #~ msgid "No account?"
 #~ msgstr "No ship, matey?"
+
+#~ msgid "Machine's next owner"
+#~ msgstr "Machine's next owner, arrr"
 

@@ -684,9 +684,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # (121, 98), #393's ruled award-order switch to (122, 99), and #400's model-swap quiet period to
     # (123, 100) — a shipped behaviour change, not another default-off switch, so both numbers move,
     # and #413's three benchmark-job knobs (fixed prompt, fixed output, presses per machine per day)
-    # to (126, 103): a benchmark compares machines only if every machine is asked the same question.
+    # to (126, 103): a benchmark compares machines only if every machine is asked the same question,
+    # and #381 Phase 1's rotation-lease kill switch to (127, 104) — one field, default **on**, so the
+    # machine-rotation intervals a future ceiling is chosen from are being recorded by default.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (126, 103)
+    assert (fields, runtime) == (127, 104)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

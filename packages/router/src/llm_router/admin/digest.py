@@ -114,6 +114,62 @@ def _name(value: Any, limit: int) -> str:
     return text[:limit - 3] + "..."
 
 
+def _append_lease_lines(
+    lines: list[str], lease: dict[str, Any], per_server: list[dict[str, Any]]
+) -> None:
+    """#381 Phase 1's rotation lease, in the three lines its ceiling will eventually be chosen from.
+
+    The verdict line above counts which way the rule leaned; it cannot say what a ceiling would be
+    worth, and that is the whole reason the phase exists. So three more, in the order the arithmetic
+    needs them:
+
+    * the **ping-pong intervals**. On a `rotation` row `shadow_lease_age_ms` is not "how long has this
+      machine been on one model" but the interval between the swap that let the wanted model go and the
+      swap being asked for now — the same record read twice, which is why the row needs no extra
+      column. Its quantiles are the population a ceiling has to sit above to break the ping-pong, and
+      the machine names underneath say whether that population is one bad box or the whole fleet.
+    * what a **hold** costs and what it saves: the mean remainder of the quiet period the delayed caller
+      waits, against the waiting on that machine the hold protects. A ceiling is only worth having if
+      the second number is the bigger one.
+    * what a **hand-over** costs, which is the same two numbers on the other side and the reason both
+      are printed rather than one: a rule that holds every machine forever is as expensive as one that
+      never holds, and the ledger cannot tell those fleets apart from its held count alone.
+
+    Absent figures stay absent: a window with no `rotation` row says the fleet did not ping-pong, which
+    is a measurement and not a gap (#66), and a lease with nothing evaluated is already covered by the
+    verdict line's `not measured`.
+    """
+    if not lease.get("evaluated"):
+        return
+    age = lease["rotation_age"]
+    if age["rows"]:
+        lines.append(
+            f"      asked back to what its last swap dropped: interval p50 {human_ms(age['p50_ms'])},"
+            f" p90 {human_ms(age['p90_ms'])}, p99 {human_ms(age['p99_ms'])},"
+            f" max {human_ms(age['max_ms'])} over {_count(age['rows'])} rows")
+    else:
+        lines.append("      no machine was asked straight back to what its last swap dropped")
+    if lease["held_rows"]:
+        lines.append(
+            f"      holds ({_count(lease['held_rows'])} rows) left a caller a mean"
+            f" {human_ms(lease['hold_left']['avg_ms'])} of quiet period to run out"
+            f" (max {human_ms(lease['max_hold_left_ms'])}), protecting a mean"
+            f" {human_ms(lease['wait_spent']['avg_ms'])} of this machine's waiting on the model they"
+            f" declined ({_count(lease['held_waiters'])} waiting)")
+    if lease["granted_rows"]:
+        lines.append(
+            f"      hand-overs ({_count(lease['granted_rows'])} rows) cost the model being pushed out a"
+            f" mean {human_ms(lease['granted_wait_ms'] / lease['granted_rows'])} of waiting"
+            f" ({_count(lease['granted_waiters'])} waiting)")
+    rotating = [row for row in per_server if row.get("lease_rotation")]
+    if rotating:
+        lines.append("      asked straight back, by machine (held / rotation / worst interval):")
+        for row in sorted(rotating, key=lambda r: -r["lease_rotation"])[:5]:
+            label = _name(row["server_name"] or f"#{row['server_id']}", 24)
+            lines.append(f"        {label:<24} {_count(row['lease_held']):>7}"
+                         f" {_count(row['lease_rotation']):>8}   {human_ms(row['max_rotation_age_ms'])}")
+
+
 def _measured_lines(measured: list[dict[str, Any]] | None) -> list[str]:
     """The `MEASURED` block (#413), as its own function because it is the one section the digest cannot
     skip when the ledger is empty.
@@ -315,6 +371,9 @@ def digest_text(
                                       verdicts["flip"]["verdicts"]))
     lines.append("  " + _verdict_line("eviction worth it (#344)  ", verdicts["evict"],
                                       verdicts["evict"]["verdicts"]))
+    lines.append("  " + _verdict_line("rotation lease (#381)      ", verdicts["lease"],
+                                      verdicts["lease"]["verdicts"]))
+    _append_lease_lines(lines, verdicts["lease"], digest["per_server"])
     conv = verdicts["conversation"]
     if conv["rows"]:
         lines.append(f"  conversations     judged {_count(conv['shadow_evaluated'])} rows"

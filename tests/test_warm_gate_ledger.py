@@ -116,7 +116,14 @@ STARTABILITY_REVISION = "c7a4f1d8e2b9"
 # router took deliberately, and it must not be reachable from any traffic aggregate. The revision adds
 # the table and no column to `requestlog`, which is the point: nothing in §10's readers can pick it up.
 BENCHMARK_REVISION = "d5a9c2f7b1e8"
-HEAD_REVISION = BENCHMARK_REVISION
+# #381 Phase 1: the six `requestlog` columns the rotation-lease shadow writes — `shadow_lease_verdict`,
+# `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`,
+# `shadow_lease_age_ms`. Nullable with no default and no backfill, like every shadow's columns before
+# them: a row written by a router that never asked the question must read as "not asked", never as a
+# rule that declined. `shadow_lease_owner` carries a model name and no foreign key for the same reason
+# #344's `shadow_evict_model` does — it describes one machine at one instant.
+LEASE_SHADOW_REVISION = "e7b3c4a8d1f5"
+HEAD_REVISION = LEASE_SHADOW_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -261,6 +268,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#397 did not extend #315's revision"
     assert revisions[BENCHMARK_REVISION] == STARTABILITY_REVISION, \
         "#413 did not extend #397's revision"
+    assert revisions[LEASE_SHADOW_REVISION] == BENCHMARK_REVISION, \
+        "#381 did not extend #413's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

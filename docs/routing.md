@@ -539,6 +539,42 @@ quiet period is now what protects a resident model's cache, so the cap is the ba
 churn only (the 2026-11-05 run that made 99 swaps in 1 200 s is ~25 per window; the run this fleet calls
 healthy is ~1.3).
 
+**The rotation-lease shadow (#381 Phase 1) measures that grace, and changes nothing.** `routing/lease.py`,
+`lease_shadow_enabled` (`true`) — the one shadow in this fleet that defaults on, because the deployment
+producing these intervals is a container nobody can shell into and a measurement that waits for someone
+to open a Settings page is a measurement that does not happen. At the same instant the guard above decides,
+the shadow records what a **lease** rule would have said: of the models this machine's traffic moves
+between, which one it holds now and would be kept on or released from (`shadow_lease_owner`), how much of
+the grace period was still running
+when this caller asked for the other one (`shadow_lease_hold_ms`), the waiting on this machine that answer
+would spend (`shadow_lease_wait_ms`, `shadow_lease_waiters`), and how long the machine has been on its
+current owner (`shadow_lease_age_ms`).
+
+One of those six is the reason the phase exists. When the machine is asked straight back to the model its
+**own most recent swap** let go, `shadow_lease_age_ms` is not "how long has it been on one model" but the
+interval between the two swaps — the ping-pong, measured, with no authored threshold needed to recognise it
+because "was this model dropped by the last swap" is a fact about the machine. The verdict is `rotation`,
+and it **outranks #333's own reason**: on the shipped defaults a swap back inside `model_swap_cooldown_s`
+is refused by the ping-pong hold, so filing those rows under `cooldown` would hide every interval a ceiling
+has to be chosen from inside a verdict about a different mechanism.
+
+**This phase ships no ceiling and no grace of its own.** The grace is `model_swap_quiet_period_s` above,
+which is an acting knob; the missing half is the half that *ends* a burst — a per-machine ceiling past
+which a machine is not allowed to keep holding. It has no default because a hand-over costs **swap time
+plus the prefill cache it discards**, and the maintainer declined to pick that second term by arithmetic
+from one observed warm-gate figure. So the shadow records, `GET /digest` prints the intervals as exact
+quantiles with the per-machine held and rotation counts beside them, and the acting default comes from
+rows a live fleet produced — the discarded-prefix figure #413 measures being the input #414 asks whether
+it may set.
+
+Routing is identical with the switch on and off: nothing is held, delayed, reordered or dispatched
+differently, and off leaves all six columns NULL rather than showing a rule that declined. The verdict
+vocabulary distinguishes which side of the trade a row is on — `burst` (the grace is still running, so the
+machine is kept), `rotation` (kept, and asked straight back), `released` (the grace would have kept it and
+#400's starvation floor let it go anyway), `granted` (the grace ran out, and the guard agrees), `cooldown`
+(#333 refused for its own reason, which is not evidence about the grace), `unknown` (this process has
+never seen this machine serve its own resident — a restarted router, or residency from an engine read).
+
 The gate itself runs **after** the slot is granted, and its window is `warm_gate_ms` on the row
 (#211): `queue_wait_ms + warm_gate_ms + latency_ms` is the client's wall time. A candidate the gate
 held out spent that slot time anyway, and its failure row is where a warming engine's cost becomes
@@ -735,6 +771,7 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
+| `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
 | `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, `backlog_alt_startable` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. `backlog_alt_startable` (#397) says what this machine could have done with that waiter's model. Records only. |
 | `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. |
 
@@ -846,6 +883,16 @@ maintainer looks for what waits on them.
   happens at the dispatch it is mirrored into the dispatch predicate as the `quiet` state. The
   swap-rate cap moved from `4` to `12` in the same change and is now the backstop for pathological churn,
   since the quiet period is what protects a resident model's cache.
+* **A machine being asked straight back to the model its last swap dropped is recorded as the rotation it
+  is, ahead of whatever else refused it (#381 Phase 1, 2026-11-18).** #333's own reason still rides the log
+  line, but the request-log verdict is `rotation` and its `shadow_lease_age_ms` is the interval between the
+  two swaps. The precedence is the whole point of filing it that way: the default fleet refuses a swap back
+  inside `model_swap_cooldown_s`, so `cooldown` would have swallowed every interval a rotation ceiling is
+  chosen from, and the shadow would have measured nothing while producing rows. **And no ceiling ships
+  until the hand-over is priced.** The ruling is that a hand-over costs swap time *plus the prefill cache it
+  discards*; the second term is what #413 measures, and #414 asks whether a measured figure may set the
+  ceiling by default or stay advisory. Until that is answered the phase has no number, and a shadow with an
+  invented default is a routing change nobody approved.
 * A load is paid **because a waiter is standing there**. A load paid for a model with no waiters is
   allowed only on a machine doing nothing else, targets the model the fleet actually used most, is
   priced from that pair's own history, and is **off until an operator asks** (#334, from the
@@ -912,6 +959,18 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
 * **#352's flip and #344's eviction are measurement.** Both are record-only; routing is identical either
   way. Their defaults are on, so the columns fill without anyone turning anything, and the verdicts are
   evidence for a decision that has not been made yet.
+* **#381's rotation lease is measurement, and has no ceiling.** Phase 1 records what a lease rule would
+  say about a machine (§7) and acts on none of it: nothing is held past what #400's quiet period already
+  holds, nothing is reordered, and `lease_shadow_enabled` on and off dispatch identically. What has
+  **not** landed is the half that would act — a per-machine rotation ceiling that ends a burst — and it
+  has no default on purpose. The maintainer's ruling of 2026-11-18 is that a hand-over costs *swap time
+  plus the prefill cache it discards*, and the second term had been measured nowhere at the time the
+  phase was written, so an arithmetic default would have been a guess with a number on it. #413 now
+  measures that term on request and `GET /digest` prints the ping-pong intervals the ceiling has to sit
+  above; whether a measured figure may *set* the ceiling rather than only inform it is **#414**, open.
+  Unlike the two shadows above this one defaults **on**, which is not a change of mind about defaults but
+  about who has to act: a measurement nobody switches on is a measurement that never happens on a
+  deployment with no shell access.
 * **#331** — a guard on a tunnel agent's `ENGINE_URL` — parked by #289's answer.
 
 ## 13. Knobs on this path
@@ -974,6 +1033,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `model_swap_cooldown_window_s` | `300` | §7 — #333's rate window |
 | `model_swap_cooldown_max_swaps` | `12` | §7 — #333's router-caused swaps per window, now the pathological-churn backstop (#400) |
 | `model_swap_quiet_period_s` | `10` | §7 — #400's wait before a resident model is pushed out; `0` off |
+| `lease_shadow_enabled` | `true` | §7 — #381 Phase 1's rotation-lease verdict, record-only, and the only shadow that defaults on: the intervals a future ceiling is chosen from have to be produced by the fleet that is running, not by an operator who remembered to click (§12) |
 | `prewarm_enabled` | `false` | §7 — off until an operator asks (#334) |
 | `prewarm_interval_s` | `30` | §7 — the cadence |
 | `prewarm_window_s` | `3600` | §7 — the demand window |

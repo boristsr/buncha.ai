@@ -415,6 +415,22 @@ class Settings(BaseSettings):
     # queue limits themselves and costs a read of heaps the dispatcher already holds. Off leaves the
     # five `backlog_*` columns NULL, which reads "not evaluated" (#66), and asks nothing.
     backlog_shadow_enabled: bool = True
+    # Rotation-lease shadow (#381 Phase 1): at the same instant #333's swap guard decides, the router
+    # also asks what the *lease* rule would have said — which of the models this machine's traffic moves
+    # between it holds now and would be kept on or released from, how long the caller wanting another
+    # would wait for that answer, how much waiting the answer spends, and how long the machine has been
+    # rotating, including whether it is now being asked straight back to the model its last swap let go. Records only: the
+    # six `shadow_lease_*` columns ride the request-log row and nothing is held, delayed, reordered or
+    # dispatched differently, so a deployment with this on routes byte-identically to one with it off.
+    # On by default, and deliberately not behind a Settings click: the box being deployed is a container
+    # nobody can shell into, and a measurement that depends on someone remembering to turn it on in a UI
+    # they have never opened is a measurement that does not happen (#381's ruling, 2026-11-18). This
+    # ships **no ceiling** and no grace of its own — #400's `model_swap_quiet_period_s` is the grace it
+    # reads — because the maintainer ruled that a hand-over costs swap time *plus* the prefill cache it
+    # discards, and the acting default has to come from #413's measured figures and #411's calibration
+    # rather than from arithmetic. Off asks nothing and leaves the six columns NULL, which reads "not
+    # evaluated" (#66), and costs nothing.
+    lease_shadow_enabled: bool = True
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

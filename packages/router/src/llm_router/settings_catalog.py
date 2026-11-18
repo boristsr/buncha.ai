@@ -74,6 +74,7 @@ SETTING_LABELS: dict[str, str] = {
     # two shadows weigh the same cache from opposite ends — one protects a conversation's hold,
     # this one asks whether that hold is worth pushing out for the queue that is waiting.
     "model_evict_shadow_enabled": "Resident-model eviction shadow",
+    "lease_shadow_enabled": "Rotation-lease shadow",
     "keepalive_interval_s": "Tunnel keepalive interval",
     "rate_limit_per_key_per_min": "Rate limit per key",
     "rate_limit_per_ip_unauth_per_min": "Rate limit per address, unauthenticated",
@@ -260,6 +261,13 @@ ROUTING_HELP: dict[str, str] = {
     # verdict is recorded, and that nothing acts on it, because a reader who believes the second part
     # is wrong will move traffic on a number that never moved anything.
     "pin_flip_shadow_enabled": "Whether the router weighs, at each dispatch, whether keeping a client on the server it is pinned to is worth that server's cache (#352). On, the request log records the verdict for each such attempt: whether higher-priority requests are queued ahead of this one on that server while another server this key may use could start it immediately, which server the pin pointed at, and what rebuilding this client's prompt there would cost. Nothing is moved, delayed or reordered, so routing is identical either way — the point is to see how often a client waits behind traffic that outranks it, and what moving it would have cost, before spending anyone's cache deliberately. Off means no weighing happens and those three request-log columns stay empty rather than showing a verdict.",
+    # #381 Phase 1: written to be read immediately after the eviction shadow above, because the two are
+    # the same instrument pointed at different questions. #344 asks whether one swap is worth its price;
+    # this asks what a machine's *rotation* costs, which is the question a swap-by-swap price cannot
+    # answer and the one #381's ceiling has to be chosen from. The wording has to make the absence of a
+    # ceiling explicit — a reader who sees "rotation lease" on a Settings page will otherwise assume the
+    # router is holding machines, and it is not.
+    "lease_shadow_enabled": "Rotation-lease shadow (#381 Phase 1): at the same instant the swap cooldown above decides whether a single-model machine may change hands, the router also records what the lease rule would have said — which model this machine holds now and would be kept on or released from, how long the request wanting another would wait for that answer, how much waiting on this machine that answer spends, and how long the machine has been rotating, including whether it is now being asked straight back to the model its last swap let go. Nothing is held, delayed, reordered or dispatched differently: routing is identical either way, and the six request-log columns and the routing digest carry the verdicts so the intervals can be read from live traffic. This switch ships no ceiling and no grace of its own — #400's quiet period on the warm-handoff card is the grace it measures — because a hand-over costs swap time plus the prefill cache it discards, and the acting default has to come from the measured benchmark figures (#413) rather than from arithmetic. On by default: the deployment producing these intervals is a container nobody can shell into, and a measurement that waits for someone to switch it on is a measurement that does not happen. Off asks nothing and leaves those six columns empty.",
     "pin_flip_cooldown_s": "How long one client's requests for one model are left where they are, once the router has just weighed moving them (#352). Rebuilding a prompt costs the client real time, so this is the limit on flip-flopping: the same client is not displaced again inside this window. It counts per key and per model, which is the pair a pin belongs to, and it is armed only by a verdict that would move the client — a verdict that decides to stay leaves the window to run out on its own, so a client stuck behind higher-priority traffic is never held there forever. The default sits between the model-swap cooldown (#333) and the pin TTL and is meant to be re-chosen from the verdicts this shadow collects. 0 leaves every verdict eligible, so Analytics shows the churn rate with nothing holding it back.",
     "keepalive_interval_s": "How often the router pings each tunnel WebSocket to detect dead connections quickly.",
     "rate_limit_per_key_per_min": "Optional cap on each client key's request rate, counted as a token bucket that refills to this many requests per minute. 0 turns the limit off. A key past the cap is answered 429 + Retry-After. The check runs where the key is authenticated, so it covers every inference endpoint, and it counts per router process.",
@@ -556,6 +564,12 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             # #413: the benchmark asks the same question the pre-warm asks — what does a load cost here
             # — except deliberately, for one named pair, with the answer kept as a measurement.
             "benchmark_prompt_chars", "benchmark_output_tokens", "benchmark_max_runs_per_day",
+            # #381 Phase 1 sits here rather than on the residency card beside #344's eviction shadow,
+            # because the grace it measures is this card's `model_swap_quiet_period_s`: a reader working
+            # out why a machine is being held has to be able to see the knob that holds it and the
+            # measurement of that hold on the same screen. #344 asks whether one swap pays; #381 asks
+            # how long a machine should be allowed to hold at all, and ships no answer to that.
+            "lease_shadow_enabled",
         ),
     ),
     (
@@ -648,6 +662,12 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # for a measurement, not a knob an operator needs in their first week. The card keeps its place on
     # the default page — unlike the residency and flip cards, only this one key demotes.
     "backlog_shadow_enabled",
+    # #381's rotation lease is the same instrument, and it is demoted for the same reason — a kill
+    # switch on a shadow is not a first-week knob — with the one difference worth saying out loud: it
+    # defaults **on**, where the residency and eviction shadows default off. The card it demotes from is
+    # the warm-handoff one, so the measurement and the quiet period it measures stay on one screen for
+    # anyone who opens advanced settings, and everyone else gets the measurement without being asked.
+    "lease_shadow_enabled",
     # Conversation identity internals: the canonical-block size and the idle expiry of an
     # instrumented chain. `pin_ttl_s` and `conv_telemetry_enabled` stay visible.
     "conv_block_chars", "conv_ttl_s",

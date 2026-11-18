@@ -165,6 +165,14 @@ _last_service: dict[int, float] = {}
 # (server, model) keys because the read is a max over one machine's models, and a machine has a
 # handful of them.
 _served_at: dict[int, dict[str, float]] = {}
+# server_id → (monotonic instant of the last router-caused swap, the models it let go) (#381). The
+# rotation clock #344's eviction shadow has no use for and #381's ceiling has every use for: "this
+# machine changed hands N seconds ago, and the model it is now being asked for is one of the ones that
+# swap let go" is the thrash shape the lease exists to break, and it is not answerable from
+# `_swap_times` alone, which counts swaps without remembering what each one cost the machine. Written
+# only where a swap really happened — `_note_swap`, so a first load with nothing resident is not a
+# rotation, and `warm_guard_enabled` off books no swaps at all.
+_last_swap: dict[int, tuple[float, tuple[str, ...]]] = {}
 # server_id → (monotonic fetch time, native map or None when the engine is opaque). This is the
 # **gate's** cache: its timestamp is the promise that the map is fresh enough to admit traffic without
 # asking the engine again, so only a read taken for an admission decision may write it (#366).
@@ -205,6 +213,7 @@ def reset() -> None:
     _swap_refusals.clear()
     _last_service.clear()
     _served_at.clear()
+    _last_swap.clear()
     _native.clear()
     _engine_states.clear()
     _correction.clear()
@@ -381,6 +390,28 @@ def resident_rivals(server_id: int, model: str) -> list[str]:
     return _resident_rivals(server_id, model)
 
 
+def last_served_s(server_id: int, model: str, *, now: float | None = None) -> float | None:
+    """Seconds since this machine last served `model` itself, or None when it never has (#381).
+
+    The stamp #400's quiet period decides with, read rather than re-derived: `_quiet_verdict` and
+    `_restart_quiet_clocks` both go through `_last_rival_service`, which asks "the most recent service
+    of any model **but** this one". On a single-model engine the two are the same fact in the case that
+    matters — the resident is by construction the last model served, because serving anything else
+    evicted the rest — and a shadow that computed its own residency history would be a second residency
+    truth, which is exactly what #381 forbids ("the two read the same residency facts and must not each
+    invent their own").
+
+    None means this process has never seen this pair serve, which #66 reads as "not measured" and never
+    as "a long time ago": a router that just restarted has a resident model and no service history, and
+    #381's shadow calls that `unknown` rather than granting the hand-over.
+    """
+    stamps = _served_at.get(server_id)
+    if not stamps or model not in stamps:
+        return None
+    clock = time.monotonic() if now is None else now
+    return max(0.0, clock - stamps[model])
+
+
 def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
     """Book that this machine has just been made to hold `model` instead of something else (#333).
 
@@ -401,6 +432,14 @@ def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
     times = [t for t in _swap_times.get(server_id, []) if now - t < window]
     times.append(now)
     _swap_times[server_id] = times
+    # #381: the same act, remembered with its cost. `times` above is a rate and prunes to the window;
+    # this is one record of the most recent swap and what it took off the machine, and it is *not*
+    # pruned — a rotation clock that forgot a swap because it happened more than a window ago would tell
+    # #381's shadow the machine has never rotated, which is the opposite of what it is asking. Like the
+    # #333 memories above, it survives `invalidate_server`: a flap that only lost the network leaves the
+    # engine holding the same model, so "the last swap let go of X" is still true, and if the engine
+    # restarted and holds X again, `resident()` says so before anything reads this.
+    _last_swap[server_id] = (now, tuple(pushed_out))
     # #400: the quiet period ends on this pair either way. The model being pushed out is now this
     # machine's *rival*, and the rule that was holding it off — "the resident model has been busy" —
     # has just been spent: the swap the quiet period was protecting against has now happened. What keeps
@@ -882,6 +921,42 @@ def swap_counters(server_id: int) -> dict[str, int]:
             1 for (sid, _model), until in _swap_hold.items() if sid == server_id and until > now
         ),
     }
+
+
+def last_swap_s(server_id: int, *, now: float | None = None) -> float | None:
+    """Seconds since this machine's last router-caused swap, or None when it has never made one here.
+
+    #381's rotation clock. A long value is not a stale one — this deliberately reads past
+    `model_swap_cooldown_window_s`, where the rate guard's own list prunes — because "this machine has
+    been on one model for 40 minutes" is the fact a ceiling is being chosen against, and pruning it to
+    the rate window would report a machine nobody has swapped in an hour as one that has never swapped.
+    None is a third fact: no swap has happened in this process, which is what a freshly booted router
+    or a machine that has only ever held one model looks like (#66).
+    """
+    entry = _last_swap.get(server_id)
+    if entry is None:
+        return None
+    clock = time.monotonic() if now is None else now
+    return max(0.0, clock - entry[0])
+
+
+def swap_back_s(server_id: int, model: str, *, now: float | None = None) -> float | None:
+    """Seconds since the last router-caused swap **that let `model` go**, or None when no swap in
+    memory did (#381).
+
+    The one question #381's ceiling exists to answer, answered without a threshold: this machine is
+    being asked for a model its own most recent swap evicted, so the hand-over it is contemplating is
+    a way back, not a way forward. Not the same as `last_served_s` — a model can be served, then
+    evicted by a swap, then served again by an engine that really holds several, and only the swap
+    record says which of those made it leave. Both the interval and the fact that the last swap was the
+    one that evicted it are what the ceiling's default has to be chosen from, which is why this is a
+    reader rather than a log line.
+    """
+    entry = _last_swap.get(server_id)
+    if entry is None or model not in entry[1]:
+        return None
+    clock = time.monotonic() if now is None else now
+    return max(0.0, clock - entry[0])
 
 
 def retry_after(server_id: int, model: str, reason: str) -> int:

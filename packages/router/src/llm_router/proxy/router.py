@@ -72,7 +72,7 @@ from ..models import (
     utcnow,
 )
 from ..names import public_id, split_prefixed
-from ..routing import displacement, sticky, warmth
+from ..routing import displacement, lease, sticky, warmth
 from ..routing.conversation import ConvIdentity, conversation_registry
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
@@ -442,6 +442,25 @@ class _Ctx:
     shadow_evict_cost_ms: int | None = None
     shadow_evict_saved_ms: int | None = None
     shadow_evict_waiters: int | None = None
+    # #381 Phase 1's rotation-lease shadow for **this candidate**, evaluated at the same instant as the
+    # five above — where #333's guard decides whether this machine may change hands — and asking the
+    # per-machine question instead of the pairwise one: which of the models this machine's traffic moves
+    # between is its current holder (`shadow_lease_owner`) and the rule keeps or releases it there, how
+    # long the caller wanting the other waits for that
+    # answer (`shadow_lease_hold_ms`), the waiting that answer spends (`shadow_lease_wait_ms` and
+    # `shadow_lease_waiters`), and how long the machine has been on its current owner
+    # (`shadow_lease_age_ms`, and on a `rotation` row the interval between the swap that let the wanted
+    # model go and the one being asked for now). `shadow_lease_verdict` is `routing/lease`'s vocabulary.
+    # Reset per candidate below for the same reason #344's is: a lease is a fact about one machine, and a
+    # skipped candidate must not lend its answer to the next server's row (#66). All six stay NULL when
+    # no question was asked — switch off, not a single-model host, the wanted model already resident, or
+    # nothing else resident — which reads "not evaluated", never "the rule would have let it go".
+    shadow_lease_verdict: str | None = None
+    shadow_lease_owner: str | None = None
+    shadow_lease_hold_ms: int | None = None
+    shadow_lease_wait_ms: int | None = None
+    shadow_lease_waiters: int | None = None
+    shadow_lease_age_ms: int | None = None
     # #315's shared-backlog shadow for **this attempt**, carried out of the scheduler on the slot the
     # wait ended (or on the refusal that ended it). It is the dispatcher's verdict about the queue, not
     # about a cache or a machine, so it arrives from `routing/scheduler` rather than being computed
@@ -594,6 +613,15 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "shadow_evict_verdict": ctx.shadow_evict_verdict, "shadow_evict_model": ctx.shadow_evict_model,
         "shadow_evict_cost_ms": ctx.shadow_evict_cost_ms, "shadow_evict_saved_ms": ctx.shadow_evict_saved_ms,
         "shadow_evict_waiters": ctx.shadow_evict_waiters,
+        # #381: the lease counterfactual for this candidate's machine — who the grace half of the rule
+        # says the machine is kept on or released from, whom that delays and for how long, and how long
+        # it has been rotating. On a
+        # served row it says what this dispatch cost the machine's other traffic; on the row of a request
+        # the quiet period queued, it says the wait was the rule acting. NULL unless the shadow asked
+        # this candidate (#66), and no verdict here held, delayed, or dispatched anything.
+        "shadow_lease_verdict": ctx.shadow_lease_verdict, "shadow_lease_owner": ctx.shadow_lease_owner,
+        "shadow_lease_hold_ms": ctx.shadow_lease_hold_ms, "shadow_lease_wait_ms": ctx.shadow_lease_wait_ms,
+        "shadow_lease_waiters": ctx.shadow_lease_waiters, "shadow_lease_age_ms": ctx.shadow_lease_age_ms,
         # #315: what one fleet-wide queue would have handed this machine's slot, recorded beside the
         # wait this row actually paid. On a served row it says who was preferred over this request and
         # how long that one had waited; on `idle_fill` the row is the waiter that was preferred and
@@ -660,6 +688,9 @@ def _record_refusal(
     shadow_evict_verdict: str | None = None, shadow_evict_model: str | None = None,
     shadow_evict_cost_ms: int | None = None, shadow_evict_saved_ms: int | None = None,
     shadow_evict_waiters: int | None = None,
+    shadow_lease_verdict: str | None = None, shadow_lease_owner: str | None = None,
+    shadow_lease_hold_ms: int | None = None, shadow_lease_wait_ms: int | None = None,
+    shadow_lease_waiters: int | None = None, shadow_lease_age_ms: int | None = None,
     backlog_shadow: BacklogShadow | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
@@ -748,6 +779,14 @@ def _record_refusal(
         "shadow_evict_verdict": shadow_evict_verdict, "shadow_evict_model": shadow_evict_model,
         "shadow_evict_cost_ms": shadow_evict_cost_ms, "shadow_evict_saved_ms": shadow_evict_saved_ms,
         "shadow_evict_waiters": shadow_evict_waiters,
+        # #381: the lease counterfactual on the refusal a swap decision produced. Where #344's verdict
+        # says whether the eviction was worth it, this says which model the rule keeps the machine on,
+        # how long the refused caller waits behind it, and whose waiting that buys — which on a
+        # `model_swap_cooldown` row is the whole content of the refusal. NULL on every other refusal,
+        # where the question was never in play (#66).
+        "shadow_lease_verdict": shadow_lease_verdict, "shadow_lease_owner": shadow_lease_owner,
+        "shadow_lease_hold_ms": shadow_lease_hold_ms, "shadow_lease_wait_ms": shadow_lease_wait_ms,
+        "shadow_lease_waiters": shadow_lease_waiters, "shadow_lease_age_ms": shadow_lease_age_ms,
         # #315: what the shared backlog would have done with this waiter, riding the refusal that ended
         # its wait. NULL on every refusal that never queued, where nothing was held up (#66).
         **_backlog_fields(backlog_shadow),
@@ -1372,6 +1411,58 @@ def _shadow_eviction(ctx: _Ctx, server: Server, wanted: str,
     return decision
 
 
+def _shadow_lease(ctx: _Ctx, server: Server, wanted: str,
+                  swap_reason: str) -> lease.LeaseDecision | None:
+    """#381 Phase 1: who owns this machine next, and who waits — asked, never acted on.
+
+    Runs beside `_shadow_eviction` and for the same reason: this is the one point in the walk where the
+    router has decided, or is about to decide, whether the machine may change hands, so a verdict
+    gathered anywhere else would be missing the candidates the guard skipped — and those refusals are
+    where the lease rule's cost lands. #344 asks the pairwise question, whether pushing *this* resident
+    out is worth *this* load; #381's ruling asked for the per-machine one, over the whole set of models
+    a machine's traffic interleaves across, which is what `routing/lease` answers.
+
+    Evaluation only, in the same contract as the two shadows beside it: `ctx.shadow_lease_*` is written
+    and nothing here holds, delays, loads, reorders or dispatches. Every input is already in this
+    process — residency and the per-model serve stamps from `routing/warmth`, the machine's own swap
+    history, the queue from the scheduler, #333's reason from the guard above — so the shadow asks
+    nothing of an engine and nothing of the database, and its account of whether a burst is open is the
+    *same* stamp #400's quiet period decides with rather than a second opinion on it.
+
+    `swap_reason` is that guard's answer for this exact candidate, passed in for the same reason: one
+    component owns the guard, and a shadow running its own copy would be a second guard that happens not
+    to act. The columns stay NULL when `routing/lease` finds no question to ask, which #66 reads as "not
+    evaluated", never as "the rule would have let it go".
+
+    The decision is returned as well as recorded, so the walk can keep the first candidate's answer for
+    the all-candidates `model_swap_cooldown` refusal, exactly as it keeps #344's: when every machine is
+    being kept on its current model, the caller's 503 should describe the machine the router preferred,
+    not the last one the loop reached.
+    """
+    try:
+        decision = lease.lease_verdict(server, wanted, swap_reason)
+    except Exception:  # shadow telemetry is never allowed to break a request, as in #165 and #352
+        return None
+    if decision is None:
+        return None  # switch off, not a single-model host, already resident, or nothing resident to hand over
+    ctx.shadow_lease_verdict = decision.verdict
+    ctx.shadow_lease_owner = decision.owner
+    ctx.shadow_lease_hold_ms = decision.hold_ms
+    ctx.shadow_lease_wait_ms = decision.wait_ms
+    ctx.shadow_lease_waiters = decision.waiters
+    ctx.shadow_lease_age_ms = decision.age_ms
+    # The machine's own story, for the operator who owns it (#206): which model the rule keeps, whom
+    # that delays and by how much, and how long the rotation has been running. A live shadow period is
+    # readable from these lines without the ledger, exactly as #352's and #344's shadows are.
+    log.info(
+        "model_lease_shadow",
+        server_id=server.id, model=wanted, verdict=decision.verdict, owner=decision.owner,
+        hold_ms=decision.hold_ms, wait_ms=decision.wait_ms, waiters=decision.waiters,
+        rotation_age_ms=decision.age_ms, swap_guard=swap_reason or None,
+    )
+    return decision
+
+
 def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
     """#314: put the candidates that can start now ahead of the ones that can only queue.
 
@@ -1976,6 +2067,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # preference order (#314 put a startable machine first), so the swap worth most making is the one
     # the refusal should report, not the last machine the loop happened to reach.
     evict_note: EvictionDecision | None = None
+    # #381: the same for the lease read — the first candidate's answer kept for the all-candidates
+    # refusal below, because when every machine is being kept on the model it holds, the caller's 503
+    # should say which model the rule keeps, whom that delays and for how long, on the machine the
+    # router preferred rather than on the last one the loop reached.
+    lease_note: lease.LeaseDecision | None = None
     # #103: candidates held out by the warm-handoff gate (probe cooldown / load-timeout).
     # If nothing else answers, the client gets one honest 503 model_warming rather than
     # an engine 500 it would misread as a broken request.
@@ -2022,6 +2118,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         ctx.shadow_evict_cost_ms = None
         ctx.shadow_evict_saved_ms = None
         ctx.shadow_evict_waiters = None
+        # #381: the lease verdict is about *this* candidate's machine too — which model it keeps, whom
+        # that delays, and how long it has been rotating — so a previous candidate's answer is cleared
+        # here as well, and a candidate the shadow never asked keeps all six NULL rather than inheriting
+        # a neighbour's verdict (#66).
+        ctx.shadow_lease_verdict = None
+        ctx.shadow_lease_owner = None
+        ctx.shadow_lease_hold_ms = None
+        ctx.shadow_lease_wait_ms = None
+        ctx.shadow_lease_waiters = None
+        ctx.shadow_lease_age_ms = None
         # #315: the shared-backlog verdict belongs to the slot this candidate waited on, so a previous
         # candidate's answer is cleared here too — a hop (#314) or a skip must not carry one machine's
         # queue verdict onto the next machine's row (#66).
@@ -2073,6 +2179,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 evicted = _shadow_eviction(ctx, ch.server, resolved, swap_reason)
                 if evicted is not None and evict_note is None:
                     evict_note = evicted
+            # #381 Phase 1, asked at the same instant and for the same reason: this is where the router
+            # decides whether the machine changes hands, so it is where the lease rule's answer exists.
+            # Its own switch, because it is a different question from #344's and a reader may want one
+            # without the other. Records only — the walk order, the slot and the dispatch below are
+            # untouched by what it writes, which is the whole point of the phase.
+            if get_settings().lease_shadow_enabled:
+                held = _shadow_lease(ctx, ch.server, resolved, swap_reason)
+                if held is not None and lease_note is None:
+                    lease_note = held
             if swap_reason and swap_reason != warmth.QUIET_REASON:
                 warmth.note_swap_refusal(ch.server.id)
                 swap_cooldown_servers.append(ch.server.name)
@@ -2239,6 +2354,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 shadow_evict_cost_ms=ctx.shadow_evict_cost_ms,
                 shadow_evict_saved_ms=ctx.shadow_evict_saved_ms,
                 shadow_evict_waiters=ctx.shadow_evict_waiters,
+                # #381: this candidate's own lease read, from the same instant as the five above. On a
+                # `model_swap_cooldown` refusal it is the substance of the answer: which model the
+                # machine is being kept on, how long that hold has left, and how much waiting it buys.
+                shadow_lease_verdict=ctx.shadow_lease_verdict,
+                shadow_lease_owner=ctx.shadow_lease_owner,
+                shadow_lease_hold_ms=ctx.shadow_lease_hold_ms,
+                shadow_lease_wait_ms=ctx.shadow_lease_wait_ms,
+                shadow_lease_waiters=ctx.shadow_lease_waiters,
+                shadow_lease_age_ms=ctx.shadow_lease_age_ms,
                 # #315: the verdict rode the error, not the context — this waiter's own place in the
                 # queue is a fact the scheduler knows and the walk does not. An ordinary refusal raised
                 # before anything was queued (`queue_full`, nothing advertised the model) carries none,
@@ -2643,6 +2767,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             shadow_evict_cost_ms=evict_note.cost_ms if evict_note else None,
             shadow_evict_saved_ms=evict_note.saved_ms if evict_note else None,
             shadow_evict_waiters=evict_note.waiters if evict_note else None,
+            # #381: the same first candidate's lease read, and on this row it is the substance of the
+            # refusal rather than a footnote to it. #344 says whether the declined swap was worth it;
+            # these six say which model the machine is being kept on, how much of the hold is left for
+            # this caller, and how much waiting that hold is buying — which is exactly what a reader
+            # asking "why was I refused when a machine is idle" needs. `lease_note` is the first
+            # candidate's answer for the same reason as above: the walk order is the router's preference
+            # order. NULL when the switch was off or no candidate had anything resident to hand over.
+            shadow_lease_verdict=lease_note.verdict if lease_note else None,
+            shadow_lease_owner=lease_note.owner if lease_note else None,
+            shadow_lease_hold_ms=lease_note.hold_ms if lease_note else None,
+            shadow_lease_wait_ms=lease_note.wait_ms if lease_note else None,
+            shadow_lease_waiters=lease_note.waiters if lease_note else None,
+            shadow_lease_age_ms=lease_note.age_ms if lease_note else None,
         )
         log.warning(
             "model_swap_cooldown_all_candidates",
