@@ -533,10 +533,11 @@ inside a lane, and the qualified form pins a server only by naming it (`<server>
 pin never writes or clears a dispatch pin.
 
 **Match client patience to the router's queue settings.** A queued request waits for a slot
-server-side up to `queue_wait_timeout_s` (default 60 s; the waiting depth per server is
+server-side up to `queue_wait_timeout_s` (**default 600 s since #409** — the router no longer enforces a
+60 s patience, because the maintainer ruled that the caller owns its own timeout; the waiting depth per server is
 `queue_per_server_factor` × that server's `max_concurrent`, capped overall by
-`queue_global_depth`). The load client's `--timeout` (default 120 s) must stay **above** the
-router's wait timeout: then an oversubscribed fleet produces the router's own
+`queue_global_depth`). The load client's `--timeout` must stay **above** the router's wait timeout:
+then an oversubscribed fleet produces the router's own
 `504 queue_timeout` — a measured router decision, visible in `queue_events` — instead of the
 client hanging up mid-queue, which records a client-side `status 0` transport failure and now also
 ends the router's side of the request: since #322 a dispatched attempt is cancelled within one
@@ -553,9 +554,18 @@ at 120 s). Whether the wait should end early is #360, so expect such a slot to s
 of the probe window. A client that abandons a
 **queued** request looks the same as before #169: null-server `499` row. Only set `--timeout` *below*
 the queue timeout when measuring client abandonment on purpose —
-and then read the transport line accordingly. The same rule governs `--failfast-timeout` (#134):
-its default 70 s sits **above** the 60 s queue timeout, so an armed fail-fast cuts genuinely wedged
-attempts without miscounting a legitimate queue drain as a stall.
+and then read the transport line accordingly. The same rule governs `--failfast-timeout` (#134): it must
+sit **above** the router's queue timeout, so an armed fail-fast cuts genuinely wedged attempts without
+miscounting a legitimate queue drain as a stall.
+
+**The tooling's own defaults are calibrated to the old 60 s ceiling (#409), so read this before a
+deep-wait run.** `--timeout` defaults to 120 s and `--failfast-timeout` to 70 s, and a router on its
+shipped default now waits 600 s. Left at defaults, a run against an oversubscribed fleet hangs up first:
+the report shows `status 0` transport failures where the router was making a `504 queue_timeout` decision,
+which is #134's miscounting bug re-created at a larger number. So either pass
+`--timeout 660 --failfast-timeout 610` (or any pair above the router's `queue_wait_timeout_s`), or set
+that setting down on the box under test and match the client to it. The tooling defaults stay conservative
+on purpose — a soak that holds a wedged attempt for ten minutes is a worse trap than a flag to remember.
 
 **One fresh key per run.** Mint a throwaway key per run (`mint_key create --name <ticket>-<date>` on the
 router's own machine, or `POST /admin/api/v1/keys` against a remote one — see "Authentication") so the
@@ -639,10 +649,12 @@ kind* of outage it was:
 - **Fail-fast guard:** once `--failfast-after` (default 8) consecutive failures pile up, every
   further attempt is capped at `--failfast-timeout` seconds instead of tying a worker slot up until
   `--timeout`. Each capped attempt is recorded as `stall_guard_timeout(...)` (a transport-bucket
-  failure), and the final summary counts `stall_guard_trips`. The cap defaults to **70 s, above the
-  router's 60 s `queue_wait_timeout_s`** (#134): the old 15 s cap aborted attempts that were
+  failure), and the final summary counts `stall_guard_trips`. The cap must sit **above** the router's
+  `queue_wait_timeout_s` (#134): the old 15 s cap aborted attempts that were
   legitimately draining a queue and tallied them as transport stalls — inflating the fault ledger and
-  abandoning slots the drain had already paid for.
+  abandoning slots the drain had already paid for. Its 70 s default was chosen against the router's old
+  60 s ceiling and no longer clears the shipped 600 s one — see "Match client patience to the router's
+  queue settings" above for the pair of flags to pass on a deep-wait run.
 - **Per-model cool-off, escalating:** a model failing `--cool-off-after` (default 3) requests in a row
   is skipped from the pick pool. `batchsoak` prints the event as a `[cool-off] <model> for Ns …` line
   (`batchsoak.py:401-403`); plain `soak` reports it as the `cooling_off=N` count in each checkpoint and
@@ -928,7 +940,10 @@ So the same machine answers 2–78 req/min depending on which model is resident,
 which part of that range a report measures. `warm_gate_ms` was non-zero on 22 rows only — the loads —
 and `queue_wait_ms` p50 fell from 36.7 s to **0.76 s**; the 4 refusals are one worker's request waiting
 behind the 31 B cold load past `queue_wait_timeout_s`, which is the honest answer for a model that
-cannot load inside the queue timeout. Keep `--burst-every 0` for the throughput question (a burst is by
+cannot load inside the queue timeout. Read that with #409 in mind: this run measured against the old
+60 s ceiling, and the shipped default is now 600 s, so on today's build the same request waits out the
+load instead of being refused — subject to #410, which is the open question whether the warm gate's own
+patience rises with the queue ceiling or still answers `model_warming` at its 120 s bound. Keep `--burst-every 0` for the throughput question (a burst is by
 construction a foreign grab, so it ends the phase) and turn bursts back on for the queue-caps question,
 where the refusals are the point.
 

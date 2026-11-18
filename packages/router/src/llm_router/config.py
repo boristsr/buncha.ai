@@ -318,7 +318,12 @@ class Settings(BaseSettings):
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
     queue_per_server_factor: int = 10
-    queue_wait_timeout_s: float = 60.0
+    # 600, not 60 (#409): the maintainer's ruling on #382 is that **the client owns its own timeout** —
+    # a request may legitimately last minutes because self-hosted models are slow, so deep queuing is
+    # the product and this key is only the backstop that catches a wait which will never end. Under the
+    # old 60 s the router enforced a patience it has been told is wrong. `queue_global_depth` is what
+    # actually limits held connections, so the depth cap, not this timeout, protects the router.
+    queue_wait_timeout_s: float = 600.0
     # #393's ruled award order. Off keeps §6.2's owner pass: a freed slot on a server goes to that
     # account's waiters before anyone else's, whatever the rank. On is the ruled order — **rank first,
     # always; ownership breaks ties inside equal rank** — so a high-priority stranger takes the freed
@@ -489,13 +494,16 @@ class Settings(BaseSettings):
     warm_probe_timeout_s: float = 180.0
     # A single-model engine has one swap window shared by all its models, so warm-up probes
     # are single-flight per engine (#180): an arrival that wants to probe while another model
-    # is mid-probe waits behind it this long (kept under the 60 s queue-wait so probe-waiting
+    # is mid-probe waits behind it this long (kept well under the queue-wait ceiling so probe-waiting
     # never manufactures extra 504s), then re-evaluates. Waiting out the bound answers 503
     # model_warming + Retry-After with no engine attempt.
     warm_probe_wait_s: float = 45.0
     # When the engine reports the model as "loading", wait this long for it to finish. #312 raised
-    # it from 60 s to 120 s: a real load on a big model is longer than the queue wait, so the router
-    # has to be more patient than the caller's queue or it skips a machine that was about to serve.
+    # it from 60 s to 120 s against the queue wait of the day (60 s): the router had to be more patient
+    # than the caller's queue or it skipped a machine that was about to serve. #409 moved the queue
+    # ceiling to 600 s and broke that ladder's premise — a caller now waits far longer than this bound,
+    # so an expired wait skips a machine that may well have been seconds away. Whether this knob rises
+    # with the ceiling is asked on #410, not answered here.
     # The cost of that patience is bounded by the load-failure memory below — an expired wait is
     # recorded as a failed load, so the requests queued behind it do not each pay it again. Keep it
     # under `warm_probe_timeout_s` (180), which is the bound on the probe that carries a load.

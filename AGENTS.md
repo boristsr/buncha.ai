@@ -101,11 +101,13 @@ Pick the mode by the question being asked, not by how hard you want to push:
 | Can a single-model fleet reach the 10–60 req/min band? | `batchsoak --pool-phase --phase-seconds 120 --burst-every 0` (#363) | per-worker stickiness offers N models at once, so a `single_model_mode` machine swaps on nearly every admission and caps near 5 req/min at any worker count; one resident model per shared phase keeps the model gate open and every slot busy. With `--admin-token`, `engine_model_changes` is the machine's side of the churn — the client's `model_switches` can read 0 over a ledger full of transitions |
 
 - **Match client patience to the router's queue.** `--timeout` must stay **above**
-  `queue_wait_timeout_s` (default 60 s) so an oversubscribed fleet produces the router's own
+  `queue_wait_timeout_s` (**default 600 s since #409**; the tooling's own `--timeout` 120 s and
+  `--failfast-timeout` 70 s defaults were calibrated against the old 60 s ceiling, so a deep-wait run
+  needs them raised explicitly) so an oversubscribed fleet produces the router's own
   `504 queue_timeout` — a measured admission decision, visible in `queue_events` — rather than the
   client hanging up mid-queue, which records a client-side `status 0` and leaves the server-side half
   burning engine time as an orphan. Sub-second `--timeout` is only for measuring client abandonment
-  on purpose. `--failfast-timeout` follows the same rule (default 70 s sits above the queue timeout).
+  on purpose. `--failfast-timeout` follows the same rule.
 - **Repeating a run:** `--seed N` (#250) fixes the draw sequence on the modes that pick models at
   random (`random`, `stress`, `soak`, `batchsoak`), so a report can be re-run and compared. Quote the
   number the header prints; `seed: none` means that report is not comparable with another. The default

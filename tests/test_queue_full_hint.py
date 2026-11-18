@@ -67,10 +67,17 @@ def test_a_deep_queue_answers_the_drain_ahead_of_the_caller() -> None:
 
 
 def test_the_hint_is_capped_at_the_time_the_queue_will_wait() -> None:
-    """A hint longer than `queue_wait_timeout_s` tells the client to give up, so it is clamped."""
-    with _busy_server(9702, queued=40, mean_ms=5000.0) as (_server, sched):
+    """A hint longer than `queue_wait_timeout_s` tells the client to give up, so it is clamped.
+
+    The ceiling is **pinned here rather than read off the shipped default**: #409 moved that default
+    from 60 s to 600 s, and a test that asserts "the clamp is what the default is" stops testing the
+    clamp the moment anyone tunes it. 40 waiters at 5 s is a 200 s drain, which exceeds the 90 s pin.
+    """
+    with _busy_server(9702, queued=40, mean_ms=5000.0) as (_server, sched), rl._settings(
+        queue_wait_timeout_s=90.0
+    ):
         hint = queue_full_retry_after(sched)
-    assert hint == int(get_settings().queue_wait_timeout_s)
+    assert hint == 90
 
 
 def test_a_busy_slot_with_an_empty_queue_still_answers_the_floor() -> None:

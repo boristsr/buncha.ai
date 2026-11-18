@@ -251,11 +251,20 @@ Queue bounds and drain order:
 Refusals distinguish admission from reachability, and that distinction is a measurement surface (the
 shapes and codes a client codes against are in `docs/api.md` §7):
 
+**Who decides how long a wait lasts is the caller, not the router (#409, ruling on #382).** Self-hosted
+models can take minutes, so deep queuing is the intended behaviour and `queue_wait_timeout_s` (`600`) is
+only the backstop that ends a wait which will never end — it is deliberately an order of magnitude below
+the "absurd 50–60 minute" ceiling the maintainer named, so the router still refuses something eventually
+rather than holding a connection forever. The consequence for anyone reading the ledger: a caller whose own
+SDK times out first leaves a row with `status 0`, and **abandonment (status 0 and `499`), not the refusal
+count, is the measure of a fleet under this policy**. What protects the router from holding thousands of
+connections is queue depth, not this timeout.
+
 | What happened | What the caller gets | What it means downstream |
 | --- | --- | --- |
 | Queue at the cap, **and another candidate exists** | nothing — the walk moves to the next server | #314: a full queue is a hop, not an answer. Nothing was spent (no slot, no wait), so the caller never hears it unless *every* candidate was full. |
 | Queue at the cap on **every** candidate | `503 queue_full` + `Retry-After` | One null-server refusal row (#133) with `queue_wait_ms` 0. The hint is #362's drain estimate — waiters ahead × that server's recent mean served time, clamped to `[1, queue_wait_timeout_s]`. A server that has served nothing yet answers the floor of `1`, which is not guessed (#66). |
-| Waited `queue_wait_timeout_s` (`60`) and lost | `504 queue_timeout`, **terminal** | The row carries the wait that ended. `queue_timeout` is not retried on another server: that caller has already paid the wait on the machine it chose, and queueing elsewhere would double a wait the client may no longer have. It becomes re-dispatchable only when #315 moves the queue. |
+| Waited `queue_wait_timeout_s` (`600`) and lost | `504 queue_timeout`, **terminal** | The row carries the wait that ended. `queue_timeout` is not retried on another server: that caller has already paid the wait on the machine it chose, and queueing elsewhere would double a wait the client may no longer have. It becomes re-dispatchable only when #315 moves the queue. |
 | The server died while waiting | `503 server_offline`, terminal | |
 | The client hung up **while queued** | `499 client_cancelled` | #169: the waiter is cancelled out of the queue immediately, so queue capacity and warm-up effort go to callers still present. No engine attempt, no pin or last-used side effect. |
 
@@ -422,8 +431,10 @@ payload to warm on, and its row's `warm_gate_ms` is null.
 Ollama's `/api/ps`), the router reads it, cached for `warm_state_cache_s` (`2`) and serialised so a
 queue of arrivals cannot turn admission into a GET storm. `loaded` → admit. `loading` → **wait it
 out** for `warm_wait_timeout_s` (`120`, #312 raised it from 60 because a real load is longer than the
-queue wait), polling until resident; an expired wait records a load failure (§below) rather than
-guessing. **Two records come out of that read, on purpose (#366).** The cache above is the gate's
+queue wait was then — with the ceiling at 600 s since #409 that premise is inverted, and whether these
+bounds rise to meet it is open on **#410**), polling until resident; an expired wait records a load
+failure (§below) rather than guessing. **Two records come out of that read, on purpose (#366).** The
+cache above is the gate's
 promise — fresh enough to admit traffic without asking again — so only a read taken for an admission may
 write it. The other record is the plain residency fact, and the discovery cycle's read writes that one
 too: it already happens every `health_check_interval_s` (`60`) at no extra cost on the wire, and what the
@@ -873,7 +884,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `realtime_max_queued_events` | `32` | §6 — the turn backlog |
 | `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315) |
 | `queue_per_server_factor` | `10` | §6 — one server's waiting limit, × `max_concurrent` |
-| `queue_wait_timeout_s` | `60` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling |
+| `queue_wait_timeout_s` | `600` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling. Raised from `60` by #409: the caller owns its own patience, so this is the backstop, and queue depth is what protects the router. |
 | `fleet_wide_queue_enabled` | `false` | §6 — #393's ruled award order: rank first, the server owner breaking ties inside an equal rank |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |

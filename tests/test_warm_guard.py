@@ -998,17 +998,27 @@ async def test_a_proven_resident_model_outranks_the_load_failure_memory():
         await _teardown(client, engine, router)
 
 
-def test_cold_load_patience_sits_between_the_queue_wait_and_the_probe_timeout():
-    """#312's patience half: `warm_wait_timeout_s` is 120 s by default. Below `queue_wait_timeout_s`
-    it skips a server that was about to serve; above `warm_probe_timeout_s` a wait could outlive the
-    probe that carries the same load. Asserted on the class default, because the test suite overrides
-    these knobs to fractions of a second."""
+def test_the_patience_ladder_is_ordered_within_the_warm_gate():
+    """#312's patience ladder, as it now stands. `warm_wait_timeout_s` must sit **under**
+    `warm_probe_timeout_s`, or a wait on a load the engine reported could outlive the probe that
+    carries the same load.
+
+    The ladder used to have a second rung — `queue_wait_timeout_s` below `warm_wait_timeout_s` — and
+    #409 deliberately broke it by moving the queue ceiling from 60 s to 600 s. That rung's premise was
+    that the router must out-wait the caller's own queue or it skips a machine about to serve, which
+    was sound while the queue ceiling *was* the router's statement of patience. It is not sound now
+    that the ceiling is a backstop and patience belongs to the client (#382): with a 600 s ceiling the
+    caller may still be there at 200 s while the load is abandoned at 120 s. Whether the warm gate's
+    bounds rise to meet the new ceiling is a policy question, so it is asked rather than answered —
+    #410. Asserted on the class default, because the test suite overrides these knobs to fractions of
+    a second.
+    """
     from llm_router.config import Settings
 
     defaults = {k: f.default for k, f in Settings.model_fields.items()}
     assert defaults["warm_wait_timeout_s"] == 120.0
-    assert defaults["queue_wait_timeout_s"] < defaults["warm_wait_timeout_s"]
     assert defaults["warm_wait_timeout_s"] < defaults["warm_probe_timeout_s"]
+    assert defaults["warm_probe_wait_s"] < defaults["warm_probe_timeout_s"]
 
 
 async def test_fast_4xx_probe_is_inconclusive_real_request_still_served():
