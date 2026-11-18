@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import jinja2
 from fastapi import APIRouter, Depends, Form, Query, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, delete, func, or_
 from sqlmodel import select
@@ -132,6 +132,7 @@ from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
 from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
+from .digest import digest_text
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
 from .keys import last_used_by_key
 from .login_guard import (
@@ -1527,6 +1528,125 @@ async def requests_page(
         view_query=_bounds_query(since, until, window),
         range_url=f"/requests?{urlencode({'window': window})}" if period else None,
     )
+
+
+# --------------------------------------------------------------------------- one request (#408)
+@router.get("/requests/{log_id}")
+async def request_detail_page(
+    request: Request, log_id: int,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """One ledger row and everything the router decided about it, including the shadow verdicts.
+
+    The listing shows a row's outcome; it has never shown the counterfactuals. A refused request carries
+    which depth of admission ruled every host out (#341), what a fleet-wide queue would have chosen
+    instead (#315), and whether that machine could really have started the model it preferred (#397) —
+    all written, all invisible. The digest says how often a shadow found something; this page is where a
+    single strange row gets explained.
+
+    Visibility is the listing's scope rule, so a row that exists but belongs to someone else answers the
+    same sentence as a row that does not, mirroring REST's 404 rather than saying which of the two it
+    was — the pattern `tokens_revoke` and `keys_revoke` set. #206's masking is about what a server owner
+    may *see*; advertising that a particular row id exists is a different question, and it is not
+    answered here either.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    row = await analytics.request_detail(db, log_id=log_id, user_id=None if user.is_admin else user.id)
+    if row is None:
+        return await _redirect(request, "/requests", category="error", message="Request not found.")
+    return render(request, "request_detail.html", user=user, row=row)
+
+
+# --------------------------------------------------------------------------- routing digest (#408)
+# The queue work that lands next (#381's lease, #393's pool, #411's calibration) is sized from
+# measurements, and the deployment producing those measurements is a container nobody can shell into.
+# So `/digest` is the surface that makes the shadows readable at all: one window, every shadow verdict,
+# the wait and load distributions, per machine and per name — and the same block as plain text, because
+# the reader on the other side of a container deployment is a chat window with an agent in it, not a
+# metrics stack. Admin-only by decision: these are fleet-wide counts, and the page deliberately shows no
+# request bodies, no key names and no identities, so there is nothing here a scoped viewer could read
+# from the listing anyway.
+# The switches the verdict sections depend on, printed beside the numbers because "judged 0 rows" and
+# "this switch is off" are one figure and two different facts (#66).
+_DIGEST_SWITCHES = (
+    ("shared backlog #315", "backlog_shadow_enabled"),
+    ("pin displacement #352", "pin_flip_shadow_enabled"),
+    ("eviction #344", "model_evict_shadow_enabled"),
+    ("residency #165", "conv_shadow_enabled"),
+    ("conversation telemetry #165", "conv_telemetry_enabled"),
+)
+
+
+def _shadow_switches() -> dict[str, bool]:
+    """The shadow kill switches as the digest should name them, read from the live settings."""
+    settings = get_settings()
+    return {label: bool(getattr(settings, key, False)) for label, key in _DIGEST_SWITCHES}
+
+
+async def _read_digest(request: Request, window: int, db: AsyncSession) -> dict[str, Any]:
+    """One window's digest: the numbers, their plain text, and the same period labels the other pages use.
+
+    One function because the page and `/digest.txt` must not be able to disagree. The text is computed
+    here rather than in the template so the block a viewer reads, the block the clipboard receives, and
+    the block a script fetches are literally the same string.
+    """
+    window = max(1, min(window, 24 * 30))
+    # #351's period handling, so an Analytics-style link and the window chips ask the same question.
+    start, until, note = _period(request)
+    since = start or utcnow() - timedelta(hours=window)
+    data = await analytics.routing_digest(db, since=since, until=until, user_id=None)
+    return {
+        # Only the rendered block and the period labels go to the template: the numbers themselves are
+        # in the text, and a second rendering of them from the dict would be a second answer to the
+        # same question for a reviewer to reconcile.
+        "digest_text": digest_text(data, period=_period_in(since, until, window),
+                                   switches=_shadow_switches()),
+        "window": window,
+        "note": note,
+        "period": _period_label(since, until),
+        "period_in": _period_in(since, until, window),
+        "view_query": _bounds_query(since, until, window),
+        "range_url": f"/digest?{urlencode({'window': window})}" if until else None,
+    }
+
+
+@router.get("/digest")
+async def digest_page(
+    request: Request,
+    window: int = 24,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """The routing digest page: the numbers, in a block with a Copy button over it.
+
+    Admin-only (`_require_admin_page`, so a suspended admin loses it like Users and Settings).
+    """
+    denied = await _require_admin_page(request, user)
+    if denied is not None:
+        return denied
+    return render(request, "digest.html", user=user, **(await _read_digest(request, window, db)))
+
+
+@router.get("/digest.txt")
+async def digest_text_page(
+    request: Request,
+    window: int = 24,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """The same digest as a `text/plain` document, for a `curl` or a browser's "view source".
+
+    Kept as a route rather than only as the page's `<pre>` because the thing being measured is a fleet
+    the operator cannot log into: a single GET with an admin cookie and no HTML is the shortest path from
+    that container to an answer, and it is the one form that survives being pasted into a ticket.
+    """
+    denied = await _require_admin_page(request, user)
+    if denied is not None:
+        return denied
+    bundle = await _read_digest(request, window, db)
+    return PlainTextResponse(bundle["digest_text"])
 
 
 # --------------------------------------------------------------------------- servers (§10.1, §10.3)

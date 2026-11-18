@@ -66,6 +66,11 @@
     <table class="data request-log">
       <thead>
         <tr>
+          {# #408: the ledger's own row id, as the link to everything the router decided about that
+             attempt. It goes first rather than being folded into the timestamp because an operator
+             quoting "row 611080" in a ticket and an operator clicking a row want the same target, and a
+             id cell makes that address visible instead of hidden behind a click. #}
+          <th title="{{ _('The ledger row for this attempt, and the link to the page that shows everything the router recorded about it — the shadow verdicts, the admission note in full, the conversation identity. A failover logs one row per engine attempt (#66), so those attempts have separate ids.') }}">{% trans %}Row{% endtrans %}</th>
           <th title="{{ _('When the router logged this attempt, in UTC — your browser rewrites it to local time once JavaScript runs (#40). A failover logs one row per engine attempt, so one client request can read as several rows here (#66).') }}">{% trans %}Time{% endtrans %}</th>
           <th title="{{ _('The address the router recorded for the request. `X-Forwarded-For` is believed only when `trust_forwarded_for` is on, so behind a reverse proxy with it off this is the proxy\'s own address. It stays visible on a masked row (#206), because it is what an owner diagnoses an outage or an allow-list against.') }}">{% trans %}Client IP{% endtrans %}</th>
           <th title="{{ _('The client key that submitted the request, written as its label and its id. The label survives a revoke or a delete — names are joined from history, so old rows stay attributable. Another account\'s key reads as a masked label (#206). `anonymous` means no credential was presented at all: keyless traffic admitted under #208. `router work` means no client made this request at all: the router asked its own engine to load a model while nothing was waiting (#334).') }}">{% trans %}Key{% endtrans %}</th>
@@ -90,6 +95,7 @@
       <tbody>
         {% for r in requests %}
           <tr>
+            <td><a href="/requests/{{ r.id }}" title="{{ _('Everything the router recorded about this attempt, on one page (#408).') }}">#{{ r.id }}</a></td>
             <td><time class="ts" datetime="{{ r.ts | iso_utc }}">{{ r.ts.strftime('%m-%d %H:%M:%S') }}</time></td>
             <td><code>{{ r.client_ip or '—' }}</code></td>
             {# #206: a masked row is another account's request that landed on YOUR server. The

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}{% trans %}Routing digest{% endtrans %} — LLM Router{% endblock %}
+{# #408: this page's content is a monospaced text block, so it opts into the wide content column like
+   the request log does — see `main.wide` in `static/style.css`. #}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+  <h1>{% trans %}Routing digest{% endtrans %}</h1>
+  {% if note %}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+  {% if period %}
+    <p class="muted">
+      {# The same period phrasing the request log uses (#351), so a bar clicked on Analytics and these
+         chips ask the same question of the ledger and say so the same way. #}
+      {% trans period=period %}Period: <strong>{{ period }}</strong>.{% endtrans %}
+      <a href="{{ range_url }}">{% trans %}Back to the last {{ window }} hours{% endtrans %}</a>
+    </p>
+  {% else %}
+    <p class="muted">
+      {% trans %}Window:{% endtrans %}
+      <a class="{{ 'active' if window == 1 else '' }}" href="/digest?window=1">1h</a> ·
+      <a class="{{ 'active' if window == 24 else '' }}" href="/digest?window=24">24h</a> ·
+      <a class="{{ 'active' if window == 168 else '' }}" href="/digest?window=168">7d</a> ·
+      <a class="{{ 'active' if window == 720 else '' }}" href="/digest?window=720">30d</a>
+      — {% trans n=window %}last {{ n }} hour{% pluralize %}last {{ n }} hours{% endtrans %}.
+    </p>
+  {% endif %}
+
+  <p class="muted">
+    {% trans trimmed %}One window, read as the queue work reads it: how much traffic, what refused it, how long the waits and the model loads actually ran, what each shadow verdict decided, and which machine and which model name it was all about.{% endtrans %}
+  </p>
+  <p class="hint">
+    {% trans trimmed %}Every figure here is summed by the database rather than fetched row by row, so the page costs the same over a quiet hour and over a storm of refusals (#338). It holds counts only: no request body, no key name, and no account is shown — the row-by-row detail, including identities where you are allowed them, stays on the request log.{% endtrans %}
+  </p>
+  <p class="hint">
+    {% trans trimmed %}Where a shadow writes verdicts but reports that it judged nothing, the line says "not measured" rather than a zero: a switch that is off and a fleet that never raised the question are different facts, and only one of them is about your hardware.{% endtrans %}
+  </p>
+
+  <p>
+    <button type="button" class="link copy-btn" data-copy-target="digest-text">{% trans %}Copy{% endtrans %}</button>
+    ·
+    {# #391's rule for literal endpoints: the path is a value, not copy, so a locale cannot rewrite it
+       into a URL that answers nothing. #}
+    {% trans trimmed %}or read it as plain text: <a href="/digest.txt?{{ view_query }}"><code>/digest.txt</code></a> — the same block, with no page chrome around it, for a script or a ticket.{% endtrans %}
+  </p>
+
+  <pre class="cmd" id="digest-text">{{ digest_text }}</pre>
+
+  <p class="muted">
+    <a href="/requests">{% trans %}Request log{% endtrans %}</a> ·
+    <a href="/analytics">{% trans %}Analytics{% endtrans %}</a>
+  </p>
+{% endblock %}

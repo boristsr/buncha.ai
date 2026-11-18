@@ -40,6 +40,15 @@ from ..routing.displacement import (
 )
 from ..routing.metrics import metrics_registry
 from ..routing.residency import _EVICT_ENFORCE_RATIO, EVICT_VERDICTS, VERDICT_COSTLY, VERDICT_EVICT
+# #408's digest counts both shadow vocabularies in one dict, and both modules call theirs `VERDICTS`.
+# Aliasing here is what keeps that from being a silent bug: displacement's five names and the shared
+# backlog's six are different questions, and a digest that read one list against the other's column
+# would report real rows under the wrong heading.
+from ..routing.shared_backlog import (
+    VERDICT_CROSS_SERVER,
+    VERDICT_IDLE_FILL,
+    VERDICTS as BACKLOG_VERDICTS,
+)
 from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import swap_counters as _swap_counters
 
@@ -1687,6 +1696,493 @@ async def evict_report(
     return out
 
 
+# --------------------------------------------------------------------------- routing digest (#408)
+#
+# The queue work that ships next is sized by questions this fleet can only answer once real traffic is
+# running through it — how deep waits actually go, how often a refusal is really a caller giving up,
+# how many swaps a machine really pays, whether the four shadows that write columns today find anything
+# at all. And the deployment that will produce that traffic is a container nobody can shell into, so a
+# figure that can only be read by running SQL is a figure that will never be read. This section answers
+# those questions in one window, for one page, from one set of queries.
+#
+# Two rules bind here because of how the answer gets used:
+#
+# * **Aggregation happens in the database, never in Python.** #338 is the evidence: one runaway client
+#   wrote 140,742 ledger rows in an hour, and the Analytics window that fetched its rows row-by-row
+#   measured 274 ms against 0.1 ms on a quiet day. A digest meant to be read *during* an incident must
+#   not cost anything to read, and the deepest queue windows are exactly the ones where a walk over the
+#   rows is worst. So every number below is a `count`/`sum`/`avg`/`case` the database computes, and the
+#   only lists are per-server and per-model groups cut at a limit.
+# * **Absent is not zero.** Every shadow reports how many rows it *evaluated* beside its verdict
+#   counts, because a switch that is off leaves its columns NULL (#66). `evict: 0` in a digest whose
+#   eviction shadow is off would otherwise read as "no swap was ever worth it", which is the exact
+#   opposite of what happened, and #344's acting commit would be chosen from it.
+#
+# `routing_digest` returns the numbers; `admin.digest.digest_text` renders them as the plain text the
+# operator copies out of the page. Neither reads a request body, and neither can see a row the viewer
+# has no claim on: the scope is `_window`'s, the same one every other read here uses.
+
+# Wait and load windows bucketed at the boundaries the router's own decisions are made at, so a bucket
+# boundary is a policy line rather than a round number: 60 s is the ceiling every load-test tooling was
+# calibrated against, 600 s is the ceiling #409 ships, and a wait that lands in the last bucket is a
+# request that sat at the ceiling and was still not served. `≥60 s` for loads is #9's rule in one glance
+# — a load that long dwarfs any generation speed the same slot could have earned.
+_WAIT_BUCKETS: tuple[tuple[str, int | None, int | None], ...] = (
+    ("<10ms", None, 10),
+    ("10-100ms", 10, 100),
+    ("100ms-1s", 100, 1_000),
+    ("1-10s", 1_000, 10_000),
+    ("10-60s", 10_000, 60_000),
+    ("1-10min", 60_000, 600_000),
+    (">=10min", 600_000, None),
+)
+_LOAD_BUCKETS: tuple[tuple[str, int | None, int | None], ...] = (
+    ("<100ms", None, 100),
+    ("100ms-1s", 100, 1_000),
+    ("1-5s", 1_000, 5_000),
+    ("5-15s", 5_000, 15_000),
+    ("15-60s", 15_000, 60_000),
+    (">=60s", 60_000, None),
+)
+
+
+def _in_bucket(column: Any, lo: int | None, hi: int | None) -> ColumnElement[Any]:
+    """One half-open bucket of a millisecond column, as a boolean SQL expression."""
+    conds = [column.is_not(None)]
+    if lo is not None:
+        conds.append(column >= lo)
+    if hi is not None:
+        conds.append(column < hi)
+    return and_(*conds)
+
+
+def _bucket_flag(column: Any, lo: int | None, hi: int | None) -> ColumnElement[Any]:
+    """The same bucket as a 1/0 `case`, so a grouped report sums it in one pass."""
+    return case((_in_bucket(column, lo, hi), 1), else_=0)
+
+
+# The row predicates from `_failed` / `_faults` / `_unsupported` as bare expressions rather than list
+# mutators, so one query can count all of them at once. They are the *same* predicates every other view
+# in this module uses — `_failed` and `_faults` build theirs by appending these to a list — so the
+# digest's `failed` and `faults` are the numbers the Analytics page prints, not a second definition of
+# "failed" that a reviewer would have to reconcile (#204's drift this module exists to prevent).
+_SERVED_ROWS = RequestLog.status < 400
+_FAILED_ROWS = or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None))
+_FAULT_ROWS = and_(_FAILED_ROWS, _NOT_GAP, _NOT_CALLER_GONE, _NOT_ROUTER_OWNED)
+# A refusal named no server (#133): the router answered before choosing one, so the row with a NULL
+# server_id is the admission decision, and its wait is the wait the caller was made to pay for it.
+_REFUSAL_ROWS = RequestLog.server_id.is_(None)
+# #322's callers who hung up, spelled as an expression. Under #393's wait ruling this becomes the
+# failure rate that matters: the router no longer ends a wait, the client does.
+_ABORTED_ROWS = RequestLog.error_class.in_(tuple(sorted(CALLER_GONE_CLASSES)))
+
+
+async def _distribution(
+    db: AsyncSession, column: Any, conds: list, *, extra: list | None = None,
+    quantiles: tuple[float, ...] = (0.5, 0.9, 0.99),
+) -> dict[str, Any]:
+    """Count, mean, max and exact quantiles of one millisecond column, all computed by SQLite.
+
+    SQLite has no percentile function, so each quantile is read by `OFFSET` from the sorted column at
+    index `round(q * (n - 1))` — exact, not interpolated, and one bounded query each. Three quantiles
+    per column is the whole cost, and a digest never reads more than four columns, so the worst window
+    this function can be pointed at is a handful of index scans rather than the row walk #338 measured.
+
+    `extra` narrows the population beyond the shared window and scope (served-only, refusal-only), and
+    `rows` reports the population the figures were computed over, so a caller can tell a window in which
+    nothing waited from a window in which nothing was asked.
+    """
+    where = [*conds, column.is_not(None)]
+    if extra:
+        where.extend(extra)
+    row = (await db.exec(select(func.count(), func.avg(column), func.max(column)).where(*where))).one()
+    n = int(row[0] or 0)
+    out: dict[str, Any] = {
+        "rows": n,
+        "avg_ms": round(row[1], 1) if row[1] is not None else None,
+        "max_ms": int(row[2]) if row[2] is not None else None,
+    }
+    for q in quantiles:
+        key = f"p{int(round(q * 100))}_ms"
+        value = None
+        if n:
+            index = min(n - 1, max(0, int(round(q * (n - 1)))))
+            value = (
+                await db.exec(select(column).where(*where).order_by(column).limit(1).offset(index))
+            ).one_or_none()
+        out[key] = int(value) if value is not None else None
+    return out
+
+
+async def _histogram(
+    db: AsyncSession, column: Any, buckets: tuple[tuple[str, int | None, int | None], ...], conds: list,
+    *, extra: list | None = None, split: bool = True,
+) -> list[dict[str, Any]]:
+    """The same column split into named buckets in one query, with the served and refused share.
+
+    One row of sums, so a window with a hundred thousand refusals costs the same as a quiet one. Each
+    bucket reports `count` (every row in the population), `served` (the ones that got a slot) and
+    `refused` (the ones the router answered without a server, #133). A bucket's `count` is the number
+    the queue's depth bounds are sized against; the split inside it says whether deep waiting is paying
+    for itself or only postponing a refusal, which is the whole question #393's increment 1 is built to
+    answer.
+
+    `split=False` drops the two share columns for a population that is already one class — the load
+    buckets are served rows by construction, so a `served` column that always equals `count` would be
+    decoration, and decoration in a number a maintainer copies into chat is a thing they have to check.
+    """
+    where = [*conds]
+    if extra:
+        where.extend(extra)
+    selects = [func.coalesce(func.sum(_bucket_flag(column, lo, hi)), 0) for _, lo, hi in buckets]
+    if split:
+        selects += [
+            func.coalesce(func.sum(case((and_(_in_bucket(column, lo, hi), _SERVED_ROWS), 1), else_=0)), 0)
+            for _, lo, hi in buckets
+        ]
+        selects += [
+            func.coalesce(func.sum(case((and_(_in_bucket(column, lo, hi), _REFUSAL_ROWS), 1), else_=0)), 0)
+            for _, lo, hi in buckets
+        ]
+    totals = (await db.exec(select(*selects).where(*where))).one()
+    width = len(buckets)
+    out: list[dict[str, Any]] = []
+    for i, (label, _, _) in enumerate(buckets):
+        entry: dict[str, Any] = {"bucket": label, "count": int(totals[i] or 0)}
+        if split:
+            entry["served"] = int(totals[width + i] or 0)
+            entry["refused"] = int(totals[2 * width + i] or 0)
+        out.append(entry)
+    return out
+
+
+async def _verdict_counts(db: AsyncSession, column: Any, verdicts: tuple[str, ...], conds: list) -> dict:
+    """How many rows carried each verdict of one shadow, over the rows that carry any verdict at all.
+
+    `evaluated` is the count of non-NULL rows, which is what makes a zero verdict a measurement instead
+    of a guess (#66): the shadow being off, and the shadow finding nothing to say, leave different
+    numbers here and identical ones everywhere else.
+    """
+    selects = [func.coalesce(func.sum(case((column.is_not(None), 1), else_=0)), 0)]
+    selects += [
+        func.coalesce(func.sum(case((column == verdict, 1), else_=0)), 0) for verdict in verdicts
+    ]
+    totals = (await db.exec(select(*selects).where(*conds))).one()
+    out: dict[str, Any] = {"evaluated": int(totals[0] or 0)}
+    verdict_counts = {v: int(totals[1 + i] or 0) for i, v in enumerate(verdicts)}
+    out["verdicts"] = verdict_counts
+    # A verdict the vocabulary does not have still happened to a real row, and hiding it would make the
+    # counts above lie about adding to `evaluated`. Unlikely, and expensive to ignore.
+    known = sum(verdict_counts.values())
+    if known != out["evaluated"]:
+        out["unrecognised"] = out["evaluated"] - known
+    return out
+
+
+async def routing_digest(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    server_limit: int = 20, model_limit: int = 20,
+) -> dict[str, Any]:
+    """One window read the way the queue work needs reading: totals, waits, loads, verdicts, per machine.
+
+    The seven sections exist because #393, #381, #411 and #404 each ask a different question of the same
+    rows, and until now every one of them was answered by hand-written SQL over the ledger — which
+    nobody can do to a container.
+
+    * `totals` — requests, served, failed, faults, route gaps and caller-gone attempts, with token
+      totals, on the predicates every other view in this module already agrees on (#125, #234, #322).
+      Under #393's wait ruling the caller ends a wait rather than the router, so `abandoned` is the
+      failure rate that matters and `faults` is the one that used to be read as the whole story.
+    * `refusals` / `engine_errors` — the failure classes, split where they were answered: the
+      null-server rows are the router's admission decisions and say something about capacity, the
+      server-attributed ones are an engine's answers and say something about a machine.
+    * `queue_wait` / `load_windows` — the two windows the ledger already times (#211), as quantiles and
+      policy-aligned buckets. These are #411's calibration input and #393's depth-bound input at once.
+    * `verdicts` — the four shadows that write columns and are shown nowhere in aggregate today:
+      #315's shared backlog (with #397's startability cross-tab, which is the evidence #397's acting
+      commit waits for), #352's pin displacement, #344's eviction, and #165's residency shadow.
+    * `per_server` / `per_model` — the same figures grouped, because every one of these decisions is
+      taken per machine (a swap, a warm gate, an eviction) or per name (a depth bound, a refusal).
+
+    Scoped exactly like the other reads: an admin sees the fleet, anyone else sees their own traffic
+    plus traffic on servers they own. Identities never enter a digest at all — these are counts.
+    """
+    conds = _window([], since, user_id, until)
+
+    def _flag(cond: ColumnElement[Any]) -> ColumnElement[Any]:
+        """One predicate as a summed 1/0, so a dozen counts cost one pass over the window.
+
+        `case`, not `COUNT(*) FILTER (WHERE ...)`: the latter needs SQLite 3.30 and renders a query shape
+        the rest of this module never sends, and the house pattern for a flag is already `case`
+        (`_verdict_flag`, `_FAULT_FLAG`). `coalesce` so an empty window reads 0 rather than NULL — the one
+        place a NULL genuinely misleads, because a digest full of NULLs reads as a broken page rather
+        than as a quiet fleet.
+        """
+        return func.coalesce(func.sum(case((cond, 1), else_=0)), 0)
+
+    # --- one pass over the window for the row-level counts. The two timestamps are the window's own
+    # evidence: a digest saying "3 requests, first at 09:14" says something a digest saying "0 requests"
+    # does not, and the difference is whether traffic has begun arriving at all.
+    row = (
+        await db.exec(
+            select(
+                func.count(),
+                _flag(_SERVED_ROWS),
+                _flag(_FAILED_ROWS),
+                _flag(_FAULT_ROWS),
+                _flag(_GAP_ROWS),
+                _flag(_ABORTED_ROWS),
+                _flag(_REFUSAL_ROWS),
+                _flag(RequestLog.streamed.is_(True)),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+                func.coalesce(func.sum(RequestLog.cached_tokens), 0),
+                func.min(RequestLog.ts),
+                func.max(RequestLog.ts),
+            ).where(*conds)
+        )
+    ).one()
+    totals = {
+        "requests": int(row[0] or 0),
+        "served": int(row[1] or 0),
+        "failed": int(row[2] or 0),
+        "faults": int(row[3] or 0),
+        "unsupported": int(row[4] or 0),
+        "abandoned": int(row[5] or 0),
+        "refusals": int(row[6] or 0),
+        "streamed": int(row[7] or 0),
+        "prompt_tokens": int(row[8] or 0),
+        "completion_tokens": int(row[9] or 0),
+        "cached_tokens": int(row[10] or 0),
+        "first_ts": row[11],
+        "last_ts": row[12],
+    }
+    # Every rate here is over `requests`, which excludes the router's own pre-warm rows (#334) by
+    # `_window`'s default: a fleet at idle spends most of its rows loading models for nobody, and a
+    # failure rate computed over those would report the router's housekeeping as traffic no client made.
+    out: dict[str, Any] = {"window": {"since": since, "until": until}, "totals": totals}
+
+    # --- the failure classes, split by where they were answered. A null-server row is the router's own
+    # admission decision (#133) and speaks about capacity; a server-attributed row is an engine's answer
+    # and speaks about a machine. Blended into one list they speak about neither.
+    async def _classes(*, refusals: bool) -> list[dict[str, Any]]:
+        where = [*conds, _FAILED_ROWS]
+        where.append(_REFUSAL_ROWS if refusals else RequestLog.server_id.is_not(None))
+        found = (
+            await db.exec(
+                select(
+                    RequestLog.error_class, func.count(),
+                    func.min(RequestLog.status), func.max(RequestLog.status),
+                    func.count(func.distinct(RequestLog.model_requested)), func.max(RequestLog.ts),
+                )
+                .where(*where)
+                .group_by(RequestLog.error_class)
+                .order_by(func.count().desc())
+                .limit(12)
+            )
+        ).all()
+        listed: list[dict[str, Any]] = []
+        for cls, count, lo, hi, models, last in found:
+            listed.append({
+                # A row that failed with no class is a pre-dispatch abort, and "other" is what the
+                # Requests page already calls it (#125) — one name for one bucket, or the digest and the
+                # listing disagree about what the same rows are.
+                "error_class": cls or "other",
+                "count": int(count),
+                "statuses": f"{lo}" if lo == hi else f"{lo}-{hi}",
+                "models": int(models or 0),
+                "last_ts": last,
+            })
+        return listed
+
+    out["refusals"] = await _classes(refusals=True)
+    out["engine_errors"] = await _classes(refusals=False)
+
+    # --- the two windows the ledger already times (#211): the queue and the warm gate. Quantiles are
+    # over served rows, because a refusal's wait is a fixed ceiling rather than a distribution — every
+    # `queue_timeout` row waited exactly `queue_wait_timeout_s` — while the histogram covers every row so
+    # a depth bound can be sized against the whole population, split by whether the deep wait bought a
+    # slot or only postponed a refusal.
+    quantiles = (0.5, 0.9, 0.99)
+    out["queue_wait"] = {
+        "all": await _distribution(db, RequestLog.queue_wait_ms, conds, quantiles=quantiles),
+        "served": await _distribution(db, RequestLog.queue_wait_ms, conds,
+                                      extra=[_SERVED_ROWS], quantiles=quantiles),
+        "refused": await _distribution(db, RequestLog.queue_wait_ms, conds,
+                                       extra=[_REFUSAL_ROWS], quantiles=()),
+        "buckets": await _histogram(db, RequestLog.queue_wait_ms, _WAIT_BUCKETS, conds),
+    }
+    out["load_windows"] = {
+        # Two populations, because the gate ran far more often than a swap happened: `warm_gate_ms` 0
+        # means "the gate asked, the model was already here" (#211), and a distribution over all gated
+        # rows is 92 % zeros — `p50_ms` of 0, which is true and useless. #411 calibrates a swap, so the
+        # quantiles and the buckets it reads are over the rows that actually paid one.
+        "gated": await _distribution(db, RequestLog.warm_gate_ms, conds,
+                                     extra=[_SERVED_ROWS], quantiles=()),
+        "loads": await _distribution(db, RequestLog.warm_gate_ms, conds,
+                                     extra=[_SERVED_ROWS, RequestLog.warm_gate_ms > 0],
+                                     quantiles=quantiles),
+        "buckets": await _histogram(db, RequestLog.warm_gate_ms, _LOAD_BUCKETS, conds,
+                                    extra=[_SERVED_ROWS, RequestLog.warm_gate_ms > 0], split=False),
+    }
+
+    # --- the four shadows. Each counts its verdicts over its own evaluated rows and reports `evaluated`
+    # so a switch that is off reads as "not measured" rather than as a clean bill of health (#66).
+    # #381's lease, #393's pool and #355's chain yield all pick their defaults from these numbers.
+    out["verdicts"] = {
+        "flip": await _verdict_counts(db, RequestLog.flip_verdict, VERDICTS, conds),
+        "evict": await _verdict_counts(db, RequestLog.shadow_evict_verdict, EVICT_VERDICTS, conds),
+        "backlog": await _verdict_counts(db, RequestLog.backlog_verdict, BACKLOG_VERDICTS, conds),
+    }
+
+    # #315's cross-tab, and the one column that decides whether #397's acting commit has evidence yet.
+    # `backlog_alt_startable` says what the machine could actually have done with the waiter the shared
+    # backlog preferred, so `idle_fill` rows split by it separate under-use (the model was `resident` or
+    # `loadable` there and the slot went unused anyway) from "idle for a reason" (`held`, `refused`, or
+    # still `loading`). Until live traffic fills this column there is nothing to act on — which is
+    # exactly why it is in the digest rather than left in a column no page shows.
+    backlog_rows = (
+        await db.exec(
+            select(
+                RequestLog.backlog_verdict, RequestLog.backlog_alt_startable, func.count(),
+            )
+            .where(*conds, RequestLog.backlog_verdict.is_not(None))
+            .group_by(RequestLog.backlog_verdict, RequestLog.backlog_alt_startable)
+        )
+    ).all()
+    cross_tab: dict[str, dict[str, int]] = {}
+    for verdict, startable, count in backlog_rows:
+        cross_tab.setdefault(verdict or "", {})[startable or "not recorded"] = int(count)
+    idle_row = (
+        await db.exec(
+            select(
+                func.count(),
+                func.avg(RequestLog.queue_wait_ms), func.avg(RequestLog.backlog_alt_wait_ms),
+                func.max(RequestLog.backlog_alt_count), func.avg(RequestLog.backlog_alt_count),
+            )
+            .where(*conds, RequestLog.backlog_verdict == VERDICT_IDLE_FILL)
+        )
+    ).one()
+    backlog = out["verdicts"]["backlog"]
+    backlog["startability"] = cross_tab
+    # The two waits side by side are #315's acceptance bar in one line: a shared backlog may not make
+    # the waiter it passed over wait materially longer than the request it preferred had already waited.
+    backlog["idle_fill"] = {
+        "rows": int(idle_row[0] or 0),
+        "avg_wait_ms": round(idle_row[1], 1) if idle_row[1] is not None else None,
+        "avg_alt_wait_ms": round(idle_row[2], 1) if idle_row[2] is not None else None,
+        "max_alt_count": int(idle_row[3]) if idle_row[3] is not None else None,
+        "avg_alt_count": round(idle_row[4], 1) if idle_row[4] is not None else None,
+    }
+
+    # --- #165 Phase 1/2's conversation columns: how much of the window's traffic is chat-shaped enough
+    # to carry a conversation identity at all, and what the residency shadow thought holding would have
+    # saved. #355's chain-yield trigger and #381's lease are both priced from here.
+    conv = (
+        await db.exec(
+            select(
+                func.count(RequestLog.conversation_id),
+                func.count(func.distinct(RequestLog.conversation_id)),
+                _flag(RequestLog.conv_turn_no > 1),
+                func.max(RequestLog.conv_turn_no),
+                func.count(RequestLog.shadow_conv_eligible),
+                _flag(RequestLog.shadow_conv_eligible.is_(True)),
+                func.coalesce(func.sum(RequestLog.shadow_saved_ms), 0),
+                func.avg(RequestLog.shadow_hold_ms),
+                func.max(RequestLog.shadow_hold_ms),
+                func.count(RequestLog.shadow_interrupt_id),
+            ).where(*conds)
+        )
+    ).one()
+    out["verdicts"]["conversation"] = {
+        "rows": int(conv[0] or 0),
+        "conversations": int(conv[1] or 0),
+        "chained_rows": int(conv[2] or 0),
+        "max_turn": int(conv[3]) if conv[3] is not None else None,
+        "shadow_evaluated": int(conv[4] or 0),
+        "shadow_eligible": int(conv[5] or 0),
+        "saved_ms": int(conv[6] or 0),
+        "avg_hold_ms": round(conv[7], 1) if conv[7] is not None else None,
+        "max_hold_ms": int(conv[8]) if conv[8] is not None else None,
+        "interrupts": int(conv[9] or 0),
+    }
+
+    # --- per machine. Every one of these decisions is taken on one machine — a swap, a warm gate, an
+    # eviction, a queue a machine drains — so a fleet figure that looks fine can hide the one machine
+    # doing all the work. The backlog verdicts are here too, because "kept its own queue" is a fact
+    # about the machine that chose to.
+    server_rows = (
+        await db.exec(
+            select(
+                RequestLog.server_id, Server.name,
+                func.count(),
+                _flag(_SERVED_ROWS), _flag(_FAULT_ROWS), _flag(_ABORTED_ROWS),
+                _flag(RequestLog.warm_gate_ms > 0),
+                func.coalesce(func.sum(RequestLog.warm_gate_ms), 0),
+                func.max(RequestLog.warm_gate_ms),
+                func.avg(case((RequestLog.queue_wait_ms.is_not(None), RequestLog.queue_wait_ms))),
+                func.max(RequestLog.queue_wait_ms),
+                _flag(RequestLog.backlog_verdict == VERDICT_CROSS_SERVER),
+                _flag(RequestLog.backlog_verdict == VERDICT_IDLE_FILL),
+                _flag(RequestLog.flip_verdict == VERDICT_DISPLACED),
+                _flag(RequestLog.shadow_evict_verdict == VERDICT_EVICT),
+            )
+            .outerjoin(Server, RequestLog.server_id == Server.id)
+            .where(*conds, RequestLog.server_id.is_not(None))
+            .group_by(RequestLog.server_id, Server.name)
+            .order_by(func.count().desc())
+            .limit(server_limit)
+        )
+    ).all()
+    out["per_server"] = [
+        {
+            "server_id": sid, "server_name": name,
+            "requests": int(count), "served": int(served), "faults": int(faults),
+            "abandoned": int(abandoned),
+            "swaps": int(swaps), "swap_ms": int(swap_ms or 0),
+            "max_swap_ms": int(max_swap) if max_swap is not None else None,
+            "avg_wait_ms": round(avg_wait, 1) if avg_wait is not None else None,
+            "max_wait_ms": int(max_wait) if max_wait is not None else None,
+            "backlog_cross_server": int(cross), "backlog_idle_fill": int(idle_fill),
+            "pin_displaced": int(displaced), "evict_worth_it": int(evictable),
+        }
+        for (sid, name, count, served, faults, abandoned, swaps, swap_ms, max_swap,
+             avg_wait, max_wait, cross, idle_fill, displaced, evictable) in server_rows
+    ]
+
+    # --- per name. A waiting bound is a per-name decision (#393's per-model depth bound), so "is one
+    # model starving" cannot be answered from a per-server table — and the refusal rows that say which
+    # name is starved have no server to be grouped under at all (#133).
+    model_rows = (
+        await db.exec(
+            select(
+                RequestLog.model_requested, func.count(),
+                _flag(_SERVED_ROWS), _flag(_FAULT_ROWS), _flag(_ABORTED_ROWS), _flag(_REFUSAL_ROWS),
+                _flag(RequestLog.warm_gate_ms > 0),
+                func.avg(case((RequestLog.queue_wait_ms.is_not(None), RequestLog.queue_wait_ms))),
+                func.max(RequestLog.queue_wait_ms),
+                func.max(RequestLog.ts),
+            )
+            .where(*conds)
+            .group_by(RequestLog.model_requested)
+            .order_by(func.count().desc())
+            .limit(model_limit)
+        )
+    ).all()
+    out["per_model"] = [
+        {
+            "model": model, "requests": int(count), "served": int(served), "faults": int(faults),
+            "abandoned": int(abandoned), "refusals": int(refusals), "swaps": int(swaps),
+            "avg_wait_ms": round(avg_wait, 1) if avg_wait is not None else None,
+            "max_wait_ms": int(max_wait) if max_wait is not None else None,
+            "last_ts": last,
+        }
+        for (model, count, served, faults, abandoned, refusals, swaps,
+             avg_wait, max_wait, last) in model_rows
+    ]
+    return out
+
+
 # --------------------------------------------------------------------------- speed analytics (#86)
 
 # Columns a speed report aggregates over, in a fixed tuple order.
@@ -1929,6 +2425,136 @@ async def server_rollup(
     return out
 
 
+def _request_row(
+    log: RequestLog, *, key_name: str | None, username: str | None, server_name: str | None,
+    pinned_name: str | None, user_id: int | None,
+) -> dict[str, Any]:
+    """One ledger row as the dict every per-request surface shows, with #206's masking applied.
+
+    Shared by `recent_requests` and `request_detail` (#408) on purpose: the masking rules — whose
+    timings are whose, when a key label becomes "another user's key", when a pinned machine becomes
+    "another server" — are the part most likely to be subtly wrong, and a detail page that reimplemented
+    them would be a second answer to "what may this viewer see" for the same row.
+
+    The caller supplies the joined names (`recent_requests` joins them, and a detail read joins the
+    same four tables); everything else is read off the row itself.
+    """
+    derived = _derived(
+        latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
+        prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
+    )
+    # Cached vs uncached input (#66): uncached is only known when the engine reported a
+    # cached count; otherwise it stays None (unknown), distinct from a genuine 0.
+    cached = log.cached_tokens
+    uncached = None
+    if log.prompt_tokens is not None and cached is not None:
+        uncached = log.prompt_tokens - cached
+    # #206: another account's row keeps its timings and token counts — that is the server
+    # owner's load picture — while the account and key behind it stay that account's own.
+    # #334: the router's own pre-warm row is not a stranger's request either. It has no account
+    # to mask because there was none, so it is labelled the router's work rather than reported as
+    # someone who never connected — the same exception #208 makes for keyless traffic.
+    router_work = is_router_work_row(log)
+    foreign = is_foreign_row(log.user_id, user_id) and not router_work
+    anonymous = is_anonymous_row(log)
+    # #352: the machine a pin pointed at is part of the routing map of whoever made this
+    # request, so on another account's row it is withheld like their key is (#206). A keyless
+    # row keeps it: there is no account whose map could be leaked, the same exception
+    # `usage_by_key` makes rather than reporting a stranger who does not exist.
+    pinned_masked = foreign and not anonymous
+    return {
+        "id": log.id, "ts": log.ts,
+        "client_ip": log.client_ip, "key_id": None if foreign else log.key_id,
+        "key_name": OTHER_KEY if foreign else key_name,
+        "username": OTHER_USER if foreign else username, "masked": foreign and not anonymous,
+        # #208: the marker is the only way to tell "nobody had a key" apart from an older row
+        # the router never attributed. Such a row is nobody's identity, so it is never masked.
+        "anonymous": anonymous, "auth_source": log.auth_source,
+        # #334: true when the router wrote this row about an attempt of its own, so a reader can
+        # tell a pre-warm from an unattributed request without reading the absent identities as a
+        # claim about who made it.
+        "router_work": router_work,
+        "model": log.model_requested, "model_resolved": log.model_resolved,
+        "server_id": log.server_id, "server_name": server_name,
+        "status": log.status, "error_class": log.error_class,
+        # #234 Part 2: on a gap row, why the router asked this server. Kept on a masked row like
+        # `error_class` — it is a fact about the router's routing choice on the viewer's own
+        # server, not an identity. Null on every other row and on rows written before #234.
+        "gap_reason": log.gap_reason,
+        # #341: on a refusal row, which hosts admission ruled out and under which rule. Like
+        # `error_class` it is a fact about the router's own decision, not an identity, and it is
+        # only ever on a null-server row — a refusal never appears in a server-scoped listing, so
+        # a foreign owner cannot read another fleet's exclusion list. Null on a served row.
+        "admission_note": log.admission_note,
+        # #352: the displacement shadow's verdict for this attempt, the machine its pin pointed
+        # at, and what rebuilding its prompt there would cost. The verdict and its price are
+        # facts about the router's own decision, like `error_class`, so they survive masking;
+        # the pinned machine is the caller's routing map and does not (#206). Read the cost
+        # against `queue_wait_ms` on the same row: that wait is what leaving the pin removed.
+        # Null on every row written before #352 and on every row the shadow did not evaluate.
+        "flip_verdict": log.flip_verdict, "flip_cost_ms": log.flip_cost_ms,
+        "flip_pinned_server_id": None if pinned_masked else log.flip_pinned_server_id,
+        "flip_pinned_server_name": OTHER_SERVER if pinned_masked else pinned_name,
+        # #344: the resident-model eviction shadow — what was resident on this machine, what
+        # pushing it out would cost that conversation, and what waiting on this machine the swap
+        # would have removed. Like `model_status` and `flip_cost_ms` these describe the machine
+        # the request landed on rather than the caller's routing map, so they survive masking,
+        # and a server-scoped listing can only ever show the viewer's own engine. Read
+        # `shadow_evict_saved_ms` against `queue_wait_ms` on the same row. Null on every row
+        # where the question was not asked (#66): the switch off, not a single-model host, the
+        # wanted model already resident, nothing else resident, or a refusal that is not about a
+        # swap.
+        "shadow_evict_verdict": log.shadow_evict_verdict,
+        "shadow_evict_model": log.shadow_evict_model,
+        "shadow_evict_cost_ms": log.shadow_evict_cost_ms,
+        "shadow_evict_saved_ms": log.shadow_evict_saved_ms,
+        "shadow_evict_waiters": log.shadow_evict_waiters,
+        # #315: the shared-backlog counterfactual for this row's dispatch — who one global queue
+        # would have put in this machine's slot instead, and how long that waiter had already been
+        # waiting. The verdict and its rank are the router's own queue decision, so they survive
+        # masking like `error_class`; `backlog_alt_model` names a model, which this listing already
+        # shows unmasked for every row. Read `backlog_alt_wait_ms` against `queue_wait_ms`: the two
+        # are the waits of the two candidates for the same slot. Null where no question was asked
+        # (#66), and on every row written before #315.
+        "backlog_verdict": log.backlog_verdict,
+        "backlog_alt_rank": log.backlog_alt_rank,
+        "backlog_alt_wait_ms": log.backlog_alt_wait_ms,
+        "backlog_alt_model": log.backlog_alt_model,
+        "backlog_alt_count": log.backlog_alt_count,
+        # #397: of that preferred waiter's model, what this machine could actually have done — the
+        # `routing/startability` vocabulary (`resident` / `loading` / `loadable` / `held` /
+        # `refused` / `unknown`). It turns `idle_fill` from "a slot went unused" into "a slot went
+        # unused while something that could have run here was waiting elsewhere", which is the
+        # difference between under-use and a machine that was idle for a reason. Null where the
+        # question was not asked (#66), and on every row written before #397.
+        "backlog_alt_startable": log.backlog_alt_startable,
+        # #408: #165's Phase-1 conversation identity and Phase-2b residency shadow, surfaced for the
+        # detail view. They were already written and already read by `thrash_report`, but only in
+        # aggregate — nothing could answer "what did the router think about *this* request".
+        # `conversation_id` is the router's own hash of the request's conversation shape, never its
+        # content, so it survives on a masked row like the verdicts do: it names a conversation, not a
+        # person, and without it the residency verdicts on the row cannot be grouped into the turns
+        # they were weighed against.
+        "conversation_id": log.conversation_id, "conv_turn_no": log.conv_turn_no,
+        "conv_prefix_blocks": log.conv_prefix_blocks, "conv_chain_chars": log.conv_chain_chars,
+        # `shadow_conv_eligible` says the residency question was asked and answered false or true; NULL
+        # means it was never asked (#66). `shadow_hold_ms`/`shadow_saved_ms` are the two sides of the
+        # hold #381's lease is priced from, and `shadow_interrupt_id` names the conversation a load
+        # would have interrupted.
+        "shadow_conv_eligible": log.shadow_conv_eligible, "shadow_hold_ms": log.shadow_hold_ms,
+        "shadow_saved_ms": log.shadow_saved_ms, "shadow_interrupt_id": log.shadow_interrupt_id,
+        "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
+        # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
+        # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.
+        "warm_gate_ms": log.warm_gate_ms,
+        "latency_ms": log.latency_ms, "prompt_tokens": log.prompt_tokens,
+        "completion_tokens": log.completion_tokens, "pin_state": log.pin_state,
+        "model_status": log.model_status, "streamed": log.streamed,
+        "cached_tokens": cached, "uncached_tokens": uncached,
+        **derived,
+    }
+
+
 async def recent_requests(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
     limit: int = 50, errors_only: bool = False, server_ids: list[int] | None = None,
@@ -2009,103 +2635,56 @@ async def recent_requests(
     )
     out: list[dict] = []
     for log, key_name, username, server_name, pinned_name in (await db.exec(stmt)).all():
-        derived = _derived(
-            latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
-            prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
-        )
-        # Cached vs uncached input (#66): uncached is only known when the engine reported a
-        # cached count; otherwise it stays None (unknown), distinct from a genuine 0.
-        cached = log.cached_tokens
-        uncached = None
-        if log.prompt_tokens is not None and cached is not None:
-            uncached = log.prompt_tokens - cached
-        # #206: another account's row keeps its timings and token counts — that is the server
-        # owner's load picture — while the account and key behind it stay that account's own.
-        # #334: the router's own pre-warm row is not a stranger's request either. It has no account
-        # to mask because there was none, so it is labelled the router's work rather than reported as
-        # someone who never connected — the same exception #208 makes for keyless traffic.
-        router_work = is_router_work_row(log)
-        foreign = is_foreign_row(log.user_id, user_id) and not router_work
-        anonymous = is_anonymous_row(log)
-        # #352: the machine a pin pointed at is part of the routing map of whoever made this
-        # request, so on another account's row it is withheld like their key is (#206). A keyless
-        # row keeps it: there is no account whose map could be leaked, the same exception
-        # `usage_by_key` makes rather than reporting a stranger who does not exist.
-        pinned_masked = foreign and not anonymous
-        out.append({
-            "id": log.id, "ts": log.ts,
-            "client_ip": log.client_ip, "key_id": None if foreign else log.key_id,
-            "key_name": OTHER_KEY if foreign else key_name,
-            "username": OTHER_USER if foreign else username, "masked": foreign and not anonymous,
-            # #208: the marker is the only way to tell "nobody had a key" apart from an older row
-            # the router never attributed. Such a row is nobody's identity, so it is never masked.
-            "anonymous": anonymous, "auth_source": log.auth_source,
-            # #334: true when the router wrote this row about an attempt of its own, so a reader can
-            # tell a pre-warm from an unattributed request without reading the absent identities as a
-            # claim about who made it.
-            "router_work": router_work,
-            "model": log.model_requested, "model_resolved": log.model_resolved,
-            "server_id": log.server_id, "server_name": server_name,
-            "status": log.status, "error_class": log.error_class,
-            # #234 Part 2: on a gap row, why the router asked this server. Kept on a masked row like
-            # `error_class` — it is a fact about the router's routing choice on the viewer's own
-            # server, not an identity. Null on every other row and on rows written before #234.
-            "gap_reason": log.gap_reason,
-            # #341: on a refusal row, which hosts admission ruled out and under which rule. Like
-            # `error_class` it is a fact about the router's own decision, not an identity, and it is
-            # only ever on a null-server row — a refusal never appears in a server-scoped listing, so
-            # a foreign owner cannot read another fleet's exclusion list. Null on a served row.
-            "admission_note": log.admission_note,
-            # #352: the displacement shadow's verdict for this attempt, the machine its pin pointed
-            # at, and what rebuilding its prompt there would cost. The verdict and its price are
-            # facts about the router's own decision, like `error_class`, so they survive masking;
-            # the pinned machine is the caller's routing map and does not (#206). Read the cost
-            # against `queue_wait_ms` on the same row: that wait is what leaving the pin removed.
-            # Null on every row written before #352 and on every row the shadow did not evaluate.
-            "flip_verdict": log.flip_verdict, "flip_cost_ms": log.flip_cost_ms,
-            "flip_pinned_server_id": None if pinned_masked else log.flip_pinned_server_id,
-            "flip_pinned_server_name": OTHER_SERVER if pinned_masked else pinned_name,
-            # #344: the resident-model eviction shadow — what was resident on this machine, what
-            # pushing it out would cost that conversation, and what waiting on this machine the swap
-            # would have removed. Like `model_status` and `flip_cost_ms` these describe the machine
-            # the request landed on rather than the caller's routing map, so they survive masking,
-            # and a server-scoped listing can only ever show the viewer's own engine. Read
-            # `shadow_evict_saved_ms` against `queue_wait_ms` on the same row. Null on every row
-            # where the question was not asked (#66): the switch off, not a single-model host, the
-            # wanted model already resident, nothing else resident, or a refusal that is not about a
-            # swap.
-            "shadow_evict_verdict": log.shadow_evict_verdict,
-            "shadow_evict_model": log.shadow_evict_model,
-            "shadow_evict_cost_ms": log.shadow_evict_cost_ms,
-            "shadow_evict_saved_ms": log.shadow_evict_saved_ms,
-            "shadow_evict_waiters": log.shadow_evict_waiters,
-            # #315: the shared-backlog counterfactual for this row's dispatch — who one global queue
-            # would have put in this machine's slot instead, and how long that waiter had already been
-            # waiting. The verdict and its rank are the router's own queue decision, so they survive
-            # masking like `error_class`; `backlog_alt_model` names a model, which this listing already
-            # shows unmasked for every row. Read `backlog_alt_wait_ms` against `queue_wait_ms`: the two
-            # are the waits of the two candidates for the same slot. Null where no question was asked
-            # (#66), and on every row written before #315.
-            "backlog_verdict": log.backlog_verdict,
-            "backlog_alt_rank": log.backlog_alt_rank,
-            "backlog_alt_wait_ms": log.backlog_alt_wait_ms,
-            "backlog_alt_model": log.backlog_alt_model,
-            "backlog_alt_count": log.backlog_alt_count,
-            # #397: of that preferred waiter's model, what this machine could actually have done — the
-            # `routing/startability` vocabulary (`resident` / `loading` / `loadable` / `held` /
-            # `refused` / `unknown`). It turns `idle_fill` from "a slot went unused" into "a slot went
-            # unused while something that could have run here was waiting elsewhere", which is the
-            # difference between under-use and a machine that was idle for a reason. Null where the
-            # question was not asked (#66), and on every row written before #397.
-            "backlog_alt_startable": log.backlog_alt_startable,
-            "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
-            # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
-            # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.
-            "warm_gate_ms": log.warm_gate_ms,
-            "latency_ms": log.latency_ms, "prompt_tokens": log.prompt_tokens,
-            "completion_tokens": log.completion_tokens, "pin_state": log.pin_state,
-            "model_status": log.model_status, "streamed": log.streamed,
-            "cached_tokens": cached, "uncached_tokens": uncached,
-            **derived,
-        })
+        out.append(_request_row(
+            log, key_name=key_name, username=username, server_name=server_name,
+            pinned_name=pinned_name, user_id=user_id,
+        ))
     return out
+
+
+async def request_detail(
+    db: AsyncSession, *, log_id: int, user_id: int | None,
+) -> dict[str, Any] | None:
+    """One ledger row by id, in the shape #408's detail page renders — or None if the viewer cannot see it.
+
+    The visibility rule is `_window`'s scope rule verbatim (#351): an admin sees any row, anyone else
+    sees their own requests plus requests that ran on a server they own. Returning `None` rather than
+    raising is what lets the route answer 404 for "no such row" and "not yours" with one shape, which is
+    the right direction for a mistake: a row that exists but belongs to someone else must not advertise
+    that it exists.
+
+    Nothing here is scoped to a time window, unlike every other read in this module. That is deliberate
+    and it is the one unbounded lookup the admin UI makes: a row is addressed by its primary key, the
+    ledger's own append-only id, so the query is a single index seek rather than the range scan the
+    windowed reads pay. A ledger row is also the unit the queue work reasons about — "why was *this*
+    request refused" — and a detail page that required picking a window first would make someone find
+    the row in a list before they could ask the question about it.
+
+    Masking is identical to the listing's, because it is the same function (`_request_row`): another
+    account's request that ran on the viewer's engine keeps its timings and token counts — that is the
+    owner's load — and loses the account and key behind it (#206). The request's own content is not in
+    the ledger at all, so there is nothing here to withhold beyond identities (§11).
+    """
+    conds = [RequestLog.id == log_id]
+    if user_id is not None:
+        conds.append(or_(
+            RequestLog.user_id == user_id,
+            RequestLog.server_id.in_(_owned_server_ids(user_id)),
+        ))
+    row = (
+        await db.exec(
+            select(RequestLog, ClientKey.name, User.username, Server.name, PinnedServer.name)
+            .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
+            .outerjoin(User, RequestLog.user_id == User.id)
+            .outerjoin(Server, RequestLog.server_id == Server.id)
+            .outerjoin(PinnedServer, RequestLog.flip_pinned_server_id == PinnedServer.id)
+            .where(*conds)
+        )
+    ).first()
+    if row is None:
+        return None
+    log, key_name, username, server_name, pinned_name = row
+    return _request_row(
+        log, key_name=key_name, username=username, server_name=server_name,
+        pinned_name=pinned_name, user_id=user_id,
+    )

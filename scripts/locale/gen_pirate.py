@@ -226,6 +226,20 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # arrived as plain English and the run was refused — single words, which the prose fallback
     # cannot serve by design, so this is `unhandled` doing its job rather than a judgement call.
     "Identity", "Connection", "Sharing",
+    # The routing digest's nav item and its page title, and the two `<h2>`s on the one-request page
+    # (#408, `base.html`/`digest.html`/`request_detail.html`). `Digest` joins `Analytics` and
+    # `Requests` for the standing reason: it is what a person clicks to get to the page, and a nav item
+    # that renames itself is the check this locale exists to make harder. `Routing digest` is that
+    # page's title and `<h1>`; unnamed it arrived as `Routing digest, arrr` — the measurement flourish
+    # on a page title, which is the noise `Model Browser` above was named against, and it would have
+    # left one object steered by two decorations (the nav item saying `Ye Olde Digest`).
+    #
+    # `Outcome` and `Timings` name the two regions a detail page is read in — what the router answered,
+    # then how long each part of it took — so they belong with `Snippets`/`Options`/`Branding`/`Identity`
+    # rather than with the figures underneath them: the reader finds the half of the page they want by
+    # the word above it. Unnamed, both were refused: single words, which the prose fallback does not
+    # serve by design.
+    "Digest", "Routing digest", "Request", "Outcome", "Timings",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -427,6 +441,23 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # which are decorated as states, and a header arriving with no decoration at all above decorated
     # cells is a header row that reads as two kinds of label.
     "Routing",
+    # The one-request detail page's row labels, and the request log's new first column (#408,
+    # `request_detail.html`/`requests.html`). Every one of them is the page quoting a figure or naming
+    # the column a figure is read from — `Turn` over a turn number, `Hold` over a duration, `Total` over
+    # a latency, `Row` over the ledger id a ticket quotes — so they take this group's flourish like
+    # every other header and tile label here.
+    #
+    # Two of them are named for adjacency rather than for what they are. `Verdict` carries three times
+    # on the page, once per shadow table, and one id means one decoration, so the three tables are
+    # unmistakably the same kind of answer — the property `Judged` was named for on `analytics.html`.
+    # `cached` and `uncached` are the parenthetical halves of one figure (`3,935 / 1,352`), the only
+    # two lowercase words in the set: naming both is what keeps a single figure from arriving with one
+    # word flavoured and its partner plain, which is the `set, hidden` / `not set` lesson again.
+    #
+    # `Conversation` is here rather than with the headings above because the page uses it as the label
+    # over a value (the identity hash), not as the name of a region — the region's own heading is
+    # `Conversation and residency`, and the word rules reach that one.
+    "Row", "Verdict", "Turn", "Hold", "In", "Out", "Total", "cached", "uncached", "Conversation",
 })
 # The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
 # control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so

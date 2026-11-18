@@ -737,6 +737,16 @@ weighed swaps came), `speed_report`, and
 `monitor/thrash.py`'s cold-versus-warm turn economics. Route verdicts are readable on the server card,
 REST and MCP (`docs/admin-api.md` §4.4e).
 
+`routing_digest` (#408) is the one reader that answers a **whole window** at once, and the only one an
+operator can read from a container they cannot shell into: totals with the fault/refusal/gap/departure
+classes kept apart, the queue-wait and warm-gate windows as quantiles plus buckets cut at the policy
+lines, every shadow's `evaluated` count with its verdicts and #397's startability cross-tab, and the
+same figures per machine and per name. It renders as one plain-text block — `/digest` in the UI,
+`/digest.txt` for a script — because the reader is usually a chat window with an agent in it. Nothing
+in it changes a routing decision: it is the measurement the queue work is sized from. The one-request
+detail page (`/requests/{log_id}`) is its counterpart for a single strange row, and it shows the shadow
+verdicts a listing has never had room for.
+
 ## 11. Rules that are policy, not tuning
 
 A rule below is a decision. Changing one is a **reversal**, which needs the maintainer (AGENTS.md's

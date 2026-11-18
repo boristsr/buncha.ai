@@ -101,6 +101,12 @@
         {% if user.is_admin and user.is_active %}
           <a href="/users">{% trans %}Users{% endtrans %}</a>
           <a href="/settings">{% trans %}Settings{% endtrans %}</a>
+          {# #408: the routing digest sits with Users and Settings rather than beside Analytics because
+             it answers a different question from Analytics: not "how much traffic did I serve" but
+             "what do the router's recorded-but-inactive verdicts say about the routing rules not yet
+             switched on". Those are fleet-wide counts and nothing here is a viewer's own object, so the
+             same `_require_admin_page` gate that hides Users and Settings hides it. #}
+          <a href="/digest">{% trans %}Digest{% endtrans %}</a>
         {% endif %}
         <a href="/profile">{{ user.username }}</a>
         <form method="post" action="/logout" class="inline">

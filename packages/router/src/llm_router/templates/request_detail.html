@@ -1,0 +1,257 @@
+{% extends "base.html" %}
+{% block title %}{% trans %}Request{% endtrans %} #{{ row.id }} — LLM Router{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+  {# #408: one ledger row and everything the router decided about it. The listing shows an attempt's
+     outcome; this page shows the counterfactuals the shadows wrote alongside it, which is the difference
+     between "this request was refused" and "this request was refused because every host able to serve it
+     was already full, and the one machine with a free slot could not have started the model". #}
+  <h1>{% trans id=row.id %}Request #{{ id }}{% endtrans %}</h1>
+  <p class="muted">
+    {% trans trimmed %}What the router recorded about one attempt: the outcome it gave the client, the timings it measured, and every shadow verdict it wrote about the same dispatch. Recorded shadows never moved, delayed or reordered anything — they are what the router would have done if a rule were switched on, kept so the rule can be judged before it is switched.{% endtrans %}
+  </p>
+
+  {% if row.masked %}
+    <div class="flash flash-info">
+      {% trans trimmed %}This is another account's request that ran on a server you own (#206). Its timings and token counts are yours — that is your load — and the account and key behind it are not, so neither is named here.{% endtrans %}
+    </div>
+  {% endif %}
+
+  <h2>{% trans %}Outcome{% endtrans %}</h2>
+  <table class="data kv">
+    <tr>
+      <th>{% trans %}When{% endtrans %}</th>
+      <td><time class="ts" datetime="{{ row.ts | iso_utc }}">{{ row.ts.strftime('%Y-%m-%d %H:%M:%S') }}</time> UTC</td>
+    </tr>
+    <tr>
+      <th>{% trans %}Status{% endtrans %}</th>
+      <td class="{{ 'badge-err' if row.status >= 400 else 'badge-ok' }}">{{ row.status }}
+        {% if row.error_class %}<span class="muted">{{ row.error_class }}</span>{% endif %}
+      </td>
+    </tr>
+    {% if row.gap_reason %}
+      <tr>
+        <th>{% trans %}Route gap reason{% endtrans %}</th>
+        <td>{{ row.gap_reason }}
+          <div class="hint">{% trans trimmed %}Why the router asked this host for a route it does not mount (#234).{% endtrans %}</div>
+        </td>
+      </tr>
+    {% endif %}
+    {% if row.admission_note %}
+      <tr>
+        <th>{% trans %}Admission note{% endtrans %}</th>
+        <td><code>{{ row.admission_note }}</code>
+          <div class="hint">{% trans trimmed %}Which hosts admission ruled out on the way to this refusal, as <code>server_id:reason</code> pairs (#341). This is the column that answers "why was nothing available", and it is written on refusal rows only.{% endtrans %}</div>
+        </td>
+      </tr>
+    {% endif %}
+    <tr>
+      <th>{% trans %}Client IP{% endtrans %}</th>
+      <td><code>{{ row.client_ip or '—' }}</code></td>
+    </tr>
+    <tr>
+      <th>{% trans %}Key{% endtrans %}</th>
+      <td>
+        {% if row.router_work %}
+          <span class="muted">{% trans %}router work{% endtrans %}</span>
+        {% elif row.anonymous %}
+          <span class="muted">{% trans %}anonymous{% endtrans %}</span>
+        {% elif row.key_name or row.key_id is not none %}
+          {{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>
+        {% else %}—{% endif %}
+      </td>
+    </tr>
+    <tr>
+      <th>{% trans %}User{% endtrans %}</th>
+      <td>{% if row.router_work %}<span class="muted">{% trans %}router work{% endtrans %}</span>{% elif row.anonymous %}<span class="muted">{% trans %}anonymous{% endtrans %}</span>{% else %}{{ row.username or '—' }}{% endif %}</td>
+    </tr>
+    <tr>
+      <th>{% trans %}Model asked for{% endtrans %}</th>
+      <td>{{ row.model }}</td>
+    </tr>
+    <tr>
+      <th>{% trans %}Model served{% endtrans %}</th>
+      <td>{{ row.model_resolved or '—' }}</td>
+    </tr>
+    <tr>
+      <th>{% trans %}Server{% endtrans %}</th>
+      <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}
+        {% if row.server_id is none and row.error_class %}<div class="hint">{% trans trimmed %}No server: the router answered this attempt itself, before choosing one (#133).{% endtrans %}</div>{% endif %}
+      </td>
+    </tr>
+    <tr>
+      <th>{% trans %}Streamed{% endtrans %}</th>
+      <td>{{ 'yes' if row.streamed else 'no' }}</td>
+    </tr>
+  </table>
+
+  <h2>{% trans %}Timings{% endtrans %}</h2>
+  <table class="data kv">
+    <tr>
+      <th>{% trans %}Queue wait{% endtrans %}</th>
+      <td>{{ row.queue_wait_ms | nsep }} ms</td>
+    </tr>
+    <tr>
+      <th>{% trans %}Load window{% endtrans %}</th>
+      <td>{{ row.warm_gate_ms | nsep }} ms
+        <div class="hint">{% trans trimmed %}The warm gate on a single-model machine: slot acquired to dispatch, with the slot held the whole time (#211). An em dash means no gate ran; 0 means the model was already resident.{% endtrans %}</div>
+      </td>
+    </tr>
+    <tr>
+      <th>{% trans %}Time to first token{% endtrans %}</th>
+      <td>{{ row.ttft_ms | nsep }} ms</td>
+    </tr>
+    <tr>
+      <th>{% trans %}Total{% endtrans %}</th>
+      <td>{{ row.latency_ms | nsep }} ms
+        <div class="hint">{% trans trimmed %}Wait, load and total are three consecutive windows, so they add up to what the client waited (#211).{% endtrans %}</div>
+      </td>
+    </tr>
+  </table>
+
+  <h2>{% trans %}Tokens{% endtrans %}</h2>
+  <table class="data kv">
+    <tr>
+      <th>{% trans %}In{% endtrans %}</th>
+      <td>{{ row.prompt_tokens | nsep }}
+        ({% trans %}cached{% endtrans %} {{ row.cached_tokens | nsep }} /
+         {% trans %}uncached{% endtrans %} {{ row.uncached_tokens | nsep }})
+        <div class="hint">{% trans trimmed %}An em dash means the engine reported nothing, which is never read as a zero (#159).{% endtrans %}</div>
+      </td>
+    </tr>
+    <tr><th>{% trans %}Out{% endtrans %}</th><td>{{ row.completion_tokens | nsep }}</td></tr>
+    <tr><th>{% trans %}Prefill rate{% endtrans %}</th><td>{{ row.prefill_tps | nsep }} tok/s</td></tr>
+    <tr><th>{% trans %}Decode rate{% endtrans %}</th><td>{{ row.decode_tps | nsep }} tok/s</td></tr>
+    <tr><th>{% trans %}Output rate{% endtrans %}</th><td>{{ row.output_tps | nsep }} tok/s</td></tr>
+  </table>
+
+  <h2>{% trans %}Pin and warmth{% endtrans %}</h2>
+  <table class="data kv">
+    <tr><th>{% trans %}Pin state{% endtrans %}</th><td>{{ row.pin_state or '—' }}</td></tr>
+    <tr><th>{% trans %}Model state{% endtrans %}</th><td>{{ row.model_status or '—' }}</td></tr>
+  </table>
+
+  <h2>{% trans %}Shared-backlog shadow{% endtrans %} (#315, #397)</h2>
+  {% if row.backlog_verdict %}
+    <table class="data kv">
+      <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.backlog_verdict }}</td></tr>
+      <tr>
+        <th>{% trans %}Preferred waiter{% endtrans %}</th>
+        <td>
+          {% if row.backlog_alt_rank is not none %}rank {{ row.backlog_alt_rank }}{% else %}—{% endif %}
+          {% if row.backlog_alt_wait_ms is not none %} · waited {{ row.backlog_alt_wait_ms | nsep }} ms{% endif %}
+          {% if row.backlog_alt_model %} · {{ row.backlog_alt_model }}{% endif %}
+        </td>
+      </tr>
+      <tr>
+        <th>{% trans %}Other candidates{% endtrans %}</th>
+        <td>{{ row.backlog_alt_count | nsep }}</td>
+      </tr>
+      <tr>
+        <th>{% trans %}Could it start there?{% endtrans %}</th>
+        <td>{{ row.backlog_alt_startable or '—' }}
+          <div class="hint">{% trans trimmed %}What this machine could actually have done with the preferred model — <code>resident</code>, <code>loading</code>, <code>loadable</code>, <code>held</code>, <code>refused</code> or <code>unknown</code> (#397). It is the difference between a machine that was under-used and one that was idle for a reason, and it is recorded, never acted on.{% endtrans %}</div>
+        </td>
+      </tr>
+      <tr>
+        <th>{% trans %}This row waited{% endtrans %}</th>
+        <td>{{ row.queue_wait_ms | nsep }} ms
+          <div class="hint">{% trans trimmed %}Read against the preferred waiter's wait above: the two are the waits of the two candidates for the same slot.{% endtrans %}</div>
+        </td>
+      </tr>
+    </table>
+  {% else %}
+    <p class="muted">{% trans trimmed %}Not evaluated for this attempt: the switch is off, nothing was waiting anywhere in the fleet when this slot freed, the request took a slot without queueing, or the row predates #315. Absent is not "the two queues agree".{% endtrans %}</p>
+  {% endif %}
+
+  <h2>{% trans %}Eviction shadow{% endtrans %} (#344)</h2>
+  {% if row.shadow_evict_verdict %}
+    <table class="data kv">
+      <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.shadow_evict_verdict }}</td></tr>
+      <tr>
+        <th>{% trans %}Model it would evict{% endtrans %}</th>
+        <td>{{ row.shadow_evict_model or '—' }}</td>
+      </tr>
+      <tr>
+        <th>{% trans %}Cost to evict{% endtrans %}</th>
+        <td>{{ row.shadow_evict_cost_ms | nsep }} ms
+          <div class="hint">{% trans trimmed %}What the pushed-out conversation pays re-prefilling its prompt when it comes back.{% endtrans %}</div>
+        </td>
+      </tr>
+      <tr>
+        <th>{% trans %}Queueing it saves{% endtrans %}</th>
+        <td>{{ row.shadow_evict_saved_ms | nsep }} ms
+          {% if row.shadow_evict_waiters is not none %}({{ row.shadow_evict_waiters | nsep }} waiting){% endif %}
+        </td>
+      </tr>
+    </table>
+  {% else %}
+    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this is not a single-model host, the wanted model was already resident, nothing else was resident, or the row predates #344.{% endtrans %}</p>
+  {% endif %}
+
+  <h2>{% trans %}Pin-displacement shadow{% endtrans %} (#352)</h2>
+  {% if row.flip_verdict %}
+    <table class="data kv">
+      <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.flip_verdict }}</td></tr>
+      <tr>
+        <th>{% trans %}Pinned server{% endtrans %}</th>
+        <td>{% if row.flip_pinned_server_name or row.flip_pinned_server_id is not none %}{{ row.flip_pinned_server_name or '' }} <span class="muted">#{{ row.flip_pinned_server_id }}</span>{% else %}—{% endif %}</td>
+      </tr>
+      <tr>
+        <th>{% trans %}Cost of moving{% endtrans %}</th>
+        <td>{{ row.flip_cost_ms | nsep }} ms
+          <div class="hint">{% trans trimmed %}What rebuilding this client's prompt elsewhere would spend, read against the queue wait the move would have removed — the wait is in the Timings table above.{% endtrans %}</div>
+        </td>
+      </tr>
+    </table>
+  {% else %}
+    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this attempt had no pin, the pinned server could start it at once, or the row predates #352.{% endtrans %}</p>
+  {% endif %}
+
+  <h2>{% trans %}Conversation and residency{% endtrans %} (#165)</h2>
+  {% if row.conversation_id %}
+    <table class="data kv">
+      <tr>
+        <th>{% trans %}Conversation{% endtrans %}</th>
+        <td><code>{{ row.conversation_id }}</code>
+          <div class="hint">{% trans trimmed %}An identity the router derived from the request's shape, never from its content. No prompt, completion or turn text is stored anywhere in the router (§11).{% endtrans %}</div>
+        </td>
+      </tr>
+      <tr><th>{% trans %}Turn{% endtrans %}</th><td>{{ row.conv_turn_no | nsep }}</td></tr>
+      <tr><th>{% trans %}Prefix blocks{% endtrans %}</th><td>{{ row.conv_prefix_blocks | nsep }}</td></tr>
+      <tr><th>{% trans %}Chain length{% endtrans %}</th><td>{{ row.conv_chain_chars | nsep }} chars</td></tr>
+      {% if row.shadow_conv_eligible is not none %}
+        <tr>
+          <th>{% trans %}Hold would help?{% endtrans %}</th>
+          <td>{{ 'yes' if row.shadow_conv_eligible else 'no' }}</td>
+        </tr>
+        <tr>
+          <th>{% trans %}Hold{% endtrans %}</th>
+          <td>{{ row.shadow_hold_ms | nsep }} ms</td>
+        </tr>
+        <tr>
+          <th>{% trans %}Re-prefill saved{% endtrans %}</th>
+          <td>{{ row.shadow_saved_ms | nsep }} ms</td>
+        </tr>
+        {% if row.shadow_interrupt_id %}
+          <tr>
+            <th>{% trans %}Conversation interrupted{% endtrans %}</th>
+            <td><code>{{ row.shadow_interrupt_id }}</code></td>
+          </tr>
+        {% endif %}
+      {% else %}
+        <tr>
+          <td colspan="2" class="muted">{% trans trimmed %}The residency shadow did not weigh this dispatch (#165 Phase 2b), so it has no hold and no saving to report.{% endtrans %}</td>
+        </tr>
+      {% endif %}
+    </table>
+  {% else %}
+    <p class="muted">{% trans trimmed %}No conversation identity on this row: the door does not carry one, the telemetry is off, or the request was the first turn of something the router could not identify.{% endtrans %}</p>
+  {% endif %}
+
+  <p class="muted">
+    <a href="/requests">{% trans %}Back to the request log{% endtrans %}</a>
+    ·
+    <a href="/digest">{% trans %}Routing digest{% endtrans %}</a>
+  </p>
+{% endblock %}

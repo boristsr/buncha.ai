@@ -2138,6 +2138,43 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   is on by default so the comparison accrues against live traffic, and the commit that dispatches from a
   shared backlog is a separate one, sequenced behind a measured window.
 
+### Routing digest (`GET /digest`, web page) — one window read as text (#408)
+
+The Analytics and Requests pages answer one question per table, and every one of them needs a browser.
+The **Routing digest** answers a whole window in one block of text: the totals with the failure classes
+kept apart, the queue-wait and warm-gate windows as quantiles and policy-aligned buckets, every shadow's
+verdict counts, and the same figures per machine and per name. It exists because the deployment that
+produces the measurements the queue work is sized from (#393's depth bounds, #381's lease, #411's swap
+price) is a container under Coolify with **no shell** — `sqlite3` is not available there, so a figure
+that is not on a page is a figure nobody has.
+
+- `GET /digest` renders the block; `GET /digest.txt?window=…` returns exactly the same string as
+  `text/plain`, so a script and a person quoting the page are quoting one measurement, not two. Both
+  take the same `window` the Requests page takes (`1`/`24`/`168`/`720` hours) and are **admin-only**:
+  the figures are fleet-wide counts, and the page shows no identities, no key names and no request
+  content, so there is nothing a scoped viewer is being withheld from. The nav offers the page only to
+  an administrator.
+- The text is **ASCII**, one line per figure, durations in human units (`33s`, `6.7m`), because the
+  intended transport is a chat window with an agent in it: copied out of a `<pre>`, pasted, read.
+- `not measured` and `0` are different sentences here. Each shadow section prints how many rows it
+  actually **judged** (`evaluated`) and the switch state beside it, because "the eviction shadow found
+  nothing" and "the eviction shadow is off" are the same zero and different facts — and #397's acting
+  commit is chosen from exactly that difference (#66).
+- The classes do not blend: refusals (null-server rows, #133) are listed apart from engine errors
+  (server-attributed rows), route gaps stay out of fault counts (#234), a caller that hung up is counted
+  as departed rather than as a fault (#322), and the router's own pre-warm rows are in no figure at all
+  (#334). The wait histogram covers **every** waiting row and splits each bucket into the ones the wait
+  bought a slot for and the ones it only postponed a refusal for, which is the split #393's increment 1
+  is sized against.
+- `GET /requests/{log_id}` is the digest's counterpart for a single row: everything the router recorded
+  about one attempt — the shadow verdicts, the full `admission_note`, the conversation identity, the
+  per-stage timings. The ledger's row id is the Requests page's first column and links to it.
+  Visibility is the **listing's**, by construction: both surfaces build the row with the same function,
+  so a non-admin sees their own rows plus rows that ran on servers they own, and a foreign row keeps its
+  timings and tokens (that is the owner's load) while `username` and `key_name` become *another user* /
+  *another user's key* (#206). A row outside that scope and a row that does not exist answer the same
+  sentence.
+
 ---
 
 ## 6. Whole-config import / export

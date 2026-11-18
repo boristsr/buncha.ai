@@ -317,6 +317,15 @@ table.data th, table.data td {
   font-size: 0.88rem;
 }
 table.data th { color: var(--muted); font-weight: 600; }
+/* #408: a detail page shows one record as a run of label/value pairs rather than a grid — the request
+   detail page's "queue wait", "load window", "admission note" rows. `table.data` already gives the
+   borders and the type size; these two rules only make the label column a fixed measure so the values
+   form a column down the page, and let a long value (an admission note's `id:reason` list, a
+   conversation hash) wrap inside its cell instead of driving the whole table sideways. `kv` is the
+   usual key/value shorthand; it rides on `table.data` rather than replacing it, so a detail table keeps
+   every other table's look for free. */
+table.data.kv th { width: 11rem; vertical-align: top; }
+table.data.kv td { overflow-wrap: anywhere; }
 /* #203: numeric columns read right-aligned so prices and counts line up on the decimal point,
    and a label that belongs to a control stays accessible without taking table space. */
 table.data th.num, table.data td.num { text-align: right; }
