@@ -118,7 +118,23 @@ class Settings(BaseSettings):
     # Public base URL used to build the generated agent command (wss://…/tunnel).
     # e.g. https://router.example.com  →  wss://router.example.com/tunnel
     public_url: str | None = None
-    agent_image: str = "boristsr/llm-router-agent:latest"
+    # Image reference baked into the generated agent `docker run` command.
+    #
+    # It has to name a registry this project publishes to. The previous default,
+    # `boristsr/llm-router-agent:latest`, was a **Docker Hub** reference — a reference with no host is
+    # Docker Hub — and Docker Hub rejects that namespace as written, because namespaces are lowercase;
+    # the lowercase form was never published either. So every generated command failed its `docker pull`,
+    # and it read as the inference host's networking problem rather than as a reference that could not
+    # have existed (#418).
+    #
+    # `latest`, not a pinned version, by the maintainer's decision: a server owner is not going to
+    # maintain version hygiene against somebody else's router, and a stale pin fails silently while a
+    # moving tag fails in front of whoever upgrades. Both costs are named here so nobody rediscovers
+    # them: the agent can then be newer than the router that minted the command, so the tunnel protocol
+    # has to stay backward-compatible across that gap, and "which build is that GPU box running" is no
+    # longer answerable from the command alone. Both are recoverable by setting this setting — it is
+    # runtime-editable, so pinning one deployment needs no redeploy.
+    agent_image: str = "ghcr.io/boristsr/llm-router-agent:latest"
     # Container name used in the generated agent command (docker run --name …).
     agent_container_name: str = "llm-router-agent"
 

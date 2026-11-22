@@ -122,7 +122,7 @@ Key variables:
 | `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
 | `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
-| `LLM_ROUTER_AGENT_IMAGE` | `boristsr/llm-router-agent:latest` | Image reference used in the generated agent `docker run` command. Point it at your registry (see §5). |
+| `LLM_ROUTER_AGENT_IMAGE` | `ghcr.io/boristsr/llm-router-agent:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
 | `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
 | `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
 | `LLM_ROUTER_APP_NAME` | `llm-router` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
@@ -578,17 +578,27 @@ The published tags are the git tag — `vX.Y.Z`, `vX.Y`, `latest` — since the 
 `0.1.0` / `0.1` / `latest`, because `docker/metadata-action`'s `{{version}}` strips the `v` from a `v0.1.0`
 ref, and a pull of the documented spelling answers `manifest unknown`. Name `:0.1.0` for that one tag.
 
-Then set `LLM_ROUTER_AGENT_IMAGE` on the router to the published reference, e.g.
+The shipped default is the published reference, so a default install already generates a command that
+pulls:
 
 ```
-LLM_ROUTER_AGENT_IMAGE=ghcr.io/OWNER/llm-router-agent:v0.1.0
+ghcr.io/boristsr/llm-router-agent:latest
 ```
 
-which is what makes the **generated** command (Servers page → *Register a server* → tunnel mode) pull from
-GHCR. Name a version rather than `latest`: this string is handed to somebody else's machine, and "which
-build is that host running" should be answerable from the command alone. The shipped default names a
-Docker Hub repository nothing publishes, so until the default follows this setting (#418), setting the
-variable is what makes the generated command real.
+`latest` there is a decision about *other people's machines*, not an oversight. This string is pasted onto
+an inference host by someone who does not own the router and is not going to maintain a version pin they
+cannot see the point of; a stale pin fails quietly, weeks later, as a server that will not come online. The
+cost is symmetrical and belongs in the open: with `latest`, the agent can be newer than the router that
+minted the command, so the tunnel protocol has to stay compatible across that gap, and "which build is
+that GPU box running" is no longer answerable from the command alone.
+
+Both are fixable without a redeploy, because `agent_image` is runtime-editable on the Settings page
+(*Tunnel command & deployment*): pin it there for an operator who wants the answerability, and a deployment
+on its own registry points it at that registry. The default is this project's published repository, not a
+mirror of yours — and it has to name a host, because a reference without one is Docker Hub. It used to be
+`boristsr/llm-router-agent:latest`, a Docker Hub name whose namespace Docker Hub rejects as written
+(namespaces are lowercase) and which was never published under any spelling, so every generated command
+failed its pull and looked like the inference host's fault (#418).
 
 The router prints a copy-paste command like:
 
