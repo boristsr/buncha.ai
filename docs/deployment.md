@@ -481,10 +481,14 @@ Coolify runs the router as a service and its Traefik terminates TLS with a Let's
 certificate, so **no `tls` profile is needed** — deploy the plain HTTP router and let
 Coolify front it.
 
-1. **Create the service.** Coolify's two relevant resource types both work, and the choice is not
-   "which one is right" but **whether the Coolify host builds the image or pulls it**.
-   - *Docker Compose*, pulling the image: point the resource at `deploy/compose.ghcr.yml`
+1. **Create the service.** Three Coolify paths work, and the choice is not "which one is right" but
+   **whether the Coolify host builds the image or pulls it**, and **whether the deployment lives in git**.
+   - *Docker Compose* from Git, pulling the image: point the resource at `deploy/compose.ghcr.yml`
      (**Build configuration → Docker Compose file location**), which declares `image:` and no `build:`.
+     Creates an *application*; a version bump is a commit and the webhook pulls the new tag.
+   - *Docker Compose Empty*: paste the same content into the compose field. Creates a *service* (Coolify
+     stores the definition), so the version pin lives in Coolify's UI rather than in git, and no webhook
+     applies — **Edit Compose File**, change the tag, redeploy.
    - *Docker Container*: a single container from an image reference typed into the UI.
    **What actually decides the outcome is the presence of `build:` on the service**, not which resource
    type you clicked. Coolify's compose deploy builds every service that declares `build:`, and the root
@@ -506,17 +510,33 @@ Coolify front it.
    number is the **container's** port Coolify routes to, not a host port — and in that case add no `ports:`
    mapping to the compose service, since publishing 8000 on the host puts a second, unauthenticated path to
    the panel beside the TLS one.
-3. **Environment.** In the service's *Environment Variables*:
-   - `LLM_ROUTER_SESSION_SECRET` and `LLM_ROUTER_ENGINE_SECRET` (generate once, keep them stable —
-     they live in Coolify's environment, not in the volume)
-   - `LLM_ROUTER_PUBLIC_URL=https://router.example.com`
-   - `LLM_ROUTER_COOKIE_SECURE=true`
-   - `LLM_ROUTER_DATA_DIR=/data`
+3. **Environment.** Do not type these into the *Environment Variables* page first — declare them the way
+   `deploy/compose.ghcr.yml` does and Coolify builds the page for you. A `${NAME}` in a compose service's
+   `environment:` becomes an editable variable on that resource, and Coolify passes the value it holds into
+   the container; a literal `KEY: value` is passed but never appears as an editable variable, which is why
+   the secrets are references rather than values. `${NAME:?}` marks it **required**: Coolify highlights it
+   when empty and refuses the deploy until a value is entered.
+   - `LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET` — required (`:?`). Generate once and keep them
+     stable; they live in Coolify's environment, not in the volume. Required rather than optional because an
+     empty `session_secret` does not fail: the router mints a throwaway one at startup and warns in the
+     logs, so the panel works and every session dies at the next restart.
+   - `LLM_ROUTER_PUBLIC_URL` — required, and **with the scheme** (`https://router.example.com`). It is also
+     what the agent dials back to, so a bare hostname breaks tunnelling while the panel looks fine.
+     Coolify's `SERVICE_URL_ROUTER` magic variable can supply it from the wildcard domain instead.
+   - `LLM_ROUTER_COOKIE_SECURE` — defaults to `true` in the file, since this deployment is behind
+     Coolify's TLS proxy.
+   - `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` — optional; blank is the same to the router as
+     unset, and first boot then prints a generated admin password once, to the container logs.
 4. **Persistent storage.** This is where SQLite lives, so it must survive redeploys.
-   `deploy/compose.ghcr.yml` already declares it — a named volume `llm-router-data` mounted at `/data`,
-   named explicitly so it is not recreated along with the container. On a *Docker Container* resource
-   there is no compose file, so add a *Volumes* entry mounting a persistent path at `/data` instead
-   (Coolify provisions host-persistent volumes).
+   `deploy/compose.ghcr.yml` declares it — a named volume `llm-router-data` mounted at `/data`. Coolify
+   parses compose-owned volumes into its own **Persistent Storage** page (read-only there) and renames the
+   Docker volume to `<resource-uuid>_llm-router-data`, which means the volume is **owned by the resource**:
+   deleting the service with volumes pruned deletes the router's database. So take §8's backup before
+   deleting anything, and if the data has to outlive the resource, add `external: true` to the volume and
+   create it on the Coolify host first (`docker volume create llm-router-data`) — Coolify then uses the
+   declared name unchanged, and a missing volume fails the deploy loudly instead of starting empty.
+   On a *Docker Container* resource there is no compose file, so add a *Volumes* entry mounting a
+   persistent path at `/data` instead (Coolify provisions host-persistent volumes).
 5. **Health & graceful shutdown.** Coolify honours the image `HEALTHCHECK` (`/healthz`).
    On redeploy Coolify sends `SIGTERM`; the app drains in-flight requests, flushes request
    logs, and disposes the DB pool before exiting (see §7). Set the stop grace period to

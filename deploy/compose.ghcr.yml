@@ -1,23 +1,29 @@
 # LLM router — Coolify deployment pulling the published image (#418).
 #
-# Point Coolify's *Docker Compose* resource at this file: Build configuration → "Docker Compose file
-# location" = `deploy/compose.ghcr.yml`. Nothing here builds, and that is the entire difference from
-# `docker-compose.yml` at the repository root.
+# Point Coolify at this file two ways, and both need the same content:
+#   - *Docker Compose* from Git: Build configuration → Docker Compose file location = this path;
+#   - *Docker Compose Empty*: paste it into the compose field, and replace OWNER with the GitHub
+#     account that publishes the images (Coolify stores the definition, so the pin then lives there
+#     rather than in git).
 #
-# Why a second file rather than a flag: Coolify's compose deploy *builds* every service that declares
-# `build:`. The root compose file declares `build: Dockerfile.router` plus a locally-tagged `image:`,
-# because it is the build-from-source path for self-hosters who have a shell in front of them. Pointed at
-# that file, Coolify becomes the build machine — on a host nobody can log into to find out why a build
-# failed, and with no guarantee of the architecture it needs. GitHub Actions builds both architectures
-# from a tag (#418); this file just names the result.
+# Nothing here builds, and that is the entire difference from `docker-compose.yml` at the repository
+# root. Coolify's compose deploy *builds* every service that declares `build:`. The root compose file
+# declares `build: Dockerfile.router` plus a locally-tagged `image:`, because it is the build-from-source
+# path for self-hosters who have a shell in front of them. Pointed at that file, Coolify becomes the build
+# machine — on a host nobody can log into to find out why a build failed, and with no guarantee of the
+# architecture it needs. GitHub Actions builds both architectures from a tag (#418); this file names the
+# result.
 #
-# What is deliberately *not* duplicated here:
+# What is deliberately *not* here:
 #   - healthcheck — the image carries one (`HEALTHCHECK` in Dockerfile.router, probing `/healthz`), and a
 #     second copy in a compose file is how two answers to "is this container healthy" get written;
-#   - secrets and the rest of the environment — Coolify's Environment Variables for the service, where
-#     credential material belongs rather than in a git repository;
-#   - `ports:` — with a domain configured in Coolify, its Traefik routes to the container's port directly.
-#     Publishing 8000 on the host as well adds an unauthenticated path to the panel next to the TLS one.
+#   - `ports:` — Coolify's proxy routes to the container's port using the domain you configure, and a
+#     published host port bypasses that routing and exposes the panel over plain HTTP on the host's
+#     interface. In Coolify's *Domains* the port is the trailing number of the domain
+#     (`https://router.example.com:8000`) and it is the **container's** port, not one being published.
+#   - values for the secrets — Coolify's Environment Variables for the service, which is where credential
+#     material belongs rather than in a git repository. The `${...}` entries below are what make Coolify
+#     surface those keys in its UI and pass them in.
 
 services:
   router:
@@ -26,14 +32,40 @@ services:
     # what is running. Bump this line, commit, and Coolify's webhook pulls the new tag.
     image: ghcr.io/OWNER/llm-router:v0.1.0
     restart: unless-stopped
+    # Each `${NAME}` below becomes an editable variable in Coolify's Environment Variables page for the
+    # service, and Coolify passes the value it holds into the container. `${NAME:?}` additionally marks
+    # it **required**: Coolify highlights it when empty and refuses the deploy until a value is entered,
+    # so an incomplete configuration fails as a deploy that does not start rather than as a container that
+    # comes up misconfigured. `:?` on the two signing secrets is deliberate — a container that starts with
+    # an empty `session_secret` boots happily and signs sessions with a throwaway key generated at startup
+    # (`config.py`), so every session dies at the next restart and nothing ever looks wrong.
     environment:
       LLM_ROUTER_DATA_DIR: /data
+      LLM_ROUTER_SESSION_SECRET: ${LLM_ROUTER_SESSION_SECRET:?}
+      LLM_ROUTER_ENGINE_SECRET: ${LLM_ROUTER_ENGINE_SECRET:?}
+      # Scheme included, exactly as browsers should see the panel: it is what the agent connects back over
+      # (the router advertises `wss://` derived from it), so a bare hostname silently breaks tunnelling.
+      # Coolify's `${SERVICE_URL_ROUTER}` magic variable can fill this from the configured wildcard domain;
+      # leaving it required instead keeps one hand-typed value as the single source of that URL.
+      LLM_ROUTER_PUBLIC_URL: ${LLM_ROUTER_PUBLIC_URL:?}
+      # Defaulted true rather than left blank: this file describes a deployment behind Coolify's TLS proxy,
+      # and an unset `cookie_secure` means session cookies that a browser will hand over on plain HTTP.
+      LLM_ROUTER_COOKIE_SECURE: ${LLM_ROUTER_COOKIE_SECURE:-true}
+      # Empty is the same to the router as unset (`bootstrap.py` reads them with `or`), so leaving these
+      # blank in the UI is not a misconfiguration — the first boot then prints a generated admin password
+      # to the container logs once. Set both to name the first account yourself.
+      LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME: ${LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME:-}
+      LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD: ${LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD:-}
     volumes:
-      # SQLite and every artifact the router keeps. Named and given an explicit name so it survives the
-      # container being recreated by a redeploy: a bind mount under Coolify's own directory tree does not
-      # survive a project move the same way, and losing this volume loses the whole router.
       - llm-router-data:/data
 
 volumes:
+  # Coolify takes compose-owned volumes under its own management and renames them
+  # `<resource-uuid>_llm-router-data`, so this volume is *tied to this resource*: deleting the service with
+  # volumes pruned deletes the router's SQLite along with it. Two consequences worth deciding on knowingly:
+  # take the backup in docs/deployment.md §8 before deleting anything, and if the data must outlive the
+  # resource, add `external: true` here and create the volume on the Coolify host first
+  # (`docker volume create llm-router-data`) — Coolify then uses the declared name as-is and leaves it
+  # alone, and a missing volume fails the deploy loudly rather than starting against an empty one.
   llm-router-data:
     name: llm-router-data
