@@ -452,19 +452,42 @@ SSE streaming, the `/tunnel` WebSocket, and the `/v1/realtime` client WebSocket 
 [`docs/api.md`](api.md)) — the template passes `Upgrade`/`Connection` on every route, so no
 extra nginx config is needed for realtime sessions.
 
+**Order the first certificate before starting the profile, not after.** nginx reads
+`ssl_certificate` at configuration parse and treats a missing file as fatal, so on the one
+occasion the certificates do not exist nginx exits `1` and nothing serves `:80`:
+
+```
+[emerg] cannot load certificate ".../live/<domain>/fullchain.pem": BIO_new_file() failed
+        (SSL: error:80000002:system library::No such file or directory)
+```
+
+That kills the usual "start the proxy, then ask for the certificate" sequence at its first step,
+and it kills it invisibly: the router comes up healthy, nginx crash-loops, and the ACME challenge
+in step two has no web server to answer it. So ask Let's Encrypt while nothing holds port 80 —
+`--standalone` is exactly the mode for that, and it needs nothing from the profile:
+
 ```bash
-# 1. Point DNS for your domain at this host, then start nginx + router.
-#    nginx serves /.well-known/acme-challenge/ for the ACME HTTP-01 challenge.
+# 0. DNS for the domain points at this host, and 80/443 are reachable from outside.
+
+# 1. First certificate, with nothing on :80. `certonly` does not touch the router or nginx.
+docker run --rm -p 80:80 \
+  -v "$PWD/certs:/etc/letsencrypt" \
+  certbot/certbot:latest \
+  certonly --standalone --preferred-http-01-port 80 \
+    -d router.example.com --email you@example.com --agree-tos --non-interactive
+
+# 2. Now the profile can start, because the files its template names exist.
 LLM_ROUTER_DOMAIN=router.example.com \
 LLM_ROUTER_CERT_EMAIL=you@example.com \
-docker compose --profile tls up -d nginx router
-
-# 2. Obtain the first certificate (one-shot; nginx must be serving :80).
-docker compose --profile tls run --rm certbot-obtain
-
-# 3. Restart nginx so it loads the now-present certificates, then start the renewer.
-docker compose --profile tls up -d
+  docker compose --profile tls up -d
 ```
+
+The shipped `certbot-obtain` one-shot (`--webroot`) cannot be used for the first certificate: it writes the
+challenge into `./certs-webroot` and lets Let's Encrypt fetch it *through nginx*, which is precisely the
+container that will not start yet, and it declares `depends_on: nginx` besides. Renewals never needed it —
+the long-running `certbot` sidecar renews with `--webroot` every 12h, and by then nginx is serving `:80`.
+#424 carries the measured failure and the three candidate fixes for the profile itself; until one is chosen,
+the sequence above is the one that works.
 
 After the first issuance, `certbot` renews every 12h automatically. Set
 `LLM_ROUTER_PUBLIC_URL=https://router.example.com` and `LLM_ROUTER_COOKIE_SECURE=true`

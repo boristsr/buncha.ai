@@ -76,8 +76,11 @@ services:
       - ./certs-webroot:/var/www/certbot
     entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $!; done"]
 
-  # One-shot helper for the initial issuance. Run once, while nginx is serving :80:
+  # One-shot helper for a webroot issuance, run while nginx is already serving :80.
   #   docker compose --profile tls run --rm certbot-obtain
+  # It cannot do the *first* issuance: nginx refuses to start before the certificates it is
+  # configured with exist, so there is nothing to serve the challenge (see docs/deployment.md §3
+  # for the order that works, and #424 for the fix this profile still needs).
   certbot-obtain:
     profiles: ["tls"]
     image: certbot/certbot:latest
