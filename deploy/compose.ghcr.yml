@@ -1,0 +1,39 @@
+# LLM router — Coolify deployment pulling the published image (#418).
+#
+# Point Coolify's *Docker Compose* resource at this file: Build configuration → "Docker Compose file
+# location" = `deploy/compose.ghcr.yml`. Nothing here builds, and that is the entire difference from
+# `docker-compose.yml` at the repository root.
+#
+# Why a second file rather than a flag: Coolify's compose deploy *builds* every service that declares
+# `build:`. The root compose file declares `build: Dockerfile.router` plus a locally-tagged `image:`,
+# because it is the build-from-source path for self-hosters who have a shell in front of them. Pointed at
+# that file, Coolify becomes the build machine — on a host nobody can log into to find out why a build
+# failed, and with no guarantee of the architecture it needs. GitHub Actions builds both architectures
+# from a tag (#418); this file just names the result.
+#
+# What is deliberately *not* duplicated here:
+#   - healthcheck — the image carries one (`HEALTHCHECK` in Dockerfile.router, probing `/healthz`), and a
+#     second copy in a compose file is how two answers to "is this container healthy" get written;
+#   - secrets and the rest of the environment — Coolify's Environment Variables for the service, where
+#     credential material belongs rather than in a git repository;
+#   - `ports:` — with a domain configured in Coolify, its Traefik routes to the container's port directly.
+#     Publishing 8000 on the host as well adds an unauthenticated path to the panel next to the TLS one.
+
+services:
+  router:
+    # Replace OWNER with the GitHub account publishing the images, and keep the version pinned:
+    # `latest` makes "which build is this host running" unanswerable, and a redeploy silently changes
+    # what is running. Bump this line, commit, and Coolify's webhook pulls the new tag.
+    image: ghcr.io/OWNER/llm-router:v0.1.0
+    restart: unless-stopped
+    environment:
+      LLM_ROUTER_DATA_DIR: /data
+    volumes:
+      # SQLite and every artifact the router keeps. Named and given an explicit name so it survives the
+      # container being recreated by a redeploy: a bind mount under Coolify's own directory tree does not
+      # survive a project move the same way, and losing this volume loses the whole router.
+      - llm-router-data:/data
+
+volumes:
+  llm-router-data:
+    name: llm-router-data

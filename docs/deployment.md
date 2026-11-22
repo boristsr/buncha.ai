@@ -12,6 +12,10 @@ redaction, the per-key rate cap, and TLS/cookie settings), see [`security.md`](s
 
 ## 1. Build the images
 
+Nothing here is usually needed: GitHub Actions publishes both images from a release tag to GHCR, and
+cutting the tag is the release (§4, §5, `.github/workflows/images.yml` #418). This section is for
+building locally — developing the image, or a deployment that cannot reach the registry.
+
 Both images are built from the repo root with the same uv workspace.
 
 ```bash
@@ -404,6 +408,11 @@ docker compose ps            # healthcheck reports healthy once /healthz returns
 
 Open `http://<host>:8000/` and log in (bootstrap admin, or register via an invite code).
 
+There are **two compose files, and they answer different questions**. The root `docker-compose.yml`
+builds from source and is what this section describes. `deploy/compose.ghcr.yml` declares the same
+service by `image:` only — no `build:` — for a host that pulls the published image instead of building
+it, which is what a managed deployment does (§4).
+
 ### What a front proxy does to the router's response headers (#281)
 
 The router writes its own browser-facing headers — `X-Content-Type-Options`, `Referrer-Policy`,
@@ -472,29 +481,42 @@ Coolify runs the router as a service and its Traefik terminates TLS with a Let's
 certificate, so **no `tls` profile is needed** — deploy the plain HTTP router and let
 Coolify front it.
 
-1. **Create the service.** New resource → *Docker Compose* (or *Application* from this Git
-   repository). Coolify detects `Dockerfile.router` / `docker-compose.yml`. Set the compose
-   service to build `Dockerfile.router`.
-   The alternative this deployment now uses is the *Docker Container* service pointed at the image
-   GitHub Actions publishes to GHCR (#418). Add the registry under **Deploy → Private Container
-   Registry** first — username = the GitHub account that owns the package, password = a **classic**
-   personal access token with the `read:packages` scope and nothing else — then name the image with an
-   **explicit version tag**
+1. **Create the service.** Coolify's two relevant resource types both work, and the choice is not
+   "which one is right" but **whether the Coolify host builds the image or pulls it**.
+   - *Docker Compose*, pulling the image: point the resource at `deploy/compose.ghcr.yml`
+     (**Build configuration → Docker Compose file location**), which declares `image:` and no `build:`.
+   - *Docker Container*: a single container from an image reference typed into the UI.
+   **What actually decides the outcome is the presence of `build:` on the service**, not which resource
+   type you clicked. Coolify's compose deploy builds every service that declares `build:`, and the root
+   `docker-compose.yml` declares `build: Dockerfile.router` with a locally-tagged `image: llm-router:latest`
+   — it is the build-from-source path, written for self-hosters who do have a shell in front of them.
+   Pointed at that file, Coolify is the build machine: on a host nobody can log into to read a build
+   failure, building for an architecture that may not match. That is precisely what publishing from a tag
+   (#418) removes, which is why there is a second compose file rather than a setting.
+   Either way, first: add the registry under **Deploy → Private Container Registry** — username = the
+   GitHub account that owns the package, password = a **classic** personal access token with the
+   `read:packages` scope and nothing else — and name the image with an **explicit version tag**
    (`ghcr.io/OWNER/llm-router:v0.1.0`) rather than `latest`, so a redeploy cannot silently change build.
    Pulling a private package with a token that cannot see it answers `unauthorized`, and since that happens
    before the container exists it surfaces as a deploy that never starts rather than as an application error.
 2. **Domain.** In the service's *Domains* setting, add `router.example.com`. Coolify's
    Traefik labels route that host to the container and request a certificate
    (`websecure` entrypoint + `letsencrypt` resolver). Only **one** public port is exposed.
+   For a **Compose** resource the domain is written as `https://router.example.com:8000` — the trailing
+   number is the **container's** port Coolify routes to, not a host port — and in that case add no `ports:`
+   mapping to the compose service, since publishing 8000 on the host puts a second, unauthenticated path to
+   the panel beside the TLS one.
 3. **Environment.** In the service's *Environment Variables*:
    - `LLM_ROUTER_SESSION_SECRET` and `LLM_ROUTER_ENGINE_SECRET` (generate once, keep them stable —
      they live in Coolify's environment, not in the volume)
    - `LLM_ROUTER_PUBLIC_URL=https://router.example.com`
    - `LLM_ROUTER_COOKIE_SECURE=true`
    - `LLM_ROUTER_DATA_DIR=/data`
-4. **Persistent storage.** Add a *Volumes* entry mounting a persistent path at `/data`
-   (Coolify provisions host-persistent volumes). This is where SQLite lives, so it must
-   survive redeploys.
+4. **Persistent storage.** This is where SQLite lives, so it must survive redeploys.
+   `deploy/compose.ghcr.yml` already declares it — a named volume `llm-router-data` mounted at `/data`,
+   named explicitly so it is not recreated along with the container. On a *Docker Container* resource
+   there is no compose file, so add a *Volumes* entry mounting a persistent path at `/data` instead
+   (Coolify provisions host-persistent volumes).
 5. **Health & graceful shutdown.** Coolify honours the image `HEALTHCHECK` (`/healthz`).
    On redeploy Coolify sends `SIGTERM`; the app drains in-flight requests, flushes request
    logs, and disposes the DB pool before exiting (see §7). Set the stop grace period to
