@@ -12,9 +12,10 @@ redaction, the per-key rate cap, and TLS/cookie settings), see [`security.md`](s
 
 ## 1. Build the images
 
-Nothing here is usually needed: GitHub Actions publishes both images from a release tag to GHCR, and
-cutting the tag is the release (§4, §5, `.github/workflows/images.yml` #418). This section is for
-building locally — developing the image, or a deployment that cannot reach the registry.
+Nothing here is usually needed: GitHub Actions publishes both images from a release tag to GHCR — cutting the
+tag is the release — and from a development-branch push as `:dev` (§4, §5, `.github/workflows/images.yml`,
+#418 and #420). This section is for building locally — developing the image, or a deployment that cannot reach
+the registry.
 
 Both images are built from the repo root with the same uv workspace.
 
@@ -564,15 +565,33 @@ A tunneled inference server sits behind a firewall/NAT and makes only an **outbo
 connection to the router — no inbound ports are opened. Its image has to be pullable by that host,
 which makes publishing it part of the release rather than an afterthought.
 
-The images are published by GitHub Actions from a release tag (#418) and live in
-**GHCR, private** for now — see `.github/workflows/images.yml`. There is no build step to run by hand;
-cutting the tag is the release:
+The images are published by GitHub Actions from a release tag (#418), and from a push to the development
+branch as `:dev` (#420), and live in **GHCR, private** for now — see `.github/workflows/images.yml`. There is
+no build step to run by hand; cutting the tag is the release:
 
 ```bash
 # Builds Dockerfile.router and Dockerfile.agent for linux/amd64 and linux/arm64, and pushes
 # ghcr.io/OWNER/llm-router and ghcr.io/OWNER/llm-router-agent at vX.Y.Z, vX.Y and latest.
 git tag vX.Y.Z && git push github vX.Y.Z
 ```
+
+`:dev` exists because the alternative was measured and is worse. A deployment that only ever pulls releases
+cannot see anything until somebody feels the ceremony of cutting one, so on an instance used for testing,
+fixes landed but were never visible — and `:latest` could not fix it, because `latest` is *whichever release
+was tagged last*. Two tags come from a branch push, and neither is `latest`:
+
+* `dev` moves, which is what makes it usable as a permanent reference for a test box.
+* `dev-<sha>` is the immutable one, for the question "which build was that" asked after `dev` has moved on.
+
+A branch build deliberately does not take `latest`. If `latest` moved on every branch push, "this router is on
+`latest`" would stop meaning "this router is on a release" — and that string is the only one an operator can
+be handed without a qualification attached to it.
+
+What `:dev` does **not** buy is a version number. The version stamped into the package is whatever the tree
+carried when the build ran, so a `:dev` image of a tree whose last release was `0.1.1` answers `0.1.1` at
+`/openapi.json` while running newer code. That is #420's open half, and the honest workaround is the image's
+own metadata: the build labels carry `org.opencontainers.image.revision`, so `docker image inspect` the image
+on the host that pulled it and the commit is right there.
 
 The published tags are `vX.Y.Z`, `vX.Y` and `latest` from the release after #423, and **`v`-less before it**.
 That is worth knowing before you name a tag, because it has already cost a deploy: `v0.1.0` and `v0.1.1` were

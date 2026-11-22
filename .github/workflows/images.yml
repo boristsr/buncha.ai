@@ -6,7 +6,11 @@
 # auditable after the fact — `git tag -l` plus a run in the Actions log answers "which build is this".
 #
 # The GitHub repository (github.com/boristsr/buncha.ai) is a *mirror*: Gitea stays the primary remote and
-# `origin` stays Gitea. This workflow lives here so the mirror carries it and can build from it.
+# `origin` stays Gitea. This workflow lives here so the mirror carries it and can build from it. The
+# consequence is worth stating plainly, because both triggers are affected and the failure is silent: **nothing
+# is published until the ref reaches the mirror**, because Gitea runs no Actions runner. `git push origin
+# devnext` and `git push origin v0.1.2` both succeed and publish nothing; a tag pushed only to `origin` is the
+# worst version of this, since it looks like a release and is not one.
 #
 # No registry secret is configured anywhere, on purpose. Actions' built-in `GITHUB_TOKEN` can push to
 # GHCR when the job declares `packages: write`; a hand-minted GHCR token would be one more long-lived
@@ -16,14 +20,23 @@
 
 name: publish images
 
-# Exactly one trigger, and it is the one an outsider cannot cause: a fork's pull request runs nothing
-# here, so the `packages: write` grant below is unreachable from outside the repository. This is the
-# property docs/security.md §12 item 15 asks to be preserved — adding a `pull_request` or
-# `pull_request_target` trigger would change what "allow all actions" means in the repo's settings.
+# Two triggers, and neither is one an outsider can cause: a fork's pull request runs nothing here, so the
+# `packages: write` grant below is unreachable from outside the repository. This is the property
+# docs/security.md §12 item 15 asks to be preserved — adding a `pull_request` or `pull_request_target`
+# trigger would change what "allow all actions" means in the repo's settings.
+#
+# A **release tag** is the auditable one and the only one that publishes `latest`. A **push to the
+# development branch** publishes `:dev` (#420), because the alternative was measured and is worse: an
+# instance used for testing has nothing newer than the last release to pull, so a fix that landed ten
+# commits ago is invisible to it for as long as nobody feels the ceremony of cutting a tag. `:dev` is also
+# the honest name for it — see the dev metadata step for what that image does and does not claim about its
+# version.
 on:
   push:
     tags:
       - "v*"
+    branches:
+      - "devnext"
 
 # `contents: read` is the default checkout grant; `packages: write` is the whole point, and it is scoped
 # to this job's token, which expires when the run ends.
@@ -36,16 +49,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The suite already fails if the version disagrees with itself across the pyprojects, `__version__` and
-  # the OpenAPI document. This is the release half of the same guard, and it is cheaper to fail a build
-  # than to publish an image whose tag and `/openapi.json` tell different stories: an agent reads the
-  # version from the API it is calling, and Coolify's UI only ever shows the tag.
-  check-version:
+  # One job serves both triggers, because the only thing a release and a branch push genuinely differ in is
+  # which tags get written. A second job would duplicate the whole cross-build, and two jobs racing for the
+  # same package is a worse failure mode than one matrix with a conditional on its metadata step.
+  #
+  # The version guard used to be its own job, with `image: needs: check-version`. That shape cannot survive a
+  # second trigger: a branch push has nothing to guard (the version in the tree is whatever the last release
+  # stamped, and `dev` is not supposed to match it), and a skipped `needs` job skips its dependent too. So the
+  # guard is a step now, conditional on the event being a tag.
+  #
+  # What it guards is worth stating, because it is the release half of the suite's own version check: the
+  # version is stated in four places (three pyprojects and `llm_router.__version__`), `/openapi.json` is the
+  # copy an agent reads before calling, and Coolify's UI only ever shows the tag. A build whose tag and API
+  # document tell different stories is cheaper to refuse than to publish.
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Both images are published by one run, so a release cannot ship a router that expects an agent
+          # build which does not exist yet.
+          - name: llm-router
+            file: Dockerfile.router
+          - name: llm-router-agent
+            file: Dockerfile.agent
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: The tag must be the version the code states
+        if: github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -76,22 +109,6 @@ jobs:
           print(f"release {version}: every stated version agrees with the tag")
           PY
 
-  image:
-    needs: check-version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Both images are published by one run, so a release cannot ship a router that expects an agent
-          # build which does not exist yet.
-          - name: llm-router
-            file: Dockerfile.router
-          - name: llm-router-agent
-            file: Dockerfile.agent
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
       # The Coolify host's architecture is not known from here, and an image built for the wrong one does
       # not fail loudly — the container simply never starts. Cross-building both costs build minutes and
       # buys "the one that works is in the manifest".
@@ -106,8 +123,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Metadata
-        id: meta
+      - name: Metadata (release)
+        if: github.ref_type == 'tag'
+        id: meta-release
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
@@ -136,6 +154,38 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},prefix=v
             type=raw,value=latest
 
+      # A branch build publishes two tags and neither is `latest`.
+      #
+      # `dev` is the moving one, so a testing instance can point at it and never need editing again. That is
+      # the whole point of #420: an instance used for testing could only ever pull the last release, so a fix
+      # that landed days ago was invisible to it, and the only way to make it visible was the ceremony of a
+      # release — which is precisely the ceremony that keeps getting skipped.
+      #
+      # `dev-<sha>` exists because `dev` moves. It is the tag to name when the question "which build was that"
+      # is asked after the fact, and it is cheap: same build, second tag. Note what the image itself cannot
+      # answer, because `:dev` does not fix it: the version stamped into the package is whatever the tree
+      # carried at build time, so a `:dev` image reports `0.1.1` in `/openapi.json` and in its own package
+      # metadata while running newer code than the `v0.1.1` tag. What it *does* carry is the OCI label
+      # `org.opencontainers.image.revision` with the commit (`docker image inspect` the image on the host that
+      # pulled it and it is there — measured), so the answer exists; it is just not in the tag.
+      #
+      # Not publishing `latest` from a branch is the load-bearing part of this step. If `latest` moved on every
+      # `devnext` push, then "the router is on `latest`" would stop meaning "the router is on a release", and
+      # the one string an operator can be told without qualification would become the string that cannot be
+      # trusted.
+      - name: Metadata (branch)
+        if: github.ref_type != 'tag'
+        id: meta-dev
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.name }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          tags: |
+            type=raw,value=dev
+            type=sha,prefix=dev-
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -143,8 +193,8 @@ jobs:
           file: ${{ matrix.file }}
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ github.ref_type == 'tag' && steps.meta-release.outputs.tags || steps.meta-dev.outputs.tags }}
+          labels: ${{ github.ref_type == 'tag' && steps.meta-release.outputs.labels || steps.meta-dev.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
           # Attestation manifests add a second manifest to the image index. GHCR stores them fine, and
@@ -154,11 +204,12 @@ jobs:
 
       - name: What was published
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
+          TAGS: ${{ github.ref_type == 'tag' && steps.meta-release.outputs.tags || steps.meta-dev.outputs.tags }}
+          KIND: ${{ github.ref_type == 'tag' && format('release {0}', github.ref_name) || format('dev build of {0}', github.sha) }}
           NAME: ${{ matrix.name }}
         run: |
           {
-            echo "## $NAME"
+            echo "## $NAME — $KIND"
             while read -r ref; do
               [ -n "$ref" ] && echo "- \`$ref\`"
             done <<< "$TAGS"
