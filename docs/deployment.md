@@ -558,6 +558,11 @@ router's side**: the token's owner has to be someone who can see the package. Th
 inference host is yours, and it is the first thing to revisit when the repository is open-sourced — a GHCR
 package can be made public from its own settings without rebuilding or re-tagging anything.
 
+Everything a **server owner** needs to act on that — being let in to a private package, what each field
+of the registration form means, why `--network host` is in the command, and what each realistic failure
+looks like from their side — is written up for them in [`tunnel-agent.md`](tunnel-agent.md). This section
+stays the part only the person who publishes the image needs.
+
 **Direct-mode servers** (publicly reachable engines) need no agent: register them with
 connection type *direct* and the engine's public URL, and the router dials them over HTTP. The address behind that URL
 is checked where the URL is saved and asked again on every health cycle (#289): if the host's DNS

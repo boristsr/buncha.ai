@@ -1,0 +1,216 @@
+# Connecting your own inference server
+
+Who this is for: you own a machine with an engine running on it, and you want its models to be
+routable through somebody's LLM Router — without exposing your machine to the internet and without
+having any access to that router's own configuration.
+
+Everything here runs on **your** host, plus a few clicks on the router's web UI. Nothing needs a shell
+on the router. If you operate the router itself, you want
+[`deployment.md`](deployment.md) instead.
+
+A **tunnel** server is the shape used when your machine is behind a firewall, NAT, or simply not
+publicly addressable: a small agent container on your host makes one **outbound** WebSocket
+connection to the router, and every inference request arrives down that connection. No inbound port is
+opened, and the router never dials your machine. If your engine is already publicly reachable, you do
+not need any of this — the router dials it directly; that is *direct* mode.
+
+All names below are placeholders: `router.example.com` is the router, `OWNER` is the GitHub account
+that publishes the images, and `gpu-box` is your server's name.
+
+---
+
+## 1. Before you start
+
+Three things have to exist, and none of them is on your machine:
+
+1. **An account on the router.** The router's owner gives you an **invite code** (Users page →
+   *Invite codes* → *Create invite code*); with one, sign-up creates your account immediately. Without
+   one, whether you can sign up at all depends on the router's `allow_public_signup` setting, and a
+   signup so made waits for an admin to approve it. Your account is what owns your server: an owner can
+   enable, rename and re-credential their own server, and nobody else can.
+2. **An engine answering on your host.** Any OpenAI-compatible endpoint works — vLLM, LM Studio,
+   llama.cpp's server, Ollama's `/v1` — and the router fingerprints the family itself, so you do not
+   declare it. Check it answers from the same machine you will run the agent on:
+
+   ```bash
+   curl -s http://127.0.0.1:8000/v1/models | head
+   ```
+
+   That port belongs to your engine and has nothing to do with the router, which also happens to listen
+   on 8000.
+3. **A way to pull the agent image** (§2), plus Docker (or Podman) on the host.
+
+---
+
+## 2. Getting the agent image (once per person)
+
+The command in §4 pulls `ghcr.io/OWNER/llm-router-agent:v0.1.0`. While the project is closed, that
+package is **private** (#418), so an anonymous pull answers `unauthorized` — which looks like a broken
+image rather than what it is: the host has not proven who it is.
+
+**Ask the router's owner to add your GitHub username to the *package*, not the repository.** GitHub
+lets a package owned by a personal account be shared person-by-person: package page → **Package
+settings** → *Manage access* → invite, with the role **Read**, which means exactly "can download the
+package". That is all a pull needs, and it does not require access to the repository. Prefer this over
+being handed someone else's token: you mint your own, and removing you removes only you.
+
+Two things the owner has to know to do this, so say them when you ask:
+
+* While a package **inherits** its permissions from the linked repository, person-by-person access is
+  not offered — inheritance has to be turned off in that same settings page first.
+* Changing how a package gets its permissions **overwrites the permissions it already had**, so it is a
+  one-shot decision, not a setting to fiddle with.
+
+Then create your own token and use it:
+
+1. GitHub → Settings → Developer settings → **Personal access tokens → Tokens (classic)** →
+   *Generate new token*, with **only** the `read:packages` scope and an expiry you mean.
+   It must be a **classic** token. A **fine-grained** token cannot authorise a GHCR pull — its
+   permission list has no packages entry that does — which surprises everyone, because fine-grained is
+   the correct answer for almost everything else on GitHub.
+2. Log in. Paste the token at the prompt rather than putting it on the command line, where it lands in
+   your shell history:
+
+   ```bash
+   docker login ghcr.io -u <your-github-username>
+   docker pull ghcr.io/OWNER/llm-router-agent:v0.1.0   # proves the grant works
+   ```
+
+One honest caveat while the repository is private: **package Read is the image, not the source.** You
+can run what you were given, but you cannot read or rebuild it. If you want that, ask the owner for
+Read on the *repository* as well and build from the tag you want:
+
+```bash
+git clone --depth 1 --branch v0.1.0 <repository-url> && cd <repository>
+docker build -f Dockerfile.agent -t ghcr.io/OWNER/llm-router-agent:v0.1.0 .
+```
+
+---
+
+## 3. Register your server on the router
+
+Open the router's **Servers** page and expand *Register a server*.
+
+| Field | What to put, and why it matters |
+| --- | --- |
+| **Name** | A slug — `[A-Za-z0-9_.-]` only — unique among live servers and usernames. This is not decoration: clients address your models as **`<name>/<model>`**, so the name is part of whatever you put in a client config. Leave it blank and the router invents one. |
+| **Connection type** | **Tunnel.** |
+| **Engine URL** | The URL the **agent** will dial on *your* machine — usually `http://127.0.0.1:8000`. The router never dials it; it only records it and prints it into the command you are about to run. |
+| **Max concurrent** | How many requests your engine should be given at once. Start under what it can truly handle; the router admits no more than this and refuses the rest with `503`. |
+| Sharing | Whether your server is visible to nobody but you, to named people, or to everyone. Narrowing is always allowed; only you can widen it. |
+
+After creating, the page shows two things **once**: the `tunnel_token` (`tun-…`) and a complete
+`docker run` command. **Copy them now.**
+
+* The token cannot be read back, ever. The command can be seen again — *connect instructions* returns
+  it with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` — but the token itself comes only
+  from creation, or from rotating it, and rotating immediately drops the running agent.
+* **Check the image in that command before pasting it anywhere.** The router prints whatever its
+  `agent_image` setting holds at the time you ask, which may be an older reference than the release you
+  were pointed at. If it does not read `ghcr.io/OWNER/llm-router-agent:vX.Y.Z`, edit the image
+  reference — nothing else in the command changes.
+
+---
+
+## 4. Run the agent on your inference host
+
+```bash
+docker run -d --name llm-router-agent --restart unless-stopped \
+  --network host \
+  -e ROUTER_URL="wss://router.example.com/tunnel" \
+  -e TUNNEL_TOKEN="tun-…" \
+  -e ENGINE_URL="http://127.0.0.1:8000" \
+  ghcr.io/OWNER/llm-router-agent:v0.1.0
+```
+
+* `--network host` is there so the agent can reach `127.0.0.1:8000` — **your** host's loopback. On a
+  default bridge network, `127.0.0.1` inside the container is the container, so the agent connects to
+  the router fine and then cannot reach your engine. If you would rather not use host networking, join
+  the engine's network or resolve the host from inside the container:
+
+  ```bash
+  docker run -d --name llm-router-agent --restart unless-stopped \
+    -e ROUTER_URL="wss://router.example.com/tunnel" \
+    -e TUNNEL_TOKEN="tun-…" \
+    -e ENGINE_URL="http://host.docker.internal:8000" \
+    --add-host=host.docker.internal:host-gateway \
+    ghcr.io/OWNER/llm-router-agent:v0.1.0
+  ```
+
+* The image is built for both `linux/amd64` and `linux/arm64`, so an Apple Silicon or ARM box pulls the
+  right one without being told.
+* Nothing listens. The container opens no port and accepts no connections.
+* `--restart unless-stopped` is what makes it survive a reboot; the agent does the rest of the resilience
+  itself, reconnecting forever with backoff capped at 60 s.
+
+Watch it once, immediately:
+
+```bash
+docker logs -f llm-router-agent
+```
+
+What you want to see, in order: `agent_start`, then `connected`, then `welcome` carrying a
+`server_id`. A `welcome` is the router telling your agent which server row it authenticated to, so it
+also proves the token belongs to the row you meant.
+
+---
+
+## 5. Check it from the router's side
+
+On the **Servers** page your card should read **online**, with a model count above zero and
+**routable**. A brand-new server can be online with no models for a moment: the router learns the model
+list on its health cycle (`health_check_interval_s`, 60 s by default) and that probe *is* discovery,
+because the probe is `GET /v1/models` through the tunnel. Under a minute is normal; several minutes is
+not, and §6 is where to look.
+
+To use it: mint a client key on the **Keys** page, then list what your key can see —
+
+```bash
+curl -s -H "Authorization: Bearer sk-lr-…" https://router.example.com/v1/models
+```
+
+— and address your machine specifically as `<name>/<model>` when you want to be sure a request lands on
+your hardware rather than on whatever else can serve that model.
+
+---
+
+## 6. When it does not come up
+
+| What you see | What it is | What to do |
+| --- | --- | --- |
+| `unauthorized` or `denied` while pulling | Not logged in, the token cannot see the package, or the token is fine-grained | `docker login ghcr.io -u <you>` with a **classic** `read:packages` token; have the owner confirm your name is on the package's access list |
+| The agent logs `connected`, then drops, and repeats with a growing `reconnect_in_s` | The token is wrong or has been rotated | Re-create the server, or have the owner rotate the token (`POST /servers/{id}/regenerate-token`, owner-only) and re-run with the new one. Note this drops the running agent as its whole point |
+| `proxy_error` in the agent's log | The agent reached the router but cannot reach your engine | `ENGINE_URL` is the address *the agent dials*. On a bridge network that cannot be `127.0.0.1`; see §4 |
+| Online, `model_count: 0`, not routable | Your engine answers nothing at `/v1/models`, or the first probe has not run yet | `curl -s <ENGINE_URL>/v1/models` on the host; then wait one health cycle and reload |
+| The card reads online but carries a second badge — `disabled`, `guard off`, `address off` | Someone switched routing off, or a guard decided | Those are deliberate verdicts, not bugs: ask whoever operates the router. `disabled` in particular is an owner's switch and only your own account can flip it back |
+| Requests to your model answer `503 queue_full`, with a `Retry-After` header | Normal admission control while your engine is full | Honour the header. A loop that ignores it is not load, it is an attack on your own machine, and the router will record every one of those refusals |
+
+---
+
+## 7. What the agent can see
+
+Worth reading before you point a machine at somebody else's router.
+
+* **It stores no secrets and listens on nothing.** The tunnel token is in the container's environment;
+  there is no engine key in the agent at all — if the server row carries an engine key, the router
+  relays it on each request.
+* **It proxies whatever `ENGINE_URL` answers.** That is the job, and it is the whole blast radius:
+  anything reachable from your host at that URL becomes reachable *through your machine* to the router's
+  traffic. Point it at the inference endpoint. If `ENGINE_URL` names an admin console, a model store, or
+  a host with other services on it, those are now in scope for whoever the router serves.
+* **Cancelled work is really cancelled.** When a client goes away, the router sends `cancel` and the
+  agent aborts the in-flight request to your engine, so your GPU stops generating for a caller who is
+  gone.
+
+---
+
+## 8. Living with it
+
+* **Pin the tag.** `latest` makes "which build is this host running" unanswerable from the outside, and
+  you have no shell on the router to ask. Name a version in the command.
+* **One server row, one machine.** The token *is* the credential for a row; re-running the same command
+  on a second machine does not add a second server.
+* **Upgrades are your side.** Pull the new tag and recreate the container; there is no state to migrate,
+  because the models, keys and history all live on the router.
+* If your engine loads and unloads models under memory pressure, that is fine and expected — the router
+  re-reads `/v1/models` on its health cycle and stops routing to what has gone.
