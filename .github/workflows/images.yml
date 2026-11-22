@@ -11,16 +11,19 @@
 # No registry secret is configured anywhere, on purpose. Actions' built-in `GITHUB_TOKEN` can push to
 # GHCR when the job declares `packages: write`; a hand-minted GHCR token would be one more long-lived
 # credential to rotate, for no extra capability. The one credential a human must create is the
-# `read: packages` token Coolify pulls with — see docs/deployment.md §5.
+# `read:packages` **classic** token Coolify pulls with — a fine-grained token cannot authorise a GHCR pull,
+# because its permission list has no packages entry that does. See docs/deployment.md §4 and §5.
 
 name: publish images
 
+# Exactly one trigger, and it is the one an outsider cannot cause: a fork's pull request runs nothing
+# here, so the `packages: write` grant below is unreachable from outside the repository. This is the
+# property docs/security.md §12 item 15 asks to be preserved — adding a `pull_request` or
+# `pull_request_target` trigger would change what "allow all actions" means in the repo's settings.
 on:
   push:
     tags:
       - "v*"
-  # Re-running a release should not need a new commit: dispatch from the tag in the Actions UI.
-  workflow_dispatch: {}
 
 # `contents: read` is the default checkout grant; `packages: write` is the whole point, and it is scoped
 # to this job's token, which expires when the run ends.
@@ -38,7 +41,6 @@ jobs:
   # than to publish an image whose tag and `/openapi.json` tell different stories: an agent reads the
   # version from the API it is calling, and Coolify's UI only ever shows the tag.
   check-version:
-    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +78,6 @@ jobs:
 
   image:
     needs: check-version
-    if: startsWith(github.ref, 'refs/tags/')
     strategy:
       fail-fast: false
       matrix:
@@ -145,6 +146,7 @@ jobs:
               [ -n "$ref" ] && echo "- \`$ref\`"
             done <<< "$TAGS"
             echo
-            echo "Both packages are **private** (#418). A host that pulls them needs a GitHub token with"
-            echo "\`read: packages\`, and \`docker login ghcr.io\` with it before the pull will succeed."
+            echo "Both packages are **private** (#418). A host that pulls them needs a **classic** GitHub"
+            echo "personal access token with \`read:packages\`, and \`docker login ghcr.io\` with it before the"
+            echo "pull will succeed. Fine-grained tokens cannot authorise a GHCR pull."
           } >> "$GITHUB_STEP_SUMMARY"
