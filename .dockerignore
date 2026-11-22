@@ -5,6 +5,7 @@
 .venv
 **/.venv
 data
+secure_content
 dist
 .pytest_cache
 **/__pycache__

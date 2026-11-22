@@ -475,6 +475,13 @@ Coolify front it.
 1. **Create the service.** New resource → *Docker Compose* (or *Application* from this Git
    repository). Coolify detects `Dockerfile.router` / `docker-compose.yml`. Set the compose
    service to build `Dockerfile.router`.
+   The alternative this deployment now uses is the *Docker Container* service pointed at the image
+   GitHub Actions publishes to GHCR (#418). Add the registry under **Deploy → Private Container
+   Registry** first — username = the GitHub account that owns the package, password = a personal access
+   token with `read: packages` and nothing else — then name the image with an **explicit version tag**
+   (`ghcr.io/OWNER/llm-router:v0.1.0`) rather than `latest`, so a redeploy cannot silently change build.
+   Pulling a private package with a token that cannot see it answers `unauthorized`, and since that happens
+   before the container exists it surfaces as a deploy that never starts rather than as an application error.
 2. **Domain.** In the service's *Domains* setting, add `router.example.com`. Coolify's
    Traefik labels route that host to the container and request a certificate
    (`websecure` entrypoint + `letsencrypt` resolver). Only **one** public port is exposed.
@@ -502,25 +509,32 @@ families the listener answers on", #349).
 ## 5. The agent image (tunneled inference servers)
 
 A tunneled inference server sits behind a firewall/NAT and makes only an **outbound** WSS
-connection to the router — no inbound ports are opened. Publish the agent image to the
-Gitea container registry so inference hosts can pull it:
+connection to the router — no inbound ports are opened. Its image has to be pullable by that host,
+which makes publishing it part of the release rather than an afterthought.
+
+The images are published by GitHub Actions from a release tag (#418) and live in
+**GHCR, private** for now — see `.github/workflows/images.yml`. There is no build step to run by hand;
+cutting the tag is the release:
 
 ```bash
-# Build + push to the Gitea container registry (owner boristsr).
-docker build -f Dockerfile.agent -t llm-router-agent:latest .
-docker tag  llm-router-agent:latest \
-  registry.example.com/your-org/llm-router-agent:latest
-docker push registry.example.com/your-org/llm-router-agent:latest
+# Builds Dockerfile.router and Dockerfile.agent for linux/amd64 and linux/arm64, and pushes
+# ghcr.io/OWNER/llm-router and ghcr.io/OWNER/llm-router-agent at vX.Y.Z, vX.Y and latest.
+git tag v0.1.0 && git push github v0.1.0
 ```
 
-Then set `LLM_ROUTER_AGENT_IMAGE` on the router to the pushed reference, e.g.
+Then set `LLM_ROUTER_AGENT_IMAGE` on the router to the published reference, e.g.
 
 ```
-LLM_ROUTER_AGENT_IMAGE=registry.example.com/your-org/llm-router-agent:latest
+LLM_ROUTER_AGENT_IMAGE=ghcr.io/OWNER/llm-router-agent:v0.1.0
 ```
 
-so the **generated** command (Servers page → *Register a server* → tunnel mode) pulls from
-your registry. The router prints a copy-paste command like:
+which is what makes the **generated** command (Servers page → *Register a server* → tunnel mode) pull from
+GHCR. Name a version rather than `latest`: this string is handed to somebody else's machine, and "which
+build is that host running" should be answerable from the command alone. The shipped default names a
+Docker Hub repository nothing publishes, so until the default follows this setting (#418), setting the
+variable is what makes the generated command real.
+
+The router prints a copy-paste command like:
 
 ```bash
 docker run -d --name llm-router-agent --restart unless-stopped \
@@ -528,13 +542,17 @@ docker run -d --name llm-router-agent --restart unless-stopped \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="<shown once at registration>" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  registry.example.com/your-org/llm-router-agent:latest
+  ghcr.io/OWNER/llm-router-agent:v0.1.0
 ```
 
 Run that on the inference host. `--network host` lets the agent reach the local engine at
 `ENGINE_URL` (default `http://127.0.0.1:8000`). If the inference host cannot pull from the
-registry, log in first (`docker login registry.example.com`) or build the image locally
-with `Dockerfile.agent`.
+registry, log in first (`docker login ghcr.io` — username is the GitHub account that owns the package,
+password is a token with `read: packages`) or build the image locally with `Dockerfile.agent`.
+**Because the package is private, that login is not optional, and it cannot be arranged for them from the
+router's side**: the token's owner has to be someone who can see the package. That is tolerable while every
+inference host is yours, and it is the first thing to revisit when the repository is open-sourced — a GHCR
+package can be made public from its own settings without rebuilding or re-tagging anything.
 
 **Direct-mode servers** (publicly reachable engines) need no agent: register them with
 connection type *direct* and the engine's public URL, and the router dials them over HTTP. The address behind that URL

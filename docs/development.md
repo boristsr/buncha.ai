@@ -45,7 +45,8 @@ The same commands are wrapped by the root **Makefile**, so a full gate is one li
 (the whole suite), `make test-quick` and `make test-long` (#354's two sets), and `make check` —
 lint → mypy → ty → tests, in that order. Bare `make` prints the target list. Run it from the repo
 root. **`make check` is the gate to pass before committing** — it runs the whole suite, not the
-quick set.
+quick set. `make mirror` is not part of any gate: it pushes every branch to the GitHub mirror (#418),
+and it never pushes tags, because a tag is the act that builds an image.
 
 `[tool.pytest.ini_options] pythonpath = ["."]` is load-bearing (#256): the docwriter suite imports the
 repo-root `scripts` package, and pytest's default `prepend` import mode only puts `tests/` on `sys.path`.

@@ -34,3 +34,11 @@ test-long: ## Long set (#354): the `slow`-tagged files and tests (~5.7 min)
 
 check: lint typecheck tycheck test ## Full gate: lint + mypy + ty + tests
 	@echo "✔ all checks passed"
+
+# The GitHub repository is a mirror, not a second place to work (#418): `origin` stays Gitea, and the
+# history that leaves this machine is the history reviewed here. **Branches only** — a release tag is a
+# deliberate act, because pushing a tag is what triggers an image build, and this repository carries at
+# least one stray tag (`clusterA-old`) that must not reach the mirror by accident. Cut a release with
+# `git tag v0.1.0 && git push github v0.1.0`.
+mirror: ## Push every branch to the GitHub mirror (#418)
+	@git push github --all --prune
