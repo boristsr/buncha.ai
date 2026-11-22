@@ -1,6 +1,6 @@
 [project]
 name = "llm-agent"
-version = "0.1.0"
+version = "0.1.1"
 description = "Inference-server agent: outbound WebSocket tunnel client + local engine proxy."
 requires-python = ">=3.14,<3.15"
 dependencies = [

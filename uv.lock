@@ -596,7 +596,7 @@ wheels = [
 
 [[package]]
 name = "llm-agent"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/agent" }
 dependencies = [
     { name = "httpx" },
@@ -615,7 +615,7 @@ requires-dist = [
 
 [[package]]
 name = "llm-router"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/router" }
 dependencies = [
     { name = "aiosqlite" },
@@ -662,7 +662,7 @@ requires-dist = [
 
 [[package]]
 name = "llm-router-mcp"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/mcp" }
 dependencies = [
     { name = "httpx" },
@@ -677,7 +677,7 @@ requires-dist = [
 
 [[package]]
 name = "llm-router-workspace"
-version = "0.1.0"
+version = "0.1.1"
 source = { virtual = "." }
 dependencies = [
     { name = "llm-agent" },

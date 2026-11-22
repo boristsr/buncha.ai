@@ -230,7 +230,7 @@ def create_app() -> FastAPI:
     # `redoc_url=None`: ReDoc is registered below instead of by FastAPI's default, because the default
     # page links Google Fonts. That one link is the difference between the CSP exemption this ticket
     # grants covering one CDN and covering two hosts (#281: the exemption narrows to jsdelivr alone).
-    app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan,
+    app = FastAPI(title=settings.app_name, version="0.1.1", lifespan=lifespan,
                   docs_url="/docs", redoc_url=None)
 
     # CORS (#118): deny-all is the default posture — with an empty origin list no CORS

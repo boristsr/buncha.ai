@@ -1,6 +1,6 @@
 [project]
 name = "llm-router-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "MCP server exposing the LLM Router admin API as agent tools (configure a live server)."
 requires-python = ">=3.14,<3.15"
 dependencies = [
