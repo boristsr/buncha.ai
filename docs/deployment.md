@@ -503,26 +503,34 @@ Coolify front it.
    (`ghcr.io/OWNER/llm-router:v0.1.0`) rather than `latest`, so a redeploy cannot silently change build.
    Pulling a private package with a token that cannot see it answers `unauthorized`, and since that happens
    before the container exists it surfaces as a deploy that never starts rather than as an application error.
-2. **Domain.** In the service's *Domains* setting, add `router.example.com`. Coolify's
-   Traefik labels route that host to the container and request a certificate
-   (`websecure` entrypoint + `letsencrypt` resolver). Only **one** public port is exposed.
-   For a **Compose** resource the domain is written as `https://router.example.com:8000` — the trailing
-   number is the **container's** port Coolify routes to, not a host port — and in that case add no `ports:`
-   mapping to the compose service, since publishing 8000 on the host puts a second, unauthenticated path to
-   the panel beside the TLS one.
+2. **Domain.** In the service's *Domains* setting, add `https://router.example.com` and set its
+   **Internal port** to `8000` — the port *inside the container*, which is the Coolify field for it.
+   Coolify stores and renders that pair as `https://router.example.com:8000`, and some forms ask for the
+   port as a suffix on the domain instead; the two are the same setting. What matters is that it says
+   `8000`: left at the default `80`, the proxy routes to a port nothing listens on and the domain answers
+   with no available server while the container is perfectly healthy. Only **one** public port is exposed.
+   Add no `ports:` mapping to the compose service — a published host port bypasses domain-based routing and
+   puts a second, unauthenticated path to the panel beside the TLS one.
 3. **Environment.** Do not type these into the *Environment Variables* page first — declare them the way
    `deploy/compose.ghcr.yml` does and Coolify builds the page for you. A `${NAME}` in a compose service's
    `environment:` becomes an editable variable on that resource, and Coolify passes the value it holds into
    the container; a literal `KEY: value` is passed but never appears as an editable variable, which is why
    the secrets are references rather than values. `${NAME:?}` marks it **required**: Coolify highlights it
    when empty and refuses the deploy until a value is entered.
-   - `LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET` — required (`:?`). Generate once and keep them
-     stable; they live in Coolify's environment, not in the volume. Required rather than optional because an
-     empty `session_secret` does not fail: the router mints a throwaway one at startup and warns in the
-     logs, so the panel works and every session dies at the next restart.
-   - `LLM_ROUTER_PUBLIC_URL` — required, and **with the scheme** (`https://router.example.com`). It is also
-     what the agent dials back to, so a bare hostname breaks tunnelling while the panel looks fine.
-     Coolify's `SERVICE_URL_ROUTER` magic variable can supply it from the wildcard domain instead.
+   - `LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET` — required (`:?`). Generate **two different
+     values** with §2's command (`python -c "import secrets; print(secrets.token_urlsafe(48))"`) and record
+     them wherever the §8 backup lives: they are not in the volume, and a database restored without the
+     `engine_secret` that wrote it reports its stored upstream keys as unreadable. Required rather than
+     optional because an empty `session_secret` does not fail: the router mints a throwaway one at startup
+     and warns in the logs, so the panel works and every session dies at the next restart.
+   - `LLM_ROUTER_PUBLIC_URL` — the public origin, scheme included and with **no port**:
+     `https://router.example.com`. The internal port above is how Coolify reaches the container over its
+     private network and is not part of the address a browser or an agent uses, so leaving `:8000` here
+     makes the panel advertise a URL only the proxy host can reach. It is what the panel bakes into the
+     agent's `wss://…/tunnel` command and into the client snippets, so a bare hostname or a stale port
+     breaks tunnelling while the panel itself looks fine. Coolify's `SERVICE_URL_ROUTER` magic variable can
+     supply it from the wildcard domain instead, and the Settings page edits it live — effective from the
+     next generated command, no redeploy.
    - `LLM_ROUTER_COOKIE_SECURE` — defaults to `true` in the file, since this deployment is behind
      Coolify's TLS proxy.
    - `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` — optional; blank is the same to the router as
