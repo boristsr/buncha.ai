@@ -397,6 +397,10 @@ volumes:
 
 ## 3. Docker Compose (recommended)
 
+> Walking through a first deploy? [`self-host-http.md`](self-host-http.md) is that walkthrough with no TLS, and
+> [`self-host-https.md`](self-host-https.md) the same path with this box serving HTTPS itself. Both follow the
+> first-certificate order in §3's TLS subsection, which the old text had backwards (#424).
+
 Default mode — the router serves HTTP on `:8000`; put your own reverse proxy in front, or
 expose it directly on a private network. A published container port is reachable over IPv6
 whatever the container binds, so this needs no `LLM_ROUTER_HOST` change (§2's

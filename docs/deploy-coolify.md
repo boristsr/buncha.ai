@@ -116,14 +116,20 @@ carrying `:8000`, produces commands that cannot connect while the panel itself l
 from the next generated command, no redeploy.
 
 Leaving the two bootstrap admin variables blank is a real option, not a misconfiguration: first boot then
-generates a password and prints it **once**, to the container logs:
+generates a password and prints it **once**, in a block set off by rules so it is not missed:
 
 ```
-First-boot bootstrap: generated an ephemeral admin password.
-... LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.
+  First-boot bootstrap: generated an ephemeral admin password.
+    username: admin
+    password: <the printed value>
+  Log in now and change it. It is printed once here and is NOT
+  written to the structured logs. To avoid this, set
+  LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.
 ```
 
-Sign in with `admin` and that password and change it.
+Sign in with `admin` and that password and change it. Coolify's *Logs* panel shows the current run only, so if
+you missed it, stop and start the service and read the first lines of the new boot — the password is generated
+per boot until an admin account exists, and once `admin` exists a restart prints nothing.
 
 ## 5. Persistent storage
 
