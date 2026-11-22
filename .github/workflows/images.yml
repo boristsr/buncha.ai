@@ -114,16 +114,26 @@ jobs:
           labels: |
             org.opencontainers.image.title=${{ matrix.name }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          # `prefix_pattern=v` is not cosmetic. metadata-action's `{{version}}` strips the `v` from a
-          # `v0.1.0` tag, so the first release published `0.1.0`/`0.1`/`latest` while every document in
-          # this repository, and the reference in `deploy/compose.ghcr.yml`, names the image `vX.Y.Z`.
-          # Coolify pulled `v0.1.0` and got `manifest unknown` — a tag that does not exist — which is the
-          # quiet form of this bug: authentication was accepted, the pull was refused, and nothing on the
-          # router's side is wrong. The published tag now matches the git tag, which is the one string an
-          # operator has in front of them. (`v0.1.0` itself only ever existed unprefixed.)
+          # The `v` has to be *added*, not matched. metadata-action's `{{version}}` renders `v0.1.1` as
+          # `0.1.1`, so a semver release publishes the unprefixed spelling while every document in this
+          # repository, and the reference in `deploy/compose.ghcr.yml`, names the image `vX.Y.Z`. Coolify
+          # pulled `v0.1.0` and got `manifest unknown` — a tag that does not exist — which is the quiet
+          # form of this bug: authentication was accepted, the pull was refused, and nothing on the
+          # router's side is wrong.
+          #
+          # `prefix=v` is the attribute that does it (`prefix` is a global attribute on every tag type, and
+          # it prepends to that entry's output). The previous attempt here used `prefix_pattern=v`, which
+          # `type=semver` does not recognise — it is not an error, the attribute is simply ignored, so
+          # `v0.1.1` published `0.1.1`/`0.1`/`latest` exactly as `v0.1.0` had. Measured, not guessed:
+          # `GET /v2/boristsr/llm-router/tags/list` on the run that published 0.1.1 returns
+          # `["0.1.0","0.1","latest","0.1.1"]`. An attribute this action does not know is a silent
+          # no-op, so the tag list is the only check that says whether a tag-spelling fix worked.
+          #
+          # `prefix` is on the two semver entries only, so the `latest` entry keeps its name: a prefixed
+          # `latest` would be a tag nobody types.
           tags: |
-            type=semver,pattern={{version}},prefix_pattern=v
-            type=semver,pattern={{major}}.{{minor}},prefix_pattern=v
+            type=semver,pattern={{version}},prefix=v
+            type=semver,pattern={{major}}.{{minor}},prefix=v
             type=raw,value=latest
 
       - name: Build and push

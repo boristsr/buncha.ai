@@ -500,7 +500,8 @@ Coolify front it.
    Either way, first: add the registry under **Deploy → Private Container Registry** — username = the
    GitHub account that owns the package, password = a **classic** personal access token with the
    `read:packages` scope and nothing else — and name the image with an **explicit version tag**
-   (`ghcr.io/OWNER/llm-router:v0.1.0`) rather than `latest`, so a redeploy cannot silently change build.
+   (`ghcr.io/OWNER/llm-router:0.1.1`) rather than `latest`, so a redeploy cannot silently change build —
+   and name a tag the registry has, which §5 shows how to check.
    Pulling a private package with a token that cannot see it answers `unauthorized`, and since that happens
    before the container exists it surfaces as a deploy that never starts rather than as an application error.
 2. **Domain.** In the service's *Domains* setting, add `https://router.example.com` and set its
@@ -570,13 +571,21 @@ cutting the tag is the release:
 ```bash
 # Builds Dockerfile.router and Dockerfile.agent for linux/amd64 and linux/arm64, and pushes
 # ghcr.io/OWNER/llm-router and ghcr.io/OWNER/llm-router-agent at vX.Y.Z, vX.Y and latest.
-git tag v0.1.0 && git push github v0.1.0
+git tag vX.Y.Z && git push github vX.Y.Z
 ```
 
-The published tags are the git tag — `vX.Y.Z`, `vX.Y`, `latest` — since the workflow was fixed to pass
-`prefix_pattern=v`. That is worth knowing if you are pulling the **first** release: `v0.1.0` was published as
-`0.1.0` / `0.1` / `latest`, because `docker/metadata-action`'s `{{version}}` strips the `v` from a `v0.1.0`
-ref, and a pull of the documented spelling answers `manifest unknown`. Name `:0.1.0` for that one tag.
+The published tags are `vX.Y.Z`, `vX.Y` and `latest` from the release after #423, and **`v`-less before it**.
+That is worth knowing before you name a tag, because it has already cost a deploy: `v0.1.0` and `v0.1.1` were
+both published as `0.1.0` / `0.1` / `latest` and `0.1.1` / `0.1`, because the workflow asked for the prefixed
+spelling with `prefix_pattern=v`, which `docker/metadata-action`'s `type=semver` does not recognise and silently
+ignores. The attribute that does it is `prefix=v`. A pull of the documented spelling answers `manifest unknown`
+after a successful authentication, which is a refused pull rather than a credential problem and looks like the
+pulling host's fault. So the registry is the thing to ask, not the git tag:
+
+```bash
+curl -s -H "Authorization: Bearer <classic read:packages token>" \
+  https://ghcr.io/v2/<owner>/llm-router/tags/list
+```
 
 The shipped default is the published reference, so a default install already generates a command that
 pulls:
@@ -608,7 +617,7 @@ docker run -d --name llm-router-agent --restart unless-stopped \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="<shown once at registration>" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  ghcr.io/OWNER/llm-router-agent:v0.1.0
+  ghcr.io/OWNER/llm-router-agent:latest
 ```
 
 Run that on the inference host. `--network host` lets the agent reach the local engine at

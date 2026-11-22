@@ -44,7 +44,8 @@ Three things have to exist, and none of them is on your machine:
 
 ## 2. Getting the agent image (once per person)
 
-The command in §4 pulls `ghcr.io/OWNER/llm-router-agent:v0.1.0`. While the project is closed, that
+The command in §4 pulls whatever the router's `agent_image` setting holds — the shipped default is
+`ghcr.io/OWNER/llm-router-agent:latest`. While the project is closed, that
 package is **private** (#418), so an anonymous pull answers `unauthorized` — which looks like a broken
 image rather than what it is: the host has not proven who it is.
 
@@ -73,7 +74,7 @@ Then create your own token and use it:
 
    ```bash
    docker login ghcr.io -u <your-github-username>
-   docker pull ghcr.io/OWNER/llm-router-agent:v0.1.0   # proves the grant works
+   docker pull ghcr.io/OWNER/llm-router-agent:latest   # proves the grant works
    ```
 
 One honest caveat while the repository is private: **package Read is the image, not the source.** You
@@ -81,8 +82,8 @@ can run what you were given, but you cannot read or rebuild it. If you want that
 Read on the *repository* as well and build from the tag you want:
 
 ```bash
-git clone --depth 1 --branch v0.1.0 <repository-url> && cd <repository>
-docker build -f Dockerfile.agent -t ghcr.io/OWNER/llm-router-agent:v0.1.0 .
+git clone --depth 1 --branch vX.Y.Z <repository-url> && cd <repository>
+docker build -f Dockerfile.agent -t ghcr.io/OWNER/llm-router-agent:vX.Y.Z .
 ```
 
 ---
@@ -106,9 +107,10 @@ After creating, the page shows two things **once**: the `tunnel_token` (`tun-…
   it with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` — but the token itself comes only
   from creation, or from rotating it, and rotating immediately drops the running agent.
 * **Check the image in that command before pasting it anywhere.** The router prints whatever its
-  `agent_image` setting holds at the time you ask, which may be an older reference than the release you
-  were pointed at. If it does not read `ghcr.io/OWNER/llm-router-agent:vX.Y.Z`, edit the image
-  reference — nothing else in the command changes.
+  `agent_image` setting holds at the time you ask, and an instance that has not been upgraded since that
+  default changed prints a reference that cannot resolve. It should read
+  `ghcr.io/OWNER/llm-router-agent:<something you can pull>` — `latest` is the shipped default and is
+  always a real tag. Edit only that string; nothing else in the command changes.
 
 ---
 
@@ -120,7 +122,7 @@ docker run -d --name llm-router-agent --restart unless-stopped \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  ghcr.io/OWNER/llm-router-agent:v0.1.0
+  ghcr.io/OWNER/llm-router-agent:latest
 ```
 
 * `--network host` is there so the agent can reach `127.0.0.1:8000` — **your** host's loopback. On a
@@ -134,7 +136,7 @@ docker run -d --name llm-router-agent --restart unless-stopped \
     -e TUNNEL_TOKEN="tun-…" \
     -e ENGINE_URL="http://host.docker.internal:8000" \
     --add-host=host.docker.internal:host-gateway \
-    ghcr.io/OWNER/llm-router-agent:v0.1.0
+    ghcr.io/OWNER/llm-router-agent:latest
   ```
 
 * The image is built for both `linux/amd64` and `linux/arm64`, so an Apple Silicon or ARM box pulls the

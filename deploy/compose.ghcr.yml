@@ -30,7 +30,12 @@ services:
     # Replace OWNER with the GitHub account publishing the images, and keep the version pinned:
     # `latest` makes "which build is this host running" unanswerable, and a redeploy silently changes
     # what is running. Bump this line, commit, and Coolify's webhook pulls the new tag.
-    image: ghcr.io/OWNER/llm-router:v0.1.0
+    #
+    # The spelling has to be one the registry actually has, which is what #423 is about: the workflow asked
+    # for `vX.Y.Z` using an attribute `type=semver` ignores, so `v0.1.0` and `v0.1.1` published `0.1.0` and
+    # `0.1.1`. The pin below names a tag that exists. `latest` is the fallback that is always right, and a
+    # tag written from a git tag rather than from the registry is how `manifest unknown` gets deployed.
+    image: ghcr.io/OWNER/llm-router:0.1.1
     restart: unless-stopped
     # Each `${NAME}` below becomes an editable variable in Coolify's Environment Variables page for the
     # service, and Coolify passes the value it holds into the container. `${NAME:?}` additionally marks
