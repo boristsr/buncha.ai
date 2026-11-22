@@ -1403,6 +1403,17 @@ For a hostile-admin or multi-tenant deployment:
     `POST /admin/api/v1/users/{id}/pii-vault/hold` for the one subject an open incident is about instead
     of raising the window for everybody. Reads of the identity are logged with the acting admin and a
     stated reason, so `GET …/pii-vault`'s `read_count` is how you notice somebody looking.
+15. Harden the release path before the repository is readable by strangers (#418). The images are built by
+    a workflow that starts only from a tag, holds `packages: write`, and uses **no repository secret at
+    all** — the push authenticates with the run's own token. So the control that decides whether a
+    published image is trustworthy is *who may create a tag*, and GitHub's defaults (allow all actions,
+    unpinned third-party actions, no tag or branch protection) do not constrain that. Before going public:
+    a tag-protection rule for `v*`, no direct pushes to `main`, an Actions allowlist narrowed to
+    `actions/*` and `docker/*` with the `uses:` lines pinned to full-length SHAs and Dependabot keeping
+    those pins live, secret scanning with push protection for contributors, and a deliberate decision about
+    package visibility — **a public repository does not publish its images**, and images staying private is
+    precisely why an inference host cannot pull the agent without a `read: packages` token. #418's
+    "Actions settings recorded" comment lists each item with what it closes.
 
 ---
 
