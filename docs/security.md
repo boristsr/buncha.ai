@@ -1412,7 +1412,8 @@ For a hostile-admin or multi-tenant deployment:
     `actions/*` and `docker/*` with the `uses:` lines pinned to full-length SHAs and Dependabot keeping
     those pins live, secret scanning with push protection for contributors, and a deliberate decision about
     package visibility — **a public repository does not publish its images**, and images staying private is
-    precisely why an inference host cannot pull the agent without a `read: packages` token. #418's
+    precisely why an inference host cannot pull the agent without a **classic** `read:packages` token
+    (fine-grained tokens cannot authorise a GHCR pull). #418's
     "Actions settings recorded" comment lists each item with what it closes.
 
 ---

@@ -477,8 +477,9 @@ Coolify front it.
    service to build `Dockerfile.router`.
    The alternative this deployment now uses is the *Docker Container* service pointed at the image
    GitHub Actions publishes to GHCR (#418). Add the registry under **Deploy → Private Container
-   Registry** first — username = the GitHub account that owns the package, password = a personal access
-   token with `read: packages` and nothing else — then name the image with an **explicit version tag**
+   Registry** first — username = the GitHub account that owns the package, password = a **classic**
+   personal access token with the `read:packages` scope and nothing else — then name the image with an
+   **explicit version tag**
    (`ghcr.io/OWNER/llm-router:v0.1.0`) rather than `latest`, so a redeploy cannot silently change build.
    Pulling a private package with a token that cannot see it answers `unauthorized`, and since that happens
    before the container exists it surfaces as a deploy that never starts rather than as an application error.
@@ -548,7 +549,10 @@ docker run -d --name llm-router-agent --restart unless-stopped \
 Run that on the inference host. `--network host` lets the agent reach the local engine at
 `ENGINE_URL` (default `http://127.0.0.1:8000`). If the inference host cannot pull from the
 registry, log in first (`docker login ghcr.io` — username is the GitHub account that owns the package,
-password is a token with `read: packages`) or build the image locally with `Dockerfile.agent`.
+password is a **classic** personal access token carrying `read:packages`) or build the image locally with
+`Dockerfile.agent`. A **fine-grained** token does not work here: its permission list has no packages
+entry that can authorise a GHCR pull, which is the one thing that surprises people who were told
+fine-grained is the safer default.
 **Because the package is private, that login is not optional, and it cannot be arranged for them from the
 router's side**: the token's owner has to be someone who can see the package. That is tolerable while every
 inference host is yours, and it is the first thing to revisit when the repository is open-sourced — a GHCR
