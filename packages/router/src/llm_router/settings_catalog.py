@@ -136,6 +136,7 @@ SETTING_LABELS: dict[str, str] = {
     "notify_gotify_priority": "Gotify priority",
     "upstream_connect_timeout": "Upstream connect timeout",
     "upstream_read_timeout": "Upstream read timeout",
+    "tunnel_head_timeout_s": "Tunnel head timeout",
     "max_request_body_bytes": "Max request body",
     "score_w_tps": "Score weight — throughput",
     "score_w_lat": "Score weight — latency",
@@ -321,6 +322,7 @@ ROUTING_HELP: dict[str, str] = {
     "retention_interval_s": "How often the retention job runs to prune old request logs, metrics, and expired routing state.",
     "upstream_connect_timeout": "Maximum seconds to open a connection to an upstream engine before giving up.",
     "upstream_read_timeout": "Maximum seconds to wait for data from an upstream engine once connected. Raise for slow or very large generations.",
+    "tunnel_head_timeout_s": "Maximum seconds a request over a tunnel waits for its engine's status line and headers — the first bytes of the answer. A streaming engine sends those with its first token, so this never binds there; an engine that answers a non-streaming request in one piece sends nothing at all until the whole completion exists, so on such an engine this window is the ceiling on how long an answer may take. It defaults to the same value as `upstream_read_timeout` so a tunneled server is never held to a stricter limit than a direct one dialling the same engine. A machine that is unreachable does not wait this out: a dead tunnel link is reported by the keepalive, and a caller who gives up is noticed within `client_disconnect_poll_s`. Time-outs here are recorded as `transport_error` and still count against the server's health — separating that is open (#432).",
     "max_request_body_bytes": "Largest request body accepted. Checked against Content-Length before buffering, so an oversized request is rejected with 413 instead of read into memory. A request that arrives with no client key is held to the tighter `anonymous_max_request_body_bytes` instead (#208); raising that one past this limit loosens nothing, because this limit still binds.",
     "anonymous_max_request_body_bytes": "Largest request body accepted from a caller with no client key (#208). Applies only while keyless access is on, and only where it is smaller than `max_request_body_bytes`, which still binds. Checked against Content-Length before the body is buffered and refused with 413 before routing, queue admission or any engine call, so an oversized keyless upload costs the fleet nothing. The smallest value is 1 MB, roughly a quarter of a million characters of prompt, because the per-address bucket for keyless traffic limits how often a client may ask and never how large one ask is; a request carrying a key is held to `max_request_body_bytes`.",
     "score_w_tps": "How much a server's throughput (tokens/sec) moves its routing score; higher favours faster servers. Factors are compared only between the servers competing for this request, so the weights are relative and need not sum to 1, and a factor nothing has measured scores neutral. A warm model still beats a cold one whatever the weights say.",
@@ -475,7 +477,7 @@ TUNING_DEFAULTS: frozenset[str] = frozenset({
     "warm_instant_failure_ms",
     "score_w_tps", "score_w_lat", "score_w_err", "score_w_load", "score_w_node",
     "conv_block_chars", "conv_ttl_s",
-    "upstream_connect_timeout", "upstream_read_timeout",
+    "upstream_connect_timeout", "upstream_read_timeout", "tunnel_head_timeout_s",
     "keepalive_interval_s", "retention_interval_s",
 })
 
@@ -584,8 +586,8 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "upstream", "Upstream timeouts & request limits",
         "How long the router waits on an engine, the largest body it accepts, and how long resumable response state lives.",
         (
-            "upstream_connect_timeout", "upstream_read_timeout", "max_request_body_bytes",
-            "response_state_ttl_s",
+            "upstream_connect_timeout", "upstream_read_timeout", "tunnel_head_timeout_s",
+            "max_request_body_bytes", "response_state_ttl_s",
         ),
     ),
     (
@@ -680,7 +682,9 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # "why is my server marked degraded" knobs.
     "failover_backoff_s",
     # Engine wait times. Body-size limit and resumable-state TTL stay.
-    "upstream_connect_timeout", "upstream_read_timeout",
+    # #432 adds the third: a non-streaming engine's answer is bounded by this window, so an
+    # operator whose model is slow to finish a long answer finds it here beside its two siblings.
+    "upstream_connect_timeout", "upstream_read_timeout", "tunnel_head_timeout_s",
     # The retention job's cadence. How long rows are kept is policy and stays visible.
     "retention_interval_s",
     # The slow-response log threshold (#221): the key this tier started with (#236).

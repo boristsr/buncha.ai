@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import socket
+import time
 import uuid
 
 import httpx
@@ -606,6 +607,41 @@ async def _rows(model_requested: str) -> list[RequestLog]:
         return list((await session.exec(
             select(RequestLog).where(RequestLog.model_requested == model_requested)
         )).all())
+
+
+async def test_a_tunnel_head_that_never_arrives_fails_after_the_configured_wait() -> None:
+    """The wait is honoured, not merely stored: silence ends the attempt at the configured number.
+
+    #432's other half — a number a test can move is a number the code reads. An engine that answers in
+    one piece sends no head until its completion exists, so an agent that accepts a request and says
+    nothing is exactly the shape this window exists to survive, and it still has to be survivable: the
+    failure arrives in httpx's vocabulary, on the dispatch loop's `except httpx.HTTPError` arm, rather
+    than hanging the attempt until the read timeout or the caller leaves.
+    """
+    settings = get_settings()
+    original = settings.tunnel_head_timeout_s
+    settings.tunnel_head_timeout_s = 0.05
+    ws = _FakeWs([])
+    conn = TunnelConnection(ws, server_id=78)
+    await registry.register(conn)
+    try:
+        transport = TunnelTransport(78)
+        started = time.monotonic()
+        with pytest.raises(httpx.ConnectTimeout) as caught:
+            await asyncio.wait_for(
+                transport.handle_async_request(
+                    httpx.Request("POST", "http://tunnel.invalid/v1/chat/completions")
+                ),
+                timeout=5.0,
+            )
+        elapsed = time.monotonic() - started
+    finally:
+        settings.tunnel_head_timeout_s = original
+        registry.unregister(78, conn)
+
+    assert elapsed < 1.0, f"the attempt gave up after {elapsed:.2f}s, not at its configured 0.05s"
+    assert "head timeout" in str(caught.value), "the row says which wait ran out, not just 'failed'"
+    assert conn.pending == {}, "the abandoned request is dropped, not left multiplexed on the tunnel"
 
 
 async def test_a_tunnel_failure_is_reported_as_a_transport_error() -> None:

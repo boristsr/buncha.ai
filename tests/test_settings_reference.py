@@ -57,7 +57,7 @@ def test_the_reference_names_every_settings_field_once():
     text = REFERENCE.read_text(encoding="utf-8")
     rows = [line for line in _generated_block(text).split("\n")
             if line.startswith("| `") and not line.startswith("| Setting")]
-    assert len(rows) == len(Settings.model_fields) == 127, len(rows)
+    assert len(rows) == len(Settings.model_fields) == 128, len(rows)
 
     for key in Settings.model_fields:
         assert f"| `{key}` |" in text, f"{key} has no row"
@@ -97,7 +97,7 @@ def test_the_reference_says_which_tier_each_field_is():
 
 
 def test_the_tuning_keys_are_marked_and_not_invited():
-    """#303's wording rule: the 20 internals are named as deliberate defaults, never as tuning tips.
+    """#303's wording rule: the 21 internals are named as deliberate defaults, never as tuning tips.
 
     They are settable, so hiding them would make the registry unreadable; naming them as things to
     adjust is the other failure, because several of these constants degrade routing when moved. The
@@ -105,7 +105,7 @@ def test_the_tuning_keys_are_marked_and_not_invited():
     row tells the reader to change one.
     """
     rows = {row["key"]: row for row in settings_catalog.reference_rows()}
-    assert len(settings_catalog.TUNING_DEFAULTS) == 20
+    assert len(settings_catalog.TUNING_DEFAULTS) == 21
     for key in settings_catalog.TUNING_DEFAULTS:
         assert rows[key]["note"] == "deliberate default", key
         assert key in RUNTIME_SETTINGS, key

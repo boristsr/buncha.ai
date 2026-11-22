@@ -16,6 +16,7 @@ import asyncio
 
 import httpx
 
+from ..config import get_settings
 from .protocol import MAX_BODY_CHUNK_BYTES, b64e
 from .registry import PendingRequest, registry
 
@@ -78,9 +79,14 @@ class _TunnelByteStream(httpx.AsyncByteStream):
 
 
 class TunnelTransport(httpx.AsyncBaseTransport):
-    def __init__(self, server_id: int, *, head_timeout: float = 30.0) -> None:
+    def __init__(self, server_id: int, *, head_timeout: float | None = None) -> None:
+        # Read from settings unless a caller names a value (#432): the transport is built per
+        # attempt, so a Settings-page edit reaches the next request without a restart, and one
+        # number in `config.py` is the whole contract rather than a default duplicated here.
         self.server_id = server_id
-        self.head_timeout = head_timeout
+        self.head_timeout = (
+            get_settings().tunnel_head_timeout_s if head_timeout is None else head_timeout
+        )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         conn = registry.get(self.server_id)

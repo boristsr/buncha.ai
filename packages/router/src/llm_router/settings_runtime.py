@@ -200,6 +200,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "notify_gotify_priority": (int, 0, 10),
     "upstream_connect_timeout": (float, 0.5, 120.0),
     "upstream_read_timeout": (float, 1.0, 3600.0),
+    # #432: the same ceiling as the read timeout. The floor is 1 s, not 0.5 like the connect
+    # timeout, because this window bounds an engine's work rather than a socket handshake, and a
+    # value under a second would refuse every non-streaming answer an engine cannot finish that fast.
+    "tunnel_head_timeout_s": (float, 1.0, 3600.0),
     # Request body cap (§7): rejected with 413 before the body is buffered.
     "max_request_body_bytes": (int, 1_048_576, 1_073_741_824),
     "score_w_tps": (float, 0.0, 1.0),

@@ -156,8 +156,8 @@ def test_routing_settings_have_tooltips_and_help():
     assert 'src="/static/ui.js"' in html
     assert "[data-tip]" in script
     # Each setting renders a ? badge labelled by its display name and carrying its key.
-    for key in ("queue_global_depth", "upstream_read_timeout", "score_w_tps", "trust_forwarded_for",
-                "slow_response_log_ms"):
+    for key in ("queue_global_depth", "upstream_read_timeout", "tunnel_head_timeout_s",
+                "score_w_tps", "trust_forwarded_for", "slow_response_log_ms"):
         assert f'aria-label="More about {SETTING_LABELS[key]} ({key})"' in html
     # The help text itself is rendered (representative phrases from distinct settings).
     assert "rejected with 413" in html

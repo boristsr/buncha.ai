@@ -687,8 +687,19 @@ such engines could spend the whole budget before a working one was reached. A 5x
 failure pauses `failover_backoff_s` (`0.25`) before the next server, so failover never hammers an
 engine that is mid-swap.
 
-Upstream patience is `upstream_connect_timeout` (`5`) and `upstream_read_timeout` (`300`). An answer the
-router must hold in memory is bounded by `max_response_body_bytes` (`67108864`, boot-only, #266) and
+Upstream patience is `upstream_connect_timeout` (`5`) and `upstream_read_timeout` (`300`). A tunneled
+request gets a third patience for its **first bytes** — `tunnel_head_timeout_s` (`300`, #432) — because an
+engine that answers a non-streaming request in one piece sends nothing at all, not even headers, until
+the whole completion exists; on such an engine that window, not the read timeout, is what bounds how long
+an answer may take. It defaults to the read timeout so a tunneled server is never held to a stricter
+ceiling than a direct one dialling the same engine. It was `30` and unmovable before #432, which capped a
+non-streamed answer near 2,000 output tokens on a 66 tok/s engine and recorded every request past the line
+as `transport_error` against a warm server with the model already resident. What it times out is still
+classed and counted as an engine attempt today: separating "this engine is slow to answer in one piece"
+from "this machine is unwell" is open (#432), and the caller-facing wording is `upstream_error` for the
+same reason. A machine that is unreachable does not wait the window out — a dead tunnel link is reported
+by the registry's own keepalive — and a caller who walks away is noticed at `client_disconnect_poll_s`.
+An answer the router must hold in memory is bounded by `max_response_body_bytes` (`67108864`, boot-only, #266) and
 refused with `502 response_too_large` rather than buffered. Health probes run every
 `health_check_interval_s` (`60`) via `GET /v1/models`; `health_failure_threshold` (`3`) consecutive
 failures mark a server degraded and exclude it until it recovers (#121).
@@ -1047,6 +1058,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `keepalive_interval_s` | `15` | §8 — tunnel keepalive |
 | `upstream_connect_timeout` | `5` | §8 |
 | `upstream_read_timeout` | `300` | §8 — the patience #321 measured against |
+| `tunnel_head_timeout_s` | `300` | §8 — how long a tunneled request waits for its first byte (#432) |
 | `max_response_body_bytes` | `67108864` | §8 — boot-only (#266); the buffered-answer cap |
 | `backoff_base_s` | `1` | §4 — boot-only; the doubling `Retry-After` on an offline host (#32) |
 | `backoff_max_s` | `300` | §4 — boot-only; its ceiling |

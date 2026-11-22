@@ -1032,8 +1032,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # then took it to (127, 104): one field, and unlike the residency and eviction shadows it defaults
     # **on**, so a field really is a behaviour — the intervals a future rotation ceiling is chosen from
     # start being recorded the moment the image is deployed.
+    # #432 took it to (128, 105): one field, `tunnel_head_timeout_s`. It is not a new behaviour but
+    # the making-real of an old one — the tunnel transport waited 30 s for an engine's first byte
+    # with no way to ask it for more, and this is that number as a setting, defaulting to the same
+    # patience `upstream_read_timeout` already offers a direct-mode engine.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (127, 104)
+    assert (fields, runtime) == (128, 105)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

@@ -163,6 +163,17 @@ class Settings(BaseSettings):
     # Upstream proxy timeouts (§7).
     upstream_connect_timeout: float = 5.0
     upstream_read_timeout: float = 300.0
+    # How long a tunneled request waits for its engine's status line and headers (#432). This is
+    # a separate number because an engine that answers a non-streaming request in one piece sends
+    # nothing at all — not even headers — until the whole completion exists, so this window and
+    # not `upstream_read_timeout` is what bounds how long such an answer may take. It was 30 s and
+    # could not be moved: at ~66 tok/s that capped a non-streamed answer near 2,000 tokens, and
+    # every request past the line was recorded as a `transport_error` against a healthy, warm,
+    # resident model. It follows `upstream_read_timeout` so a tunneled server is never held to a
+    # stricter ceiling than a direct one dialling the same engine. Neither failure mode waits the
+    # whole window out: a link that is gone surfaces as `ConnectionError` from the registry's own
+    # heartbeat, and a caller who walks away is noticed at `client_disconnect_poll_s` (#322).
+    tunnel_head_timeout_s: float = 300.0
     # Request body cap (§7). Checked against Content-Length before the body is buffered,
     # so an oversized request is rejected with 413 instead of being read into memory.
     # Tunneled servers need headroom: the body crosses the WebSocket in 4 MB frames, so
