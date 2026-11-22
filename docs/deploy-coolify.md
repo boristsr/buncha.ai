@@ -1,0 +1,205 @@
+# Deploy the router on Coolify
+
+One path, start to finish: an empty Coolify project to a router on a public HTTPS domain, running the published
+image. It is the path this instance was deployed by, and the log lines quoted below are what that deploy
+actually printed.
+
+For *why* each decision is what it is — why there are two secrets, what Coolify does to the volume, what a
+front proxy does to the router's response headers — read [`deployment.md`](deployment.md) §2 and §4. This file
+tells you which boxes to tick.
+
+**Before you start**, two things have to exist and neither is in Coolify:
+
+1. **A GitHub account with `read:packages` on the packages.** The images are private (#418). If you are not the
+   owner, ask to be added to each *package* (not the repository): package page → **Package settings** → *Manage
+   access* → invite, role **Read**.
+2. **A classic personal access token** with `read:packages` and nothing else. This has to be a **classic**
+   token: a fine-grained token's permission list has no entry that authorises a GHCR pull, which surprises
+   everyone because fine-grained is the right answer for nearly everything else on GitHub.
+
+---
+
+## 1. Add the registry
+
+**Deploy → Private Container Registry** (at the project or team level), with:
+
+| Field | Value |
+| --- | --- |
+| Registry URL | `ghcr.io` |
+| Username | the GitHub account that owns the package |
+| Password | your **classic** `read:packages` token |
+
+Nothing in Coolify tells you whether the credential works; you find out at the first pull. What a wrong
+credential looks like is in §6.
+
+## 2. Create the service
+
+**New resource → Docker Compose → Docker Compose Empty**. The two Compose paths differ in where the deployment
+definition lives, and it is worth picking deliberately:
+
+* **Docker Compose Empty** (this guide): Coolify stores the compose content, so you edit it in Coolify's UI and
+  redeploy. Right for one person running a router.
+* **Docker Compose from Git**, with **Build configuration → Docker Compose file location** set to
+  `deploy/compose.ghcr.yml`: the definition lives in git and a webhook redeploys on push. Right when the
+  deployment should be reviewable like code.
+
+Do **not** point Coolify at the repository root's `docker-compose.yml`. It declares
+`build: Dockerfile.router`, so Coolify becomes your build machine — on a host you cannot log into to read the
+build log, for an architecture that may not match. `deploy/compose.ghcr.yml` declares `image:` and no `build:`;
+GitHub Actions already built both architectures from a tag (#418). This one property, `build:` present or
+absent, is what decides the outcome, regardless of which resource type you clicked.
+
+Paste the content of `deploy/compose.ghcr.yml`, and change two things:
+
+```yaml
+services:
+  router:
+    image: ghcr.io/OWNER/llm-router:0.1.1
+```
+
+* `OWNER` → the GitHub account that publishes the images.
+* The tag → one the registry really has. Ask the registry rather than trusting the git tag, because the first
+  two releases published `v`-less (`0.1.0`, `0.1.1`) while the documents named `v0.1.0` (#423):
+
+  ```bash
+  curl -s -H "Authorization: Bearer <classic read:packages token>" \
+    https://ghcr.io/<owner>/llm-router/tags/list | head -c 400
+  ```
+
+`latest` always resolves, and on a test box it is a reasonable choice. On anything you care about, pin: `latest`
+makes "which build is this host running" unanswerable and lets a redeploy silently change what is running.
+
+Leave `volumes:`, the `${NAME}` environment references and everything else exactly as the file has them — the
+comments in it explain each one, including why there is no `ports:` and no `healthcheck`.
+
+## 3. Domain
+
+**Domains** → add `https://router.example.com`, with its **Internal port** set to `8000`.
+
+Coolify stores and renders that pair as `https://router.example.com:8000`; some forms ask for the port as a
+suffix on the domain. Same setting, and what matters is the `8000`: left at the default `80`, the proxy routes to
+a port nothing listens on, the container stays perfectly healthy, and the domain answers *no available server*.
+
+`8000` there is the **container's** port. It is not a published host port and it is not part of the address a
+browser uses. Adding a `ports:` mapping to the compose service would publish one, which puts a second,
+unauthenticated, plain-HTTP path to the panel beside the TLS one.
+
+## 4. Environment variables
+
+Do not type these into the Environment Variables page first. The compose you pasted declares them as
+`${NAME}`, and Coolify builds the page from that — which is also how the `${NAME:?}` entries become *required*:
+Coolify highlights them when empty and refuses the deploy until a value is entered. That is deliberate: a router
+booting with an empty session secret does not fail, it mints a throwaway one and every session dies at the next
+restart.
+
+| Variable | Value |
+| --- | --- |
+| `LLM_ROUTER_SESSION_SECRET` | required, its own value |
+| `LLM_ROUTER_ENGINE_SECRET` | required, **a different value** |
+| `LLM_ROUTER_PUBLIC_URL` | `https://router.example.com` — scheme included, **no port** |
+| `LLM_ROUTER_COOKIE_SECURE` | `true` (the compose file already defaults it) |
+| `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | optional; blank is fine |
+
+Generate the two secrets and keep them somewhere that survives the host:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"   # twice
+```
+
+They are **not** in the volume. A database restored without the `engine_secret` that wrote it reports its stored
+upstream keys as unreadable, and rotating `session_secret` signs every browser out.
+
+`LLM_ROUTER_PUBLIC_URL` is not decoration. It is what the router derives the tunnel URL from, so it is baked
+into the agent command on the Servers page and into the client snippets. A bare hostname, or a value still
+carrying `:8000`, produces commands that cannot connect while the panel itself looks healthy. Coolify's
+`${SERVICE_URL_ROUTER}` can supply it from the wildcard domain, and the Settings page edits it live — effective
+from the next generated command, no redeploy.
+
+Leaving the two bootstrap admin variables blank is a real option, not a misconfiguration: first boot then
+generates a password and prints it **once**, to the container logs:
+
+```
+First-boot bootstrap: generated an ephemeral admin password.
+... LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.
+```
+
+Sign in with `admin` and that password and change it.
+
+## 5. Persistent storage
+
+Already declared by the compose (`llm-router-data` → `/data`), and Coolify parses it into its **Persistent
+Storage** page, read-only there. Two consequences worth knowing before they matter:
+
+* Coolify **renames** the Docker volume to `<resource-uuid>_llm-router-data` and owns it. Deleting the service
+  with volumes pruned deletes the router's SQLite — its users, keys, servers, and request history.
+* If the data must outlive the resource, add `external: true` to the volume and create it on the Coolify host
+  first (`docker volume create llm-router-data`). Coolify then uses the declared name unchanged, and a missing
+  volume fails the deploy loudly instead of starting against an empty one.
+
+Take the backup in [`deployment.md`](deployment.md) §8 before deleting anything.
+
+## 6. Deploy, and what the failure modes mean
+
+Press Deploy. On success the build step is nothing (there is nothing to build) and the logs end with the app
+starting and `/healthz` answering; the image carries its own `HEALTHCHECK`, so the card goes **healthy**.
+
+If it does not come up, the two Coolify-specific failures are these, and they look like different problems than
+they are:
+
+| What you see | What it is | Fix |
+| --- | --- | --- |
+| A deploy that **never starts**, with the pull failing on authentication | The registry credential is missing, or the token is fine-grained, or your user is not on that *package* | §1. Also check the package is shared with the right account, not just the repository |
+| `manifest unknown` during the pull | You named a tag that does not exist — the `v`-prefix trap (#423), or a typo | Ask the registry for its tags (the `curl` in §2), then name one |
+
+Neither is a router fault: the router container has not started yet in either case.
+
+## 7. Confirm what you deployed
+
+Three checks, in that order:
+
+```bash
+curl -s https://router.example.com/healthz
+curl -s https://router.example.com/openapi.json | python3 -c "import json,sys; print(json.load(sys.stdin)['info']['version'])"
+curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admin/api/v1/me
+```
+
+`/healthz` answers, `/openapi.json` states the release the container is running — `0.1.1` in this build — and
+`/me` says which account your token is and whether it is an admin. That last one matters more than it looks:
+**Settings needs an admin account**, so a token minted for a normal user gets `403 Admin privileges required`
+from Settings reads and writes, and the natural reading of that is "the panel is broken".
+
+Which build the *container* is, independent of what it claims about itself, is Coolify's image field plus the
+digest; the image also carries `org.opencontainers.image.revision` (the commit it was built from), which
+`docker image inspect` shows you from the Coolify host.
+
+## 8. Redeploying
+
+**Deploy** again pulls the tag. If you pinned a version, the redeploy is a no-op until you change the tag in the
+compose content (or in git, for the from-Git path) and redeploy.
+
+Coolify sends `SIGTERM` and the app drains in-flight requests, flushes request logs and closes the DB pool
+before exiting, so set the stop grace period to **≥ 30 s** or long streaming answers get cut. Upgrades are
+forward-only: never roll an older image onto a newer database ([`deployment.md`](deployment.md) §6). Between
+`0.1.0` and `0.1.1` there are no migrations at all, so that upgrade runs none.
+
+Anything you change on the Settings page is stored in the database, not in the container, and survives a
+redeploy. Anything you change in environment variables does not — it is boot-only.
+
+Migrations aside, a redeploy briefly takes the panel down, and anything connected to it notices. That is
+normal and it is survivable — here is a tunnel agent's log across a real redeploy:
+
+```
+InvalidStatus: server rejected WebSocket connection: HTTP 502
+InvalidStatus: server rejected WebSocket connection: HTTP 502
+2026-11-22 04:47:09 [info] agent_start    engine_url=http://127.0.0.1:8080 router_url=wss://router.example.com/tunnel
+2026-11-22 04:47:09 [info] connected      engine_url=http://127.0.0.1:8080 router_url=wss://router.example.com/tunnel
+2026-11-22 04:47:09 [info] welcome        heartbeat_interval=15.0 server_id=1
+```
+
+Two refused handshakes while Traefik had no upstream, then reconnect and `welcome`. Nobody touched the inference
+hosts.
+
+---
+
+**Next**, if inference servers are not on the Coolify host: they connect *out* to the panel and need no access
+to any of this. That is [`tunnel-agent.md`](tunnel-agent.md).

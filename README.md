@@ -218,6 +218,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Adding engines, protocols and strategies: [`docs/extensibility.md`](docs/extensibility.md)
 - Development guide (contributing to the code): [`docs/development.md`](docs/development.md)
 - Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
+- Deploying on Coolify, one screen at a time: [`docs/deploy-coolify.md`](docs/deploy-coolify.md)
 - Connecting your own inference server (for the owner of a GPU box, not the router operator):
   [`docs/tunnel-agent.md`](docs/tunnel-agent.md)
 - Security & hardening: [`docs/security.md`](docs/security.md)

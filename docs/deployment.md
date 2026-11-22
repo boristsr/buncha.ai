@@ -501,6 +501,10 @@ in `.env` so agent commands use `wss://` and cookies are `Secure`.
 
 ## 4. Coolify (primary managed deployment)
 
+> Walking this through in Coolify's UI, one screen at a time? [`deploy-coolify.md`](deploy-coolify.md) is that
+> walkthrough, including the failure modes that look like the router's fault and are not. This section is the
+> reference for why each choice is what it is.
+
 Coolify runs the router as a service and its Traefik terminates TLS with a Let's Encrypt
 certificate, so **no `tls` profile is needed** — deploy the plain HTTP router and let
 Coolify front it.
