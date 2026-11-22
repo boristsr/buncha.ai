@@ -114,9 +114,16 @@ jobs:
           labels: |
             org.opencontainers.image.title=${{ matrix.name }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          # `prefix_pattern=v` is not cosmetic. metadata-action's `{{version}}` strips the `v` from a
+          # `v0.1.0` tag, so the first release published `0.1.0`/`0.1`/`latest` while every document in
+          # this repository, and the reference in `deploy/compose.ghcr.yml`, names the image `vX.Y.Z`.
+          # Coolify pulled `v0.1.0` and got `manifest unknown` — a tag that does not exist — which is the
+          # quiet form of this bug: authentication was accepted, the pull was refused, and nothing on the
+          # router's side is wrong. The published tag now matches the git tag, which is the one string an
+          # operator has in front of them. (`v0.1.0` itself only ever existed unprefixed.)
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},prefix_pattern=v
+            type=semver,pattern={{major}}.{{minor}},prefix_pattern=v
             type=raw,value=latest
 
       - name: Build and push

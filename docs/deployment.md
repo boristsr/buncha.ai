@@ -573,6 +573,11 @@ cutting the tag is the release:
 git tag v0.1.0 && git push github v0.1.0
 ```
 
+The published tags are the git tag — `vX.Y.Z`, `vX.Y`, `latest` — since the workflow was fixed to pass
+`prefix_pattern=v`. That is worth knowing if you are pulling the **first** release: `v0.1.0` was published as
+`0.1.0` / `0.1` / `latest`, because `docker/metadata-action`'s `{{version}}` strips the `v` from a `v0.1.0`
+ref, and a pull of the documented spelling answers `manifest unknown`. Name `:0.1.0` for that one tag.
+
 Then set `LLM_ROUTER_AGENT_IMAGE` on the router to the published reference, e.g.
 
 ```
