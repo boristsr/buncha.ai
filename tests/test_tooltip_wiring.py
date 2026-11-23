@@ -151,6 +151,16 @@ def _script(client: TestClient) -> str:
 # --------------------------------------------------------------------------- page, split by parts
 _SCRIPT_RE = re.compile(r"<script([^>]*)>(.*?)</script>", re.S)
 
+# Elements an author reaches for to *style* prose in a tooltip — the tags that read as emphasis in a
+# template and arrive as characters, because `ui.js` writes the tooltip through `textContent`. Command
+# snippets are deliberately not here: Settings quotes `docker run … <image>`, where the angle brackets
+# are a placeholder the reader substitutes, not a tag anyone expected to render.
+_FORMATTING_TAGS = re.compile(
+    r"</?(?:script|style|strong|small|abbr|span|div|code|mark|sup|sub|kbd|del|ins"
+    r"|link|br|em|img|a|b|i|u|s|p)\b",
+    re.I,
+)
+
 
 def _inline_scripts(html: str) -> str:
     """The bodies of this page's own scripts — everything that is not loaded from ``/static``.
@@ -315,6 +325,66 @@ def test_every_column_header_that_names_something_explains_itself():
             assert "<thead>" in html, f"{path} rendered no table header to check"
             missing = _untitled(html)
             assert not missing, f"{path} has headers with no explanation: {missing}"
+
+
+class _TipCollector(HTMLParser):
+    """Every `data-tip` a page serves, as the browser will read it.
+
+    `convert_charrefs` is the point: an author who escapes a tag as `&lt;em&gt;` gets it decoded back
+    to `<em>` here, which is exactly what the tooltip shows. A guard that read the raw bytes would
+    pass on prose that renders tags.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tips: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            if name == "data-tip" and value:
+                self.tips.append(value)
+
+
+def _tips(html: str) -> list[str]:
+    collector = _TipCollector()
+    collector.feed(html)
+    return collector.tips
+
+
+def test_a_tooltip_carries_prose_and_no_element():
+    """`ui.js` writes a badge's `data-tip` through `textContent`, so markup in it is *shown*, not rendered.
+
+    #439 shipped exactly this: a residency tooltip written `a request from a <em>different</em>
+    conversation`, which every reader — the maintainer's tablet included — saw as the tags. The
+    tooltip is mounted once in `base.html` and driven by one shared script, so this is not one badge's
+    quirk: any author who reaches for a formatting tag in a plain-text field gets it printed.
+
+    The guard asks for the class, not for angle brackets. A tooltip that quotes a command may name a
+    placeholder the reader is meant to substitute — Settings shows `docker run … <image>` — and that
+    prose is correct, so it is not what this catches. What it catches is an element someone expected
+    to be styled.
+    """
+    seen = 0
+    with _seeded_client() as c:
+        for path in PAGES:
+            tips = _tips(_markup(c.get(path).text))
+            seen += len(tips)
+            for tip in tips:
+                offending = _FORMATTING_TAGS.findall(tip)
+                assert not offending, f"{path}: tooltip carries markup, and shows it: {tip!r}"
+        assert seen, "no page served a tooltip, so this check is measuring nothing"
+
+        # Named rather than swept, because this is the sentence that shipped broken: the guard fails
+        # if it is re-tagged, and also if the box it explains disappears from the card.
+        residency = [t for t in _tips(_markup(c.get("/servers").text)) if "protection horizon" in t]
+        assert residency, "the residency box lost its explanation"
+        assert "another conversation" in residency[0], "the residency prose reverted to markup"
+
+    # The guard checked in both directions, at the granularity the bug needed: the exact string that
+    # shipped is caught, and the prose that is allowed through is the kind a sweep of the whole UI
+    # would otherwise have to be told to ignore.
+    assert _FORMATTING_TAGS.findall("a request from a <em>different</em> conversation")
+    assert _FORMATTING_TAGS.findall("docker run … <image>") == []
 
 
 def test_the_no_js_path_keeps_the_native_title():
