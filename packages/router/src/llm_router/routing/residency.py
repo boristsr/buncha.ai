@@ -36,6 +36,12 @@ The rule it evaluates is §3's cost-gating, in the shape the design specifies:
 State is the pair the engine cache actually belongs to — (server, model) — and it is
 in-memory, bounded, and idle-expiring like the Phase-1 registry: a restart simply starts
 measuring again, and no routing state depends on it.
+
+`hold_before_dispatch` is the acting half (#439), and since #441 it does **not** evaluate the
+§3 horizon described above: a conversation is defended while its turn is in flight, for
+`conv_residency_grace_s` after it, and for at most `conv_residency_window_s` of unbroken
+ownership. §3's arithmetic stays what `decide` and #344's window condition compute, so the
+shadow's recorded history remains comparable with everything recorded before enforcement ran.
 """
 from __future__ import annotations
 
