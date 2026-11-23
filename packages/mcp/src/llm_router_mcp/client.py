@@ -25,6 +25,9 @@ MODEL_PARAMS_PATH = "/admin/api/v1/model-params"
 # Client keys (§10.1-10.2): the credential inference clients run on. Reached through MCP by #430
 # because mint-and-forget is how keys rot.
 KEYS_PATH = "/admin/api/v1/keys"
+# Virtual-model pools (§6.5), through MCP by #430. Routes address the integer `id`; `public_id`
+# (`<owner>/<name>`) is what clients send to /v1, and the listing shows both.
+VIRTUAL_PATH = "/admin/api/v1/virtual"
 
 
 class RouterAPIError(RuntimeError):
@@ -451,6 +454,93 @@ class RouterClient:
         data: dict[str, Any] = await self._call("GET", f"{KEYS_PATH}/{key_id}/snippets",
                                                 params=params or None)
         return data
+
+    # ---- virtual profiles (§6.5, through MCP by #430) --------------------------------------
+    async def list_virtual_profiles(self) -> list[dict[str, Any]]:
+        """Every profile this caller may use: its own first, then those shared to it.
+
+        Each row carries `id` (what the write routes address), `name`, `public_id`
+        (`<owner>/<name>` — what a client sends to `/v1`), `strategy`, `entries` in pool order,
+        `owner` and `share_scope`. Tombstoned profiles are never listed, to anyone.
+
+        **There is no admin branch on this read** — an administrator is answered its own profiles and
+        those shared to it, exactly like any other account. That is the asymmetry to expect: a pool you
+        may edit by `id` (the write routes let an administrator into another account's profile) need not
+        appear here, and `get_virtual_profile` on it answers `404`. The id is not a secret and the write
+        is not refused; the *read* simply does not cover what is not yours to use.
+        """
+        data: list[dict[str, Any]] = await self._call("GET", VIRTUAL_PATH)
+        return data
+
+    async def get_virtual_profile(self, profile_id: int) -> dict[str, Any]:
+        """One profile, for a caller allowed to *use* it — owner, grantee, or anyone when shared.
+
+        The check is the same accessibility test routing applies, so this read answers for precisely the
+        accounts that could send `<owner>/<name>` to `/v1`: `all` makes a pool visible to everyone,
+        `specific` only to its grantees, `owner` to its owner. A pool with no claim on it, an unknown id
+        and a tombstoned pool all answer `404`, which is the read-side half of the asymmetry described on
+        `list_virtual_profiles`: an administrator may still `PATCH` or delete that same id.
+        """
+        data: dict[str, Any] = await self._call("GET", f"{VIRTUAL_PATH}/{profile_id}")
+        return data
+
+    async def create_virtual_profile(self, name: str, entries: list[str],
+                                     strategy: str = "any", share_scope: str = "owner",
+                                     share_user_ids: list[int] | None = None) -> dict[str, Any]:
+        """Create a virtual pool owned by this credential's own account (201).
+
+        An ordinary account's pool belongs to it and no one else's — there is no "admin creates a pool
+        for someone else" path here; the created row's owner is whoever holds the token.
+
+        `entries` is an ordered pool of concrete model ids (bare engine ids or `<server>/<model>`), and
+        **nothing checks them against the catalogue**: an id nothing hosts is accepted and simply never
+        wins a request. A typo therefore creates a live routing object that quietly never serves, so read
+        the returned `entries` back and treat a pool whose first entry answers nothing as a typo.
+        """
+        payload: dict[str, Any] = {
+            "name": name, "strategy": strategy, "entries": entries, "share_scope": share_scope,
+        }
+        if share_user_ids is not None:
+            payload["share_user_ids"] = share_user_ids
+        data: dict[str, Any] = await self._call("POST", VIRTUAL_PATH, json=payload)
+        return data
+
+    async def update_virtual_profile(self, profile_id: int, strategy: str | None = None,
+                                     entries: list[str] | None = None,
+                                     share_scope: str | None = None,
+                                     share_user_ids: list[int] | None = None) -> dict[str, Any]:
+        """Edit a pool's strategy, members or sharing — owner or administrator, partial like a server PATCH.
+
+        Omitted fields stay as they are. **There is no rename**: `name` is not on this route, so renaming
+        means create-new-then-delete, which breaks any client config already sending the old
+        `<owner>/<name>`.
+
+        `entries` **replaces the whole pool** and keeps your order — the pool *is* the candidate list a
+        strategy resolves — so "add one model" is a read-then-write, not a patch. `share_user_ids`
+        likewise replaces the grant set, and is validated against live accounts before anything is
+        written, so a rejected edit leaves both the fields and the previous grants untouched.
+        """
+        payload = {k: v for k, v in {
+            "strategy": strategy, "entries": entries, "share_scope": share_scope,
+            "share_user_ids": share_user_ids,
+        }.items() if v is not None}
+        if not payload:
+            raise ValueError(
+                "update_virtual_profile with no field changes nothing; pass at least one of "
+                "strategy / entries / share_scope / share_user_ids"
+            )
+        data: dict[str, Any] = await self._call("PATCH", f"{VIRTUAL_PATH}/{profile_id}", json=payload)
+        return data
+
+    async def delete_virtual_profile(self, profile_id: int) -> None:
+        """Tombstone a pool: it stops routing, the row and the name survive (204, idempotent).
+
+        `<owner>/<name>` stops resolving on the next request — for its grantees too — while the row stays
+        for history and its entries are kept so the tombstone reads recognisably. The `(owner, name)` slot
+        is released, so the name can be created again. Re-deleting answers 204 again, where `PATCH` on the
+        same id answers `410`.
+        """
+        return await self._call("DELETE", f"{VIRTUAL_PATH}/{profile_id}")
 
     # ---- whole-config document (#297) ------------------------------------------------------
     async def export_config(self, fmt: str = "json") -> Any:

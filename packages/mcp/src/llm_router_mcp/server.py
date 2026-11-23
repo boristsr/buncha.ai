@@ -33,10 +33,14 @@ INSTRUCTIONS = (
     "itself). create_server returns a shown-once tunnel_token and docker_command for tunnel "
     "mode; run that command on the host, then poll get_server until 'routable' is true "
     "(enabled + live + at least one discovered model). list_models returns the exact "
-    "<server>/<model_id> ids inference clients send to /v1. Secrets are only ever returned by "
-    "create_server and regenerate_token. Per-(server, model) prices (#243) and per-model generation "
-    "defaults (#150) each have their own tools (#430): a price or a default is one narrow call "
-    "addressed by server and model, not a whole-document apply. export_config and import_config "
+    "<server>/<model_id> ids inference clients send to /v1. Shown-once secrets come back from exactly "
+    "three tools — create_server, regenerate_token, and create_client_key — and none of them can be "
+    "re-read afterwards: list_client_keys gives a key_prefix, and client_key_snippets describes a key "
+    "without printing it. Per-(server, model) prices (#243), per-model generation defaults (#150) and "
+    "virtual pools (#363) each have their own tools (#430): a price, a default or a pool is one narrow "
+    "call, not a whole-document apply, and each one is live on the next request. Mint what you need and "
+    "revoke_client_key it when the job is done — #338 measured what a live throwaway key costs an hour. "
+    "export_config and import_config "
     "round-trip the whole declarative config — settings, servers, profiles, per-server model prices "
     "and capability "
     "overlays — and import_config answers per-section counters, including posture_skipped: a "
@@ -592,6 +596,144 @@ def build_server(client: RouterClient) -> MCPServer:
         stops working.
         """
         return await client.revoke_client_key(key_id)
+
+    @mcp.tool()
+    async def list_virtual_profiles() -> list[dict[str, Any]]:
+        """The virtual-model pools this token's account may use — its own first, then shared ones.
+
+        A profile is an **ordered pool of concrete model ids plus a strategy**, addressed by clients as
+        `<owner>/<name>` (the `public_id` field). Routing reads these rows on every request, so an edit is
+        live on the next call rather than after a restart — which also means a bad edit is live on the next
+        call.
+
+        Read the two identifiers together: `id` is what `get_virtual_profile`,
+        `update_virtual_profile` and `delete_virtual_profile` take; `public_id` is what a client sends to
+        `/v1`. They are not interchangeable, and the public one is the only thing visible in someone's
+        client config.
+
+        **This read has no admin branch, and that asymmetry is the thing most likely to confuse you.** An
+        administrator is answered its own profiles and those shared to it, exactly like any other account:
+        another account's unshared pool is **not in this list**, and `get_virtual_profile` on its id answers
+        `404` — yet `update_virtual_profile` / `delete_virtual_profile` on that same id are legitimate
+        administrator acts and go through. So a pool you were told about may be genuinely un-listable here;
+        if you hold the id, write to it, and say what you changed.
+
+        Each row is `id`, `name`, `public_id`, `strategy`, `entries` (in pool order), `owner`,
+        `share_scope`. Tombstoned pools are listed to nobody.
+        """
+        return await client.list_virtual_profiles()
+
+    @mcp.tool()
+    async def get_virtual_profile(profile_id: int) -> dict[str, Any]:
+        """One pool by id, for a caller who may **use** it — owner, named grantee, or anyone when shared.
+
+        The check is the same accessibility test routing applies, so this read covers exactly the accounts
+        that could send `<owner>/<name>` to `/v1`: `share_scope: all` makes a pool visible to every account,
+        `specific` only to its grantees, `owner` to its owner alone. Unknown id, no claim, or a tombstoned
+        pool: `404`.
+
+        That 404 is not the whole truth and is worth naming: an administrator who cannot *read* a pool may
+        still edit or delete it by id (the write routes answer `403` to a non-admin stranger rather than
+        `404`). So `404` here means "you may not use this", not "this does not exist" and not "you cannot
+        change it".
+        """
+        return await client.get_virtual_profile(profile_id)
+
+    @mcp.tool()
+    async def create_virtual_profile(
+        name: str,
+        entries: list[str],
+        strategy: str = "any",
+        share_scope: str = "owner",
+        share_user_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """Create a virtual pool — owned by the account holding this credential, and nobody else's.
+
+        Clients will address it as `<your-username>/<name>`, so pick `name` as a slug `[A-Za-z0-9_.-]`
+        you intend to keep: it is unique only inside your own **active** pools (another account may have
+        the same name, and a deleted pool releases its name for reuse), and `update_virtual_profile`
+        cannot rename it. A name you already hold answers `409`.
+
+        **`strategy` decides how the pool is served**, and it is a routing decision, not a label:
+
+        * `any` — least-loaded candidate first, warm ones ahead of cold.
+        * `best` — pool order *is* the ranking: your order is the fleet's preference order.
+        * `fastest` — highest observed tokens-per-second, warm first.
+        * `custom` — pool order.
+
+        Pool order matters under `best` and `custom`, and prices break ties on `any` and `fastest`
+        (#243), so `set_model_cost` on the members changes which one a pool picks. One override to expect
+        rather than debug: when a server has a fresh last-used-model signal for that pool, that model is
+        offered **ahead of** the pool's first entry, because it is known resident (#82).
+
+        **`entries` are not checked against anything.** They may be bare engine ids or
+        `<server>/<model>`; an id nothing hosts, or one the owning account cannot route, is accepted and
+        simply never wins a request. A typo creates a live pool that quietly does not serve, so read the
+        answer's `entries` back and treat "the pool's first entry answers nothing" as your typo rather
+        than as the router's problem.
+
+        `share_scope` mirrors servers: `owner` (nobody else), `all` (every account), or `specific` with
+        `share_user_ids` — a grant list naming an unknown, deactivated or deleted account is refused `422`
+        **before the row is written**, so a rejected create leaves nothing behind. A deactivated account is
+        refused `403` (#292): a pool is something routing reads on every request.
+        """
+        return await client.create_virtual_profile(
+            name, entries, strategy=strategy, share_scope=share_scope,
+            share_user_ids=share_user_ids,
+        )
+
+    @mcp.tool()
+    async def update_virtual_profile(
+        profile_id: int,
+        strategy: str | None = None,
+        entries: list[str] | None = None,
+        share_scope: str | None = None,
+        share_user_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
+        """Edit a pool's strategy, members, or sharing — **owner or administrator**, partial.
+
+        **There is no rename.** `name` is not on this route, so renaming means create-new-then-delete, and
+        every client still sending the old `<owner>/<name>` breaks at that moment. Say so before you do it.
+
+        **`entries` replaces the whole pool**, keeping the order you send — the pool *is* the candidate
+        list, so adding one model is `get_virtual_profile` first, then the full list you want. The same
+        applies to `share_user_ids`: it replaces the grant set. Omitted fields stay exactly as they are, and
+        a call naming nothing is refused locally rather than answered with a 200 that changed nothing.
+
+        The refusals differ by who you are, which is the opposite of how the reads behave:
+
+        * unknown id → `404`;
+        * somebody else's pool, you are not an admin → **`403`** ("not your profile"), not a `404`;
+        * a deleted pool → `410`: a tombstone is immutable (#168), and only `delete_virtual_profile` is
+          idempotent against one.
+
+        Unlike a foreign **server**, a profile carries no reduce-only rule for an administrator (#141 and
+        #243 govern servers): whoever may edit may set any scope, including widening sharing to every
+        account. If you are an admin doing that on somebody else's pool, tell its owner — you are changing
+        whose prompts land on whose hardware. Grant lists are validated against live accounts before
+        anything is written, so a `422` leaves both the fields and the previous grants untouched.
+        """
+        return await client.update_virtual_profile(
+            profile_id, strategy=strategy, entries=entries,
+            share_scope=share_scope, share_user_ids=share_user_ids,
+        )
+
+    @mcp.tool()
+    async def delete_virtual_profile(profile_id: int) -> None:
+        """Tombstone a pool: it stops routing at once, and the row, the name and the history survive.
+
+        **The effect is immediate for other people.** `<owner>/<name>` stops resolving on the next request
+        — for its grantees and for accounts it was shared to under `share_scope: all`, not just for you —
+        so deleting a pool you shared is a change somebody else's client config stops working on. Owner or
+        administrator; a stranger's pool is `403`.
+
+        A tombstone rather than a deletion: `deleted_at` is stamped, the grant rows are wiped, the entries
+        are kept so the pool reads recognisably in the history, and the `(owner, name)` slot is released so
+        the name can be created again (#168). Idempotent — re-deleting answers `204` again, where an edit
+        of the same id answers `410`. If the intent was "stop using this pool" rather than "destroy it",
+        an empty `entries` list via `update_virtual_profile` does that reversibly.
+        """
+        return await client.delete_virtual_profile(profile_id)
 
     @mcp.tool()
     async def export_config(format: str = "json") -> Any:

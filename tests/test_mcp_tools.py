@@ -44,6 +44,8 @@ from llm_router.models import (
     ServerModel,
     ShareScope,
     User,
+    VirtualProfile,
+    VirtualStrategy,
     utcnow,
 )
 from llm_router.notify.manager import NotificationManager
@@ -110,6 +112,9 @@ async def test_mcp_server_exposes_expected_tools():
         "copy_model_params", "apply_model_params_to_server",
         # #430 again: the key lifecycle in one surface — mint, audit, snippets, revoke.
         "list_client_keys", "create_client_key", "client_key_snippets", "revoke_client_key",
+        # #430's last group: the pools a client addresses as <owner>/<name>.
+        "list_virtual_profiles", "get_virtual_profile", "create_virtual_profile",
+        "update_virtual_profile", "delete_virtual_profile",
         # #297: the config document is what makes a capability overlay or a price reachable at all.
         "export_config", "import_config",
     }
@@ -1043,6 +1048,290 @@ async def test_the_key_tools_make_the_calls_the_rest_routes_document():
         assert "include_params" not in params, "only what the caller named"
     finally:
         await rc.aclose()
+
+
+# --------------------------------------------------------------------------- virtual profiles (#430)
+async def _add_profile(owner_id: int, name: str, *, entries: list[str] | None = None,
+                       share_scope: str = "owner") -> int:
+    """A profile planted directly in the DB, so a caller under test has something foreign to reach for.
+
+    Built in the DB rather than through the tools because the point of most of these cases is that the
+    acting credential **cannot** create or even list the row it is about to try to edit.
+    """
+    async with get_session_factory()() as s:
+        profile = VirtualProfile(
+            owner_id=owner_id, name=name, strategy=VirtualStrategy.any,
+            entries_json=json.dumps([{"model": m} for m in (entries or ["placeholder"])]),
+            share_scope=ShareScope(share_scope),
+        )
+        s.add(profile)
+        await s.commit()
+        await s.refresh(profile)
+        assert profile.id is not None
+        return profile.id
+
+
+async def test_a_virtual_profile_round_trips_and_carries_both_of_its_identifiers():
+    """A pool is addressed two ways at once, and the tools have to keep both visible.
+
+    Clients send `<owner>/<name>`; the write routes address the integer `id`. An agent that only ever
+    sees one of them cannot do the other thing it was asked ("remove that model from the pool someone's
+    config points at"), so the assertion here is not merely that the round trip works — it is that one
+    listing row carries both, in the same response, with the public one carrying the owner this
+    credential belongs to.
+    """
+    async with admin_client() as rc:
+        entries = ["mcp-pool-a", "box-anon/second"]
+        created = await rc.create_virtual_profile("mcp-pool", entries, strategy="best")
+        assert created["strategy"] == "best"
+        assert created["entries"] == entries, "pool order is the candidate order and is kept"
+        assert created["public_id"] == f"{ADMIN_USER}/mcp-pool"
+        assert created["id"] and created["owner"] == ADMIN_USER
+
+        assert await rc.get_virtual_profile(created["id"]) == created
+
+        rows = {p["public_id"]: p for p in await rc.list_virtual_profiles()}
+        assert rows[created["public_id"]]["id"] == created["id"], (
+            "the row that names the pool a client sends also names the id the write routes take")
+
+        edited = await rc.update_virtual_profile(created["id"], strategy="fastest")
+        assert edited["strategy"] == "fastest"
+        assert await rc.delete_virtual_profile(created["id"]) is None
+
+
+async def test_update_replaces_the_pool_and_adds_nothing_without_a_read():
+    """`entries` is the pool, not a field on it — the same trap as a generation-defaults blob (#430).
+
+    A pool *is* the candidate list a strategy resolves, so a partial-looking edit that names one model
+    removes the rest. The route is honest about this and so is the tool, but the behaviour is asserted
+    here because an agent that guessed "PATCH means patch" would ship a pool of one and call it done.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_virtual_profile(
+            "mcp-replace", ["first", "second", "third"], strategy="custom")
+
+        after = await rc.update_virtual_profile(created["id"], entries=["only"])
+        assert after["entries"] == ["only"]
+        assert after["strategy"] == "custom", "a field the call did not name is untouched"
+
+        with pytest.raises(ValueError, match="changes nothing"):
+            await rc.update_virtual_profile(created["id"])
+
+
+async def test_a_pool_entry_is_never_checked_against_anything_an_existing_model_lives_on():
+    """The pool's ids are not validated, which turns a typo into a live pool that never serves.
+
+    The route accepts any string and an unroutable entry simply never wins a request, so there is no
+    error to catch and no way for the tool to warn. That asymmetry — success that silently routes
+    nothing — is why the tool tells the agent to read the entries back instead of trusting the create.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_virtual_profile(
+            "mcp-ghost", ["nope/no-such-model", "typoed-id"])
+        assert created["entries"] == ["nope/no-such-model", "typoed-id"]
+        assert created in await rc.list_virtual_profiles(), "created, and listed, and routable by nobody"
+
+
+async def test_a_normal_account_cannot_read_another_accounts_pool_but_meets_403_on_writing_it():
+    """The read/write asymmetry of this surface, on a credential with no admin rights (#168).
+
+    Reads are **accessibility**: a pool that is not yours and not shared to you is not in the list and
+    answers `404` by id, because the read answers "may you use this". Writes are **ownership**: the same
+    id answers `403` — this API does not hide the existence of a profile from someone it is about to
+    refuse to edit. Both halves are asserted because an agent that only ever met the `404` would read it
+    as "no such pool" and try to create its own under the same name.
+    """
+    username = f"mcp-virt-user-{uuid.uuid4().hex[:8]}"
+    async with account_client(username) as (_, rc):
+        foreign_id = await _add_profile(await _admin_id(), f"mcp-foreign-{uuid.uuid4().hex[:6]}")
+
+        assert foreign_id not in {p["id"] for p in await rc.list_virtual_profiles()}
+        with pytest.raises(RouterAPIError) as got:
+            await rc.get_virtual_profile(foreign_id)
+        assert got.value.status_code == 404
+
+        for attempt in (rc.update_virtual_profile(foreign_id, strategy="best"),
+                        rc.delete_virtual_profile(foreign_id)):
+            with pytest.raises(RouterAPIError) as refused:
+                await attempt
+            assert refused.value.status_code == 403, "a stranger is refused, not misled"
+
+        mine = await rc.create_virtual_profile("mcp-own-pool", ["some/model"])
+        assert f"{username}/mcp-own-pool" == mine["public_id"]
+        seen = await rc.get_virtual_profile(mine["id"])
+        assert seen["public_id"] == mine["public_id"]
+
+
+async def test_an_admin_cannot_see_a_foreign_pool_yet_may_edit_and_delete_it():
+    """The other side of #168's split, and the one an agent is most likely to call a bug.
+
+    `GET /virtual` has no admin branch — an administrator is answered its own pools and those shared to
+    it — while `PATCH` and `DELETE` are owner-**or**-admin. So the honest sequence for an admin acting on
+    a pool it was told about is: hold the id, write to it, report what changed. Pretending the list
+    would show it invites an agent to conclude the pool does not exist.
+    """
+    async with admin_client() as rc:
+        owner_id = await _add_foreign_owner(f"mcp-virt-owner-{uuid.uuid4().hex[:8]}")
+        foreign_id = await _add_profile(owner_id, "mcp-admin-reach", entries=["member/one"])
+
+        assert foreign_id not in {p["id"] for p in await rc.list_virtual_profiles()}, (
+            "an admin's listing is its own pools plus what is shared to it")
+
+        edited = await rc.update_virtual_profile(foreign_id, entries=["member/one", "member/two"])
+        assert edited["entries"] == ["member/one", "member/two"] and edited["owner"] != ADMIN_USER
+        assert await rc.delete_virtual_profile(foreign_id) is None
+
+
+async def test_a_deleted_pool_is_immutable_yet_releasing_and_idempotent_to_deleting():
+    """A tombstone stops routing, keeps history, frees the name, and is not editable (#168 gap 2).
+
+    Four consequences of one design choice, all asserted together because they are what makes a pool
+    deletion safe to do and undo by hand: the id leaves every list and read, `PATCH` answers `410` where
+    `DELETE` answers `204` again, and the same `(owner, name)` can be created anew — which is precisely
+    why deleting and recreating is how a rename has to be done, at the cost of breaking every client
+    still sending the old public id.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_virtual_profile("mcp-tomb", ["member/one"])
+        pid = created["id"]
+
+        assert await rc.delete_virtual_profile(pid) is None
+        assert await rc.delete_virtual_profile(pid) is None, "deleting a tombstone stays 204"
+
+        assert pid not in {p["id"] for p in await rc.list_virtual_profiles()}
+        with pytest.raises(RouterAPIError) as gone:
+            await rc.get_virtual_profile(pid)
+        assert gone.value.status_code == 404
+        with pytest.raises(RouterAPIError) as edit:
+            await rc.update_virtual_profile(pid, strategy="best")
+        assert edit.value.status_code == 410, "a deleted pool is immutable, unlike a deleted delete"
+
+        again = await rc.create_virtual_profile("mcp-tomb", ["member/two"])
+        assert again["id"] != pid and again["entries"] == ["member/two"], "the name slot came free"
+
+
+async def test_a_ghost_grantee_is_refused_before_the_write_touches_anything():
+    """Grant lists are validated first, so a rejected edit keeps its fields *and* its grants (#168 gap 3).
+
+    The create case matters because a pool half-written with a grant that resolves to nobody would route
+    prompts to an account that cannot see them. The update case matters more: the route promises that a
+    `422` leaves the previous state untouched, which is the only thing keeping a typo'd user id from
+    quietly un-sharing a pool.
+    """
+    async with admin_client() as rc:
+        before = len(await rc.list_virtual_profiles())
+        with pytest.raises(RouterAPIError) as create:
+            await rc.create_virtual_profile("mcp-ghost-grant", ["m/x"],
+                                            share_scope="specific", share_user_ids=[999_999])
+        assert create.value.status_code == 422
+        assert len(await rc.list_virtual_profiles()) == before, "nothing was written"
+
+        pool = await rc.create_virtual_profile("mcp-grant", ["m/x"], strategy="best")
+        with pytest.raises(RouterAPIError) as edit:
+            await rc.update_virtual_profile(pool["id"], share_scope="specific",
+                                            share_user_ids=[999_999])
+        assert edit.value.status_code == 422
+        after = await rc.get_virtual_profile(pool["id"])
+        assert after["entries"] == ["m/x"] and after["strategy"] == "best" \
+            and after["share_scope"] == "owner", "a refused grant edit changed nothing"
+
+
+async def test_the_profile_tools_make_the_calls_the_routes_document():
+    """#430's acceptance rule on the last group: one documented route per tool, and nothing invented.
+
+    `create` always names the four fields the REST schema defaults, because a create is not a partial
+    edit and "omitted" would be a guess about the strategy; `update` is the opposite and sends only what
+    the caller named, since that route's whole contract is partiality. No route here takes a query
+    parameter, so the absence of one is also part of the contract.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        if request.method == "GET" and request.url.path == "/admin/api/v1/virtual":
+            return httpx.Response(200, json=[
+                {"id": 3, "name": "fast", "strategy": "any", "entries": ["a"],
+                 "owner": "u", "public_id": "u/fast", "share_scope": "owner"},
+            ])
+        if request.method == "GET":
+            return httpx.Response(200, json={"id": 3, "name": "fast", "strategy": "any",
+                                            "entries": ["a"], "owner": "u",
+                                            "public_id": "u/fast", "share_scope": "owner"})
+        return httpx.Response(201, json={"id": 3, "name": "fast", "strategy": "best",
+                                       "entries": ["a"], "owner": "u",
+                                       "public_id": "u/fast", "share_scope": "owner"})
+
+    rc = _recording_client(handler)
+    try:
+        await rc.list_virtual_profiles()
+        assert calls[-1].url.path == "/admin/api/v1/virtual"
+        assert not calls[-1].url.params
+
+        await rc.get_virtual_profile(3)
+        assert calls[-1].url.path == "/admin/api/v1/virtual/3"
+
+        await rc.create_virtual_profile("fast", ["a"], strategy="best")
+        assert calls[-1].method == "POST" and calls[-1].url.path == "/admin/api/v1/virtual"
+        assert json.loads(calls[-1].content) == {
+            "name": "fast", "strategy": "best", "entries": ["a"], "share_scope": "owner"}, (
+            "a create names every defaulted field rather than letting the route guess")
+
+        await rc.update_virtual_profile(3, entries=["a", "b"])
+        assert calls[-1].method == "PATCH" and calls[-1].url.path == "/admin/api/v1/virtual/3"
+        assert json.loads(calls[-1].content) == {"entries": ["a", "b"]}, (
+            "the edit route is partial: it names only what the caller named")
+
+        await rc.create_virtual_profile("fast", ["a"], share_scope="specific", share_user_ids=[7])
+        assert json.loads(calls[-1].content)["share_user_ids"] == [7]
+
+        calls.clear()
+        await rc.delete_virtual_profile(3)
+        assert [f"{r.method} {r.url.path}" for r in calls] == ["DELETE /admin/api/v1/virtual/3"]
+    finally:
+        await rc.aclose()
+
+
+async def test_the_profile_tools_carry_the_rules_the_routes_enforce():
+    """Where an agent learns that a pool has no rename, that entries replace, and that 404 ≠ absent.
+
+    None of these are discoverable from a response. A rename attempt is a schema omission, an entry
+    removal is a successful 200 that shrank someone's pool, and a foreign pool read is a 404 that the
+    write routes then contradict with a 403 — so the schema text carries them, and this test keeps it
+    carrying them.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    tools = {t.name: t for t in await mcp.list_tools()}
+
+    assert set(tools["list_virtual_profiles"].input_schema["properties"]) == set()
+    assert set(tools["get_virtual_profile"].input_schema["properties"]) == {"profile_id"}
+    created = tools["create_virtual_profile"]
+    assert set(created.input_schema["properties"]) == {
+        "name", "entries", "strategy", "share_scope", "share_user_ids"}
+    assert created.input_schema["required"] == ["name", "entries"]
+    assert set(tools["update_virtual_profile"].input_schema["properties"]) == {
+        "profile_id", "strategy", "entries", "share_scope", "share_user_ids"}, (
+        "no `name`: this surface cannot rename a pool")
+    assert set(tools["delete_virtual_profile"].input_schema["properties"]) == {"profile_id"}
+
+    listing = tools["list_virtual_profiles"].description
+    assert "no admin branch" in listing and "404" in listing, "the asymmetry, stated before the call"
+
+    made = created.description
+    assert "409" in made and "slug" in made, "name rules arrive before the create"
+    assert "not checked" in made, "an unroutable entry is accepted and silent"
+    assert "`best`" in made and "resident" in made, "what a strategy does, and #82's override"
+    assert "422" in made and "403" in made, "ghost grants (#168) and the deactivated gate (#292)"
+
+    edited = tools["update_virtual_profile"].description
+    assert "no rename" in edited, "the one edit this route cannot make"
+    assert "replaces the whole pool" in edited, "adding one model is a read-then-write"
+    assert "403" in edited and "410" in edited, "a stranger is refused, a tombstone is immutable"
+
+    deleted = tools["delete_virtual_profile"].description
+    assert "403" in deleted and "grantees" in deleted, "deleting breaks other people, at once"
+    assert "Idempotent" in deleted and "410" in deleted, "deleting repeats, editing the same id does not"
 
 
 async def test_the_key_tools_carry_the_rules_the_routes_enforce():
