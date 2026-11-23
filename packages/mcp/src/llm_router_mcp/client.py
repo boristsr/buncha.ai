@@ -17,6 +17,9 @@ DEFAULT_BASE_URL = "http://localhost:8000"
 ADMIN_CONFIG_PATH = "/admin/api/v1/config"
 SCOPED_CONFIG_PATH = "/admin/api/v1/config/account"
 ME_PATH = "/admin/api/v1/me"
+# Per-(server, model) prices (#243), reached through MCP by #430. The route addresses rows by an
+# internal integer; the tools address them by the pair an agent can actually see, and resolve.
+MODEL_COSTS_PATH = "/admin/api/v1/models"
 
 
 class RouterAPIError(RuntimeError):
@@ -26,6 +29,18 @@ class RouterAPIError(RuntimeError):
         self.status_code = status_code
         self.detail = detail
         super().__init__(f"router API error {status_code}: {detail}")
+
+
+class ModelRowNotFound(RuntimeError):
+    """An agent addressed ``(server_id, model)`` and that row is not in this credential's view (#430).
+
+    Deliberately **not** a `RouterAPIError`: no route refused anything. The list route answered 200 and
+    the address simply was not in it, and the three honest reasons for that read differently than a 404
+    would say — the engine stopped advertising the model (#88), its server was deleted, or the server is
+    merely *shared* with this caller and contributes no rows to any editing surface (#206). Saying
+    "404 from the router" would send an agent retrying an id it does not have; this says which list to
+    look in and what a missing row means.
+    """
 
 
 class RouterClient:
@@ -173,6 +188,83 @@ class RouterClient:
         if model:
             path = f"{path}/{model}"
         return await self._call("GET", path)
+
+    # ---- model prices (#243, through MCP by #430) ----------------------------------------------
+    async def list_model_costs(self, include_tombstoned: bool = False) -> list[dict[str, Any]]:
+        """Every priceable (server, model) row and the price on it, at the caller's read scope.
+
+        One row per pair: the same engine-reported id on two machines is two rows, priced separately.
+        `id` is what the write routes address, `server_id` + `model` is what the tools take. Unpriced
+        rows report nulls, and routing treats a null as zero cost — the row simply never loses on cost.
+
+        The read is wider than the write by design (#243): an administrator lists the whole fleet,
+        because "which rows are unpriced" is a fleet reporting question, while the right to write a row
+        stays the server's owner alone. A normal account is answered its own servers' rows. A server
+        *shared with you* contributes nothing here (#206) — sharing is routing, not administration.
+        """
+        params: dict[str, Any] | None = {"include_tombstoned": True} if include_tombstoned else None
+        data: list[dict[str, Any]] = await self._call("GET", MODEL_COSTS_PATH, params=params)
+        return data
+
+    async def _priceable_row(self, server_id: int, model: str) -> dict[str, Any]:
+        """Resolve the address an agent can see to the row id the REST route addresses (#430).
+
+        `PATCH /models/{row_id}` wants an integer no agent can cheaply discover — `list_models` answers
+        `<server>/<model_id>`, not row ids — so the tools take the pair the agent actually has and look
+        it up in the same listing the route's own docs call the editing surface. Resolution adds one
+        request per write and buys the property that matters: the call an agent makes names the model it
+        was asked to price, so a wrong address fails where a human can see which model was meant.
+
+        The lookup reads **live** rows only. A tombstoned model or a deleted server is refused `410` by
+        the write route anyway, so listing dead rows here would only delay the same answer by one round
+        trip and could hand back an id the caller then cannot write.
+        """
+        for row in await self.list_model_costs():
+            if row["server_id"] == server_id and row["model"] == model:
+                return row
+        raise ModelRowNotFound(
+            f"no priceable row for server {server_id} model '{model}' in this credential's view. "
+            "A row is absent for one of three reasons, none of them a retry: its engine stopped "
+            "advertising that model, its server was deleted, or the server is merely shared with this "
+            "caller and contributes no rows to an editing surface (#206). "
+            "Call list_model_costs to see the rows this token may address."
+        )
+
+    async def set_model_cost(self, server_id: int, model: str,
+                             cost_in_per_mtok: float | None = None,
+                             cost_out_per_mtok: float | None = None,
+                             cost_cached_in_per_mtok: float | None = None) -> dict[str, Any]:
+        """Price one row in USD per million tokens — the server's owner only.
+
+        Partial like the REST route: only the fields named here change. A `0.0` **is** a price (free)
+        and is sent; omitting a field leaves the stored value, and this route can never clear one —
+        `clear_model_cost` is `DELETE /models/{row_id}/cost` and the only way to unprice anything.
+        Refusals come back as `RouterAPIError` with the route's own vocabulary: `403` carrying the
+        pricing rule when an administrator touches a row on a machine they do not own (#243), `404`
+        "not yours, not here" for anyone else, `410` for a row that can no longer route (#229).
+        """
+        payload = {
+            "cost_in_per_mtok": cost_in_per_mtok,
+            "cost_out_per_mtok": cost_out_per_mtok,
+            "cost_cached_in_per_mtok": cost_cached_in_per_mtok,
+        }
+        kept = {k: v for k, v in payload.items() if v is not None}
+        if not kept:
+            raise ValueError(
+                "set_model_cost with no price changes nothing; pass the field you mean to set "
+                "(cost_in_per_mtok / cost_out_per_mtok / cost_cached_in_per_mtok), or call "
+                "clear_model_cost to remove them all"
+            )
+        row = await self._priceable_row(server_id, model)
+        data: dict[str, Any] = await self._call("PATCH", f"{MODEL_COSTS_PATH}/{row['id']}", json=kept)
+        return data
+
+    async def clear_model_cost(self, server_id: int, model: str) -> dict[str, Any]:
+        """Remove every price from one row — the server's owner only. Idempotent: an already
+        unpriced row answers with three nulls."""
+        row = await self._priceable_row(server_id, model)
+        data: dict[str, Any] = await self._call("DELETE", f"{MODEL_COSTS_PATH}/{row['id']}/cost")
+        return data
 
     # ---- whole-config document (#297) ------------------------------------------------------
     async def export_config(self, fmt: str = "json") -> Any:

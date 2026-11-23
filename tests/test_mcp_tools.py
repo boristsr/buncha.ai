@@ -27,6 +27,7 @@ import httpx
 import pytest
 from sqlmodel import select
 
+from llm_router.admin.server_authority import PRICE_RULE
 from llm_router.auth.tokens import hash_token
 from llm_router.db import get_session_factory
 from llm_router.main import app
@@ -46,7 +47,7 @@ from llm_router.models import (
 )
 from llm_router.notify.manager import NotificationManager
 from llm_router.security import hash_password
-from llm_router_mcp.client import ME_PATH, RouterAPIError, RouterClient
+from llm_router_mcp.client import ME_PATH, ModelRowNotFound, RouterAPIError, RouterClient
 from llm_router_mcp.server import build_server
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -101,6 +102,8 @@ async def test_mcp_server_exposes_expected_tools():
         "list_servers", "get_server", "create_server", "update_server",
         "enable_server", "disable_server", "revoke_server", "list_models",
         "model_capacity", "connect_instructions",
+        # #430: prices are one route each, so they are three tools rather than a config round trip.
+        "list_model_costs", "set_model_cost", "clear_model_cost",
         # #297: the config document is what makes a capability overlay or a price reachable at all.
         "export_config", "import_config",
     }
@@ -221,6 +224,273 @@ async def test_model_capacity_flow():
             assert exc.status_code == 404
         else:  # pragma: no cover
             raise AssertionError("expected RouterAPIError for an unoffered model")
+
+
+async def test_model_cost_tools_address_the_row_by_server_and_model():
+    """#430: the agent names the model it was asked to price; the row id stays internal.
+
+    `PATCH /admin/api/v1/models/{row_id}` wants an integer nothing else in the tool surface hands out —
+    `list_models` answers `<server>/<model_id>`, not row ids — so the tools resolve the pair the agent
+    actually holds against the same listing the REST route calls its editing surface. The property being
+    locked is that the address in the call and the row that changed are the same row: an implementation
+    that priced the first row it found would pass a naive "a price appeared somewhere" assertion.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-cost", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        await _add_model(sid, "cost-model")
+        await _add_model(sid, "cost-neighbour")
+
+        out = await rc.set_model_cost(sid, "cost-model", cost_in_per_mtok=0.68, cost_out_per_mtok=2.09)
+        assert (out["server_id"], out["model"]) == (sid, "cost-model")
+        assert out["cost_in_per_mtok"] == 0.68 and out["cost_out_per_mtok"] == 2.09
+        assert out["cost_cached_in_per_mtok"] is None
+
+        rows = {r["model"]: r for r in await rc.list_model_costs() if r["server_id"] == sid}
+        assert rows["cost-model"]["cost_out_per_mtok"] == 2.09
+        neighbour = rows["cost-neighbour"]
+        assert all(neighbour[k] is None for k in
+                   ("cost_in_per_mtok", "cost_out_per_mtok", "cost_cached_in_per_mtok")), (
+            "the tool wrote the row that was addressed, not a row on the same machine")
+
+
+async def test_set_model_cost_is_partial_and_zero_is_a_price_not_an_unset():
+    """Two shapes an agent gets wrong silently, so both are pinned (#229, #243).
+
+    *Partial*: a PATCH route leaves an unnamed field alone, so a second call naming one price must not
+    erase the other. *Zero*: `0.0` is a legitimate stored price meaning free, and it is distinguishable
+    from unpriced — which is exactly why clearing had to become its own route. A tool that treated `0`
+    as "unset" would report a model as free to Analytics and to the cost tie-breaker forever.
+
+    The third case is the one this client adds rather than inherits: a call naming no price at all is
+    refused locally, because issuing the empty PATCH it would mean is a 200 that changed nothing.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-cost-partial", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        await _add_model(sid, "partial-model")
+
+        await rc.set_model_cost(sid, "partial-model", cost_in_per_mtok=1.0, cost_out_per_mtok=3.0)
+        await rc.set_model_cost(sid, "partial-model", cost_in_per_mtok=0.0)
+
+        row = next(r for r in await rc.list_model_costs() if r["server_id"] == sid)
+        assert row["cost_in_per_mtok"] == 0.0, "0.0 is a price (free), and it is stored"
+        assert row["cost_out_per_mtok"] == 3.0, "a field the call did not name keeps its value"
+
+        with pytest.raises(ValueError, match="no price"):
+            await rc.set_model_cost(sid, "partial-model")
+
+
+async def test_clear_model_cost_is_the_only_way_to_unprice_and_is_idempotent():
+    """`PATCH` cannot clear anything: a null on that route means "leave it alone" (#229).
+
+    So the unprice is `DELETE /models/{row_id}/cost`, and it answers the unpriced row rather than
+    failing on a second call — an agent asked to "take the prices off the embeddings" can run it over a
+    whole set without checking which of them had any.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-cost-clear", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        await _add_model(sid, "clear-model")
+        await rc.set_model_cost(
+            sid, "clear-model", cost_in_per_mtok=1.0, cost_out_per_mtok=2.0,
+            cost_cached_in_per_mtok=0.1,
+        )
+
+        cleared = await rc.clear_model_cost(sid, "clear-model")
+        assert all(cleared[k] is None for k in
+                   ("cost_in_per_mtok", "cost_out_per_mtok", "cost_cached_in_per_mtok"))
+        assert await rc.clear_model_cost(sid, "clear-model") == cleared, (
+            "clearing a row with nothing on it is a no-op, not an error")
+
+        row = next(r for r in await rc.list_model_costs() if r["server_id"] == sid)
+        assert row["cost_in_per_mtok"] is None
+
+
+async def test_an_admin_cannot_price_a_row_on_somebody_elses_server():
+    """#243's "A, strict" answer, reached through the tool rather than only over REST.
+
+    The read is deliberately wider than the write: an administrator *can* see this row, because knowing
+    which models are unpriced is what fleet cost reporting needs. That is precisely why the write must
+    answer 403 carrying the rule instead of the 404 a stranger gets — pretending the row does not exist
+    would contradict a listing the same caller just got. And the rule sentence has to arrive, because an
+    agent that reads only "403" tries harder, while one that reads "only the server's owner may price a
+    model on it" knows to ask the owner.
+    """
+    async with admin_client() as rc:
+        owner_id = await _add_foreign_owner(f"mcp-cost-owner-{uuid.uuid4().hex[:8]}")
+        foreign = await _add_foreign_server(owner_id)
+
+        mine = [r for r in await rc.list_model_costs() if r["server_id"] == foreign.id]
+        assert [(r["model"], r["cost_in_per_mtok"]) for r in mine] == [("alpha", 1.0)], (
+            "the admin reads every price in the fleet; that is what makes the 403 the honest refusal")
+
+        for attempt in (
+            rc.set_model_cost(foreign.id, "alpha", cost_in_per_mtok=9.99),
+            rc.clear_model_cost(foreign.id, "alpha"),
+        ):
+            with pytest.raises(RouterAPIError) as caught:
+                await attempt
+            assert caught.value.status_code == 403
+            assert PRICE_RULE in str(caught.value.detail)
+
+        after = next(r for r in await rc.list_model_costs() if r["server_id"] == foreign.id)
+        assert (after["cost_in_per_mtok"], after["cost_out_per_mtok"]) == (1.0, 2.0), (
+            "a refused price is not a partially applied one")
+
+
+async def test_a_foreign_row_is_absent_from_a_normal_account_and_unaddressable_by_name():
+    """Sharing is routing, not administration (#206), stated on both halves of the surface.
+
+    A server owned by somebody else contributes no rows to this credential's listing at all, so the
+    model an agent was told to price may genuinely not be in its view. The write then fails as
+    `ModelRowNotFound` rather than reaching a route: no REST call was refused, the address simply was
+    not offered, and the message says which of the three reasons to check. The account's *own* row is
+    priced normally by the same client, which is the part that keeps this from being a blanket block.
+    """
+    username = f"mcp-cost-user-{uuid.uuid4().hex[:8]}"
+    raw = f"lr-cost-test-{uuid.uuid4().hex}"
+
+    async with app.router.lifespan_context(app):
+        async with get_session_factory()() as s:
+            admin = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert admin is not None and admin.id is not None
+            user = User(username=username, password_hash=hash_password("costpwd1"), is_admin=False)
+            s.add(user)
+            await s.commit()
+            await s.refresh(user)
+            s.add(AdminApiToken(user_id=user.id, created_by=admin.id, name="mcp-cost",
+                                token_hash=hash_token(raw)))
+            await s.commit()
+            own_id = user.id
+
+        rc = RouterClient(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+            headers={"Authorization": f"Bearer {raw}"},
+        ))
+        try:
+            own = await _add_foreign_server(own_id)
+            foreign = await _add_foreign_server(await _add_foreign_owner(f"mcp-cost-x-{uuid.uuid4().hex[:8]}"))
+
+            seen = await rc.list_model_costs()
+            assert {r["server_id"] for r in seen} == {own.id}, (
+                "a normal account sees only its own servers' rows")
+            assert all(r["server_id"] != foreign.id for r in await rc.list_model_costs()), (
+                "another account's row is not merely unwritable here, it is not listed")
+
+            with pytest.raises(ModelRowNotFound, match="#206"):
+                await rc.set_model_cost(foreign.id, "alpha", cost_in_per_mtok=0.5)
+
+            priced = await rc.set_model_cost(own.id, "alpha", cost_in_per_mtok=0.25)
+            assert priced["cost_in_per_mtok"] == 0.25, "the scoping is a scope, not a ban"
+        finally:
+            await rc.aclose()
+
+
+async def test_a_row_its_engine_stopped_advertising_is_not_addressable():
+    """A dead row is refused before any write, and the refusal names the cause (#229, #88).
+
+    The REST route answers `410 Gone` for a tombstoned model or a deleted server, after having found the
+    row by id. The tools resolve by address instead, so the same row surfaces as `ModelRowNotFound` —
+    which is the better sentence of the two, because it lists "its engine stopped advertising that
+    model" as a live possibility while `410` leaves the caller to guess. The audit listing still shows
+    the row, so an agent can tell a dead model from a typo.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-cost-dead", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        async with get_session_factory()() as s:
+            s.add(ServerModel(server_id=sid, model_id="gone-model", status=ModelStatus.ready,
+                              deleted_at=utcnow()))
+            await s.commit()
+
+        live = [r for r in await rc.list_model_costs() if r["server_id"] == sid]
+        assert live == [], "a tombstoned model is out of the default listing"
+        assert [r["model"] for r in await rc.list_model_costs(include_tombstoned=True)
+                if r["server_id"] == sid] == ["gone-model"], "and back for the audit query"
+
+        with pytest.raises(ModelRowNotFound, match="stopped advertising"):
+            await rc.set_model_cost(sid, "gone-model", cost_in_per_mtok=1.0)
+
+
+async def test_the_price_tools_make_the_calls_the_rest_routes_document():
+    """The acceptance rule for #430 in wire form: one documented route per tool, no invented query.
+
+    Resolution is the only request that is not the route itself, and it is the listing route rather than
+    a new endpoint — so the trace shows exactly two calls for a write. `include_tombstoned` is sent only
+    when asked, mirroring how `acknowledge_posture` rides: a default call must not widen what is listed.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json=[
+                {"id": 42, "server_id": 7, "model": "m", "cost_in_per_mtok": None,
+                 "cost_cached_in_per_mtok": None, "cost_out_per_mtok": None},
+            ])
+        return httpx.Response(200, json={"id": 42, "server_id": 7, "model": "m",
+                                         "cost_in_per_mtok": 0.5, "cost_cached_in_per_mtok": None,
+                                         "cost_out_per_mtok": None})
+
+    rc = _recording_client(handler)
+    try:
+        await rc.list_model_costs()
+        assert calls[-1].url.path == "/admin/api/v1/models"
+        assert not calls[-1].url.params, "no query parameters on a default listing"
+
+        await rc.list_model_costs(include_tombstoned=True)
+        assert calls[-1].url.params.get("include_tombstoned") == "true"
+
+        await rc.set_model_cost(7, "m", cost_in_per_mtok=0.5)
+        assert [f"{r.method} {r.url.path}" for r in calls[-2:]] == [
+            "GET /admin/api/v1/models", "PATCH /admin/api/v1/models/42"]
+        body = json.loads(calls[-1].content)
+        assert body == {"cost_in_per_mtok": 0.5}, f"a partial write names only what changed: {body}"
+
+        calls.clear()
+        await rc.clear_model_cost(7, "m")
+        assert [f"{r.method} {r.url.path}" for r in calls] == [
+            "GET /admin/api/v1/models", "DELETE /admin/api/v1/models/42/cost"]
+    finally:
+        await rc.aclose()
+
+
+async def test_the_price_tools_carry_the_rules_the_routes_enforce():
+    """The description is the only place an agent meets these rules before it holds a 403.
+
+    Each route's refusal is correct and unfalsifiable from the tool schema, so the schema has to carry
+    the same sentences: the owner-only price rule (#243), the difference between `null` and `0` (#229),
+    and the fact that a shared server contributes no rows (#206) — the last one because "the model I was
+    told to price is not here" otherwise reads as a broken tool and invites a retry loop.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    tools = {t.name: t for t in await mcp.list_tools()}
+
+    assert set(tools["list_model_costs"].input_schema["properties"]) == {"include_tombstoned"}
+    props = tools["set_model_cost"].input_schema["properties"]
+    assert set(props) == {"server_id", "model", "cost_in_per_mtok", "cost_out_per_mtok",
+                          "cost_cached_in_per_mtok"}, props
+    assert set(tools["clear_model_cost"].input_schema["properties"]) == {"server_id", "model"}
+
+    listing = tools["list_model_costs"].description
+    assert "null" in listing and "shared" in listing, "unpriced is not zero, and a grantee sees nothing"
+    assert "410" in listing, "the audit query's rows are named as unwritable"
+
+    priced = tools["set_model_cost"].description
+    assert "owner only" in priced, "the rule is stated before the call, not only in the 403"
+    assert "0.0" in priced and "unset" in priced, "zero is a price, and the distinction is the caller's"
+    assert "403" in priced and "404" in priced, "the two refusals differ by who you are, so both appear"
+
+    assert "owner" in tools["clear_model_cost"].description
 
 
 async def test_error_from_rest_is_surfaced():

@@ -276,6 +276,84 @@ def build_server(client: RouterClient) -> MCPServer:
         return await client.model_capacity(model)
 
     @mcp.tool()
+    async def list_model_costs(include_tombstoned: bool = False) -> list[dict[str, Any]]:
+        """Every priceable (server, model) row and the price on it, in USD per million tokens.
+
+        One row per pair (#243): the same engine-reported id on two machines is two rows and they are
+        priced separately, which is why a price set on a cheap quantisation does not follow the full
+        weights next door. `id` is what the write routes address; the `set_model_cost` and
+        `clear_model_cost` tools here take `server_id` + `model` instead, so you never need the integer.
+
+        **What a price does.** `cost_in_per_mtok` and `cost_out_per_mtok` are what a virtual strategy's
+        cost tie-breaker sums when several candidates could serve the request, so an unpriced row
+        contributes zero and never loses on cost. `cost_cached_in_per_mtok` (#162) is the discounted
+        price of *cached* prompt tokens: the base in-price bills the whole prompt, cached tokens bill at
+        this instead, so the uncached premium is `in − cached`. It feeds cost metadata on the served
+        request rather than the tie-breaker, because a discount is not a summand.
+
+        **What you see depends on who you are** (#243, #206). An administrator lists every row in the
+        fleet — knowing which models are unpriced is fleet cost reporting — while the right to *write*
+        one stays the server's owner alone. A normal account is answered its own servers' rows. A server
+        merely shared with you contributes no rows at all: sharing is routing, not administration, so a
+        model you were told to price may simply not be in this list, and that is the answer, not a
+        search failure. Unpriced rows report `null`, not `0` — the two mean different things.
+
+        `include_tombstoned=true` is the audit query: it adds rows whose model stopped being advertised
+        (#88) or whose server was deleted, naming which half is gone in `deleted_at` /
+        `server_deleted_at`. Those rows cannot be priced — the writes refuse them `410` (#229).
+        """
+        return await client.list_model_costs(include_tombstoned)
+
+    @mcp.tool()
+    async def set_model_cost(
+        server_id: int,
+        model: str,
+        cost_in_per_mtok: float | None = None,
+        cost_out_per_mtok: float | None = None,
+        cost_cached_in_per_mtok: float | None = None,
+    ) -> dict[str, Any]:
+        """Price one (server, model) row per million tokens — **the server's owner only** (#243).
+
+        `model` is the **bare engine id** as the engine reports it (the `model_id` field of
+        `list_models`), not `<server>/<model>`; the pair is resolved to the row id for you. Pass
+        `server_id` from `list_servers`.
+
+        Partial like the REST route: only the fields you name change, and an omitted field keeps its
+        stored value. Two traps worth naming:
+
+        * **`0.0` is a price, not "unset".** It means free, and it is stored. Clearing prices takes
+          `clear_model_cost` — that DELETE route is the only way to unprice anything, because a null on
+          a partial update would mean "leave it alone" and could not mean both.
+        * **An administrator has no pricing rights on a machine they do not own.** The refusal is `403`
+          carrying the rule — *only the server's owner may price a model on it* — and it is not a
+          permission to be worked around: a price decides what a routed request is charged and how that
+          row is ranked, so it spends the owner's money. Ask the owner. Anyone who is neither the owner
+          nor an admin gets `404` ("not yours, not here"), which is how this API hides an object that is
+          not theirs. A row that exists but can no longer route answers `410` (#229).
+
+        Prices survive health checks and forced re-probes: discovery never touches the columns.
+        """
+        return await client.set_model_cost(
+            server_id, model,
+            cost_in_per_mtok=cost_in_per_mtok, cost_out_per_mtok=cost_out_per_mtok,
+            cost_cached_in_per_mtok=cost_cached_in_per_mtok,
+        )
+
+    @mcp.tool()
+    async def clear_model_cost(server_id: int, model: str) -> dict[str, Any]:
+        """Unprice one (server, model) row: in, cached-in and out all back to null.
+
+        The API's only way to remove a price (#229), which is why it is a tool and not a value on
+        `set_model_cost`. Idempotent — an already unpriced row answers with three nulls rather than an
+        error. Same rights and refusals as pricing: the server's owner writes, an administrator writing
+        a foreign row gets `403` with the rule, anyone else `404`, and a dead row `410` (#243, #229).
+
+        Unpriced means "no opinion", not "free": such a row contributes zero to the cost tie-breaker and
+        therefore never loses on cost, so unpricing a model is a routing change, not a bookkeeping one.
+        """
+        return await client.clear_model_cost(server_id, model)
+
+    @mcp.tool()
     async def export_config(format: str = "json") -> Any:
         """Read the whole declarative config of this router as one document.
 
