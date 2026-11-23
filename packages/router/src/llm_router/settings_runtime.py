@@ -76,9 +76,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # RequestLog columns stay NULL — routing is byte-identical to before the feature.
     "conv_shadow_enabled": (bool, None, None),  # #165 shadow kill switch, read per dispatch
     "conv_residency_floor_chars": (int, 1_024, 4_194_304),  # #165 residency floor (canonical chars)
-    "conv_residency_window_s": (int, 1, 3600),  # #165 base protection horizon
-    "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the horizon
+    "conv_residency_window_s": (int, 1, 3600),  # #441 absolute run of ownership per conversation
+    "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the SHADOW horizon (#441)
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
+    "conv_residency_grace_s": (int, 0, 3600),  # #441 claim kept while the resident thinks (0 = release now)
     "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
     # #439: the acting half of the rule above. Read per dispatch, like the switches beside it, so a
     # Settings save takes effect on the next request with no reload. `conv_residency_enabled` is the

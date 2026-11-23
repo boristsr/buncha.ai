@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-23 21:05+1100\n"
+"POT-Creation-Date: 2026-11-23 23:02+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -438,15 +438,17 @@ msgstr "single-model"
 #: packages/router/src/llm_router/templates/_server_stats.html:194
 #: packages/router/src/llm_router/templates/servers.html:214
 msgid ""
-"Conversation residency (#439): a long conversation keeps this server's "
-"model pair for its protection horizon, and a request from another "
-"conversation waits for it. Only active while Residency enforcement is on in"
-" Settings."
+"Conversation residency (#439, bounded by #441): a long conversation keeps "
+"this server's model pair while its reply runs, briefly after it, and only "
+"up to the residency window; a request from another conversation waits for "
+"that, never past the hold cap. Only active while Residency enforcement is "
+"on in Settings."
 msgstr ""
-"Conversation residency (#439): a long conversation keeps this server's "
-"model pair for its protection horizon, and a request from another "
-"conversation waits for it. Only active while Residency enforcement is on in"
-" Settings."
+"Conversation residency (#439, bounded by #441): a long conversation keeps "
+"this server's model pair while its reply runs, briefly after it, and only "
+"up to the residency window; a request from another conversation waits for "
+"that, never past the hold cap. Only active while Residency enforcement is "
+"on in Settings."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:194
 #: packages/router/src/llm_router/templates/servers.html:214
@@ -2483,7 +2485,7 @@ msgstr "No requests logged yet."
 
 #: packages/router/src/llm_router/templates/digest.html:2
 #: packages/router/src/llm_router/templates/digest.html:7
-#: packages/router/src/llm_router/templates/request_detail.html:314
+#: packages/router/src/llm_router/templates/request_detail.html:316
 msgid "Routing digest"
 msgstr "Routing digest"
 
@@ -4621,19 +4623,43 @@ msgstr ""
 " no hold and no saving to report."
 
 #: packages/router/src/llm_router/templates/request_detail.html:289
+msgid ""
+"What this request actually waited before a slot was taken (#439). #441 re-"
+"asks the planner while it waits, so a pair that frees early — the "
+"resident's reply finished, or its grace ran out — releases the caller then,"
+" and the figure here is the time really spent, not the one first proposed."
+msgstr ""
+"What this request actually waited before a slot was taken (#439). #441 re-"
+"asks the planner while it waits, so a pair that frees early — the "
+"resident's reply finished, or its grace ran out — releases the caller then,"
+" and the figure here is the time really spent, not the one first proposed."
+
+#: packages/router/src/llm_router/templates/request_detail.html:290
 msgid "Held for residency"
 msgstr "Held for residency"
 
-#: packages/router/src/llm_router/templates/request_detail.html:290
+#: packages/router/src/llm_router/templates/request_detail.html:291
 #, python-format
 msgid "buying about %(saved)s s of warm prefix"
 msgstr "buying about %(saved)s s of warm prefix"
 
-#: packages/router/src/llm_router/templates/request_detail.html:294
+#: packages/router/src/llm_router/templates/request_detail.html:295
+msgid ""
+"The rule that let this request through although a conversation held the "
+"machine (#439). `grace-elapsed` means its reply had finished and it did not"
+" come back in time; `window-elapsed` means it had already owned the machine"
+" for its whole run (#441)."
+msgstr ""
+"The rule that let this request through although a conversation held the "
+"machine (#439). `grace-elapsed` means its reply had finished and it did not"
+" come back in time; `window-elapsed` means it had already owned the machine"
+" for its whole run (#441)."
+
+#: packages/router/src/llm_router/templates/request_detail.html:296
 msgid "Hold declined by"
 msgstr "Hold declined by"
 
-#: packages/router/src/llm_router/templates/request_detail.html:303
+#: packages/router/src/llm_router/templates/request_detail.html:305
 msgid ""
 "Residency enforcement was never asked about this dispatch (#439): the "
 "fleet-wide switch is off, or this request's server is not flagged to hold "
@@ -4643,7 +4669,7 @@ msgstr ""
 "fleet-wide switch is off, or this request's server is not flagged to hold "
 "conversations here. This is \"not measured\", not \"nothing to protect\"."
 
-#: packages/router/src/llm_router/templates/request_detail.html:308
+#: packages/router/src/llm_router/templates/request_detail.html:310
 msgid ""
 "No conversation identity on this row: the door does not carry one, the "
 "telemetry is off, or the request was the first turn of something the router"
@@ -4653,7 +4679,7 @@ msgstr ""
 "telemetry is off, or the request was the first turn of something the router"
 " could not identify."
 
-#: packages/router/src/llm_router/templates/request_detail.html:312
+#: packages/router/src/llm_router/templates/request_detail.html:314
 msgid "Back to the request log"
 msgstr "Back to the request log"
 
@@ -6016,31 +6042,35 @@ msgstr "Hold conversations here"
 
 #: packages/router/src/llm_router/templates/servers.html:484
 msgid ""
-"Let a long conversation keep this machine's model pair for its protection "
-"horizon: a request from another conversation waits out the rest of that "
-"horizon before it may take a slot — never while holding one, and never past"
-" the residency hold cap (#439). Applies only while Residency enforcement is"
-" on in Settings, so this box alone changes nothing. Worth having on an "
-"engine that keeps a warm prefix and loses it under contention; on one that "
-"retains no prefix it only adds waiting (#438 measured both)."
+"Let a long conversation keep this machine's model pair while its reply is "
+"in flight, for a short grace while it thinks between calls, and up to the "
+"residency window in one unbroken run. A request from another conversation "
+"waits for that before it may take a slot — never while holding one, and "
+"never past the residency hold cap (#439, bounded by #441). Applies only "
+"while Residency enforcement is on in Settings, so this box alone changes "
+"nothing. Worth having on an engine that keeps a warm prefix and loses it "
+"under contention; on one that retains no prefix it only adds waiting (#438 "
+"measured both)."
 msgstr ""
-"Let a long conversation keep this machine's model pair for its protection "
-"horizon: a request from another conversation waits out the rest of that "
-"horizon before it may take a slot — never while holding one, and never past"
-" the residency hold cap (#439). Applies only while Residency enforcement is"
-" on in Settings, so this box alone changes nothing. Worth having on an "
-"engine that keeps a warm prefix and loses it under contention; on one that "
-"retains no prefix it only adds waiting (#438 measured both)."
+"Let a long conversation keep this machine's model pair while its reply is "
+"in flight, for a short grace while it thinks between calls, and up to the "
+"residency window in one unbroken run. A request from another conversation "
+"waits for that before it may take a slot — never while holding one, and "
+"never past the residency hold cap (#439, bounded by #441). Applies only "
+"while Residency enforcement is on in Settings, so this box alone changes "
+"nothing. Worth having on an engine that keeps a warm prefix and loses it "
+"under contention; on one that retains no prefix it only adds waiting (#438 "
+"measured both)."
 
 #: packages/router/src/llm_router/templates/servers.html:485
 msgid ""
-"A long conversation keeps this machine's model pair for a while; other "
-"conversations wait for it (#439). Needs Residency enforcement on in "
-"Settings too."
+"A long conversation keeps this machine's model pair while it is answering "
+"and briefly after; other conversations wait for that, up to a ceiling "
+"(#439, #441). Needs Residency enforcement on in Settings too."
 msgstr ""
-"A long conversation keeps this machine's model pair for a while; other "
-"conversations wait for it (#439). Needs Residency enforcement on in "
-"Settings too."
+"A long conversation keeps this machine's model pair while it is answering "
+"and briefly after; other conversations wait for that, up to a ceiling "
+"(#439, #441). Needs Residency enforcement on in Settings too."
 
 #: packages/router/src/llm_router/templates/servers.html:487
 msgid ""

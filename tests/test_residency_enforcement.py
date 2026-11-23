@@ -61,9 +61,12 @@ from llm_router.routing.conversation import ConvIdentity
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.residency import (
     HOLD_DECLINED_BELOW_FLOOR,
+    HOLD_DECLINED_CAP_SPENT,
     HOLD_DECLINED_CAPACITY,
+    HOLD_DECLINED_GRACE,
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_WINDOW,
+    ResidencyHold,
     residency_planner,
 )
 
@@ -374,26 +377,118 @@ def test_credit_turns_moves_the_price_verdict():
 
 
 def test_the_hold_cap_is_the_starvation_floor():
-    # A 600 s horizon from a conversation nobody could ask a caller to wait behind: the cap is what
-    # bounds it, and it bounds it exactly.
+    # A resident still generating, behind an ownership window nobody could ask a caller to wait out:
+    # the cap is what bounds it, and it bounds it exactly. No mid-turn preemption happens here — the
+    # wait is bounded, the resident's message is never cut off.
     with _planner(**_enforce(conv_residency_window_s=600)):
         residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
-        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
         assert h is not None and h.wait_ms == 300_000
 
-
-def test_the_hold_is_horizon_left_plus_the_resident_s_in_flight_turn():
-    # No mid-turn preemption: the batch drains at the boundary, so the interrupter pays the remainder
-    # of the horizon *and* the resident's turn estimate.
-    with _planner(**_enforce(conv_residency_window_s=10, conv_residency_deficit_turns=2)):
+    # The same conversation one turn later, having finished: the wait is now the grace, and reaching
+    # the ceiling at all is the defect #441 is about. Measured on the live fleet, every hold was a
+    # ceiling hold, because the hold was priced from the resident's turn cost rather than from what
+    # was actually still in flight.
+    with _planner(**_enforce(conv_residency_window_s=600, conv_residency_grace_s=5)):
         residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
         residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
-        # Horizon = 10 s + 2 × 1 s = 12 s from 1001 → 8,000 ms left at 1005, plus the 1,000 ms turn.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None and h.wait_ms == 4_000
+
+
+def test_a_finished_resident_holds_only_across_its_grace():
+    """#441's half-rule: the machine is defended while a turn runs and while its owner thinks.
+
+    Not #165's horizon, and that is the point of the difference: a conversation that has answered and
+    gone quiet was defending a cache nobody had come to collect, and the arrival in front of it paid
+    for that defence in full.
+    """
+    with _planner(**_enforce(conv_residency_window_s=10, conv_residency_grace_s=4)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        # Grace runs to 1_005, so an arrival at 1_002 waits its remainder — nothing else.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None and h.wait_ms == 3_000 and h.declined_by is None
+
+        # At the boundary the claim is spent, and the row says which rule spent it. `grace-elapsed`
+        # stays a different answer from `window-elapsed`, because an operator reading a machine that
+        # never holds wants to know whether its conversations are too quiet or too long-running.
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_005.0)
-        assert h is not None and h.wait_ms == 9_000
+        assert h is not None and h.wait_ms is None and h.declined_by == HOLD_DECLINED_GRACE
+
+
+def test_the_ownership_window_is_absolute_across_turns():
+    """One conversation owning a machine is bounded from when it *took* the machine, not per turn.
+
+    A busy agent renews its grace on every arrival, which under a per-turn clock means it never yields
+    and every other conversation on that pair waits forever in instalments. `owner_since` is what makes
+    the residency window a guarantee rather than a resetting suggestion.
+    """
+    with _planner(**_enforce(conv_residency_window_s=10, conv_residency_grace_s=8)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        # The resident comes back and takes the pair again: a new turn, the same run of ownership.
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_005.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_006.0)
+
+        # Inside the run, grace governs — clamped to the ownership boundary, which is the earlier of
+        # the two here: grace would run to 1_014, the run of ownership ends at 1_010.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_007.0)
+        assert h is not None and h.wait_ms == 3_000
+
+        # Past the window the run is over whatever the grace says — and the grace has four seconds of
+        # claim left at 1_010.5, so it is the ceiling that answers here. A clock that reset per turn
+        # would have treated this as a conversation that had just finished and held the caller again.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_010.5)
+        assert h is not None and h.wait_ms is None and h.declined_by == HOLD_DECLINED_WINDOW
+
+
+def test_a_turn_estimate_survives_the_resident_s_next_turn():
+    """#441's root cause, held in place: `note_dispatch` must not wipe what the last turn measured.
+
+    Replacing the resident every turn reset its turn EMA to nothing, so the acting path priced the
+    resident's turn as a full re-prefill of its chain — 146 s for a 584 KB one at the shipped rate —
+    and that figure inflated every hold to the ceiling. The EMA no longer feeds the acting path at
+    all, but #165's shadow and #344's eviction price still read it, and a shadow that quietly loses
+    its samples reports a verdict nobody measured.
+    """
+    with _planner(**_enforce()):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=4_000, now=1_004.0)
+        residency_planner.note_dispatch(1, "m", _conv("big", 42_000), now=1_010.0)
+        resident = residency_planner._pairs[(1, "m")].resident
+        assert resident.turn_ms == 4_000  # the sample survived the turn boundary
+        assert resident.owner_since == 1_000.0  # and so did the run of ownership
+        assert resident.chain_chars == 42_000  # while the chain itself keeps being refreshed
+
+
+def test_a_completion_that_never_arrives_leaves_the_pair_claimable():
+    """A request that dies mid-flight must not leave a machine unclaimable behind it.
+
+    `finished_at` is only written by the completion path, so a client abort or an engine error leaves
+    the resident looking permanently in flight. The acting path never lets anyone wait past the cap
+    anyway, so a flag older than the cap is treated as spent rather than trusted.
+    """
+    with _planner(**_enforce(conv_residency_window_s=60)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        # One second in: the flag is fresh, so the arrival waits behind the turn in flight.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_001.0)
+        assert h is not None and h.wait_ms is not None and h.declined_by is None
+        # Past the cap with no completion recorded: nobody can be held for it, and nobody is. Named
+        # apart from `grace-elapsed` because the two mean different things to the operator reading the
+        # machine — one is a conversation that finished and left, the other is a turn that never
+        # reported anything, which is worth knowing about.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_301.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_CAP_SPENT
 
 
 # --------------------------------------------------------------------------- the hold's clock
@@ -405,7 +500,9 @@ def test_a_hold_abandons_when_the_caller_leaves():
         return True
 
     async def _go():
-        return await _await_residency_hold(5_000, _already_gone)
+        return await _await_residency_hold(
+            lambda: ResidencyHold(5_000, None, None, None),
+            cap_ms=300_000, disconnect_check=_already_gone)
 
     # The caller was gone before the first slice: the hold costs nothing, and the ledger records the
     # 0 it actually spent rather than the 5,000 ms someone asked for.
@@ -413,16 +510,32 @@ def test_a_hold_abandons_when_the_caller_leaves():
 
 
 def test_a_hold_measures_what_it_actually_waited():
+    """#441's release path: what the caller spent is on the row, not what the first answer proposed.
+
+    The first version asked once and slept the figure it was given, so a caller whose resident's grace
+    ran out two seconds in, or whose turn completed, still paid the whole planned wait. The loop now
+    re-asks in slices, so an early release is early — and the number written down is the time the
+    caller really waited.
+    """
     from llm_router.proxy.router import _await_residency_hold
+
+    asks = {"n": 0}
+
+    def _ask() -> ResidencyHold | None:
+        asks["n"] += 1
+        if asks["n"] < 3:
+            return ResidencyHold(5_000, None, None, None)  # still claimed
+        return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE)  # the pair freed
 
     async def _go():
         start = time.monotonic()
-        waited = await _await_residency_hold(300, None)
-        return waited, time.monotonic() - start
+        waited = await _await_residency_hold(_ask, cap_ms=300_000, disconnect_check=None)
+        return waited, asks["n"], time.monotonic() - start
 
-    waited, elapsed = asyncio.run(_go())
-    assert waited == 300
-    assert 0.28 <= elapsed < 0.8
+    waited, asked, elapsed = asyncio.run(_go())
+    assert asked >= 3, "the hold did not re-ask, so an early release cannot happen"
+    assert waited < 1_000, f"the caller slept the planned wait, not the one it spent: {waited} ms"
+    assert 0.4 <= elapsed < 1.2
 
 
 # --------------------------------------------------------------------------- the acting path

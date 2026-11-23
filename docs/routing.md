@@ -780,7 +780,7 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `cached_tokens` | #159 — the re-prefill economics everything else here is measured against. |
 | `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. |
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
-| `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by` | #439 Phase 3's acting half, written only where a hold could have been made — `conv_residency_enabled` (`false`) on **and** this request's server flagged `residency_enabled` (`false`). The wait is what this caller actually waited **before** a slot was taken (0 when residency was consulted and the arrival went straight through), the saved figure is the re-prefill the hold was buying, and `residency_declined_by` names the rule that refused a hold that was considered: `below-floor`, `over-capacity`, `window-elapsed` or `price`. Null means residency was never asked, which is what keeps "not evaluated" apart from "asked and admitted". |
+| `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by` | #439 Phase 3's acting half, written only where a hold could have been made — `conv_residency_enabled` (`false`) on **and** this request's server flagged `residency_enabled` (`false`). The wait is what this caller actually waited **before** a slot was taken (0 when residency was consulted and the arrival went straight through) — spent, not the figure the planner first proposed, since #441 re-asks in slices and a pair that frees early releases the caller then. The saved figure is the re-prefill the hold was buying, and `residency_declined_by` names the rule that refused a hold that was considered: `below-floor`, `over-capacity`, `grace-elapsed` (the resident answered and did not come back within `conv_residency_grace_s`), `window-elapsed` (that conversation has already owned the machine for its whole run), `cap-spent` (its turn has been running past the hold cap without reporting a completion) or `price`. It records the first answer; a release part-way through a wait shows as a shorter wait instead. Null means residency was never asked, which is what keeps "not evaluated" apart from "asked and admitted". |
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
 | `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
@@ -963,14 +963,53 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   a fast `400 "No models loaded"`, which #103 treats as inconclusive, so the client gets the engine's own
   refusal. The control endpoint has to be confirmed on a live instance, because a wrong call evicts the
   resident model. Not built.
-* **#165's residency planner now has an acting path, off by default (#439).** Phase 1 instruments
-  conversations, Phase 2b records what a residency window would have protected and cost, and #439
-  added the half that acts: when `conv_residency_enabled` **and** the server's own
-  `residency_enabled` are both on, a conversation at or above `conv_residency_floor_chars` keeps the
-  (server, model) pair for its horizon, and an arriving request from a *different* conversation waits
-  out the rest of that horizon — capped by `conv_residency_hold_cap_s`, abandoned if the caller
-  leaves — **before** `acquire_slot`, so a held request never occupies an engine. Nothing about the
-  default changes: with either switch off, dispatch is byte-identical to the shadow build.
+* **#165's residency planner has an acting path, off by default (#439), and #441 bounded what it
+  may do.** Phase 1 instruments conversations, Phase 2b records what a residency window would have
+  protected and cost, and #439 added the half that acts: when `conv_residency_enabled` **and** the
+  server's own `residency_enabled` are both on, a conversation at or above
+  `conv_residency_floor_chars` keeps the (server, model) pair, and an arriving request from a
+  *different* conversation waits — **before** `acquire_slot`, so a held request never occupies an
+  engine. Nothing about the default changes: with either switch off, dispatch is byte-identical to
+  the shadow build.
+
+  **#441 rewrote the wait itself, against a live measurement.** The first rule granted the horizon
+  of #165 §3 — window plus one turn cost per missing turn — and priced the resident's turn from
+  its own latency, which on a long agent chain came out at a full re-prefill (a 584 KB chain at the
+  shipped rate: 146 s per turn). Every hold therefore pinned to `conv_residency_hold_cap_s`; the
+  clock ran from the resident's last *completion*, so a conversation that had gone quiet defended
+  its cache as strongly as one still generating; and the figure was computed once and slept out,
+  with no release part-way. One caller waited 299,750 ms behind a conversation that had finished
+  minutes earlier and never came back. What acts now:
+
+  * **In flight, protected.** While the resident's turn is running the arrival waits; a message in
+    flight is never cut off, because there is no engine-level cancellation to cut it with.
+  * **Finished, then `conv_residency_grace_s` (10).** The resident keeps the pair while it thinks
+    between calls — the gap from one answer arriving to the next request going out, which is the
+    gap an agent session lives in. Past it the claim is spent and the arrival goes through, with
+    `residency_declined_by` naming `grace-elapsed`. Defending a warm prefix, right now, against the
+    arrival that is actually here, for a conversation that has not come back, is a trade that
+    conversation already refused.
+  * **Ownership is bounded absolutely.** `conv_residency_window_s` is now how long one conversation
+    may hold a pair in an unbroken run, measured from when it *took* it — not a base its turn cost
+    inflates. This is the guarantee that a busy agent eventually yields: its grace renews on every
+    arrival, so without an absolute ceiling one conversation could hold a machine forever in
+    instalments. Past the boundary an in-flight turn still completes, then yields, and the refusal
+    names itself `window-elapsed`.
+  * **The caller re-asks.** The wait is re-evaluated in slices, so a pair that frees early — grace
+    expired, or the turn completed — releases the caller then. The row carries what was *spent*,
+    not what was proposed, the same discipline as the queue's wait.
+
+  A turn that never reports completion (client abort, engine error) leaves the resident looking
+  permanently in flight, so an in-flight flag older than the cap has spent its claim and is refused
+  as `cap-spent` — a name kept apart from `grace-elapsed`, because "the conversation finished and
+  left" and "the turn never reported anything" are different facts about a machine. A machine must
+  not become unclaimable because a request died.
+  `conv_residency_deficit_turns` no longer feeds the acting path. It still shapes #165's shadow and
+  #344's eviction window, which keep §3's arithmetic so their recorded history stays comparable — a
+  row whose shadow says one thing and whose wait says another is not a contradiction, it is the
+  measurement. **This changes §3's horizon definition on the path that delays a request**, on the
+  maintainer's instruction of 2026-11-23 once #441 had been measured; the shadow's copy stands.
+
   The reason it is per-server and not global is measurement rather than taste. A controlled
   interleaving run on one box in the reference fleet (#438) measured the avoidable cost of
   interleaving at ~10 ms per 1,000 canonical characters — that engine retains no prefix in either
@@ -1047,8 +1086,9 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
 | `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
 | `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |
-| `conv_residency_window_s` | `60` | §12 — the hold the shadow would grant, and the one enforcement takes |
-| `conv_residency_deficit_turns` | `3` | §12 |
+| `conv_residency_window_s` | `60` | §12 — since #441 the absolute run one conversation may own a machine for; the shadow still reads it as #165 §3's base |
+| `conv_residency_grace_s` | `10` | §12 — #441: how long a finished conversation keeps its claim while it thinks between calls |
+| `conv_residency_deficit_turns` | `3` | §12 — since #441 shapes only the shadow's horizon and #344's eviction window, not a real wait |
 | `conv_residency_hold_cap_s` | `300` | §12 — the starvation floor on a real wait once enforcement is on |
 | `conv_residency_enforce_ratio` | `0` | §12 — #439: 0 means eligibility alone decides; positive reinstates #165 §12's price gate |
 | `conv_residency_credit_turns` | `1` | §12 — #439: how many re-prefills one hold is credited with |

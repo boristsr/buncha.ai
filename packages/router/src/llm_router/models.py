@@ -308,10 +308,11 @@ class Server(SQLModel, table=True):
     single_model_evidence: str | None = None
     # Conversation residency enforcement (#439): the acting half of #165's residency rule, which
     # Phase 2b left as a shadow. Where True *and* `conv_residency_enabled` is on, a conversation at
-    # or above `conv_residency_floor_chars` keeps this server's (server, model) pair for its
-    # protection horizon, and an arriving request from a *different* conversation waits out the rest
-    # of that horizon before it may take a slot — never while holding one, and never past
-    # `conv_residency_hold_cap_s`, which is the starvation floor.
+    # or above `conv_residency_floor_chars` keeps this server's (server, model) pair while it is in
+    # flight, for `conv_residency_grace_s` afterwards, and until it has owned the pair for
+    # `conv_residency_window_s` in one run; an arriving request from a *different* conversation waits
+    # before it may take a slot — never while holding one, and never past
+    # `conv_residency_hold_cap_s`, which is the starvation floor. #441 is what bounded those three.
     # Per-server rather than global because the economics are per-machine and measured so (#438):
     # one box in this fleet retained no prefix at all, so a hold there defends nothing and only
     # added waiting; another retains a prefix and loses it under contention, where the same hold is
@@ -707,10 +708,13 @@ class RequestLog(SQLModel, table=True):
     # to make — `conv_residency_enabled` on and this request's server flagged `residency_enabled`.
     # `residency_wait_ms` is what this caller was held for *before* taking a slot, 0 when residency
     # was consulted and the arrival was allowed straight through (a continuation of the resident, or
-    # an unprotected conversation). `residency_declined_by` names the rule that stopped a hold when
-    # one was considered and refused: `below-floor`, `over-capacity`, `window-elapsed` or `price`.
-    # All three are NULL when residency enforcement was never asked — a deployment with the switch
-    # off, or a non-chat body — so "not evaluated" stays distinguishable from "evaluated and
+    # an unprotected conversation). Spent, not proposed: #441 re-asks the planner in slices, so a pair
+    # that frees early releases the caller and the row carries the shorter figure.
+    # `residency_declined_by` names the rule that stopped a hold when one was considered and refused,
+    # from the first answer: `below-floor`, `over-capacity`, `grace-elapsed`, `window-elapsed`,
+    # `cap-spent` or `price`. All three are NULL when residency enforcement was never asked — a
+    # deployment with the
+    # switch off, or a non-chat body — so "not evaluated" stays distinguishable from "evaluated and
     # admitted" (#66). `residency_saved_ms` is the re-prefill the hold was buying.
     residency_wait_ms: int | None = None
     residency_saved_ms: int | None = None

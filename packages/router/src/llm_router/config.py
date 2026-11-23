@@ -399,9 +399,22 @@ class Settings(BaseSettings):
     # whether Phase 3's enforcement is worth turning on, server by server.
     conv_shadow_enabled: bool = False
     conv_residency_floor_chars: int = 32_768  # residency floor: below it, re-prefilling is cheap
-    conv_residency_window_s: int = 60  # base protection horizon
-    conv_residency_deficit_turns: int = 3  # turns the protected chain is short of its prefix
+    # #441 changed what this number governs on the acting path. It was #165's *base* horizon, inflated
+    # by the resident's turn cost; on a live fleet that made every hold a ceiling hold. It is now the
+    # absolute run of ownership: how long one conversation may keep a pair in an unbroken run before it
+    # yields, measured from when it took the pair. #165's base-plus-turns horizon still shapes the
+    # shadow and #344's eviction window, which keep the original arithmetic for comparability.
+    conv_residency_window_s: int = 60
+    conv_residency_deficit_turns: int = 3  # missing turns in the SHADOW horizon only (unused since #441)
     conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold
+    # #441: how long a conversation whose turn has FINISHED keeps its claim on the pair. This is the
+    # gap an agent naturally leaves between calls — the time between receiving an answer and sending
+    # the next request — and holding across it is what makes a warm prefix survive an agent session.
+    # Past it the claim is spent: the prefix is still warm, but defending it against an arrival that is
+    # here now is the trade the conversation already refused by not arriving. Human-paced chat does not
+    # need this long, which is why #211's priority keys, not this window, are what protect a person
+    # typing at a prompt.
+    conv_residency_grace_s: int = 10
     conv_prefill_ms_per_kchar: float = 250.0  # prefill cost used to price a lost prefix
     # Conversation residency enforcement (#439 Phase 3): the acting half of the rule above. A hold
     # happens only when BOTH this switch and the per-server `Server.residency_enabled` are on,

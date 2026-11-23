@@ -122,11 +122,13 @@ class ResidencyHold:
 HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # a lost prefix is cheap to rebuild (§3)
 HOLD_DECLINED_CAPACITY = "over-capacity"       # the prefix cannot fit this row's context window
 HOLD_DECLINED_WINDOW = "window-elapsed"        # fair interleaving has already resumed (§3)
+HOLD_DECLINED_GRACE = "grace-elapsed"          # the resident finished and did not come back (#441)
+HOLD_DECLINED_CAP_SPENT = "cap-spent"          # its turn has already cost the fleet the hold cap
 HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the cache it protects
 
 DECLINED_BY: tuple[str, ...] = (
-    HOLD_DECLINED_BELOW_FLOOR, HOLD_DECLINED_CAPACITY,
-    HOLD_DECLINED_WINDOW, HOLD_DECLINED_PRICE,
+    HOLD_DECLINED_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
+    HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
 )
 
 
@@ -159,6 +161,10 @@ class _Resident:
     dispatched_at: float
     finished_at: float | None
     turn_ms: float | None  # EMA of this conversation's own served turn latency
+    # When this conversation first took the pair *in an unbroken run of turns*: #441's acting path
+    # bounds continuous ownership by `conv_residency_window_s` absolutely, which is a fact about the
+    # run, not about the last turn. `dispatched_at` resets every turn and cannot answer it.
+    owner_since: float = 0.0
 
 
 @dataclass
@@ -216,31 +222,51 @@ class ResidencyPlanner:
     def hold_before_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None, *,
                              context_length: int | None = None,
                              now: float | None = None) -> ResidencyHold | None:
-        """The acting path (#439): how long this arrival waits before it may take the pair.
+        """The acting path (#439, corrected by #441): may this arrival take the pair, or wait.
 
-        Same question `decide` asks, one answer that can delay a request. The eligibility rule is
-        unchanged — floor, resident identity, live window — and three things are added that only
-        matter once something acts on the answer:
+        #441 measured what the first shape of this function did on a live fleet and it was not what
+        the ticket meant. Two defects, both fixed here:
 
-        * **Capacity.** A conversation whose prefix cannot fit the row's context window has no warm
-          KV state to defend, whatever the schedule does, so it is never protected. `context_length`
-          is what the engine reported for this pair (#85/#218: llama.cpp `n_ctx`, LM Studio
-          `max_context_length` or `loaded_context_length`); None means the engine said nothing, and
-          an unknown capacity declines nothing — declining on a guess would be inventing a fact.
-        * **Price, when priced.** `conv_residency_enforce_ratio` above zero makes the hold pay for
-          the cache it spends by that multiple, as #165 §12 specified. Zero, the default, means
-          eligibility alone decides: the operator switched residency on for *this machine*, which
-          is itself the decision, and a hold that can never fire because one global rate is wrong
-          for the hardware (#438, #436) would only hide that the switch is on.
-        * **Credit shape.** `saved_ms` counts `conv_residency_credit_turns` re-prefills rather than
-          one, so a horizon that claims three turns of the resident's time can be compared against
-          what three turns of warm prefix are worth. Default 1 leaves today's arithmetic in place.
+        * The hold length was `window_s` **plus one turn cost per missing turn**, and the turn cost
+          fell back to a full re-prefill of the resident's chain whenever its EMA was empty — which it
+          always was, because `note_dispatch` rebuilt the resident every turn. A 584 KB chain on a
+          250 ms/kchar rate priced its own turn at 146 s, the horizon came out at 498 s, and every
+          hold was therefore pinned to the `hold_cap_s` ceiling. A caller waited 299.75 s.
+        * The clock ran from the resident's **last completion**, so a conversation that had finished
+          and gone quiet defended its cache for as long as one still generating. Nothing released the
+          wait early either: the figure was computed once and slept out, and the only exit was the
+          caller hanging up.
+
+        What acts now, which is the shape the maintainer described:
+
+        * **In flight, protected.** While the resident's turn is running, the arrival waits. The turn
+          is never cut off mid-message — there is no engine-level cancellation to do it with.
+        * **Finished, then a grace.** Once its turn completes, the resident keeps the pair for
+          `conv_residency_grace_s` while it thinks. Past that its claim is spent and the arrival goes
+          through: holding a machine against a conversation that is not coming back defends nothing,
+          and #438 measured what defending nothing costs.
+        * **Ownership is capped absolutely.** `conv_residency_window_s` is now how long one
+          conversation may hold a pair in an unbroken run, measured from when it took it, not a base
+          that its turn cost inflates. Past the boundary an in-flight turn still finishes, then yields.
+        * **The caller re-asks.** `wait_ms` is the outer bound on *this* evaluation, not a promise of
+          how long the wait lasts. The caller sleeps a slice and asks again, so a pair frees the moment
+          the grace expires or the turn completes rather than when a pre-computed timer says so.
+
+        `conv_residency_deficit_turns` no longer feeds this path. It still shapes the shadow's
+        counterfactual and #344's eviction window, which stay on #165's arithmetic so their history
+        remains comparable; only the half that delays a request changed.
+
+        Three rules from #439 are unchanged: capacity (a prefix that cannot fit the reported context
+        window has no warm KV to defend, and an engine that reported nothing declines nothing), price
+        (a positive `conv_residency_enforce_ratio` makes the hold pay for the cache it spends, and the
+        default 0 leaves the decision to the operator who switched the machine on), and credit shape
+        (`saved_ms` counts `conv_residency_credit_turns` re-prefills).
 
         None answers "the question was not asked" — the global switch off, or no conversation
         identity — which is what lets the ledger keep "not evaluated" apart from "asked and
         admitted" (#66). Anything else is an answer, including one that imposes no wait.
 
-        Nothing here sleeps: the caller holds, and this only answers for how long.
+        Nothing here sleeps: the caller holds, and this only answers for how long it may be.
         """
         settings = get_settings()
         if not settings.conv_residency_enabled or conv is None:
@@ -256,17 +282,41 @@ class ResidencyPlanner:
         if _over_capacity(resident.chain_chars, context_length):
             return ResidencyHold(None, None, None, HOLD_DECLINED_CAPACITY)
 
-        turn_ms = resident.turn_ms
-        if turn_ms is None:
-            turn_ms = resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
-        remaining_ms = _horizon_ms(resident, settings) - (now - _ref(resident)) * 1000.0
-        if remaining_ms <= 0:
+        cap_ms = settings.conv_residency_hold_cap_s * 1000.0
+        window_ms = settings.conv_residency_window_s * 1000.0
+        owned_ms = (now - resident.owner_since) * 1000.0
+
+        if resident.finished_at is None:
+            # In flight. A completion that never arrives — client abort, engine error, a request that
+            # died before its completion was recorded — would otherwise make a machine unclaimable
+            # forever, and no arrival is ever held past the cap anyway. So a flag older than the cap
+            # has spent its claim: whoever is waiting has already paid the fleet's worst-case wait for
+            # a turn we can no longer prove is running.
+            if (now - resident.dispatched_at) * 1000.0 >= cap_ms:
+                return ResidencyHold(None, None, None, HOLD_DECLINED_CAP_SPENT)
+            # Never preempted mid-message. While the ownership window still has room, the bound is its
+            # boundary; past the boundary the bound is the cap, because the turn in flight still gets
+            # to finish and the caller re-asks in slices either way.
+            left_ms = window_ms - owned_ms
+            wait_ms = int(cap_ms if left_ms <= 0 else min(cap_ms, left_ms))
+            return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None)
+
+        grace_left_ms = (resident.finished_at + settings.conv_residency_grace_s) * 1000.0 - now * 1000.0
+        if grace_left_ms <= 0:
+            # The resident used the engine, finished, and has not come back. Its prefix is still warm,
+            # but defending it against an arrival that is here now is the trade this fleet already
+            # refused by not arriving.
+            return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE)
+        if owned_ms >= window_ms:
+            # Grace and the absolute ceiling both apply, and the ceiling is the earlier news: this
+            # conversation has had its run whatever the grace says.
             return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW)
 
-        cap_ms = settings.conv_residency_hold_cap_s * 1000.0
-        wait_ms = int(min(remaining_ms + turn_ms, cap_ms))
-        saved_ms = int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
-                       * settings.conv_residency_credit_turns)
+        saved_ms = _saved_ms(resident, settings)
+        # The earliest moment this claim definitively ends: the grace, the cap, or the ownership
+        # boundary — whichever comes first. Reporting a bound longer than the claim would be reporting
+        # a wait the caller might have to pay for a reason that has already expired.
+        wait_ms = int(min(grace_left_ms, cap_ms, window_ms - owned_ms))
         if settings.conv_residency_enforce_ratio > 0 and saved_ms < (
             settings.conv_residency_enforce_ratio * wait_ms
         ):
@@ -378,10 +428,23 @@ class ResidencyPlanner:
                 or settings.conv_residency_enabled) or conv is None:
             return
         now = now if now is not None else time.monotonic()
-        self._pairs[(server_id, model)] = _Pair(resident=_Resident(
-            conv_id=conv.conversation_id, chain_chars=conv.chain_chars,
-            dispatched_at=now, finished_at=None, turn_ms=None,
-        ))
+        key = (server_id, model)
+        previous = self._pairs.get(key)
+        prior = previous.resident if previous is not None else None
+        if prior is not None and prior.conv_id == conv.conversation_id:
+            # The same conversation taking its own pair again: its turn EMA and its ownership run
+            # survive. #441 measured what replacing them cost — a fresh `_Resident` reset the EMA to
+            # None on every turn, so the acting path priced the resident's turn as a *full re-prefill
+            # of its chain* (146 s for a 584 KB one), which pinned every hold to the ceiling.
+            prior.chain_chars = conv.chain_chars
+            prior.dispatched_at = now
+            prior.finished_at = None
+            self._pairs[key] = _Pair(resident=prior)
+        else:
+            self._pairs[key] = _Pair(resident=_Resident(
+                conv_id=conv.conversation_id, chain_chars=conv.chain_chars,
+                dispatched_at=now, finished_at=None, turn_ms=None, owner_since=now,
+            ))
         if len(self._pairs) > _MAX_PAIRS:
             self._evict(now)
 
@@ -400,7 +463,7 @@ class ResidencyPlanner:
         resident = pair.resident
         if resident is None or resident.conv_id != conv_id:
             resident = _Resident(conv_id=conv_id, chain_chars=0, dispatched_at=now,
-                                 finished_at=now, turn_ms=None)
+                                 finished_at=now, turn_ms=None, owner_since=now)
             pair.resident = resident
         else:
             resident.finished_at = now
@@ -454,12 +517,28 @@ def _over_capacity(chain_chars: int, context_length: int | None) -> bool:
     return chain_chars / _CHARS_PER_TOKEN > context_length * _CAPACITY_MARGIN
 
 
+def _saved_ms(resident: _Resident, settings: Settings) -> int:
+    """The re-prefill a hold is buying, in ms: the resident's chain at the fleet's prefill rate.
+
+    `conv_residency_credit_turns` shapes it (#439), so the figure a row carries is the same one the
+    enforce ratio weighs a wait against. Both `decide` and the acting path answer for the same cache,
+    and two copies of this arithmetic would be two numbers in the ledger for one thing.
+    """
+    return int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
+               * settings.conv_residency_credit_turns)
+
+
 def _horizon_ms(resident: _Resident, settings: Settings) -> float:
     """The protection horizon in milliseconds: #165's window plus the deficit turns, at the cap.
 
     One function because `decide` (#165's hold) and `protection_left_ms` (#344's eviction condition)
     ask the same question from opposite ends, and two copies of the horizon would drift the moment
     one of the three residency settings moved.
+
+    **The acting path does not use this since #441.** It is #165 §3's counterfactual, and the shadow's
+    history and the eviction shadow's window condition both depend on it staying #165's arithmetic
+    rather than becoming whatever the live rule settles on. A row whose shadow says one thing and
+    whose wait says another is not a contradiction; it is the measurement.
     """
     turn_ms = resident.turn_ms
     if turn_ms is None:

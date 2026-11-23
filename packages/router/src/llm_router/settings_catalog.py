@@ -69,6 +69,7 @@ SETTING_LABELS: dict[str, str] = {
     "conv_residency_window_s": "Residency window",
     "conv_residency_deficit_turns": "Residency deficit turns",
     "conv_residency_hold_cap_s": "Residency hold cap",
+    "conv_residency_grace_s": "Residency grace",
     # #439: the acting half. Named apart from the shadow switches above because it is the one that
     # can make a caller wait, and the reader has to be able to tell those two things apart.
     "conv_residency_enabled": "Residency enforcement",
@@ -257,9 +258,10 @@ ROUTING_HELP: dict[str, str] = {
     "conv_ttl_s": "Conversation telemetry (#165): how long an unseen conversation stays resumable. After this idle window a returning conversation is identified as new — matching physical reality, since its engine cache has almost certainly been evicted by then.",
     "conv_shadow_enabled": "Residency scheduling shadow mode (#165). On, the router asks at each dispatch whether letting this request take a slot would interrupt a conversation whose cached prefix is expensive to rebuild, and records the answer in the request log: how long a protection window would have held the engine, and how much re-prefilling it would have saved. Nothing is delayed and nothing is reordered — the point is to compare that answer with the queue waits that really happened and decide, server by server, whether enforcement would pay. Off means no residency reasoning happens at all and those request-log columns stay empty.",
     "conv_residency_floor_chars": "Residency scheduling (#165): the conversation size, in fingerprint characters, at which holding its engine cache starts to pay. A conversation below the floor costs little to re-prefill, so requests keep interleaving fairly; only conversations at or above it would be given a protection window. The thrash report's calibration sweep is the measurement that tells you where this floor belongs for a given server.",
-    "conv_residency_window_s": "Residency scheduling (#165): how long a protected conversation keeps its engine before the held batch drains. The horizon is this base plus one turn cost per missing turn, capped by the hold ceiling below, so a protected conversation gets its prefix back and nobody can starve.",
-    "conv_residency_deficit_turns": "Residency scheduling (#165): how many turns of the protected conversation's missing prefix are added to its hold horizon, in turn costs. Larger values give a resumed conversation longer to make its cache pay for itself; smaller values release the engine sooner.",
+    "conv_residency_window_s": "Conversation residency (#441): how long one conversation may keep its hold on a machine in an unbroken run, measured from when it took the machine — the ceiling that guarantees a busy conversation eventually yields. A turn already in flight is never cut off; the machine passes to the next conversation once that turn completes. This replaced #165's base horizon on the acting path, where a window plus turn costs made every hold run to the ceiling below.",
+    "conv_residency_deficit_turns": "Residency scheduling (#165): how many turns of the protected conversation's missing prefix are added to its hold horizon, in turn costs. Since #441 this shapes only the shadow's counterfactual and the eviction window check (#344), not the wait a request actually pays — enforcement no longer inflates a hold by the resident's turn cost.",
     "conv_residency_hold_cap_s": "Residency scheduling (#165): the ceiling on any single protection hold, which is also the starvation floor — no waiting request can be held behind a residency window longer than this, however big the protected conversation is.",
+    "conv_residency_grace_s": "Conversation residency (#441): how long a conversation whose reply has finished keeps its hold, while it thinks between calls — the gap from one answer arriving to its next request going out. Within that gap another conversation waits its turn; past it the claim is spent and that conversation goes through. Set it to cover your agents' tool round-trips. #438's first live enforcement run is what this knob exists for: a request waited 299.75 s behind a conversation that had gone quiet minutes earlier, because holding across silence was never a rule before it was measured. A person typing at a prompt is protected by priority keys, not by this window.",
     "conv_residency_enabled": "Conversation residency enforcement (#439): the switch that lets the residency rule act rather than only record. A hold is made only where this is on **and** the server's own Residency checkbox is on, because #438 measured that the economics differ machine by machine — one box in the reference fleet retained no prefix at all, so a hold there added waiting and defended nothing. Off by default: a deployment that touches neither switch interleaves requests exactly as it did before enforcement existed.",
     "conv_residency_enforce_ratio": "Conversation residency (#439): how much a hold must save to be allowed. 0 — the default — means eligibility alone decides: you switched residency on for this machine, and that is the decision. A positive value reinstates #165 §12's price gate, requiring the re-prefill avoided to reach this multiple of the wait imposed. It moved off a fixed 2.0 because #438 measured that value to be unreachable on any fleet whose turns take tens of seconds, so the constant was returning a verdict before the traffic had been looked at.",
     "conv_residency_credit_turns": "Conversation residency (#439): how many re-prefills a single hold is credited with, while that hold's horizon is charged `Residency window` plus `Residency deficit turns` turn costs. Default 1 keeps #165's arithmetic. Setting it to the deficit turns compares like with like — a horizon claiming three turns of the resident's time is then weighed against three turns of warm prefix — which is what makes the enforce ratio above meaningful instead of pricing a three-turn cost against a one-turn benefit.",
@@ -545,11 +547,12 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "residency", "Conversation residency",
-        "What the #165 residency planner would have protected, recorded and never acted on: the hold each request would have caused and what that hold would have saved, delaying nothing. Needs conversation telemetry on. #344's eviction shadow sits here too: it prices the same cache from the other end. #439 added the acting half: the holds below become real only where the global switch here and a server's own Residency checkbox are both on, because #438 measured that the economics differ per machine — one box in this fleet retains no prefix at all, so a hold there defends nothing.",
+        "What the #165 residency planner would have protected, recorded and never acted on: the hold each request would have caused and what that hold would have saved, delaying nothing. Needs conversation telemetry on. #344's eviction shadow sits here too: it prices the same cache from the other end. #439 added the acting half: the holds below become real only where the global switch here and a server's own Residency checkbox are both on, because #438 measured that the economics differ per machine — one box in this fleet retains no prefix at all, so a hold there defends nothing. #441 bounded what a real hold may do: one conversation owns a machine for the residency window, keeps it across a short grace while it thinks between calls, and yields after that, so a conversation that has gone quiet cannot hold a machine nobody is asking for.",
         (
             "conv_shadow_enabled", "conv_residency_enabled", "conv_residency_floor_chars",
-            "conv_residency_window_s", "conv_residency_deficit_turns", "conv_residency_hold_cap_s",
-            "conv_residency_enforce_ratio", "conv_residency_credit_turns", "conv_prefill_ms_per_kchar",
+            "conv_residency_window_s", "conv_residency_grace_s", "conv_residency_deficit_turns",
+            "conv_residency_hold_cap_s", "conv_residency_enforce_ratio",
+            "conv_residency_credit_turns", "conv_prefill_ms_per_kchar",
             "model_evict_shadow_enabled",
         ),
     ),
@@ -660,6 +663,7 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # and never acts, so its pricing constants and its kill switch are internals. Its card moves
     # wholesale, blurb included, because that blurb is what explains the numbers.
     "conv_shadow_enabled", "conv_residency_floor_chars", "conv_residency_window_s",
+    "conv_residency_grace_s",
     "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
     # #439's acting half sits with the shadow it acts on, for the same reason: the global switch here
     # does nothing unless a server's own Residency checkbox is on too, so the pair is read together

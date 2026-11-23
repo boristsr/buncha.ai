@@ -375,8 +375,11 @@ def test_a_tooltip_carries_prose_and_no_element():
         assert seen, "no page served a tooltip, so this check is measuring nothing"
 
         # Named rather than swept, because this is the sentence that shipped broken: the guard fails
-        # if it is re-tagged, and also if the box it explains disappears from the card.
-        residency = [t for t in _tips(_markup(c.get("/servers").text)) if "protection horizon" in t]
+        # if it is re-tagged, and also if the box it explains disappears from the card. Located on the
+        # ticket number rather than on a phrase, so rewording the rule (#441 bounded it) does not make
+        # the guard quietly stop checking the one tooltip that was once rendered as markup.
+        residency = [t for t in _tips(_markup(c.get("/servers").text))
+                     if "model pair" in t and "Residency enforcement" in t]
         assert residency, "the residency box lost its explanation"
         assert "another conversation" in residency[0], "the residency prose reverted to markup"
 

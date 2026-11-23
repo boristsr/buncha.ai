@@ -286,12 +286,14 @@
            say what a hold would have cost; these say what this one cost, and what stopped it where
            a hold was considered and refused. #}
         <tr>
-          <th>{% trans %}Held for residency{% endtrans %}</th>
+          <th title="{% trans trimmed %}What this request actually waited before a slot was taken (#439). #441 re-asks the planner while it waits, so a pair that frees early — the resident's reply finished, or its grace ran out — releases the caller then, and the figure here is the time really spent, not the one first proposed.{% endtrans %}">
+            {% trans %}Held for residency{% endtrans %}</th>
           <td>{{ row.residency_wait_ms | nsep }} ms{% if row.residency_saved_ms %} <span class="muted">({% trans saved=(row.residency_saved_ms / 1000) | round(1) %}buying about {{ saved }} s of warm prefix{% endtrans %})</span>{% endif %}</td>
         </tr>
         {% if row.residency_declined_by %}
           <tr>
-            <th>{% trans %}Hold declined by{% endtrans %}</th>
+            <th title="{% trans trimmed %}The rule that let this request through although a conversation held the machine (#439). `grace-elapsed` means its reply had finished and it did not come back in time; `window-elapsed` means it had already owned the machine for its whole run (#441).{% endtrans %}">
+              {% trans %}Hold declined by{% endtrans %}</th>
             <td><code>{{ row.residency_declined_by }}</code></td>
           </tr>
         {% endif %}

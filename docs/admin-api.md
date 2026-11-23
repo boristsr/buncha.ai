@@ -225,7 +225,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `model_access_mode` | `blocklist` \| `allowlist` \| `disabled` | `blocklist` | which models of this server are advertised/routable (#99, see 4.4a) |
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b). **Omitting it lets the router infer the flag once**, at the server's first fingerprint (#255) — naming either value is a human decision and no later fingerprint touches it |
-| `residency_enabled` | bool | `false` | conversation residency enforcement on this machine (#439, see 4.4h): a conversation at or above `conv_residency_floor_chars` keeps this server's (server, model) pair for its protection horizon, and an arrival from a different conversation waits out the rest of that horizon **before** taking a slot. Acts only while the fleet-wide `conv_residency_enabled` is on too. Nothing is inferred here — omitting it is "hold nothing here", not "let the router decide" |
+| `residency_enabled` | bool | `false` | conversation residency enforcement on this machine (#439, bounded by #441, see 4.4h): a conversation at or above `conv_residency_floor_chars` keeps this server's (server, model) pair while it is in flight, across `conv_residency_grace_s` of thinking time, and until it has owned the pair for `conv_residency_window_s` in one run; an arrival from a different conversation waits **before** taking a slot. Acts only while the fleet-wide `conv_residency_enabled` is on too. Nothing is inferred here — omitting it is "hold nothing here", not "let the router decide" |
 | `allow_nested_router` | bool | `false` | accept an engine URL that is another LLM Router instead of refusing it (#139, see 4.4c) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
@@ -977,7 +977,7 @@ whole window, and this call's own response. The web surface is
 `POST /servers/{server_id}/benchmark` with `model` and `csrf_token` as form fields, and its button sits
 in that same column.
 
-### 4.4h Conversation residency enforcement (`residency_enabled`, #439)
+### 4.4h Conversation residency enforcement (`residency_enabled`, #439, bounded by #441)
 
 #165's residency planner answers a question at every dispatch: *would letting this request take this
 (server, model) pair interrupt a conversation whose cached prefix is expensive to rebuild, and what
@@ -985,15 +985,22 @@ would holding the pair have cost and saved?* Through Phase 2b it recorded the an
 none of it. `residency_enabled` on the server row, together with the fleet-wide
 `conv_residency_enabled`, is what makes it act:
 
-- A conversation whose prefix reaches `conv_residency_floor_chars` keeps the pair for its protection
-  horizon — `conv_residency_window_s` plus `conv_residency_deficit_turns` of the resident's own turn
-  cost.
-- An arriving request from a **different** conversation waits out the rest of that horizon **before**
-  it asks for a slot. It never waits inside one, so a hold cannot manufacture queue pressure, and it
-  never waits past `conv_residency_hold_cap_s`, which is the starvation floor. A client that closes
-  its connection while held stops being held (#169's switch, `cancel_queued_on_disconnect`, decides
-  whether that watching happens at all).
-- A continuation of the resident conversation is never held — it is what the window exists for.
+- A conversation whose prefix reaches `conv_residency_floor_chars` keeps the pair while it is using
+  it, and for `conv_residency_grace_s` afterwards.
+- An arriving request from a **different** conversation waits **before** it asks for a slot, and the
+  wait ends at the earliest of three things: the resident's turn completing, its grace running out,
+  or the resident having owned the pair for `conv_residency_window_s` in one unbroken run. It never
+  waits inside a slot, so a hold cannot manufacture queue pressure, and it never waits past
+  `conv_residency_hold_cap_s`, which is the starvation floor. The wait is re-evaluated in slices, so
+  an early release is early, and the row records the milliseconds actually spent. A client that
+  closes its connection while held stops being held (#169's switch, `cancel_queued_on_disconnect`,
+  decides whether that watching happens at all).
+- A continuation of the resident conversation is never held — it is what the window exists for. Its
+  run of ownership does not restart, though, which is what makes `conv_residency_window_s` a
+  guarantee that a busy agent eventually yields.
+- A turn that never reports a completion (client abort, engine error) does not make the machine
+  unclaimable: an in-flight flag older than `conv_residency_hold_cap_s` has spent its claim and the
+  next arrival goes through, refusing as `cap-spent`.
 - A prefix that cannot fit the pair's own reported `context_length` is never protected: there is no
   warm KV state to defend, so holding would spend a wait for a benefit that cannot exist. An engine
   that reported no context length declines nothing — unknown is not "too big".
@@ -1001,7 +1008,15 @@ none of it. `residency_enabled` on the server row, together with the fleet-wide
   the wait it imposes. It defaults to **0**, meaning eligibility alone decides, because #438
   measured `2.0` — the constant this file once carried — to be unreachable on a fleet whose turns
   take tens of seconds. `conv_residency_credit_turns` sets how many re-prefills the hold is credited
-  with against a horizon charged in turns; 1 keeps #165's arithmetic.
+  with; 1 keeps #165's arithmetic.
+
+#441 is why the three boundaries above replaced #165 §3's horizon on this path. Enforcement's first
+live run granted `conv_residency_window_s` plus one turn cost per missing turn, priced that turn from
+the resident's own latency, and on a long agent chain the two combined into a hold pinned to the cap:
+one caller waited 299,750 ms behind a conversation that had finished minutes earlier and never came
+back. Holding across silence had never been a rule before it was measured. `conv_residency_deficit_turns`
+still shapes the shadow's counterfactual and #344's eviction window, which keep §3's arithmetic so
+their recorded history stays comparable.
 
 The switch is **per server** because the economics are per machine and were measured so (#438): a
 controlled interleaving run on one box in the reference fleet found the avoidable cost of
@@ -1704,9 +1719,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 108 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 109 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **108 of the 131 settings fields**, and
+  **109 of the 132 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2146,18 +2161,19 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   waited **before** taking a slot, not modelled), `saved_ms` (the re-prefill those holds were
   buying), `saved_declined_ms` (the figures the rule weighed and refused to pay for, kept out of
   `saved_ms` so the total is only what the waiting bought), and `declines`: the arrivals the gate
-  looked at and let through, counted by the rule that
-  refused — `below-floor`, `over-capacity`, `window-elapsed`, `price`. The root adds `servers`, the
-  names of the machines consulted at all, because #438 measured the economics per box and a blended
-  fleet figure would hide which machine was ever asked. It reads the three log columns
-  `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by`, and `scripts/thrash_report`
-  prints it beside the shadow's counterfactual — predicted savings against paid waits on one window
-  is the A/B the acting path exists to answer.
-- All nine conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
-  `conv_residency_floor_chars`, `conv_residency_window_s`, `conv_residency_deficit_turns`,
-  `conv_residency_hold_cap_s`, `conv_residency_enforce_ratio`, `conv_residency_credit_turns`,
-  `conv_prefill_ms_per_kchar` — are runtime-editable on the Settings page and through
-  `PUT /admin/api/v1/settings`.
+  looked at and let through, counted by the rule that refused them — `below-floor`, `over-capacity`,
+  `grace-elapsed`, `window-elapsed`, `cap-spent`, `price`. The root adds `servers`, the names of the
+  machines
+  consulted at all, because #438 measured the economics per box and a blended fleet figure would hide
+  which machine was ever asked. It reads the three log columns `residency_wait_ms`,
+  `residency_saved_ms`, `residency_declined_by`, and `scripts/thrash_report` prints it beside the
+  shadow's counterfactual — predicted savings against paid waits on one window is the A/B the acting
+  path exists to answer.
+- All ten conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
+  `conv_residency_floor_chars`, `conv_residency_window_s`, `conv_residency_grace_s`,
+  `conv_residency_deficit_turns`, `conv_residency_hold_cap_s`, `conv_residency_enforce_ratio`,
+  `conv_residency_credit_turns`, `conv_prefill_ms_per_kchar` — are runtime-editable on the Settings
+  page and through `PUT /admin/api/v1/settings`.
 - `GET /analytics/flips?window=24h&limit=20` — the pin-displacement shadow (#352): what holding a
   client on the server its pin names is costing it, recorded at each dispatch and **never acted on**.
   `verdicts` counts the five answers over the rows the shadow judged only — a window with
