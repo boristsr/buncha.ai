@@ -34,8 +34,11 @@ INSTRUCTIONS = (
     "mode; run that command on the host, then poll get_server until 'routable' is true "
     "(enabled + live + at least one discovered model). list_models returns the exact "
     "<server>/<model_id> ids inference clients send to /v1. Secrets are only ever returned by "
-    "create_server and regenerate_token. export_config and import_config round-trip the whole "
-    "declarative config — settings, servers, profiles, per-server model prices and capability "
+    "create_server and regenerate_token. Per-(server, model) prices (#243) and per-model generation "
+    "defaults (#150) each have their own tools (#430): a price or a default is one narrow call "
+    "addressed by server and model, not a whole-document apply. export_config and import_config "
+    "round-trip the whole declarative config — settings, servers, profiles, per-server model prices "
+    "and capability "
     "overlays — and import_config answers per-section counters, including posture_skipped: a "
     "security-posture loosening in the document is refused unless the call itself carries "
     "acknowledge_posture (#279). import_config can also declare restore, which lifts the rule "
@@ -352,6 +355,120 @@ def build_server(client: RouterClient) -> MCPServer:
         therefore never loses on cost, so unpricing a model is a routing change, not a bookkeeping one.
         """
         return await client.clear_model_cost(server_id, model)
+
+    @mcp.tool()
+    async def list_param_fields() -> list[dict[str, Any]]:
+        """The knobs `set_model_params` may carry, with their kinds and guard ranges (#152).
+
+        One entry per known sampling knob: `key`, `label`, `kind` (`int` / `float` / `text`), `min`,
+        `max` and the page form's `hint`. Nine today — `max_tokens`, `temperature`, `top_p`, `top_k`,
+        `min_p`, `repetition_penalty`, `presence_penalty`, `frequency_penalty`, `reasoning_effort` — in
+        form order, and `min`/`max` serialize as floats, so `max_tokens`' minimum reads as `1.0`.
+
+        Read this before building a blob, because the two failure shapes are different and both arrive as
+        `400`: a **key** nobody knows is not a rejection at all (unknown keys pass through as free-form
+        engine fields), while a known key outside its range is. The ranges are typo guards, not
+        engine-strict limits — an engine may reject a value this contract accepted. The route does not
+        advertise the blob-wide rules: a stored blob may not name a request field, and is capped at 8192
+        characters of serialized JSON.
+        """
+        return await client.list_param_fields()
+
+    @mcp.tool()
+    async def list_model_params() -> list[dict[str, Any]]:
+        """Every model row this token may edit, and the generation defaults stored on it (#150).
+
+        Rows are `id`, `server_id`, `model` (the bare engine id) and `params`, ordered by server name
+        then model. **Scope is ownership** (#141, #206): a normal account is answered its own servers'
+        rows, an administrator every server's, and a server merely *shared* with you contributes nothing.
+        Rows on a disabled or currently unreachable server are included — this is an editing surface, so
+        only deletion hides a row, unlike `model_capacity`, which counts live servers only. Tombstoned
+        models and deleted servers are excluded.
+
+        A row with no defaults reports `params: {}`, which is the same shape a row you just cleared
+        reports: "never set" and "cleared" are indistinguishable here, and routing treats them alike.
+        """
+        return await client.list_model_params()
+
+    @mcp.tool()
+    async def get_model_params(server_id: int, model: str) -> dict[str, Any]:
+        """One model row's stored generation defaults — read before you write.
+
+        `set_model_params` **replaces** the whole blob, so this is the call that makes "add one knob" a
+        correct operation rather than a silent deletion of the others.
+
+        `model` is the bare engine id, not `<server>/<model>`. There is no REST route that addresses one
+        params row, so this reads the documented listing and selects your row from it; a row you cannot
+        see fails with the sentence naming why (deleted model, deleted server, or a server merely shared
+        with you, #206) rather than a code you have to interpret.
+        """
+        return await client.get_model_params(server_id, model)
+
+    @mcp.tool()
+    async def set_model_params(server_id: int, model: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Set a model's generation defaults — **owner-or-admin** (#150).
+
+        These are the values the proxy injects into a chat / completions / responses body only where the
+        **request left the field unset** — a caller who names `temperature` keeps their own, always. The
+        blob is free-form, so an engine extra the router has never heard of is accepted, and discovery
+        never touches the column: a default survives health checks and forced re-probes.
+
+        Four things to get right, because the route is strict in places and permissive in others:
+
+        * **The blob replaces; it does not merge.** Call `get_model_params` first and send the whole set
+          you want. `params: {}` clears every default (it stores an empty object, which is what the
+          route's own null clears to) — which is why `params` here is required with no default: an
+          argument you forgot to fill in must be a schema error, never a silent clear.
+        * **A request field may never be a stored default.** `model`, `messages`, `input`, `prompt`,
+          `stream`, `previous_response_id` define *what* a request asks for; naming one is refused.
+        * **A rejected blob is `400`, not `422`**, with the reason in `detail`, and it writes nothing.
+          The serialized blob is capped at 8192 characters.
+        * **Rights:** you own the server, or you are an admin. A row you may not touch answers `404`
+          ("not yours, not here"), which is how this API hides objects that are not theirs — the same
+          answer you get for a deleted model, a deleted server, or a model on a server merely *shared*
+          with you (#206: sharing is routing, not administration, so a grantee edits none of its rows).
+
+        **If you are an admin changing a model on somebody else's machine, say so to your operator.**
+        An accepted write by a non-owner is recorded in that server's edit history and announced to its
+        owner (#243 D), naming the model and every value that moved. The response does not tell you which
+        case you are in — no row in this API names a model row's owner — so if you hold an admin token and
+        the server is not yours, treat the announcement as having happened.
+        """
+        return await client.set_model_params(server_id, model, params)
+
+    @mcp.tool()
+    async def copy_model_params(server_id: int, model: str,
+                               source_server_id: int, source_model: str) -> dict[str, Any]:
+        """Copy one model's generation defaults onto another — both rows must be yours to edit (#150).
+
+        Cross-server copies are fine, which is what makes this the "same defaults as the working model"
+        tool. The stored text is copied **verbatim without re-validation**, so a legacy blob crosses as
+        its source holds it, and copying from a row that stores nothing clears the target's defaults —
+        the source is a state, not a set of fields.
+
+        Both addresses are resolved here, so the call names two models rather than two row ids. Copying
+        a row onto itself is `400`; a source you cannot see is `404` rather than `403`, for the same
+        reason a target you cannot touch is. Same admin caveat as `set_model_params`: a write onto a
+        model you do not own is recorded and announced to its owner (#243 D).
+        """
+        return await client.copy_model_params(server_id, model, source_server_id, source_model)
+
+    @mcp.tool()
+    async def apply_model_params_to_server(server_id: int, model: str) -> dict[str, Any]:
+        """Write one row's defaults into **every other model row on that server** — one call, whole machine.
+
+        The fleet-wide "same engine, same defaults" shortcut, and the widest thing a generation-default
+        tool does: one call overwrites the defaults of every model a machine hosts, including ones the
+        server's availability mode currently blocks (only tombstoned rows are skipped). Because the text
+        is written as it stands, applying from a row that **stores nothing clears the defaults of every
+        other model on the server** — which is a real outage for tuned fleets, not a no-op.
+
+        So check the source first (`get_model_params`) and read the answer rather than trusting the call:
+        it reports `{model, server_id, updated}`, and `updated: 0` means this was the server's only row.
+        An admin running this on a server they do not own overwrites somebody else's whole machine at
+        once, which is recorded as one line naming the models that actually moved, and announced (#243 D).
+        """
+        return await client.apply_model_params_to_server(server_id, model)
 
     @mcp.tool()
     async def export_config(format: str = "json") -> Any:

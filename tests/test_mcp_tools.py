@@ -104,6 +104,9 @@ async def test_mcp_server_exposes_expected_tools():
         "model_capacity", "connect_instructions",
         # #430: prices are one route each, so they are three tools rather than a config round trip.
         "list_model_costs", "set_model_cost", "clear_model_cost",
+        # #430 again: generation defaults, same row-address shape, six tools over five routes.
+        "list_param_fields", "list_model_params", "get_model_params", "set_model_params",
+        "copy_model_params", "apply_model_params_to_server",
         # #297: the config document is what makes a capability overlay or a price reachable at all.
         "export_config", "import_config",
     }
@@ -491,6 +494,288 @@ async def test_the_price_tools_carry_the_rules_the_routes_enforce():
     assert "403" in priced and "404" in priced, "the two refusals differ by who you are, so both appear"
 
     assert "owner" in tools["clear_model_cost"].description
+
+
+async def test_generation_defaults_round_trip_through_the_tools():
+    """#430's second group: set a model's defaults, read them back, on the same address shape.
+
+    The pair `(server_id, model)` is what an agent holds after `list_models`, so both groups of row
+    tools take it and resolve the row id themselves. This is the happy path that proves the resolution
+    is wired to the write rather than to the read.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-params", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        await _add_model(sid, "params-model")
+
+        out = await rc.set_model_params(sid, "params-model", {"temperature": 0.7, "max_tokens": 512})
+        assert (out["server_id"], out["model"]) == (sid, "params-model")
+        assert out["params"] == {"temperature": 0.7, "max_tokens": 512}
+
+        assert (await rc.get_model_params(sid, "params-model"))["params"] == out["params"]
+        listed = {r["model"]: r for r in await rc.list_model_params() if r["server_id"] == sid}
+        assert listed["params-model"]["params"] == out["params"]
+
+
+async def test_set_model_params_replaces_rather_than_merges_and_an_empty_blob_clears():
+    """The two shapes that read as merges but are not (#150).
+
+    A defaults blob is stored as one object, so a second call carrying one knob removes the others —
+    which is why `get_model_params` exists as a tool rather than as an exercise for the reader. And
+    clearing is an explicit `{}`: the REST route's null means "clear", and an MCP argument defaulted to
+    null would make an omitted parameter destructive, so the client keeps the parameter required and
+    sends what the route clears to anyway.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-params-merge", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        await _add_model(sid, "merge-model")
+        await rc.set_model_params(sid, "merge-model", {"temperature": 0.2, "top_p": 0.9})
+
+        after = await rc.set_model_params(sid, "merge-model", {"temperature": 0.9})
+        assert after["params"] == {"temperature": 0.9}, (
+            "the blob replaces: a call naming one knob does not merge into the other")
+
+        cleared = await rc.set_model_params(sid, "merge-model", {})
+        assert cleared["params"] == {}
+        assert await rc.get_model_params(sid, "merge-model") == cleared
+
+
+async def test_a_rejected_params_blob_is_a_400_that_wrote_nothing():
+    """The route's validation answers `400` with the reason, not `422` (#152) — and the row is intact.
+
+    Two of its rules are worth pinning from the tool side, because they are the two an agent hits first:
+    a stored default may never name a *request* field, and a known knob outside its guard range is a
+    typo rather than an engine disagreement. Both must fail loudly and change nothing, since a partially
+    applied defaults blob is worse than the one it replaced.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-params-bad", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        await _add_model(sid, "bad-model")
+        await rc.set_model_params(sid, "bad-model", {"temperature": 0.5})
+
+        for blob in ({"model": "gpt-4"}, {"max_tokens": -5}):
+            with pytest.raises(RouterAPIError) as caught:
+                await rc.set_model_params(sid, "bad-model", blob)
+            assert caught.value.status_code == 400, (
+                f"#152's refusal is 400 with the reason, not a 422 envelope: {caught.value}")
+
+        assert (await rc.get_model_params(sid, "bad-model"))["params"] == {"temperature": 0.5}
+
+
+async def test_the_param_fields_contract_is_the_contract_the_page_renders():
+    """`GET /model-params/fields` exists so an API/MCP consumer builds a valid blob the first time (#152).
+
+    Without it, an agent cannot tell a rejected *key* from an out-of-range *value*, and the route
+    answers both as `400`. The nine knobs, their kinds and their guard ranges are therefore pinned here:
+    if the page gains a knob and the tool's guidance does not say so, this fails rather than leaving the
+    agent to discover the shape by collecting errors.
+    """
+    async with admin_client() as rc:
+        fields = await rc.list_param_fields()
+        by_key = {f["key"]: f for f in fields}
+        assert set(by_key) == {
+            "max_tokens", "temperature", "top_p", "top_k", "min_p", "repetition_penalty",
+            "presence_penalty", "frequency_penalty", "reasoning_effort",
+        }, "the fields route is the tool's only statement of what a blob may carry"
+        assert all(f["kind"] in {"int", "float", "text"} for f in fields)
+        assert by_key["max_tokens"]["min"] == 1.0
+        # The guard is deliberately wider than any engine: 0-10 catches a typo, and "most engines cap
+        # around 2" lives in the hint. An agent that reads the guard as the engine's limit rejects valid
+        # requests, and one that never reads it accepts invalid ones — so the number itself is the point.
+        assert (by_key["temperature"]["min"], by_key["temperature"]["max"]) == (0.0, 10.0)
+        assert by_key["reasoning_effort"]["kind"] == "text"
+
+
+async def test_copy_model_params_moves_defaults_across_servers_and_refuses_a_self_copy():
+    """Copying is verbatim, not re-validated — and a source that stores nothing is a clear (#150).
+
+    The cross-server case is the point: "same defaults as the model that works" is what an operator
+    means, and the source may live on another machine. The two refusals are the same vocabulary as the
+    rest of the surface — `400` for copying a row onto itself, `404` for a source this caller cannot
+    see, which is not a `403` and therefore grants no information about rows that are not yours.
+    """
+    async with admin_client() as rc:
+        source_srv = await rc.create_server(
+            name="mcp-params-src", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        target_srv = await rc.create_server(
+            name="mcp-params-dst", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        await _add_model(source_srv["id"], "src-model")
+        await _add_model(target_srv["id"], "dst-model")
+        blob = {"temperature": 0.35, "top_k": 40}
+        await rc.set_model_params(source_srv["id"], "src-model", blob)
+
+        copied = await rc.copy_model_params(target_srv["id"], "dst-model",
+                                            source_srv["id"], "src-model")
+        assert copied["server_id"] == target_srv["id"] and copied["params"] == blob
+
+        with pytest.raises(RouterAPIError) as caught:
+            await rc.copy_model_params(target_srv["id"], "dst-model",
+                                       target_srv["id"], "dst-model")
+        assert caught.value.status_code == 400
+
+        emptied = await rc.copy_model_params(target_srv["id"], "dst-model", source_srv["id"], "src-model")
+        await rc.set_model_params(source_srv["id"], "src-model", {})
+        assert (await rc.copy_model_params(target_srv["id"], "dst-model",
+                                           source_srv["id"], "src-model"))["params"] == {}
+        assert emptied["params"] == blob, "the earlier copy is what the clear replaced"
+
+
+async def test_apply_model_params_to_server_writes_the_machine_and_says_how_many():
+    """The widest call in the group reports its own blast radius, and so does the hazard inside it (#150).
+
+    One call overwrites every other model row on a server — including rows the server's availability mode
+    currently blocks, since only tombstoned rows are skipped. The text is written as it stands, so
+    applying from a row that stores nothing clears the defaults of the whole machine. Both cases are
+    asserted here because the answer, `{model, server_id, updated}`, is the only thing telling an agent
+    how much of a fleet it just changed.
+    """
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-params-apply", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        sid = created["id"]
+        for name in ("apply-src", "apply-a", "apply-b"):
+            await _add_model(sid, name)
+        blob = {"temperature": 0.6}
+        await rc.set_model_params(sid, "apply-src", blob)
+
+        result = await rc.apply_model_params_to_server(sid, "apply-src")
+        assert result["server_id"] == sid and result["model"] == "apply-src"
+        assert result["updated"] == 2
+
+        rows = {r["model"]: r["params"] for r in await rc.list_model_params() if r["server_id"] == sid}
+        assert rows["apply-a"] == blob and rows["apply-b"] == blob
+
+        # Applying from an empty row is a machine-wide clear, not a no-op.
+        await rc.set_model_params(sid, "apply-src", {})
+        assert await rc.apply_model_params_to_server(sid, "apply-src") == {
+            "model": "apply-src", "server_id": sid, "updated": 2}
+        emptied = {r["model"]: r["params"] for r in await rc.list_model_params() if r["server_id"] == sid}
+        assert emptied["apply-a"] == {} and emptied["apply-b"] == {}
+
+        alone = await rc.create_server(
+            name="mcp-params-alone", connect_mode="direct", engine_url="http://127.0.0.1:1"
+        )
+        await _add_model(alone["id"], "only-model")
+        assert await rc.apply_model_params_to_server(alone["id"], "only-model") == {
+            "model": "only-model", "server_id": alone["id"], "updated": 0}
+
+
+async def test_an_admin_may_write_generation_defaults_on_a_foreign_row():
+    """The rights asymmetry with prices, stated as behaviour rather than as two prose paragraphs.
+
+    A generation default changes how well a model answers, not what a machine may do, so it is
+    owner-**or**-admin (#150) — the opposite of a price, which is the owner's alone because it spends
+    their money (#243). The same admin, the same foreign server, the same `(server_id, model)` address:
+    the write lands here and answers `403` there. An agent that has learned one rule and not the other
+    otherwise reasons from the price refusal to a default refusal that does not exist.
+
+    What the accepted write does behind the route is outside what any response says: it is recorded on
+    that server's edit history and announced to its owner (#243 D).
+    """
+    async with admin_client() as rc:
+        owner_id = await _add_foreign_owner(f"mcp-params-owner-{uuid.uuid4().hex[:8]}")
+        foreign = await _add_foreign_server(owner_id)
+
+        written = await rc.set_model_params(foreign.id, "alpha", {"temperature": 0.1})
+        assert written["params"] == {"temperature": 0.1}, (
+            "#150's answer: an admin may set defaults on any server, unlike a price")
+
+        with pytest.raises(RouterAPIError) as caught:
+            await rc.set_model_cost(foreign.id, "alpha", cost_in_per_mtok=9.99)
+        assert caught.value.status_code == 403
+        assert PRICE_RULE in str(caught.value.detail)
+
+
+async def test_the_params_tools_make_the_calls_the_rest_routes_document():
+    """#430's acceptance rule again, on the second group: one documented route per tool.
+
+    The listing read is the only shared call (it is how an address becomes a row id), and `copy` is the
+    interesting trace: two listings, then a `POST /{row_id}/copy` carrying `copy_from` — an id, because
+    the route addresses rows and the tools address models.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "GET" and request.url.path.endswith("/fields"):
+            return httpx.Response(200, json=[
+                {"key": "temperature", "label": "Temperature", "kind": "float",
+                 "min": 0.0, "max": 2.0, "hint": ""},
+            ])
+        if request.method == "GET":
+            return httpx.Response(200, json=[
+                {"id": 11, "server_id": 3, "model": "m", "params": {}},
+                {"id": 12, "server_id": 4, "model": "m", "params": {"temperature": 0.1}},
+            ])
+        return httpx.Response(200, json={"id": 11, "server_id": 3, "model": "m", "params": {}})
+
+    rc = _recording_client(handler)
+    try:
+        await rc.list_param_fields()
+        assert calls[-1].url.path == "/admin/api/v1/model-params/fields"
+
+        await rc.set_model_params(3, "m", {"temperature": 0.5})
+        assert [f"{r.method} {r.url.path}" for r in calls[-2:]] == [
+            "GET /admin/api/v1/model-params", "PATCH /admin/api/v1/model-params/11"]
+        assert json.loads(calls[-1].content) == {"params": {"temperature": 0.5}}
+
+        calls.clear()
+        await rc.copy_model_params(3, "m", 4, "m")
+        assert [f"{r.method} {r.url.path}" for r in calls] == [
+            "GET /admin/api/v1/model-params", "GET /admin/api/v1/model-params",
+            "POST /admin/api/v1/model-params/11/copy"]
+        assert json.loads(calls[-1].content) == {"copy_from": 12}
+
+        calls.clear()
+        await rc.apply_model_params_to_server(3, "m")
+        assert [f"{r.method} {r.url.path}" for r in calls] == [
+            "GET /admin/api/v1/model-params", "POST /admin/api/v1/model-params/11/apply-to-server"]
+    finally:
+        await rc.aclose()
+
+
+async def test_the_params_tools_carry_the_rules_the_routes_enforce():
+    """The description is where an agent learns this blob replaces, and that its refusals are `400`.
+
+    `set_model_params` is the one tool in this server whose failure is *silent success*: send one knob
+    and the others are gone. So the replace-not-merge rule, the explicit-`{}`-clears rule, the `400`-not-
+    `422` shape and the admin-on-a-foreign-row announcement are all asserted in the schema text, because
+    nothing in the response says them.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    tools = {t.name: t for t in await mcp.list_tools()}
+
+    assert tools["list_param_fields"].input_schema["properties"] == {}
+    assert set(tools["list_model_params"].input_schema["properties"]) == set()
+    assert set(tools["get_model_params"].input_schema["properties"]) == {"server_id", "model"}
+    props = tools["set_model_params"]
+    assert set(props.input_schema["properties"]) == {"server_id", "model", "params"}
+    assert props.input_schema["required"] == ["server_id", "model", "params"], (
+        "a defaults blob must never be optional: the route reads an omitted blob as a clear")
+    assert set(tools["copy_model_params"].input_schema["properties"]) == {
+        "server_id", "model", "source_server_id", "source_model"}
+    assert set(tools["apply_model_params_to_server"].input_schema["properties"]) == {"server_id", "model"}
+
+    setting = props.description
+    assert "replaces" in setting and "not merge" in setting.lower()
+    assert "400" in setting and "422" in setting, "the refusal shape is the caller's only clue"
+    assert "8192" in setting, "the blob cap is a rule no other part of the surface states"
+    assert "404" in setting and "shared" in setting, "#206 and #150 arrive in the same sentence"
+
+    applied = tools["apply_model_params_to_server"].description
+    assert "updated" in applied, "the answer is what tells you how much of a fleet you changed"
+    assert "clears" in applied, "applying from an empty row is a machine-wide clear, not a no-op"
 
 
 async def test_error_from_rest_is_surfaced():

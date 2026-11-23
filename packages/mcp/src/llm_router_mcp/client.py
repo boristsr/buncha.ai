@@ -20,6 +20,8 @@ ME_PATH = "/admin/api/v1/me"
 # Per-(server, model) prices (#243), reached through MCP by #430. The route addresses rows by an
 # internal integer; the tools address them by the pair an agent can actually see, and resolve.
 MODEL_COSTS_PATH = "/admin/api/v1/models"
+# Per-model generation defaults (#150, #152), same address shape as the prices, same reason (#430).
+MODEL_PARAMS_PATH = "/admin/api/v1/model-params"
 
 
 class RouterAPIError(RuntimeError):
@@ -207,27 +209,36 @@ class RouterClient:
         return data
 
     async def _priceable_row(self, server_id: int, model: str) -> dict[str, Any]:
-        """Resolve the address an agent can see to the row id the REST route addresses (#430).
+        """Resolve the address an agent can see to the row id the price routes address (#430)."""
+        return self._find_row(
+            await self.list_model_costs(), server_id, model, tool="list_model_costs"
+        )
 
-        `PATCH /models/{row_id}` wants an integer no agent can cheaply discover — `list_models` answers
-        `<server>/<model_id>`, not row ids — so the tools take the pair the agent actually has and look
-        it up in the same listing the route's own docs call the editing surface. Resolution adds one
-        request per write and buys the property that matters: the call an agent makes names the model it
-        was asked to price, so a wrong address fails where a human can see which model was meant.
+    @staticmethod
+    def _find_row(rows: list[dict[str, Any]], server_id: int, model: str, *, tool: str) -> dict[str, Any]:
+        """Pick the (server, model) row out of a listing the router already scoped for this caller.
 
-        The lookup reads **live** rows only. A tombstoned model or a deleted server is refused `410` by
-        the write route anyway, so listing dead rows here would only delay the same answer by one round
-        trip and could hand back an id the caller then cannot write.
+        `PATCH /models/{row_id}` and `PATCH /model-params/{row_id}` want an integer no agent can
+        cheaply discover — `list_models` answers `<server>/<model_id>`, not row ids — so the tools take
+        the pair the agent actually has and look it up in the same listing the REST route calls its
+        editing surface. Resolution adds one request per write and buys the property that matters: the
+        call an agent makes names the model it was asked to change, so a wrong address fails where a
+        human can see which model was meant.
+
+        Both listings already read **live** rows only, and the write routes refuse a dead row anyway
+        (`410` on prices, `404` on params). Resolving from the live listing means a dead model surfaces
+        as this sentence, which names "its engine stopped advertising that model" as a live
+        possibility, rather than as a code the caller has to interpret.
         """
-        for row in await self.list_model_costs():
+        for row in rows:
             if row["server_id"] == server_id and row["model"] == model:
                 return row
         raise ModelRowNotFound(
-            f"no priceable row for server {server_id} model '{model}' in this credential's view. "
+            f"no model row for server {server_id} model '{model}' in this credential's view. "
             "A row is absent for one of three reasons, none of them a retry: its engine stopped "
             "advertising that model, its server was deleted, or the server is merely shared with this "
             "caller and contributes no rows to an editing surface (#206). "
-            "Call list_model_costs to see the rows this token may address."
+            f"Call {tool} to see the rows this token may address."
         )
 
     async def set_model_cost(self, server_id: int, model: str,
@@ -264,6 +275,100 @@ class RouterClient:
         unpriced row answers with three nulls."""
         row = await self._priceable_row(server_id, model)
         data: dict[str, Any] = await self._call("DELETE", f"{MODEL_COSTS_PATH}/{row['id']}/cost")
+        return data
+
+    # ---- per-model generation defaults (#150, #152 — through MCP by #430) -----------------------
+    async def list_model_params(self) -> list[dict[str, Any]]:
+        """Every model row this caller may edit, with the generation defaults stored on it.
+
+        "May edit" is ownership, not routability (#141): a normal account sees its own servers' rows, an
+        administrator every server's, and a server merely shared with you contributes nothing (#206).
+        Rows on a *disabled* or currently unreachable server are listed — this is the editing surface,
+        unlike `model_capacity`, which counts only live ones. Tombstoned models and deleted servers are
+        excluded.
+        """
+        data: list[dict[str, Any]] = await self._call("GET", MODEL_PARAMS_PATH)
+        return data
+
+    async def list_param_fields(self) -> list[dict[str, Any]]:
+        """The known sampling knobs and their guard ranges (#152) — read this before building a blob.
+
+        One entry per knob with `key`, `label`, `kind` (int / float / text), `min` / `max` and the
+        form's `hint`. These ranges are typo guards, not engine-strict limits, so an out-of-range value
+        is a mistake rather than a policy disagreement — and the reason an agent without this contract
+        collects `400`s it cannot interpret. Two things the route does not advertise: any *other* key is
+        accepted as a free-form engine field, and the whole serialized blob is capped at 8192
+        characters.
+        """
+        data: list[dict[str, Any]] = await self._call("GET", f"{MODEL_PARAMS_PATH}/fields")
+        return data
+
+    async def _params_row(self, server_id: int, model: str) -> dict[str, Any]:
+        """Resolve the address an agent can see to the row id the params routes address (#430)."""
+        return self._find_row(
+            await self.list_model_params(), server_id, model, tool="list_model_params"
+        )
+
+    async def get_model_params(self, server_id: int, model: str) -> dict[str, Any]:
+        """One row's stored generation defaults.
+
+        No REST route addresses a single params row, so this reads the documented listing and selects
+        the addressed row here — stated because "the tool exists, therefore the route exists" is the
+        wrong inference to make about any tool in this server.
+        """
+        return await self._params_row(server_id, model)
+
+    async def set_model_params(self, server_id: int, model: str,
+                               params: dict[str, Any]) -> dict[str, Any]:
+        """Replace the whole generation-defaults blob on one row — owner-or-admin (#150).
+
+        `params` is required and has **no default**: on the REST route a null clears the stored
+        defaults, and an optional argument an agent left out would be exactly that null. Clearing is an
+        explicit `{}`, which stores the same empty object (#150).
+
+        The blob **replaces**; it is not merged. Read the current value with `get_model_params` first
+        when the intent was "add one knob". Validation is the page's (#152): the known knobs are typed
+        and range-guarded, unknown keys pass through as engine extras, a blob naming a request field
+        (`model`, `messages`, `input`, `prompt`, `stream`, `previous_response_id`) is refused, and the
+        serialized blob is capped at 8192 characters. A rejected blob answers `400` with the reason in
+        `detail` — not `422` — and writes nothing, so the row keeps its old defaults.
+        """
+        row = await self._params_row(server_id, model)
+        data: dict[str, Any] = await self._call(
+            "PATCH", f"{MODEL_PARAMS_PATH}/{row['id']}", json={"params": params}
+        )
+        return data
+
+    async def copy_model_params(self, server_id: int, model: str,
+                                source_server_id: int, source_model: str) -> dict[str, Any]:
+        """Copy another row's defaults onto one row — both rows must be rows this caller may edit.
+
+        The stored text is copied verbatim **without re-validating it**, so a legacy blob crosses as its
+        source holds it, and copying from a row that stores nothing clears the target's defaults. Both
+        addresses are resolved to row ids here; cross-server copies are fine. Copying a row onto itself
+        is `400`, and a source this caller cannot see is `404` rather than `403` — the same "not yours,
+        not here" answer the rest of this surface gives.
+        """
+        row = await self._params_row(server_id, model)
+        source = await self._params_row(source_server_id, source_model)
+        data: dict[str, Any] = await self._call(
+            "POST", f"{MODEL_PARAMS_PATH}/{row['id']}/copy", json={"copy_from": source["id"]}
+        )
+        return data
+
+    async def apply_model_params_to_server(self, server_id: int, model: str) -> dict[str, Any]:
+        """Write this row's stored defaults into every other model row on the same server.
+
+        The fleet-wide "same engine, same defaults" shortcut. Only tombstoned rows are skipped, so a
+        model the server's availability mode currently blocks still receives the blob, and because the
+        text is written as it stands, applying from a row that stores nothing **clears** the defaults of
+        every other model on that machine. Read the answer rather than trusting the call: it reports
+        `{model, server_id, updated}`, and `updated: 0` means this was the server's only row.
+        """
+        row = await self._params_row(server_id, model)
+        data: dict[str, Any] = await self._call(
+            "POST", f"{MODEL_PARAMS_PATH}/{row['id']}/apply-to-server"
+        )
         return data
 
     # ---- whole-config document (#297) ------------------------------------------------------
