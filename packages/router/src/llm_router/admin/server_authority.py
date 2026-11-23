@@ -174,6 +174,10 @@ class ServerChanges:
     max_concurrent: int | None = None
     node_type: NodeType | None = None
     single_model_mode: bool | None = None
+    # Conversation residency enforcement (#439). Runs through the same reduce-only gate as the other
+    # directional knobs: switching it on spends *other callers' waiting time* on this machine, so a
+    # non-owner may switch it off and not on.
+    residency_enabled: bool | None = None
     allow_nested_router: bool | None = None
     model_access_mode: ModelAccessMode | None = None
     model_selection: list[str] | None = None
@@ -261,12 +265,14 @@ def reduction_refusal(
     node_type: NodeType | None = None,
     single_model_mode: bool | None = None,
     allow_nested_router: bool | None = None,
+    residency_enabled: bool | None = None,
 ) -> str | None:
     """A refusal when a non-owner's change would ask *more* of their machine (answer C3).
 
-    The four fields are the run-the-engine knobs that have a direction. Lowering concurrency, making
-    a node less preferred, enabling single-model mode and closing the nested-router gate all reduce
-    what the cluster asks, so they pass; anything in the other direction is named in the refusal.
+    The five fields are the run-the-engine knobs that have a direction. Lowering concurrency, making
+    a node less preferred, enabling single-model mode, closing the nested-router gate and switching
+    residency enforcement *off* all reduce what the cluster asks or spends, so they pass; anything in
+    the other direction is named in the refusal.
     """
     if server.owner_id == actor_id:
         return None
@@ -285,6 +291,12 @@ def reduction_refusal(
             )
     if single_model_mode is not None and not single_model_mode and server.single_model_mode:
         widening.append("turning off single-model mode admits more concurrent models")
+    if residency_enabled is not None and residency_enabled and not server.residency_enabled:
+        # #439: the direction is the opposite of the other four. Enforcement does not ask the machine
+        # for more work — it makes arriving callers wait for a conversation the router is protecting,
+        # which spends the *owner's* other traffic. Switching it off is a reduction; switching it on
+        # for somebody else's box is not an administrator's call to make.
+        widening.append("turning on conversation residency (#439) makes other callers wait longer")
     if allow_nested_router is not None and allow_nested_router and not server.allow_nested_router:
         widening.append("opening the nested-router gate (#139) makes a refused engine routable")
     if not widening:
@@ -359,6 +371,7 @@ async def split_import_changes(
         "max_concurrent": changes.max_concurrent,
         "node_type": changes.node_type,
         "single_model_mode": changes.single_model_mode,
+        "residency_enabled": changes.residency_enabled,
         "allow_nested_router": changes.allow_nested_router,
         "model_access_mode": changes.model_access_mode,
         "model_selection": changes.model_selection,
@@ -382,7 +395,8 @@ async def split_import_changes(
         return ServerChanges(**keep), refused
 
     # Checked field by field, so one over-reach does not take the entry's other reductions with it.
-    for field in ("max_concurrent", "node_type", "single_model_mode", "allow_nested_router"):
+    for field in ("max_concurrent", "node_type", "single_model_mode", "allow_nested_router",
+                  "residency_enabled"):
         reason = reduction_refusal(server, actor_id, **{field: getattr(changes, field)})
         if reason is not None:
             keep[field] = None
@@ -428,6 +442,7 @@ async def foreign_edit_refusal(
                 node_type=changes.node_type,
                 single_model_mode=changes.single_model_mode,
                 allow_nested_router=changes.allow_nested_router,
+                residency_enabled=changes.residency_enabled,
             ),
             await availability_refusal(
                 db, server, actor_id, mode=changes.model_access_mode, selection=changes.model_selection
@@ -455,6 +470,7 @@ async def snapshot(db: AsyncSession, server: Server) -> dict[str, Any]:
         "max_concurrent": server.max_concurrent,
         "node_type": server.node_type.value,
         "single_model_mode": server.single_model_mode,
+        "residency_enabled": server.residency_enabled,
         "allow_nested_router": server.allow_nested_router,
         "model_access_mode": server.model_access_mode.value,
         "model_selection": json.loads(server.model_selection_json or "[]"),
@@ -560,6 +576,13 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
         out.append(f"node type {before['node_type']} to {changes.node_type.value}")
     if changes.single_model_mode is not None and changes.single_model_mode != before["single_model_mode"]:
         out.append(f"single-model mode {'on' if changes.single_model_mode else 'off'}")
+    if changes.residency_enabled is not None and changes.residency_enabled != before["residency_enabled"]:
+        # #439, phrased for the owner who was not in the room: this is the setting that makes other
+        # callers wait for a conversation, so "on" needs saying in those words and not as a flag.
+        out.append(
+            "conversation residency enforcement on (other callers may wait for a protected "
+            "conversation)" if changes.residency_enabled else "conversation residency enforcement off"
+        )
     if changes.allow_nested_router is not None and changes.allow_nested_router != before["allow_nested_router"]:
         out.append(f"nested-router gate {'open' if changes.allow_nested_router else 'closed'} (#139)")
     if changes.model_access_mode is not None and changes.model_access_mode.value != before["model_access_mode"]:

@@ -123,7 +123,16 @@ BENCHMARK_REVISION = "d5a9c2f7b1e8"
 # rule that declined. `shadow_lease_owner` carries a model name and no foreign key for the same reason
 # #344's `shadow_evict_model` does — it describes one machine at one instant.
 LEASE_SHADOW_REVISION = "e7b3c4a8d1f5"
-HEAD_REVISION = LEASE_SHADOW_REVISION
+# #439 Phase 3: the acting half of the residency rule. One column on `server` — `residency_enabled`,
+# the machine's own switch, because #438 measured the economics per box rather than per engine family —
+# and the three nullable `requestlog` columns the hold writes: `residency_wait_ms` (the wait taken
+# *before* a slot, so 0 answers "asked and admitted" and NULL answers "never asked"),
+# `residency_saved_ms` (the re-prefill the hold was buying) and `residency_declined_by` (the rule that
+# refused a hold that was considered). Same discipline as every shadow's columns above: no default, no
+# backfill, and a row written by a router with neither switch on reads as "not asked", never as a rule
+# that declined.
+RESIDENCY_ENFORCE_REVISION = "f2c8a4e6b7d1"
+HEAD_REVISION = RESIDENCY_ENFORCE_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -270,6 +279,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#413 did not extend #397's revision"
     assert revisions[LEASE_SHADOW_REVISION] == BENCHMARK_REVISION, \
         "#381 did not extend #413's revision"
+    assert revisions[RESIDENCY_ENFORCE_REVISION] == LEASE_SHADOW_REVISION, \
+        "#439 did not extend #381's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

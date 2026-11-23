@@ -186,6 +186,11 @@ class ServerCreate(BaseModel):
     # only ever turns the flag ON, never off. Naming it here — either value — is a human choice
     # and stamps the field as owned, so no later fingerprint touches it.
     single_model_mode: bool = False
+    # Conversation residency enforcement (#439) at creation: default False, and False stays until an
+    # operator turns it on for this machine. Unlike `single_model_mode` nothing is ever inferred
+    # here — residency is a decision about what this fleet is willing to make a caller wait for,
+    # and #438 measured that the answer differs by machine rather than by engine family.
+    residency_enabled: bool = False
     # Nested-router override (#139) at creation: default False. When discovery fingerprints this
     # server's engine_url as *another LLM router*, the server is refused (models tombstoned,
     # status held degraded, health backoff growing); True is the explicit opt-in that makes the
@@ -301,6 +306,13 @@ class ServerOut(BaseModel):
     # absence rather than a failed inference.
     single_model_inferred: bool = False
     single_model_evidence: str | None = None
+    # Conversation residency enforcement (#439): True means a conversation at or above
+    # `conv_residency_floor_chars` keeps this server's (server, model) pair for its protection
+    # horizon, and an arrival from another conversation waits out the rest of that horizon before it
+    # may take a slot. Consulted only when `conv_residency_enabled` is on as well, so a row can read
+    # True while the fleet-wide handbrake keeps every hold off. Per-server because the economics are
+    # per-machine and measured so (#438): one engine retains no prefix, so a hold defends nothing.
+    residency_enabled: bool = False
     # Nested-router override (#139): engine_type == "llm_router" with this flag False means
     # discovery is *refusing* the server (model_count 0, status held degraded); True is the
     # explicit opt-in, and the nested ids are recorded and routed exactly as advertised.
@@ -377,6 +389,14 @@ class ServerUpdate(BaseModel):
     # another model queue until X's in-flight requests have all drained, then the next
     # admission follows the router's request-order priority (no priority reordering).
     single_model_mode: bool | None = None
+    # Conversation residency enforcement (#439): None leaves it unchanged, True/False sets it. True
+    # makes a conversation at or above `conv_residency_floor_chars` hold this server's (server,
+    # model) pair for its protection horizon, holding an arriving request from another conversation
+    # out of a slot for the remainder of that horizon and no longer than `conv_residency_hold_cap_s`.
+    # Takes effect only while the fleet-wide `conv_residency_enabled` is on too. Read-modify-write
+    # round trips that echo the current value are not edits, exactly as #243 established for
+    # `single_model_mode`, so a UI save that changes nothing changes nothing.
+    residency_enabled: bool | None = None
     # Nested-router override (#139): None leaves it unchanged, True/False sets it. Flipping it
     # re-runs a direct-mode discovery cycle with a forced re-probe in either direction: True
     # makes an explicitly-nested server routable immediately, False reinstates the refusal

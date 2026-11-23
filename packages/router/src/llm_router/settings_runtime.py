@@ -80,6 +80,13 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the horizon
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
     "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
+    # #439: the acting half of the rule above. Read per dispatch, like the switches beside it, so a
+    # Settings save takes effect on the next request with no reload. `conv_residency_enabled` is the
+    # fleet-wide handbrake and does nothing on its own — a hold also needs the server's own
+    # `residency_enabled` — which is what makes it safe to leave editable on a running box.
+    "conv_residency_enabled": (bool, None, None),  # #439 enforcement kill switch, read per dispatch
+    "conv_residency_enforce_ratio": (float, 0.0, 100.0),  # 0 = eligibility alone decides (#439)
+    "conv_residency_credit_turns": (float, 0.0, 100.0),  # re-prefills credited to one hold (#439)
     # Priced eviction shadow (#344, #165 Phase 3): read per candidate, records-only like the two
     # shadows above. Off means the eviction question is never asked and the five `shadow_evict_*`
     # columns stay NULL. It shares #165's prefill rate above rather than carrying its own price.

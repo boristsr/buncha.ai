@@ -60,6 +60,11 @@ from llm_router.monitor.thrash import (  # noqa: E402
     REGIME_UNMEASURED,
     thrash_report,
 )
+from llm_router.routing.residency import (  # noqa: E402
+    HOLD_DECLINED_BELOW_FLOOR,
+    HOLD_DECLINED_CAPACITY,
+    HOLD_DECLINED_PRICE,
+)
 from llm_router.security import hash_password  # noqa: E402
 
 DEAD_ENGINE = "http://127.0.0.1:59996"
@@ -711,3 +716,137 @@ def test_mining_cli_renders_the_decision():
     assert "enforce-candidate" in text and "do-not-enforce" in text
     assert "Recommended residency floor: 4096" in text
     assert "cold prefill 114.0 ms/kchar" in text
+
+
+# --------------------------------------------------------------------------- #
+# The enforcement half (#439): what the acting path did, beside what the shadow predicted.
+
+
+async def _seed_enforced() -> dict:
+    """One machine enforcement was switched on, one it was never asked about (#439).
+
+    `held` carries exactly what the acting path stamps: `residency_wait_ms` on every dispatch the
+    gate considered — a real wait on the two rows it held, and 0 with the rule's name on the four
+    it refused — plus the re-prefill each hold was buying, and the figure the price gate weighed and
+    refused to pay for. `quiet` has the same shape with every
+    residency column NULL, which is the state every un-enforced server is in today. The arithmetic
+    is hand-computed below so a change in what the acting path writes shows up here rather than in
+    someone's reading of a report.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=f"enf-admin-{suffix}", password_hash=hash_password("enfpass123"),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+
+        held = Server(owner_id=admin.id, name=f"held-{suffix}", connect_mode=ConnectMode.direct,
+                      engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, residency_enabled=True)
+        quiet = Server(owner_id=admin.id, name=f"quiet-{suffix}", connect_mode=ConnectMode.direct,
+                       engine_url=DEAD_ENGINE, share_scope=ShareScope.owner)
+        s.add_all([held, quiet])
+        await s.commit()
+        await s.refresh(held)
+        await s.refresh(quiet)
+
+        def row(server: Server, conv: str, turn: int, *, wait: int | None,
+                saved: int | None = None, declined: str | None = None) -> RequestLog:
+            return RequestLog(
+                user_id=admin.id, server_id=server.id, model_requested="big", model_resolved="big",
+                status=200, conversation_id=conv, conv_turn_no=turn, conv_chain_chars=40_000,
+                prompt_tokens=20_000, cached_tokens=0, ttft_ms=4_000, latency_ms=5_000,
+                streamed=True, residency_wait_ms=wait, residency_saved_ms=saved,
+                residency_declined_by=declined,
+            )
+
+        # Two holds that paid: 1800 ms and 900 ms of real waiting, buying 4700 and 2300 ms of
+        # re-prefill. Then four arrivals the gate looked at and let through: two below the size floor,
+        # one over the context window the engine reported, and one the price gate refused — the last
+        # carrying the figure it weighed, which must not be counted as a saving.
+        held_row = row(held, "big", 1, wait=1_800, saved=4_700)
+        declined_row = row(held, "priced", 1, wait=0, saved=1_200, declined=HOLD_DECLINED_PRICE)
+        s.add(held_row)
+        s.add(row(held, "big", 2, wait=900, saved=2_300))
+        s.add(row(held, "small", 1, wait=0, declined=HOLD_DECLINED_BELOW_FLOOR))
+        s.add(row(held, "small", 2, wait=0, declined=HOLD_DECLINED_BELOW_FLOOR))
+        s.add(row(held, "huge", 1, wait=0, declined=HOLD_DECLINED_CAPACITY))
+        s.add(declined_row)
+        # The un-enforced machine: identical traffic, and the acting path never asked.
+        s.add(row(quiet, "solo", 1, wait=None))
+        s.add(row(quiet, "solo", 2, wait=None))
+
+        await s.commit()
+        await s.refresh(held_row)
+        await s.refresh(declined_row)
+        return {"held_id": held.id, "quiet_id": quiet.id, "suffix": suffix,
+                "admin_name": admin.username, "admin_pass": "enfpass123",
+                "held_row_id": held_row.id, "declined_row_id": declined_row.id}
+
+
+def test_the_report_separates_what_enforcement_paid_from_what_the_shadow_predicted():
+    seed = asyncio.run(_seed_enforced())
+    report = _report([seed["held_id"], seed["quiet_id"]])
+    enf = report["enforcement"]
+    assert enf["evaluated_dispatches"] == 6, "only stamped rows are 'asked'"
+    assert enf["holds"] == 2
+    assert enf["wait_ms"] == 2_700 and enf["wait_max_ms"] == 1_800
+    assert enf["wait_p50_ms"] == 1_350
+    # Only the two holds that happened count as bought. The price gate's 1200 ms is reported
+    # separately: it is what the rule declined to spend for, not a saving.
+    assert enf["saved_ms"] == 7_000
+    assert enf["saved_declined_ms"] == 1_200
+    assert enf["declines"] == {HOLD_DECLINED_BELOW_FLOOR: 2, HOLD_DECLINED_CAPACITY: 1,
+                               HOLD_DECLINED_PRICE: 1}
+    # Which machine this came from, so a fleet report is never a blended average (#439: the
+    # economics differ by box, so the report has to name the box that was enforced).
+    assert enf["servers"] == [f"held-{seed['suffix']}"]
+    quiet = _server(report, seed["quiet_id"])
+    assert quiet["enforcement"]["evaluated_dispatches"] == 0, "NULL means never asked, not declined"
+
+
+def test_the_cli_prints_the_measured_half_only_where_it_ran():
+    seed = asyncio.run(_seed_enforced())
+    text = cli.render_text(_report([seed["held_id"], seed["quiet_id"]]))
+    assert "Enforced residency (measured)" in text
+    assert "waited 2700 ms (median 1350 ms, max 1800 ms) buying 7000 ms of warm prefix" in text
+    assert "below-floor (2)" in text and "over-capacity (1)" in text and "price (1)" in text
+    assert "left 1200 ms of prefix unprotected" in text
+    # Per server, so the fleet line can be traced to the one machine that paid it.
+    assert "enforced residency: consulted on 6 dispatches" in text
+    # The un-enforced machine contributes no line of its own — it is the control, not a zero.
+    enf_lines = [ln for ln in text.splitlines() if ln.strip().startswith("enforced residency:")]
+    assert len(enf_lines) == 1
+
+    # And the whole block vanishes from an un-enforced fleet, which is what every deployment's
+    # report looks like today: absence, not a misleading line of zeros.
+    plain = asyncio.run(_seed())
+    quiet_text = cli.render_text(_report([plain["hot_id"], plain["calm_id"]]))
+    assert "enforced residency" not in quiet_text.lower()
+
+
+def test_a_request_page_says_what_a_hold_cost_and_what_refused_one():
+    """The row-level half of #439, on the page someone opens when a request was slow.
+
+    The aggregate report answers "is this machine worth enforcing". This answers the question a
+    reader brings to one strange request: *did the router hold me, and for what*. Both answers come
+    from the same three columns, and the page has to distinguish the held row from the row the rule
+    looked at and refused — otherwise "residency is on" and "residency held nothing" are the same
+    sentence to whoever has to decide whether to leave it on.
+    """
+    seed = asyncio.run(_seed_enforced())
+    with TestClient(app) as c:
+        _login(c, seed["admin_name"], seed["admin_pass"])
+
+        held = c.get(f"/requests/{seed['held_row_id']}")
+        assert held.status_code == 200
+        assert "Held for residency" in held.text
+        assert "1,800" in held.text  # nsep-separated, the same reader every other figure uses
+        assert "buying about 4.7 s" in held.text
+
+        refused = c.get(f"/requests/{seed['declined_row_id']}")
+        assert refused.status_code == 200
+        assert "Hold declined by" in refused.text
+        assert HOLD_DECLINED_PRICE in refused.text

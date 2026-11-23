@@ -225,6 +225,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `model_access_mode` | `blocklist` \| `allowlist` \| `disabled` | `blocklist` | which models of this server are advertised/routable (#99, see 4.4a) |
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b). **Omitting it lets the router infer the flag once**, at the server's first fingerprint (#255) — naming either value is a human decision and no later fingerprint touches it |
+| `residency_enabled` | bool | `false` | conversation residency enforcement on this machine (#439, see 4.4h): a conversation at or above `conv_residency_floor_chars` keeps this server's (server, model) pair for its protection horizon, and an arrival from a different conversation waits out the rest of that horizon **before** taking a slot. Acts only while the fleet-wide `conv_residency_enabled` is on too. Nothing is inferred here — omitting it is "hold nothing here", not "let the router decide" |
 | `allow_nested_router` | bool | `false` | accept an engine URL that is another LLM Router instead of refusing it (#139, see 4.4c) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
@@ -289,6 +290,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "model_count": 0, "routable": false,
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false, "single_model_inferred": false, "single_model_evidence": null,
+  "residency_enabled": false,
   "allow_nested_router": false,
   "insecure_transport": false,
   "protocols": [],
@@ -344,7 +346,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `residency_enabled` (#439, see 4.4h), `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Measure one model here | `POST /servers/{id}/benchmark` (#413) | `{"model": "…"}` — three identical round trips of one **fixed** prompt, with the machine held and nothing waiting: `first_answer_ms` (pays any load plus a cold prefix), `resident_answer_ms` (pays neither), and `generate_ms` at a fixed output size. The response derives `discarded_prefill_ms` (`first − resident` — the prefill cache a hand-over throws away, which is #381's term and had never been measured), `prefill_ms_per_kchar` and `decode_tps`. `observed_load_ms` is this pair's median load from traffic at the moment of the run, returned **beside** the measured figures and never averaged with them. Refused 422 (model not advertised), 409 (anything in flight or queued), 429 (this machine's presses in 24 h — `benchmark_max_runs_per_day`), 403 (#292). Full contract in 4.4g |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
@@ -417,9 +419,11 @@ settings form, and a `POST /admin/api/v1/config` entry:
   goes into the record below rather than happening silently.
 - **An admin may only reduce.** Accepted on a foreign server: a lower `max_concurrent`, a `node_type`
   moved down the `fast → auto → slow` preference scale, `single_model_mode` on, `allow_nested_router`
-  closed (#139), `enabled: false`, and an availability change (#99) that hides models. Refused with
-  `403`, each offending field named, and nothing written: a higher cap, a more preferred node,
-  `single_model_mode` off, the nesting gate opened, or a hidden model made routable. Wire
+  closed (#139), `residency_enabled` off (#439), `enabled: false`, and an availability change (#99)
+  that hides models. Refused with `403`, each offending field named, and nothing written: a higher
+  cap, a more preferred node, `single_model_mode` off, the nesting gate opened, `residency_enabled`
+  on (#439: the holds spend the owner's other callers' waiting time, so switching a foreign
+  machine to enforced is not an administrator's call), or a hidden model made routable. Wire
   protocols are not on either list: they are what the engine's own probe reports and nobody can
   set them (#239), so there is nothing for this rule to judge — see 4.4d.
 - **An accepted foreign edit is recorded and announced.** One `serveredit` row per change carries who
@@ -855,7 +859,9 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   everything needed to send it a request — including knowing it is not taking one, which a grantee
   already learns from the `shared` card's badge and must not lose on the Dashboard.
 - **Withheld (arrives as `null`, never `0`)**: `connect_mode`, `node_type`, `max_concurrent`,
-  `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`,
+  `single_model_mode`, `residency_enabled` (#439, same reasoning as #98: it is the owner's
+    statement about how their machine spends its capacity), `serving_model`, `owner_id`, `owner`,
+    `active`, `queued`,
   `swaps_in_window`, `swap_refusals`, `swap_holds` (#333's swap counters — how often the router made
   that engine change models is a statement about its load), `ewma_ttfb_ms`,
   `ewma_latency_ms`, `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`,
@@ -970,6 +976,47 @@ owner runs their engine, so #206's read rule applies), the **`MEASURED` block of
 whole window, and this call's own response. The web surface is
 `POST /servers/{server_id}/benchmark` with `model` and `csrf_token` as form fields, and its button sits
 in that same column.
+
+### 4.4h Conversation residency enforcement (`residency_enabled`, #439)
+
+#165's residency planner answers a question at every dispatch: *would letting this request take this
+(server, model) pair interrupt a conversation whose cached prefix is expensive to rebuild, and what
+would holding the pair have cost and saved?* Through Phase 2b it recorded the answer and acted on
+none of it. `residency_enabled` on the server row, together with the fleet-wide
+`conv_residency_enabled`, is what makes it act:
+
+- A conversation whose prefix reaches `conv_residency_floor_chars` keeps the pair for its protection
+  horizon — `conv_residency_window_s` plus `conv_residency_deficit_turns` of the resident's own turn
+  cost.
+- An arriving request from a **different** conversation waits out the rest of that horizon **before**
+  it asks for a slot. It never waits inside one, so a hold cannot manufacture queue pressure, and it
+  never waits past `conv_residency_hold_cap_s`, which is the starvation floor. A client that closes
+  its connection while held stops being held (#169's switch, `cancel_queued_on_disconnect`, decides
+  whether that watching happens at all).
+- A continuation of the resident conversation is never held — it is what the window exists for.
+- A prefix that cannot fit the pair's own reported `context_length` is never protected: there is no
+  warm KV state to defend, so holding would spend a wait for a benefit that cannot exist. An engine
+  that reported no context length declines nothing — unknown is not "too big".
+- `conv_residency_enforce_ratio` above zero additionally requires the hold to save that multiple of
+  the wait it imposes. It defaults to **0**, meaning eligibility alone decides, because #438
+  measured `2.0` — the constant this file once carried — to be unreachable on a fleet whose turns
+  take tens of seconds. `conv_residency_credit_turns` sets how many re-prefills the hold is credited
+  with against a horizon charged in turns; 1 keeps #165's arithmetic.
+
+The switch is **per server** because the economics are per machine and were measured so (#438): a
+controlled interleaving run on one box in the reference fleet found the avoidable cost of
+interleaving to be ~10 ms per 1,000 canonical characters — that engine retains no prefix in either
+schedule, so a hold there defends nothing and only adds waiting — against a 1.97× interruption
+penalty on another box that retains a prefix and loses it under contention, where the same hold is
+worth roughly 16.6 seconds a turn. One global switch would have been the wrong answer on both.
+
+What enforcement did is on the row (`residency_wait_ms`, `residency_saved_ms`,
+`residency_declined_by`), which is what makes a machine's enforced week comparable with the same
+machine unenforced, and is also how a reader distinguishes "on and holding nothing" from "off".
+
+Both switches default off; a deployment that touches neither dispatches exactly as it did before
+enforcement existed. Turning it on for a server you do not own answers 403 — see the reduce-only rule
+in 4.4.
 
 
 ### 4.5 Model discovery cadence + manual refresh (#81)
@@ -1657,9 +1704,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 105 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 108 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **105 of the 128 settings fields**, and
+  **108 of the 131 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2091,10 +2138,26 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   Phase-3 decision). The decision is recorded on every served row
   (`shadow_conv_eligible`, `shadow_hold_ms`, `shadow_saved_ms`, `shadow_interrupt_id`) and never
   acts: enabling the shadow changes no admission decision, and while `conv_shadow_enabled` is off
-  (the default) those columns stay NULL and the router does no residency reasoning. All six knobs
-  — `conv_shadow_enabled`, `conv_residency_floor_chars`, `conv_residency_window_s`,
-  `conv_residency_deficit_turns`, `conv_residency_hold_cap_s`, `conv_prefill_ms_per_kchar` — are
-  runtime-editable on the Settings page and through `PUT /admin/api/v1/settings`.
+  (the default) those columns stay NULL and the router does no residency reasoning.
+- Enforcement (#439) is that block's measured half. The same endpoint and the same report root also
+  carry an `enforcement` block: `evaluated_dispatches` (rows the acting path was *asked* about — a
+  NULL `residency_wait_ms` means never asked, not declined, so a machine nobody switched on reports
+  0 rather than a verdict), `holds`, `wait_ms` / `wait_p50_ms` / `wait_max_ms` (what callers really
+  waited **before** taking a slot, not modelled), `saved_ms` (the re-prefill those holds were
+  buying), `saved_declined_ms` (the figures the rule weighed and refused to pay for, kept out of
+  `saved_ms` so the total is only what the waiting bought), and `declines`: the arrivals the gate
+  looked at and let through, counted by the rule that
+  refused — `below-floor`, `over-capacity`, `window-elapsed`, `price`. The root adds `servers`, the
+  names of the machines consulted at all, because #438 measured the economics per box and a blended
+  fleet figure would hide which machine was ever asked. It reads the three log columns
+  `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by`, and `scripts/thrash_report`
+  prints it beside the shadow's counterfactual — predicted savings against paid waits on one window
+  is the A/B the acting path exists to answer.
+- All nine conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
+  `conv_residency_floor_chars`, `conv_residency_window_s`, `conv_residency_deficit_turns`,
+  `conv_residency_hold_cap_s`, `conv_residency_enforce_ratio`, `conv_residency_credit_turns`,
+  `conv_prefill_ms_per_kchar` — are runtime-editable on the Settings page and through
+  `PUT /admin/api/v1/settings`.
 - `GET /analytics/flips?window=24h&limit=20` — the pin-displacement shadow (#352): what holding a
   client on the server its pin names is costing it, recorded at each dispatch and **never acted on**.
   `verdicts` counts the five answers over the rows the shadow judged only — a window with

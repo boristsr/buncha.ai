@@ -1,0 +1,557 @@
+"""Conversation residency enforcement (#439 Phase 3): a decision that holds.
+
+#165 shipped the residency planner as an instrument — `decide` answers what a residency window would
+have protected and what it would have cost, and the answer rides the log row touching nothing. This
+file covers the acting half: the same rule applied at the dispatch boundary, behind two switches —
+`conv_residency_enabled` fleet-wide **and** `Server.residency_enabled` per machine. It is per-server
+because #438 measured the economics per box: one machine in the reference fleet retained no prefix at
+all, so a hold there added waiting and defended nothing, against a 1.97× interruption penalty on
+another that retains a prefix and loses it under contention.
+
+Covered, in the order the risk sits:
+
+* **Off is byte-identical.** Neither switch on: the acting path never asks, the planner keeps no
+  state, and the enforcement columns stay NULL.
+* **The four refusals.** A hold is worth making only where the prefix is real, so the answer names
+  which rule stopped it: `below-floor`, `over-capacity`, `window-elapsed`, `price`. A refusal is an
+  answer and is recorded as one; only "never asked" stays NULL (#66).
+* **The capacity gate in both directions.** A prefix larger than the context window the engine
+  reported protects nothing; an engine that reported no window declines nothing, because refusing on
+  a guess would be inventing a fact.
+* **The starvation floor.** `conv_residency_hold_cap_s` is what a hold can never exceed.
+* **The wait is taken before `acquire_slot`, not inside one.** This is the placement the design rests
+  on: a held caller occupies no engine, so a hold cannot manufacture the queue pressure its own cost
+  side is measured against. Asserted against a busy single-slot machine, where the two placements
+  produce different `queue_wait_ms` — the failure a future refactor would introduce.
+* **The ledger can answer the A/B.** `residency_wait_ms` / `residency_saved_ms` /
+  `residency_declined_by` distinguish held, admitted-and-asked, and never-asked.
+* **#141's direction on the new flag.** An admin may switch residency off on a foreign server and not
+  on: a hold spends that owner's other callers' waiting time.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import socket
+import time
+
+import httpx
+import pytest
+import uvicorn
+from fastapi import FastAPI, Request
+from sqlmodel import select
+
+from llm_router.admin.server_authority import reduction_refusal
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
+from llm_router.db import get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    RequestLog,
+    Server,
+    ShareScope,
+    User,
+)
+from llm_router.proxy.discovery import discover_server
+from llm_router.routing.conversation import ConvIdentity
+from llm_router.routing.log_writer import flush_logs
+from llm_router.routing.residency import (
+    HOLD_DECLINED_BELOW_FLOOR,
+    HOLD_DECLINED_CAPACITY,
+    HOLD_DECLINED_PRICE,
+    HOLD_DECLINED_WINDOW,
+    residency_planner,
+)
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+
+# The context window passed to the planner in tests that are not about the capacity gate. Wide
+# enough that a 40,000-character chain is comfortably inside it, so the gate never fires by accident
+# in a test about something else.
+_CTX_WINDOW = 128_000
+# A window narrow enough to put a 40,000-character chain clearly past it at 4 chars/token — the
+# capacity gate's own test value.
+_SMALL_WINDOW = 4_096
+# The slow model's engine-side delay, and the floor above which a chain is residency-sized.
+_SLOW_MS = 900
+_FLOOR = 1_000
+
+engine_app = FastAPI()
+
+
+@engine_app.get("/v1/models")
+async def _models(request: Request):
+    port = request.url.port
+    return {"object": "list", "data": [
+        {"id": f"chat-{port}", "object": "model", "owned_by": "mock", "context_length": _CTX_WINDOW},
+        {"id": f"slow-{port}", "object": "model", "owned_by": "mock", "context_length": _CTX_WINDOW},
+        # A model whose engine says nothing about its window: the capacity gate's other half.
+        {"id": f"bare-{port}", "object": "model", "owned_by": "mock"},
+    ]}
+
+
+@engine_app.post("/v1/chat/completions")
+async def _chat(request: Request):
+    body = await request.json()
+    model = body.get("model") or ""
+    if model.startswith("slow-"):
+        await asyncio.sleep(_SLOW_MS / 1000.0)
+    return {
+        "id": "c", "object": "chat.completion", "model": model,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    }
+
+
+# --------------------------------------------------------------------------- harness
+@contextlib.contextmanager
+def _settings(**overrides):
+    """Override live settings on the cached instance (restored afterwards)."""
+    s = get_settings()
+    prev = {k: getattr(s, k) for k in overrides}
+    for k, v in overrides.items():
+        setattr(s, k, v)
+    try:
+        yield
+    finally:
+        for k, v in prev.items():
+            setattr(s, k, v)
+
+
+@contextlib.contextmanager
+def _planner(**overrides):
+    """Planner state isolated to one test, with the enforcement knobs pinned to given values."""
+    residency_planner.clear()
+    with _settings(**overrides):
+        yield
+    residency_planner.clear()
+
+
+def _conv(conv_id: str, chain_chars: int) -> ConvIdentity:
+    return ConvIdentity(conversation_id=conv_id, turn_no=1, prefix_blocks=0, chain_chars=chain_chars)
+
+
+def _enforce(**overrides) -> dict:
+    """The enforcement knobs with everything else pinned to known values.
+
+    `enforce_ratio` 0 and `credit_turns` 1 are the shipped defaults, so a test that does not name
+    them is testing the behaviour an operator gets without tuning anything.
+    """
+    base = {
+        "conv_residency_enabled": True, "conv_shadow_enabled": False,
+        "model_evict_shadow_enabled": False,
+        "conv_residency_floor_chars": _FLOOR, "conv_residency_window_s": 4,
+        "conv_residency_deficit_turns": 0, "conv_residency_hold_cap_s": 300,
+        "conv_prefill_ms_per_kchar": 250.0, "conv_residency_enforce_ratio": 0.0,
+        "conv_residency_credit_turns": 1.0, "conv_ttl_s": 1_800,
+    }
+    return {**base, **overrides}
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> str:
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        session.add(ClientKey(user_id=user_id, name="enforce-key", key_hash=hash_token(raw),
+                              key_prefix="sk-lr-test", priority=KeyPriority.medium))
+        await session.commit()
+    return raw
+
+
+async def _create_direct_server(owner_id: int, engine_port: int, *, name: str,
+                                residency_enabled: bool = False,
+                                max_concurrent: int = 1) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", share_scope=ShareScope.owner,
+            residency_enabled=residency_enabled, max_concurrent=max_concurrent,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    await discover_server(server_id)
+    return server_id
+
+
+async def _send(router_port: int, key: str, model: str, marker: str) -> httpx.Response:
+    async with httpx.AsyncClient(timeout=60) as client:
+        return await client.post(
+            f"http://127.0.0.1:{router_port}/v1/chat/completions",
+            json={"model": model, "messages": [{"role": "user", "content": marker}]},
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+
+async def _rows(model: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model).order_by(RequestLog.id)
+        )).all())
+
+
+# --------------------------------------------------------------------------- off is zero work
+
+def test_enforcement_knobs_are_runtime_tunable():
+    from llm_router.settings_runtime import RUNTIME_SETTINGS
+
+    assert {"conv_residency_enabled", "conv_residency_enforce_ratio",
+            "conv_residency_credit_turns"} <= set(RUNTIME_SETTINGS)
+
+
+def test_enforcement_off_never_asks_and_keeps_no_state():
+    # Both shadows off and enforcement off: the pair table stays empty, so there is nothing for an
+    # acting path to hold on to, and the answer is "not asked" (None) rather than a verdict.
+    with _planner(conv_residency_enabled=False, conv_shadow_enabled=False,
+                  model_evict_shadow_enabled=False):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        assert residency_planner._pairs == {}
+        assert residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_001.0) is None
+
+
+def test_the_global_switch_alone_fills_state_but_holds_nothing():
+    # Enforcement on, the shadow off: the pair table still fills, because the acting path is the
+    # reader a missing row would silently defeat — an operator who switched residency on without the
+    # shadow would otherwise get a machine that never holds anything.
+    with _planner(**_enforce(conv_shadow_enabled=False)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        assert (1, "m") in residency_planner._pairs
+
+
+# --------------------------------------------------------------------------- the refusals
+
+def test_a_continuation_of_the_resident_is_never_held():
+    with _planner(**_enforce()):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("big", 42_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None
+        assert h.wait_ms is None and h.declined_by is None
+
+
+def test_below_the_floor_declines_by_name():
+    with _planner(**_enforce()):
+        residency_planner.note_dispatch(1, "m", _conv("small", _FLOOR - 1), now=1_000.0)
+        residency_planner.note_completion(1, "m", "small", ok=True, latency_ms=500, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_BELOW_FLOOR
+
+
+def test_over_the_engine_s_reported_window_declines_by_name():
+    # 40,000 canonical characters at 4 chars/token is 10,000 tokens, past even the 1.25× margin on a
+    # 4,096-token window. Defending it would hold a machine for a KV state that cannot exist.
+    with _planner(**_enforce()):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_SMALL_WINDOW, now=1_002.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_CAPACITY
+
+
+def test_an_engine_that_reported_no_window_declines_nothing():
+    # Unknown is not "too big". Refusing a hold on a guess would invent a fact the engine never said.
+    with _planner(**_enforce()):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        for unknown in (None, 0):
+            h = residency_planner.hold_before_dispatch(
+                1, "m", _conv("other", 40_000), context_length=unknown, now=1_002.0)
+            assert h is not None and h.wait_ms is not None
+            assert h.declined_by is None
+
+
+def test_a_prefix_inside_the_margin_is_protected():
+    # The gate wants a clear overshoot: 12,000 characters is 3,000 tokens, under a 4,096 window.
+    with _planner(**_enforce()):
+        residency_planner.note_dispatch(1, "m", _conv("big", 12_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_SMALL_WINDOW, now=1_002.0)
+        assert h is not None and h.wait_ms is not None and h.declined_by is None
+
+
+def test_an_elapsed_window_declines_and_fair_interleaving_resumes():
+    with _planner(**_enforce(conv_residency_window_s=1)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        # 1 s horizon from 1001; at 1003 it has run out and nothing further extends it.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_003.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_WINDOW
+
+
+def test_the_price_gate_refuses_only_when_it_is_asked_to():
+    # 40,000 characters prices at 10,000 ms of avoided prefill. The horizon is 10 s from the resident's
+    # last completion, so at t+1 s of that the hold is 9,000 ms left plus the resident's 1,000 ms
+    # in-flight turn = 10,000 ms of wait. Ratio 2.0 demands 10,000 >= 2 × 10,000, and that fails.
+    overrides = _enforce(conv_residency_enforce_ratio=2.0, conv_residency_window_s=10)
+    with _planner(**overrides):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None
+        assert h.saved_ms == 10_000
+        assert h.wait_ms is None and h.declined_by == HOLD_DECLINED_PRICE
+        assert h.interrupt_id == "big"  # the row still names who it would have protected
+
+    # The same traffic at ratio 0: eligibility alone decides, which is the shipped default. #438
+    # measured a fixed 2.0 to be unreachable on a decode-dominated fleet, so the constant used to
+    # return this verdict before the traffic had been looked at.
+    with _planner(**_enforce(conv_residency_enforce_ratio=0.0)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None and h.wait_ms is not None and h.declined_by is None
+
+
+def test_credit_turns_moves_the_price_verdict():
+    # Crediting the horizon's turns rather than one re-prefill compares like with like, and is what
+    # makes the ratio above meaningful instead of pricing a three-turn cost against a one-turn gain.
+    with _planner(**_enforce(conv_residency_enforce_ratio=2.0, conv_residency_window_s=10,
+                             conv_residency_credit_turns=3.0)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None
+        assert h.saved_ms == 30_000
+        assert h.wait_ms is not None and h.declined_by is None
+
+
+def test_the_hold_cap_is_the_starvation_floor():
+    # A 600 s horizon from a conversation nobody could ask a caller to wait behind: the cap is what
+    # bounds it, and it bounds it exactly.
+    with _planner(**_enforce(conv_residency_window_s=600)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        assert h is not None and h.wait_ms == 300_000
+
+
+def test_the_hold_is_horizon_left_plus_the_resident_s_in_flight_turn():
+    # No mid-turn preemption: the batch drains at the boundary, so the interrupter pays the remainder
+    # of the horizon *and* the resident's turn estimate.
+    with _planner(**_enforce(conv_residency_window_s=10, conv_residency_deficit_turns=2)):
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_001.0)
+        # Horizon = 10 s + 2 × 1 s = 12 s from 1001 → 8,000 ms left at 1005, plus the 1,000 ms turn.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_005.0)
+        assert h is not None and h.wait_ms == 9_000
+
+
+# --------------------------------------------------------------------------- the hold's clock
+
+def test_a_hold_abandons_when_the_caller_leaves():
+    from llm_router.proxy.router import _await_residency_hold
+
+    async def _already_gone() -> bool:
+        return True
+
+    async def _go():
+        return await _await_residency_hold(5_000, _already_gone)
+
+    # The caller was gone before the first slice: the hold costs nothing, and the ledger records the
+    # 0 it actually spent rather than the 5,000 ms someone asked for.
+    assert asyncio.run(_go()) == 0
+
+
+def test_a_hold_measures_what_it_actually_waited():
+    from llm_router.proxy.router import _await_residency_hold
+
+    async def _go():
+        start = time.monotonic()
+        waited = await _await_residency_hold(300, None)
+        return waited, time.monotonic() - start
+
+    waited, elapsed = asyncio.run(_go())
+    assert waited == 300
+    assert 0.28 <= elapsed < 0.8
+
+
+# --------------------------------------------------------------------------- the acting path
+
+@pytest.mark.slow
+def test_a_held_caller_pays_nothing_toward_the_queue():
+    """The placement the design rests on: the wait happens before `acquire_slot`, not inside it.
+
+    One server, `max_concurrent` 1, an engine that holds the request for ~900 ms. Conversation A
+    occupies the machine; conversation B arrives while it is in flight and is held for the residency
+    horizon (4 s), which is longer than A's remaining engine time.
+
+    Held **before** the slot — what ships — B's wait is the hold, the slot is free when the hold
+    ends, and `queue_wait_ms` is ~0. Held **inside** a slot — the refactor that would silently
+    defeat the point — B would first queue behind A, and `queue_wait_ms` would carry A's remaining
+    ~900 ms on top of the hold. Asserting the queue window is near-zero is therefore a real check on
+    the code's placement, not a restatement of the row.
+    """
+    port = _free_port()
+
+    async def _go() -> list[RequestLog]:
+        engine_port, router_port = _free_port(), _free_port()
+        engine = await _start(engine_app, engine_port)
+        router = await _start(router_app, router_port)
+        try:
+            admin_id = await _admin_id()
+            key = await _create_key(admin_id)
+            server_id = await _create_direct_server(
+                admin_id, engine_port, name=f"enf-a-{port}", residency_enabled=True)
+            model = f"slow-{engine_port}"
+            with _settings(**_enforce(conv_residency_window_s=4)):
+                residency_planner.clear()
+                first = asyncio.create_task(_send(router_port, key, model, "A" * 4_000))
+                await asyncio.sleep(0.15)  # A is in flight and owns the pair
+                second = asyncio.create_task(_send(router_port, key, model, "B" * 4_000))
+                r1, r2 = await asyncio.gather(first, second)
+                assert r1.status_code == 200 and r2.status_code == 200
+            return await _rows(model)
+        finally:
+            await _shutdown(engine, router)
+
+    rows = asyncio.run(_go())
+    assert len(rows) == 2
+    first, second = rows
+    # A: residency was consulted, nothing was resident, so it went through — recorded as 0, not NULL.
+    assert first.residency_wait_ms == 0
+    assert first.residency_declined_by is None
+    # B: held, and the hold is the residency horizon (4 s) plus A's turn estimate, capped at 300 s.
+    assert second.residency_declined_by is None
+    assert second.residency_saved_ms and second.residency_saved_ms > 0
+    assert second.residency_wait_ms and second.residency_wait_ms >= 2_000
+    # The placement assertion: B's wait is *not* queue time. Under hold-inside-the-slot this carries
+    # most of A's remaining ~900 ms and the check fails.
+    assert second.queue_wait_ms is not None and second.queue_wait_ms < 300
+    assert all(r.status == 200 for r in rows)
+
+
+def test_the_per_server_flag_off_is_byte_identical_to_enforcement_off():
+    # The global switch on, this machine not flagged: the acting path is never consulted and the
+    # columns stay NULL. This is the A/B's control leg, so "off" has to mean nothing was asked.
+    port = _free_port()
+
+    async def _go() -> list[RequestLog]:
+        engine_port, router_port = _free_port(), _free_port()
+        engine = await _start(engine_app, engine_port)
+        router = await _start(router_app, router_port)
+        try:
+            admin_id = await _admin_id()
+            key = await _create_key(admin_id)
+            model = f"chat-{engine_port}"
+            await _create_direct_server(admin_id, engine_port, name=f"enf-b-{port}",
+                                        residency_enabled=False)
+            with _settings(**_enforce()):
+                residency_planner.clear()
+                for marker in ("A", "B"):
+                    r = await _send(router_port, key, model, marker * 4_000)
+                    assert r.status_code == 200
+            return await _rows(model)
+        finally:
+            await _shutdown(engine, router)
+
+    rows = asyncio.run(_go())
+    assert len(rows) == 2
+    assert all(r.residency_wait_ms is None for r in rows)
+    assert all(r.residency_declined_by is None for r in rows)
+
+
+def test_enforcement_off_leaves_the_columns_null():
+    port = _free_port()
+
+    async def _go() -> list[RequestLog]:
+        engine_port, router_port = _free_port(), _free_port()
+        engine = await _start(engine_app, engine_port)
+        router = await _start(router_app, router_port)
+        try:
+            admin_id = await _admin_id()
+            key = await _create_key(admin_id)
+            model = f"chat-{engine_port}"
+            # Machine flagged, global switch off: nothing asks, nothing is recorded (#66).
+            await _create_direct_server(admin_id, engine_port, name=f"enf-c-{port}",
+                                        residency_enabled=True)
+            with _settings(**{**_enforce(), "conv_residency_enabled": False}):
+                residency_planner.clear()
+                for marker in ("A", "B"):
+                    r = await _send(router_port, key, model, marker * 4_000)
+                    assert r.status_code == 200
+            return await _rows(model)
+        finally:
+            await _shutdown(engine, router)
+
+    rows = asyncio.run(_go())
+    assert len(rows) == 2
+    assert all(r.residency_wait_ms is None for r in rows)
+
+
+# --------------------------------------------------------------------------- ownership (#141)
+
+def test_a_foreign_admin_may_switch_residency_off_but_not_on():
+    # `reduction_refusal` is the single gate all three write surfaces share. The direction here is the
+    # opposite of the other four knobs: enforcement does not ask the machine for more work, it makes
+    # that owner's other callers wait, so off is the reduction and on is not an admin's call.
+    server = Server(owner_id=1, name="foreign-1", connect_mode=ConnectMode.direct,
+                    engine_url="http://127.0.0.1:9", share_scope=ShareScope.owner,
+                    residency_enabled=False)
+    assert reduction_refusal(server, 2, residency_enabled=True) is not None
+    server_on = Server(owner_id=1, name="foreign-2", connect_mode=ConnectMode.direct,
+                       engine_url="http://127.0.0.1:9", share_scope=ShareScope.owner,
+                       residency_enabled=True)
+    assert reduction_refusal(server_on, 2, residency_enabled=False) is None
+    assert reduction_refusal(server, 2, residency_enabled=False) is None
+    # The owner is answering for their own machine: no refusal either way.
+    assert reduction_refusal(server_on, 1, residency_enabled=True) is None

@@ -129,6 +129,28 @@ def render_text(report: dict) -> str:
             "on for a while: it changes nothing and shows what residency scheduling would have done.)"
         )
 
+    # #439: the acting half, printed beside the shadow rather than instead of it. A machine with
+    # enforcement off reports 0 evaluated and no line, so an A/B reads as one fleet report where the
+    # enforced box states what it paid and the others state only what was predicted for them.
+    enf = report.get("enforcement") or {}
+    if enf.get("evaluated_dispatches"):
+        declines = enf.get("declines") or {}
+        on = ", ".join(enf.get("servers") or []) or "?"
+        lines.append(
+            f"Enforced residency (measured): consulted on {enf['evaluated_dispatches']} dispatches"
+            f" on {on}, held {enf['holds']} | callers waited {_fmt(enf['wait_ms'], ' ms')} "
+            f"(median {_fmt(enf['wait_p50_ms'], ' ms')}, max {_fmt(enf['wait_max_ms'], ' ms')}) "
+            f"buying {_fmt(enf['saved_ms'], ' ms')} of warm prefix"
+        )
+        if declines:
+            refused = "    holds refused by rule: " + ", ".join(
+                f"{rule} ({n})" for rule, n in sorted(declines.items(), key=lambda kv: -kv[1])
+            )
+            if enf.get("saved_declined_ms"):
+                refused += (f" — the refusals left {_fmt(enf['saved_declined_ms'], ' ms')} of prefix"
+                            " unprotected (figures the rule weighed and declined to pay for)")
+            lines.append(refused)
+
     calib = report["floor_calibration"]
     if calib:
         lines.append("Residency-floor calibration (per conversation size, all servers):")
@@ -204,6 +226,27 @@ def render_text(report: dict) -> str:
                     f"{p['interrupt_id'][:12]} ({p['holds']}x, {_fmt(p['saved_ms'], ' ms')})"
                     for p in sh["top_protected"]
                 ))
+            enf = s.get("enforcement") or {}
+            if enf.get("evaluated_dispatches"):
+                # Only printed where the rule was actually consulted, so a fleet A/B reads as the
+                # one machine that paid, against the ones that only predicted. `declines` is the
+                # answer to "I switched it on and nothing happened": below the floor, over the
+                # context window, the horizon elapsed, or refused on price.
+                lines.append(
+                    f"    enforced residency: consulted on {enf['evaluated_dispatches']} dispatches,"
+                    f" held {enf['holds']} times | callers waited {_fmt(enf['wait_ms'], ' ms')}"
+                    f" (median {_fmt(enf['wait_p50_ms'], ' ms')}, max {_fmt(enf['wait_max_ms'], ' ms')})"
+                    f" buying {_fmt(enf['saved_ms'], ' ms')} of warm prefix"
+                )
+                if enf["declines"]:
+                    refused = "      holds refused by rule: " + ", ".join(
+                        f"{rule} ({n})" for rule, n in sorted(
+                            enf["declines"].items(), key=lambda kv: -kv[1])
+                    )
+                    if enf.get("saved_declined_ms"):
+                        refused += (f" — left {_fmt(enf['saved_declined_ms'], ' ms')} of prefix"
+                                    " unprotected")
+                    lines.append(refused)
         lines.append("")
 
     pairs = [p for p in report["pairs"] if p["served_identity"]][:10]

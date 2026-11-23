@@ -2635,6 +2635,15 @@ def _request_row(
         # would have interrupted.
         "shadow_conv_eligible": log.shadow_conv_eligible, "shadow_hold_ms": log.shadow_hold_ms,
         "shadow_saved_ms": log.shadow_saved_ms, "shadow_interrupt_id": log.shadow_interrupt_id,
+        # #439: the acting half on this same row, kept beside the counterfactual rather than merged
+        # into it. `residency_wait_ms` is what this caller actually waited **before** a slot was taken
+        # — 0 means residency was consulted and the arrival went straight through, NULL that it never
+        # was — `residency_declined_by` names the rule that refused a considered hold, and
+        # `residency_saved_ms` is the re-prefill the hold was buying. A request page that showed the
+        # shadow and not this half would let an operator read "the rule would have held" while the
+        # router really did hold, or the other way round.
+        "residency_wait_ms": log.residency_wait_ms, "residency_saved_ms": log.residency_saved_ms,
+        "residency_declined_by": log.residency_declined_by,
         "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
         # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
         # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

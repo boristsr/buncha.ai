@@ -624,7 +624,11 @@ STATE_WORDS: frozenset[str] = frozenset({
     # leave both spellings alone there, so the chip and the prose that explains it cannot drift apart
     # the way a renamed state would. `shared` in particular is what an owner reads to know why a
     # column is empty; the decoration is the only thing a locale is allowed to add to it.
-    "shared", "single-model",
+    # ...and #439's third chip on the same row. `residency` is the one of the three that describes a
+    # behaviour the machine is spending other callers' waiting time on, so it is the chip an operator
+    # reads before deciding whether the A/B they are running is running where they think it is; it
+    # also rides the same tooltip rule as the two above it.
+    "shared", "single-model", "residency",
     # The tombstone badge (#391, `virtual.html`; `servers.html` and `users.html` wear the same word on
     # their deleted rows, so naming it here says one badge means one thing on all three pages). A
     # deleted row is not gone — it is a row in a *condition*, kept visible so a name a client still

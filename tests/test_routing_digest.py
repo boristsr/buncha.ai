@@ -714,6 +714,14 @@ def test_detail_row_carries_the_conversation_and_shadow_columns_the_listing_adde
     assert view["backlog_alt_startable"] == "loadable"
     assert view["conversation_id"] == CONV_A and view["conv_turn_no"] == 4
     assert view["shadow_interrupt_id"] == CONV_B
+    # #439: the acting half rides the same dict for the same reason `_request_row` exists at all — a
+    # detail page with its own row builder would be a second masking rule, and this is the assertion
+    # that stops the two surfaces drifting apart again. Every row in this dataset was written by a
+    # router with neither enforcement switch on, so all three read NULL: "never asked", which the
+    # detail page must say out loud rather than render as a zero.
+    for key in ("residency_wait_ms", "residency_saved_ms", "residency_declined_by"):
+        assert key in view, key
+        assert view[key] is None, key
     # The same row through the two surfaces is the same dict, which is the point of extracting
     # `_request_row`: a detail page with its own row builder would be a second masking rule.
     for key, value in view.items():
@@ -786,6 +794,11 @@ def test_request_detail_is_linked_from_the_log_and_shows_the_verdicts():
         assert "Rotation-lease shadow" in detail.text
         assert "rotation" in detail.text
         assert LEASE_RESIDENT in detail.text
+        # #439: and the acting half states its own absence. Every row in this dataset was written by a
+        # router with neither enforcement switch on, so the page says the rule was never asked rather
+        # than showing a zero — the same discipline that makes the shadow block above say "did not
+        # weigh this dispatch" instead of printing 0 ms (#66).
+        assert "Residency enforcement was never asked about this dispatch" in detail.text
 
     # A row a normal user has no claim on answers the same sentence as a row that does not exist.
     with TestClient(app) as c:

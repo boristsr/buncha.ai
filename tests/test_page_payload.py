@@ -106,7 +106,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 186 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 194 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and 🎲 rolls another. Both are the copy this ticket asked for; nothing else
@@ -124,9 +124,18 @@ REVIEW_BUDGETS: dict[str, int] = {
     # model row, which is the only way that distinction survives being pasted into a chat. Nothing was
     # shortened to fit; the column is stacked inside its cell rather than widening the table, which is
     # what `style.css`'s `.measured-cell` is for.
+    #
+    # #439 adds the residency control: a **Hold conversations here** checkbox on every owned card (with
+    # the tooltip that says a hold spends this machine's other callers' waiting time, and the sentence
+    # saying it does nothing until the fleet-wide switch is on too), the same state as a read-only line
+    # on a foreign owner's card, a `residency` chip on each card and on the detail partial, and a tail
+    # marker on the collapsed connection summary — 186,527 bytes before it, 193,945 after (+7,418). The
+    # growth is one switch per card plus the copy that makes its two-halves condition impossible to
+    # misread, and nothing was shortened to fit: an operator deciding whether to hold a machine's model
+    # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 210 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
+    "/settings": 222 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
     # posts through, the sentence naming its four answers, the warning line a mis-pointed Gotify URL
     # earns, and a longer tooltip on `notify_gotify_url` saying why a trailing fragment delivers
     # nothing. 198,272 bytes with all of that on the fixture, against the 192 KB this line used to
@@ -153,6 +162,16 @@ REVIEW_BUDGETS: dict[str, int] = {
     # #378: the figures for #393's, #400's and #409's controls, one of which is what actually crossed the
     # ceiling. Nothing was shortened to fit, and nothing should be — these are the knobs an operator reads
     # from a tablet in a container they cannot shell into.
+    #
+    # #439 raises it again, for three more fields on the residency card: `conv_residency_enabled` (the
+    # switch that makes a hold real rather than recorded), `conv_residency_enforce_ratio` (how much a hold
+    # must save, and why it moved to 0), and `conv_residency_credit_turns` (how many re-prefills one hold
+    # is credited with) — 210,199 bytes before them, 221,589 after (+11,390). The three explanations are
+    # long because each one carries a fact an operator cannot get from the label: that the switch does
+    # nothing without the per-server checkbox (#438 measured the economics per box, so a fleet-wide "on"
+    # would have held a machine that retains no prefix), that the old fixed 2.0 was unreachable on turns
+    # costing tens of seconds, and that the horizon charges more turns than the saving claims. Nothing was
+    # shortened to fit.
     "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about

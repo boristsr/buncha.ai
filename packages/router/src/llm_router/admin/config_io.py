@@ -243,6 +243,10 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
             "share_scope": s.share_scope.value,
             # #98: single-model admission flag round-trips through the config document.
             "single_model_mode": s.single_model_mode,
+            # #439: residency enforcement round-trips too — a fleet declared in one document
+            # restores with the same machines holding conversations, and the #243 rule still
+            # refuses an admin turning it *on* for somebody else's server.
+            "residency_enabled": s.residency_enabled,
             # #139: the nested-router opt-in round-trips too — an exported fleet that
             # deliberately routes through another router must restore with the gate open.
             "allow_nested_router": s.allow_nested_router,
@@ -520,6 +524,11 @@ def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
         single_model_mode=(
             bool(entry["single_model_mode"]) if entry.get("single_model_mode") is not None else None
         ),
+        # #439: residency enforcement, declarative like the flag above. Absent in exports
+        # predating #439 → no change, so an old document never switches a machine's holds on.
+        residency_enabled=(
+            bool(entry["residency_enabled"]) if entry.get("residency_enabled") is not None else None
+        ),
         allow_nested_router=(
             bool(entry["allow_nested_router"]) if entry.get("allow_nested_router") is not None else None
         ),
@@ -677,6 +686,9 @@ async def _apply_servers(
                 ),
                 # #139 (additive): absent in exports predating #139 → default gate.
                 allow_nested_router=bool(entry.get("allow_nested_router") or False),
+                # #439: residency enforcement at creation (default False = today's fair
+                # interleaving). No ownership stamp, because nothing is ever inferred here.
+                residency_enabled=bool(entry.get("residency_enabled") or False),
                 # #99: availability control on create (mode defaults to blocklist, selection empty).
                 model_access_mode=ModelAccessMode(
                     entry.get("model_access_mode") or ModelAccessMode.blocklist.value
@@ -766,6 +778,12 @@ async def _apply_servers(
             # opening it owner-only, so an admin's entry can only close a foreign server's gate.
             if allowed.allow_nested_router is not None:
                 existing.allow_nested_router = allowed.allow_nested_router
+            # #439: declarative like the flags above — a present key applies, an absent one leaves
+            # the server's setting alone. `split_import_changes` already routed this through the
+            # reduce-only gate, so on a foreign server this line can only ever be switching holds
+            # *off*; turning them on for somebody else's machine is refused before it gets here.
+            if allowed.residency_enabled is not None:
+                existing.residency_enabled = allowed.residency_enabled
             # #207: declarative like the flags above — a present label applies, "" clears it back
             # to none, an absent key leaves the server's label alone (an import of an older export
             # must not strip a label the instance has since acquired). Renaming is a lever an admin

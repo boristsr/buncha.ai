@@ -378,6 +378,33 @@ def _model_family(sm: ServerModel | None, path: str, model: str) -> str:
     return _PATH_FAMILIES.get(path, "chat")
 
 
+async def _await_residency_hold(wait_ms: int,
+                                disconnect_check: Callable[[], Awaitable[bool]] | None) -> int:
+    """Wait out a residency hold (#439), in slices, and stop early if the caller walks away.
+
+    Slicing rather than one long `sleep` is what keeps #169's discipline on this path: a caller that
+    closes its connection while held is not allowed to keep being held, because a hold spends engine
+    availability on a request nobody wants any more. `disconnect_check` is injected by the caller for
+    the same reason the scheduler's is (#169) — waiting for a client's transport is not routing's
+    business to know how to do.
+
+    Returns the milliseconds actually waited, so the ledger records what was spent rather than what
+    was planned: a caller that abandons a 300 s hold after 4 s spent 4 s, and the fleet's residency
+    cost is the sum of those, not the sum of the ceilings.
+    """
+    waited = 0
+    while waited < wait_ms:
+        if disconnect_check is not None and await disconnect_check():
+            return waited
+        slice_ms = min(wait_ms - waited, _HOLD_POLL_MS)
+        await asyncio.sleep(slice_ms / 1000.0)
+        waited += slice_ms
+    return waited
+
+
+_HOLD_POLL_MS = 250  # disconnect granularity while held: responsive, and cheap next to a 300 s ceiling
+
+
 @dataclass
 class Choice:
     server: Server
@@ -418,6 +445,16 @@ class _Ctx:
     shadow_hold_ms: int | None = None
     shadow_saved_ms: int | None = None
     shadow_interrupt_id: str | None = None
+    # #439 Phase 3 residency enforcement for this attempt, filled only where a hold could have been
+    # made at all: `conv_residency_enabled` on *and* this server flagged `residency_enabled`.
+    # `residency_wait_ms` is what this caller actually waited before a slot was taken (0 when
+    # residency was consulted and the arrival was allowed through — a continuation of the resident,
+    # or a conversation below the floor). `residency_declined_by` is the rule that refused a hold
+    # that was considered. All three stay None when residency was never consulted, which keeps "not
+    # evaluated" distinct from "evaluated and admitted" (#66).
+    residency_wait_ms: int | None = None
+    residency_saved_ms: int | None = None
+    residency_declined_by: str | None = None
     # #352 shadow displacement verdict for this attempt, evaluated at the same dispatch boundary as
     # the residency shadow above and for the same reason: the answer rides the log row and changes
     # nothing. All three stay None when no question was asked (shadow off, no pin, or the pinned
@@ -599,6 +636,8 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # untouched deployment reads "not evaluated" rather than "no protection needed" (#66).
         "shadow_conv_eligible": ctx.shadow_conv_eligible, "shadow_hold_ms": ctx.shadow_hold_ms,
         "shadow_saved_ms": ctx.shadow_saved_ms, "shadow_interrupt_id": ctx.shadow_interrupt_id,
+        "residency_wait_ms": ctx.residency_wait_ms, "residency_saved_ms": ctx.residency_saved_ms,
+        "residency_declined_by": ctx.residency_declined_by,
         # #352: the displacement counterfactual for this dispatch — why holding the pin was or was
         # not worth its cache, which machine the pin named, and what a rebuild there would cost. The
         # wait a flip would have removed is this row's own `queue_wait_ms`, so the two halves of the
@@ -2268,6 +2307,55 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 ctx.shadow_hold_ms = shadow.hold_ms
                 ctx.shadow_saved_ms = shadow.saved_ms
                 ctx.shadow_interrupt_id = shadow.interrupt_id
+
+        # #439 Phase 3: the acting half of the residency rule, and the only point in this walk where
+        # the router makes a caller wait for something other than a free slot. Consulted per request,
+        # so flipping a server's `residency_enabled` takes effect on the next dispatch with no reload
+        # and no cache to invalidate.
+        #
+        # The wait is taken **before** `acquire_slot` and never inside one: a held caller occupies no
+        # engine, so a hold cannot manufacture the queue pressure its own cost side is measured
+        # against. Two deliberate costs of that placement, both accepted for being measurable: a held
+        # caller that then meets a full queue pays the wait and hops (#314), and the wait is not
+        # charged to `queue_wait_ms`, because #211's three windows describe waiting for a slot and
+        # this is waiting for a different reason. Reading a held request means adding the two.
+        #
+        # A planner fault must not affect routing, same discipline as the Phase-1 instrument and the
+        # shadow immediately above: on an exception the request proceeds exactly as it would have.
+        if conv is not None and ch.model is not None and ch.server.residency_enabled:
+            try:
+                hold = residency_planner.hold_before_dispatch(
+                    ch.server.id,
+                    ch.model,
+                    conv,
+                    # The row's own reported context window (#85/#218). A prefix that cannot fit it
+                    # has no warm KV to defend, so holding here would spend this caller's wait for a
+                    # benefit that physically cannot exist. None stays "the engine said nothing" and
+                    # declines nothing.
+                    context_length=getattr(ch.sm, "context_length", None),
+                )
+            except Exception:  # never let a residency decision break a request
+                hold = None
+            if hold is not None:
+                # An answer was given, so the row records that it was — including the wait-free
+                # answers (a continuation of the resident, a chain below the floor, the window
+                # elapsed), which is how a reader tells "residency consulted, nothing to protect"
+                # from "residency never consulted" (#66). `declined_by` names the rule for the ones
+                # that had a resident and still let the arrival through.
+                ctx.residency_declined_by = hold.declined_by
+                ctx.residency_saved_ms = hold.saved_ms
+                if hold.wait_ms:
+                    ctx.residency_wait_ms = await _await_residency_hold(
+                        hold.wait_ms,
+                        # Same switch as the queue's own disconnect polling (#169): a deployment that
+                        # does not cancel queued callers on disconnect should not start cancelling
+                        # held ones either.
+                        request.is_disconnected
+                        if get_settings().cancel_queued_on_disconnect
+                        else None,
+                    )
+                else:
+                    ctx.residency_wait_ms = 0
 
         try:
             enqueue_at = time.monotonic()

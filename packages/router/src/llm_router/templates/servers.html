@@ -210,6 +210,8 @@
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}
           {% if owned and s.single_model_mode %}<span class="tag" title="{% trans trimmed %}Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
+          {# #439: residency spends other callers' waiting time, so a fleet view that let you miss which machines run it would be worse than having it off. The tooltip carries the second half of the condition, because a box ticked here holds nothing until the Settings switch is on too. #}
+          {% if owned and s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency (#439): a long conversation keeps this server's model pair for its protection horizon, and a request from another conversation waits for it. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="{% if s.engine_version %}{% trans when=s.engine_detected_at | iso_utc, ver=s.engine_version %}Engine family detected {{ when }} · version {{ ver }}{% endtrans %}{% else %}{% trans when=s.engine_detected_at | iso_utc %}Engine family detected {{ when }}{% endtrans %}{% endif %}">{% trans label=s.engine_type | engine_label %}engine: {{ label }}{% endtrans %}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {# #192: a protocol tag beyond the OpenAI floor — the server shows it once a probe has
@@ -385,7 +387,7 @@
                  submit, so collapsing never drops a setting from the form. #}
               <details class="settings-subsection" data-section="connection">
                 <summary>{% trans %}Connection settings{% endtrans %}
-                  <span class="muted substate">{% set tail = "" %}{% if s.single_model_mode %}{% set tail = tail + " · " + _("single-model") %}{% endif %}{% if s.engine_api_key_enc %}{% set tail = tail + " · " + _("key stored") %}{% endif %}{% trans max=s.max_concurrent, node=s.node_type.value, tail=tail %}(max {{ max }} concurrent · {{ node }}{{ tail }}){% endtrans %}</span>
+                  <span class="muted substate">{% set tail = "" %}{% if s.single_model_mode %}{% set tail = tail + " · " + _("single-model") %}{% endif %}{% if s.residency_enabled %}{% set tail = tail + " · " + _("residency") %}{% endif %}{% if s.engine_api_key_enc %}{% set tail = tail + " · " + _("key stored") %}{% endif %}{% trans max=s.max_concurrent, node=s.node_type.value, tail=tail %}(max {{ max }} concurrent · {{ node }}{{ tail }}){% endtrans %}</span>
                 </summary>
                 <fieldset class="settings-group">
                   <legend>{% trans %}Connection{% endtrans %}</legend>
@@ -464,6 +466,27 @@
                          somebody made, and they go looking for who. #}
                       <p class="hint">{% trans %}Not the owner's choice: the router inferred it from what the engine reported (#255), and only the owner can change it.{% endtrans %}</p>
                     {% endif %}
+                  {% endif %}
+                  {# #439: conversation residency — the acting half of #165's residency rule, and
+                     deliberately per-server rather than global: the measurement says the economics
+                     are per-machine (#438), so one box in a fleet can hold conversations while its
+                     peers interleave fairly. Nothing is inferred here, so unlike #255 there is no
+                     provenance to show. And it spends other callers' waiting time, which is why the
+                     box is the owner's — an admin may switch it off but not on (#141's rule). #}
+                  {% if mine %}
+                    <div class="subcheck-row">
+                      <label class="checkbox">
+                        <input type="checkbox" name="residency_enabled" value="true"
+                               {% if s.residency_enabled %}checked{% endif %}>
+                        {% trans %}Hold conversations here{% endtrans %}
+                      </label>
+                      <button type="button" class="tip"
+                              data-tip="{% trans trimmed %}Let a long conversation keep this machine's model pair for its protection horizon: a request from a <em>different</em> conversation waits out the rest of that horizon before it may take a slot — never while holding one, and never past the residency hold cap (#439). Applies only while Residency enforcement is on in Settings, so this box alone changes nothing. Worth having on an engine that keeps a warm prefix and loses it under contention; on one that retains no prefix it only adds waiting (#438 measured both).{% endtrans %}"
+                              title="{% trans trimmed %}A long conversation keeps this machine's model pair for a while; other conversations wait for it (#439). Needs Residency enforcement on in Settings too.{% endtrans %}">?</button>
+                    </div>
+                    <p class="hint">{% trans %}Also needs <strong>Settings → Conversation residency → Residency enforcement</strong> on; this box alone holds nothing.{% endtrans %}</p>
+                  {% else %}
+                    <p class="hint">{% if s.residency_enabled %}{% trans %}Conversation residency: <strong>on</strong> — its owner's setting (#439).{% endtrans %}{% else %}{% trans %}Conversation residency: <strong>off</strong> — its owner's setting (#439).{% endtrans %}{% endif %}</p>
                   {% endif %}
                   {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
                      on the card says when the detection fired, and this box decides its verdict. #}

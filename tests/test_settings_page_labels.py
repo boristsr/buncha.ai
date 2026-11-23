@@ -181,14 +181,25 @@ def test_routing_settings_are_grouped_under_named_cards():
     its keys after that heading — on its own card when any key stays on the default page, or as a
     sub-section of the Advanced card when the whole group has been demoted."""
     html = _page()
+    # Each group's blurb and table are bounded by the *next* heading rather than by a byte window
+    # measured from this one: a group's prose grows with what the group needs explaining (#439's
+    # residency blurb now says which two switches must both be on before any hold acts), and the
+    # contract here is that the blurb and the keys belong to this heading, not that they are close
+    # to it.
+    headings = ("<h2>", '<h3 class="settings-subhead">')
     for _name, title, blurb, keys in settings_catalog.ROUTING_GROUPS:
         anchor = _group_anchor(html, title)
         assert anchor != -1, title
-        assert _rendered(blurb) in html[anchor:anchor + 600], f"{title}: blurb not under its heading"
+        end = min(
+            (i for i in (html.find(tag, anchor + 1) for tag in headings) if i != -1),
+            default=len(html),
+        )
+        section = html[anchor:end]
+        assert _rendered(blurb) in section, f"{title}: blurb not under its heading"
         # Every key of the group is editable below its heading, in one wrapped table (#68).
         positions = [html.find(f'name="{k}"', anchor) for k in keys]
         assert all(p > anchor for p in positions), title
-        assert 'class="table-scroll"' in html[anchor:anchor + 500], title
+        assert 'class="table-scroll"' in section, title
     assert _heading("Routing & system") not in html
 
 

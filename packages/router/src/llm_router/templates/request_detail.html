@@ -281,6 +281,28 @@
           <td colspan="2" class="muted">{% trans trimmed %}The residency shadow did not weigh this dispatch (#165 Phase 2b), so it has no hold and no saving to report.{% endtrans %}</td>
         </tr>
       {% endif %}
+      {% if row.residency_wait_ms is not none %}
+        {# #439: the acting half, kept apart from the shadow block above on purpose. The rows above
+           say what a hold would have cost; these say what this one cost, and what stopped it where
+           a hold was considered and refused. #}
+        <tr>
+          <th>{% trans %}Held for residency{% endtrans %}</th>
+          <td>{{ row.residency_wait_ms | nsep }} ms{% if row.residency_saved_ms %} <span class="muted">({% trans saved=(row.residency_saved_ms / 1000) | round(1) %}buying about {{ saved }} s of warm prefix{% endtrans %})</span>{% endif %}</td>
+        </tr>
+        {% if row.residency_declined_by %}
+          <tr>
+            <th>{% trans %}Hold declined by{% endtrans %}</th>
+            <td><code>{{ row.residency_declined_by }}</code></td>
+          </tr>
+        {% endif %}
+      {% else %}
+        {# #439: the absence stated, for the same reason the shadow above states its own. A row where
+           residency was never consulted and a row where it was consulted and refused to hold are
+           different facts, and only one of them is about this machine's schedule (#66). #}
+        <tr>
+          <td colspan="2" class="muted">{% trans trimmed %}Residency enforcement was never asked about this dispatch (#439): the fleet-wide switch is off, or this request's server is not flagged to hold conversations here. This is "not measured", not "nothing to protect".{% endtrans %}</td>
+        </tr>
+      {% endif %}
     </table>
   {% else %}
     <p class="muted">{% trans trimmed %}No conversation identity on this row: the door does not carry one, the telemetry is off, or the request was the first turn of something the router could not identify.{% endtrans %}</p>

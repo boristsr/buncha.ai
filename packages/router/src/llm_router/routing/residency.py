@@ -92,10 +92,42 @@ EVICT_VERDICTS: tuple[str, ...] = (
     VERDICT_WINDOW, VERDICT_WANTED, VERDICT_PINNED, VERDICT_INFLIGHT,
 )
 
-# The swap must pay for the cache it spends by at least this much — the same ratio
-# `monitor/thrash.py` enforces a residency hold by (#165's Phase 3 enforce rule). Below it the queue
-# does not justify rebuilding somebody's prefix, so the answer is to leave the machine alone.
+# The swap must pay for the cache it spends by at least this much — the same ratio #439's acting
+# path enforces a residency hold by. Below it the queue does not justify rebuilding somebody's
+# prefix, so the answer is to leave the machine alone.
 _EVICT_ENFORCE_RATIO = 2.0
+
+
+@dataclass(frozen=True)
+class ResidencyHold:
+    """The acting path's answer for one arrival (#439): may it take the pair, or wait.
+
+    The planner returns None instead of this when no question was asked at all — the global switch
+    off, or a body with no conversation identity — so "not evaluated" stays a different state from
+    "evaluated and admitted", as every instrument column in the ledger requires (#66).
+
+    Inside an answer, `wait_ms` None means "go now": nothing resident, this request continues the
+    resident conversation, or some rule below refused a hold. A non-null `wait_ms` is how long this
+    arrival is held **before** taking a slot, bounded by the hold cap, and `declined_by` names the
+    rule that stopped a hold from being worth having, so a row can explain a machine that was left
+    interleaving rather than only recording that it was.
+    """
+
+    wait_ms: int | None
+    saved_ms: int | None
+    interrupt_id: str | None
+    declined_by: str | None
+
+
+HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # a lost prefix is cheap to rebuild (§3)
+HOLD_DECLINED_CAPACITY = "over-capacity"       # the prefix cannot fit this row's context window
+HOLD_DECLINED_WINDOW = "window-elapsed"        # fair interleaving has already resumed (§3)
+HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the cache it protects
+
+DECLINED_BY: tuple[str, ...] = (
+    HOLD_DECLINED_BELOW_FLOOR, HOLD_DECLINED_CAPACITY,
+    HOLD_DECLINED_WINDOW, HOLD_DECLINED_PRICE,
+)
 
 
 @dataclass(frozen=True)
@@ -180,6 +212,66 @@ class ResidencyPlanner:
         hold_ms = int(min(remaining_ms + turn_ms, cap_ms))
         saved_ms = int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar)
         return ShadowDecision(True, hold_ms, saved_ms, resident.conv_id)
+
+    def hold_before_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None, *,
+                             context_length: int | None = None,
+                             now: float | None = None) -> ResidencyHold | None:
+        """The acting path (#439): how long this arrival waits before it may take the pair.
+
+        Same question `decide` asks, one answer that can delay a request. The eligibility rule is
+        unchanged — floor, resident identity, live window — and three things are added that only
+        matter once something acts on the answer:
+
+        * **Capacity.** A conversation whose prefix cannot fit the row's context window has no warm
+          KV state to defend, whatever the schedule does, so it is never protected. `context_length`
+          is what the engine reported for this pair (#85/#218: llama.cpp `n_ctx`, LM Studio
+          `max_context_length` or `loaded_context_length`); None means the engine said nothing, and
+          an unknown capacity declines nothing — declining on a guess would be inventing a fact.
+        * **Price, when priced.** `conv_residency_enforce_ratio` above zero makes the hold pay for
+          the cache it spends by that multiple, as #165 §12 specified. Zero, the default, means
+          eligibility alone decides: the operator switched residency on for *this machine*, which
+          is itself the decision, and a hold that can never fire because one global rate is wrong
+          for the hardware (#438, #436) would only hide that the switch is on.
+        * **Credit shape.** `saved_ms` counts `conv_residency_credit_turns` re-prefills rather than
+          one, so a horizon that claims three turns of the resident's time can be compared against
+          what three turns of warm prefix are worth. Default 1 leaves today's arithmetic in place.
+
+        None answers "the question was not asked" — the global switch off, or no conversation
+        identity — which is what lets the ledger keep "not evaluated" apart from "asked and
+        admitted" (#66). Anything else is an answer, including one that imposes no wait.
+
+        Nothing here sleeps: the caller holds, and this only answers for how long.
+        """
+        settings = get_settings()
+        if not settings.conv_residency_enabled or conv is None:
+            return None  # off: zero work, and not a verdict either
+        now = now if now is not None else time.monotonic()
+        resident = self._live_resident(server_id, model, now)
+        if resident is None:
+            return ResidencyHold(None, None, None, None)  # nothing resident: nothing to protect
+        if resident.conv_id == conv.conversation_id:
+            return ResidencyHold(None, None, None, None)  # a continuation: nothing interrupted
+        if resident.chain_chars < settings.conv_residency_floor_chars:
+            return ResidencyHold(None, None, None, HOLD_DECLINED_BELOW_FLOOR)
+        if _over_capacity(resident.chain_chars, context_length):
+            return ResidencyHold(None, None, None, HOLD_DECLINED_CAPACITY)
+
+        turn_ms = resident.turn_ms
+        if turn_ms is None:
+            turn_ms = resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
+        remaining_ms = _horizon_ms(resident, settings) - (now - _ref(resident)) * 1000.0
+        if remaining_ms <= 0:
+            return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW)
+
+        cap_ms = settings.conv_residency_hold_cap_s * 1000.0
+        wait_ms = int(min(remaining_ms + turn_ms, cap_ms))
+        saved_ms = int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
+                       * settings.conv_residency_credit_turns)
+        if settings.conv_residency_enforce_ratio > 0 and saved_ms < (
+            settings.conv_residency_enforce_ratio * wait_ms
+        ):
+            return ResidencyHold(None, saved_ms, resident.conv_id, HOLD_DECLINED_PRICE)
+        return ResidencyHold(wait_ms, saved_ms, resident.conv_id, None)
 
     def _live_resident(self, server_id: int, model: str, now: float) -> _Resident | None:
         """The resident this pair still has a cache for, with #165's idle-expiry applied.
@@ -275,11 +367,15 @@ class ResidencyPlanner:
                       *, now: float | None = None) -> None:
         """Record that `conv` has taken the pair: it is the conversation a later arrival
         would interrupt."""
-        # Either shadow needs the pair table filled: #165's `decide` reads who is resident, and
-        # #344's eviction price reads how big that resident's chain is. Recording while only #344 is
-        # on therefore costs memory and changes nothing `decide` can see — it is gated separately.
+        # All three readers of the pair table gate this fill: #165's `decide` and #439's
+        # `hold_before_dispatch` read who is resident, and #344's eviction price reads how big that
+        # resident's chain is. Recording while only #344 is on therefore costs memory and changes
+        # nothing `decide` can see — it is gated separately. Enforcement is in the list because the
+        # acting path is the one reader that a missing row would silently defeat: an operator who
+        # switched residency on without the shadow would get a machine that never holds anything.
         settings = get_settings()
-        if not (settings.conv_shadow_enabled or settings.model_evict_shadow_enabled) or conv is None:
+        if not (settings.conv_shadow_enabled or settings.model_evict_shadow_enabled
+                or settings.conv_residency_enabled) or conv is None:
             return
         now = now if now is not None else time.monotonic()
         self._pairs[(server_id, model)] = _Pair(resident=_Resident(
@@ -296,7 +392,8 @@ class ResidencyPlanner:
         starts owing its turns whenever it last used the engine, served or not — but only served
         turns feed the EMA, because a failed attempt produced no work worth defending."""
         settings = get_settings()
-        if not (settings.conv_shadow_enabled or settings.model_evict_shadow_enabled) or conv_id is None:
+        if not (settings.conv_shadow_enabled or settings.model_evict_shadow_enabled
+                or settings.conv_residency_enabled) or conv_id is None:
             return
         now = now if now is not None else time.monotonic()
         pair = self._pairs.setdefault((server_id, model), _Pair())
@@ -333,6 +430,28 @@ class ResidencyPlanner:
 def _ref(resident: _Resident) -> float:
     """The moment this resident's residency clock runs from: its last completion, or its dispatch."""
     return resident.finished_at if resident.finished_at is not None else resident.dispatched_at
+
+
+# Canonical characters per token, for the capacity test only. Agent transcripts and JSON tool
+# payloads sit near 4. The margin below is what makes the test a guard rather than a guess: a
+# chain this divisor calls short can still be longer in tokens (digit-heavy or code-heavy text
+# tokenizes near 1 char/token), and #437 measured engines whose own token counts are off by two
+# orders of magnitude, so nothing that protects a conversation should depend on those being right.
+_CHARS_PER_TOKEN = 4.0
+_CAPACITY_MARGIN = 1.25
+
+
+def _over_capacity(chain_chars: int, context_length: int | None) -> bool:
+    """Can this prefix not fit the pair's reported context window (#439)?
+
+    True only on a clear overshoot. `context_length` None means the engine reported nothing, and an
+    unknown window declines nothing rather than guessing. A conversation larger than the window has
+    no warm prefix to defend — the cache is gone by construction — so holding a machine for it would
+    spend somebody's wait for a benefit that cannot exist.
+    """
+    if not context_length or context_length <= 0:
+        return False
+    return chain_chars / _CHARS_PER_TOKEN > context_length * _CAPACITY_MARGIN
 
 
 def _horizon_ms(resident: _Resident, settings: Settings) -> float:

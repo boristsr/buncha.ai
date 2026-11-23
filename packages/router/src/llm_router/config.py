@@ -403,6 +403,28 @@ class Settings(BaseSettings):
     conv_residency_deficit_turns: int = 3  # turns the protected chain is short of its prefix
     conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold
     conv_prefill_ms_per_kchar: float = 250.0  # prefill cost used to price a lost prefix
+    # Conversation residency enforcement (#439 Phase 3): the acting half of the rule above. A hold
+    # happens only when BOTH this switch and the per-server `Server.residency_enabled` are on,
+    # because the measurement says the economics are per-machine and no global value is right: a
+    # controlled interleaving run measured the avoidable cost of interleaving at ~10 ms per 1,000
+    # canonical characters on one box (that engine retains no prefix, so a hold defends nothing)
+    # against a 1.97× interruption penalty on another that retains and loses one (#438's run). The
+    # global switch is the operator's handbrake under load; the per-server flag is the decision.
+    conv_residency_enabled: bool = False
+    # How much a hold must save to be allowed (#439). Zero — the default — means eligibility alone
+    # decides: the operator enabled residency for this machine, and that is the decision. A positive
+    # value reinstates #165 §12's price gate, requiring `saved_ms` to reach this multiple of the
+    # hold. It is a setting and not the old module constant because #438 measured that a fixed 2.0
+    # is unreachable on any fleet whose turns are decode-dominated, so the constant decided the
+    # verdict before the traffic was looked at.
+    conv_residency_enforce_ratio: float = 0.0
+    # How many re-prefills one hold is credited with (#439). Default 1 leaves #165's arithmetic
+    # unchanged. The horizon a hold charges itself is `window_s + deficit_turns` turn costs, so
+    # crediting exactly one prefix while claiming three turns of the resident's time compares a
+    # three-turn cost against a one-turn benefit; setting this to the deficit turns compares like
+    # with like, which is what makes the ratio above meaningful. Raising it is a real policy choice
+    # and stays the operator's.
+    conv_residency_credit_turns: float = 1.0
     # Pin displacement shadow (#352): at each dispatch the router asks whether holding this request
     # on its pinned server is worth its cache — is a strictly better-ranked waiter ahead of it there
     # (§6.1) while another server this key may use could start it this instant (#314) — and records

@@ -100,14 +100,24 @@ def test_settings_page_is_grouped_into_section_cards():
     assert default_groups < len(settings_catalog.ROUTING_GROUPS), "expected a group to move wholesale"
     assert page.text.count('class="settings-section"') >= 7 + default_groups + 1
     # Every group's table is wrapped for horizontal scroll, wherever its heading ended up. (Jinja
-    # escapes the '&' in a group title, hence the entity in the heading lookup.)
+    # escapes the '&' in a group title, hence the entity in the heading lookup.) The window is the
+    # group's own section rather than a fixed byte count: a group's blurb is prose that grows with
+    # what the group needs explaining (#439's residency blurb says which two switches must both be
+    # on before any hold acts), and the invariant here is "the table belongs to this heading, before
+    # the next one starts", not "the table is near the heading".
+    headings = ("<h2>", '<h3 class="settings-subhead">')
     for _name, title, _blurb, _keys in settings_catalog.ROUTING_GROUPS:
         escaped = title.replace("&", "&amp;")
         anchor = max(
             page.text.find(f"<h2>{escaped}</h2>"),
             page.text.find(f'<h3 class="settings-subhead">{escaped}</h3>'),
         )
-        assert anchor != -1 and 'class="table-scroll"' in page.text[anchor:anchor + 500], title
+        assert anchor != -1, title
+        nxt = min(
+            (i for i in (page.text.find(tag, anchor + 1) for tag in headings) if i != -1),
+            default=len(page.text),
+        )
+        assert 'class="table-scroll"' in page.text[anchor:nxt], title
 
     # #236: the slow-response guard keeps its prose and a real home instead of falling through to
     # the catch-all, so that card has no member left and must not render. #251 demoted the key into

@@ -74,9 +74,13 @@ _THRASH_COLS = (
     RequestLog.shadow_conv_eligible, RequestLog.shadow_hold_ms,
     RequestLog.shadow_saved_ms, RequestLog.shadow_interrupt_id,
     RequestLog.warm_gate_ms, Server.single_model_mode, Server.engine_type,
+    # #439: what enforcement actually spent on this machine, as opposed to what the shadow above
+    # predicted. The A/B the acting path exists for is this against that, on the same server.
+    RequestLog.residency_wait_ms, RequestLog.residency_saved_ms, RequestLog.residency_declined_by,
 )
 (_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED, _QUEUE,
- _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE, _ENGINE) = range(19)
+ _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE, _ENGINE,
+ _RS_WAIT, _RS_SAVED, _RS_DECL) = range(22)
 
 # Prompt-size bands (tokens) for the cached-ratio regime view. None = open-ended top band.
 _SIZE_BANDS: tuple[tuple[int, int | None], ...] = (
@@ -413,6 +417,46 @@ def _shadow_view(rows: list[tuple]) -> dict:
     }
 
 
+def _enforcement_view(rows: list[tuple]) -> dict:
+    """What enforcement actually did on this machine (#439), as opposed to what the shadow above
+    only predicted.
+
+    A hold's cost here is the wait the caller *really* paid — `residency_wait_ms` is measured, not
+    modelled — which is the whole reason the acting path writes it. `declines` is the interesting
+    half for an operator who switched a machine on and sees nothing happen: it counts the arrivals
+    that were asked and admitted, by the rule that refused the hold, so "residency is on and holding
+    nothing" reads as *below the floor*, *over the row's context window*, *the window elapsed*, or
+    *refused on price* rather than as a switch that does not work.
+
+    `evaluated` counts rows where a hold was possible to make at all — the global switch on and this
+    server flagged — so a machine with enforcement off reports zero rather than a misleading zero.
+    The two savings figures are kept apart for the same reason the ratio gate exists: `saved_ms` is
+    what the waiting actually bought, `saved_declined_ms` is what the rule looked at and refused to
+    pay for, and adding them would report a saving that never happened.
+    """
+    evaluated = [r for r in rows if r[_RS_WAIT] is not None]
+    held = [r for r in evaluated if r[_RS_WAIT]]
+    waits = [r[_RS_WAIT] for r in held]
+    declines: dict[str, int] = {}
+    for r in evaluated:
+        if r[_RS_DECL]:
+            declines[r[_RS_DECL]] = declines.get(r[_RS_DECL], 0) + 1
+    return {
+        "evaluated_dispatches": len(evaluated),
+        "holds": len(held),
+        "wait_ms": int(sum(waits)),
+        "wait_p50_ms": int(median(waits)) if waits else 0,
+        "wait_max_ms": int(max(waits)) if waits else 0,
+        # Only the holds that happened. A price-declined row still carries the figure the rule
+        # weighed (`residency_saved_ms` is what the hold *would* have bought), and folding that into
+        # the total would let the line claim waiting bought savings it refused to spend for.
+        "saved_ms": int(sum(r[_RS_SAVED] or 0 for r in held)),
+        "saved_declined_ms": int(sum(r[_RS_SAVED] or 0 for r in evaluated
+                                     if r[_RS_DECL] and not r[_RS_WAIT])),
+        "declines": declines,
+    }
+
+
 def _calibrate(interruptions: list[dict], served_identity_rows: list[tuple]) -> tuple[list[dict], int | None]:
     """Residency-floor sweep over the size ladder (§6: calibrated, never preset blind).
 
@@ -605,6 +649,10 @@ async def thrash_report(
             "engine_type": srv["engine_type"],
             "verdict": verdict,
             "shadow": shadow,
+            # #439: the acting half on this machine — holds actually taken, the wait callers really
+            # paid for them, and the rules that declined a hold where one was considered. Sits beside
+            # `shadow` so an A/B on one server reads as one line: predicted against measured.
+            "enforcement": _enforcement_view(srv["rows"]),
             "recommendation": recommendation,
         })
     servers.sort(key=lambda d: d["avoided_ms"], reverse=True)
@@ -641,6 +689,12 @@ async def thrash_report(
     # here": it replays the same traffic through the window rule and prices the hold against the
     # queue waits those requests really paid (§8 Phase-2 acceptance).
     shadow = _shadow_view(rows)
+    # #439: and this is what enforcement *did* on the same traffic, which is the number a switch
+    # decision should rest on rather than the counterfactual. Same rows, same window, so the two
+    # lines differ only in whether the rule was consulted before dispatching or replayed after.
+    enforcement = _enforcement_view(rows)
+    enforced_names = [str(s["server_name"] or s["server_id"]) for s in servers
+                      if s["enforcement"]["evaluated_dispatches"]]
     ready = [str(s["server_name"] or s["server_id"]) for s in servers
              if s["recommendation"] == "enforce-ready"]
     if shadow["verdict"] == "not-evaluated":
@@ -657,6 +711,17 @@ async def thrash_report(
             " already queued for. "
             + (f"Enforce-ready: {', '.join(ready)}." if ready
                else "No server is enforce-ready yet — enforcement needs history and shadow to agree.")
+        )
+
+    if enforcement["evaluated_dispatches"]:
+        # The acting half stated in the same breath as the counterfactual, because that comparison is
+        # the whole point of #439: what the rule predicted, against what it cost on this traffic.
+        verdict += (
+            f" Enforcement (#439) was consulted on {enforcement['evaluated_dispatches']} dispatches"
+            f" on {', '.join(enforced_names)} and held {enforcement['holds']} times:"
+            f" {enforcement['wait_ms']} ms of real waiting bought {enforcement['saved_ms']} ms of"
+            " warm prefix. Compare that against the shadow above — predicted savings against paid"
+            " waits on the same window is the A/B this was built to answer."
         )
 
     return {
@@ -678,6 +743,11 @@ async def thrash_report(
         "enforce_ratio": _ENFORCE_RATIO,
         "floor_calibration": calibration,
         "shadow": shadow,
+        # #439: the acting half, alongside the counterfactual. Empty-ish (`evaluated_dispatches: 0`)
+        # until a server has `residency_enabled` on and the fleet switch is on — which is the state
+        # every deployment is in today, so this key costs nothing and answers the question "has
+        # enforcement actually run anywhere yet?" without a separate query.
+        "enforcement": {**enforcement, "servers": enforced_names},
         "servers": servers,
         "pairs": by_model,
     }

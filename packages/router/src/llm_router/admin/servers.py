@@ -154,6 +154,10 @@ def _to_out(
         model_access_mode=server.model_access_mode,
         model_selection=_selection_list(server),
         single_model_mode=server.single_model_mode,
+        # #439: residency enforcement for this machine. Reported plainly, with no provenance
+        # fields: unlike #255's inferred flag, nothing here is ever inferred, so the value is the
+        # whole story and a reader does not need to be told who set it.
+        residency_enabled=server.residency_enabled,
         # #255: the flag's provenance. `single_model_inferred` is the readable form of "nobody
         # owns this value yet" — a human stamp outranks an inference forever, so the marker, not
         # the timestamp, decides which is true. The evidence sentence is reported whenever a cycle
@@ -355,6 +359,10 @@ async def create_server(
         model_selection_json=json.dumps(payload.model_selection),
         # #98: single-model admission flag (default False = the historical interleaving).
         single_model_mode=payload.single_model_mode,
+        # #439: conversation residency enforcement for this machine (default False = today's fair
+        # interleaving). No ownership stamp: nothing is inferred here, so there is no value an
+        # inference could later overwrite.
+        residency_enabled=payload.residency_enabled,
         # #255: who owns that flag. Naming the field in the create payload — either value — is a
         # human decision, so it is stamped and inference never runs here. Omitting it leaves the
         # marker NULL, which is the opposite answer: "the router may decide once, at the first
@@ -647,6 +655,7 @@ async def update_server(
         max_concurrent=payload.max_concurrent,
         node_type=payload.node_type,
         single_model_mode=payload.single_model_mode,
+        residency_enabled=payload.residency_enabled,
         allow_nested_router=payload.allow_nested_router,
         model_access_mode=payload.model_access_mode,
         model_selection=payload.model_selection,
@@ -723,6 +732,13 @@ async def update_server(
         # value the router does not already hold is a decision, so it is final from here on.
         server.single_model_mode = payload.single_model_mode
         server.single_model_human_set_at = utcnow()
+    if payload.residency_enabled is not None and payload.residency_enabled != server.residency_enabled:
+        # #439: the acting half of #165's residency rule, per machine. The write follows the change
+        # for the same reason #243 established for `single_model_mode` — an echoed field in a
+        # read-modify-write round trip is not a decision — and there is no stamp to set, because
+        # unlike #255's flag nothing here is ever inferred. It takes effect on the next dispatch:
+        # residency is consulted per request, so no cache or background cycle has to notice.
+        server.residency_enabled = payload.residency_enabled
     # #192/#239: there is no protocol write here any more. `protocols` is refused by the request
     # schema before this handler runs, because a hand-set dialect could only ever be overwritten by
     # the next re-probe — and a forced refresh that quietly replaces it was the bug #239 removed.

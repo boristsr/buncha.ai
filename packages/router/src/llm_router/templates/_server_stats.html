@@ -191,6 +191,7 @@
                 {% if detail %}
                   {{ s.serving_model or '—' }}
                   {% if s.single_model_mode %}<span class="tag" title="{% trans %}Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
+                  {% if s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency (#439): a long conversation keeps this server's model pair for its protection horizon, and a request from another conversation waits for it. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
                   {#- #333: the answer to "why is a machine with free slots refusing this model?".
                       Rendered only when the cooldown has actually bitten, so an ordinary fleet's
                       markup is unchanged; the numbers are live and in-process, like the two tiles

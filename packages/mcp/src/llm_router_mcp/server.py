@@ -100,6 +100,10 @@ def build_server(client: RouterClient) -> MCPServer:
         # so discovery infers it once at the first fingerprint. Passing either value is a human
         # statement and no later fingerprint touches it.
         single_model_mode: bool | None = None,
+        # #439: residency enforcement for this machine. Omitting it leaves the server off, and —
+        # unlike `single_model_mode` — nothing is ever inferred here, so omitting is not "let the
+        # router decide"; it is "do not hold anything here".
+        residency_enabled: bool = False,
         allow_nested_router: bool = False,
     ) -> dict[str, Any]:
         """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
@@ -120,6 +124,11 @@ def build_server(client: RouterClient) -> MCPServer:
         ever turns the flag on, and naming it here makes the value yours forever.
         allow_nested_router=true accepts an engine_url that is another LLM Router; by default
         discovery detects the nesting and refuses the server (#139).
+        residency_enabled=true lets a long conversation keep this machine's model pair for its
+        protection horizon, so a request from another conversation waits for it (#439). It acts only
+        while the fleet-wide `conv_residency_enabled` is on too. Worth it on an engine that keeps a
+        warm prefix and loses it under contention; on one that retains no prefix it only adds
+        waiting, which is why the switch is per-server.
         There is no wire-protocol parameter (#239): what an engine speaks is what its probe
         answers, nobody pins it, and a new server reports its protocols as unknown until the
         first fingerprint cycle runs. get_server reports the probed set.
@@ -129,6 +138,7 @@ def build_server(client: RouterClient) -> MCPServer:
             "engine_url": engine_url,
             "max_concurrent": max_concurrent, "node_type": node_type, "share_scope": share_scope,
             "enabled": enabled, "allow_nested_router": allow_nested_router,
+            "residency_enabled": residency_enabled,
         }
         # #255: an omitted flag is left out of the payload entirely — sending `null` would be a
         # validation error, and sending `false` would be an answer. Only a payload that never
@@ -150,6 +160,9 @@ def build_server(client: RouterClient) -> MCPServer:
         model_access_mode: str | None = None,
         model_selection: list[str] | None = None,
         single_model_mode: bool | None = None,
+        # #439: None leaves the machine's residency setting untouched; True/False sets it. Turning
+        # it on for a server you do not own is refused — the holds spend that owner's other callers.
+        residency_enabled: bool | None = None,
         allow_nested_router: bool | None = None,
     ) -> dict[str, Any]:
         """Edit a server's settings. Only the fields you pass are changed.
@@ -177,6 +190,14 @@ def build_server(client: RouterClient) -> MCPServer:
         engine_url is another LLM Router; false (the default) makes discovery refuse it.
         A flip takes effect on the next discovery pass.
 
+        Conversation residency (#439): residency_enabled=true lets a long conversation keep this
+        machine's model pair for its protection horizon, so a request from another conversation
+        waits out the rest of that horizon before it may take a slot. Nothing is inferred here and
+        nothing is stamped — the value is the whole story — and it acts only while the fleet-wide
+        `conv_residency_enabled` is on as well, so setting it on a server changes nothing until the
+        operator turns the global switch on in Settings. On a server you do not own, false is
+        accepted and true answers 403: the waiting is spent on the owner's other traffic.
+
         Wire protocols (#192) are not editable (#239): they are what the engine's own probe
         answered, so there is no parameter to pin them and a PATCH naming `protocols` answers 422
         rather than silently doing nothing. get_server reports the probed set, and an empty list
@@ -197,6 +218,7 @@ def build_server(client: RouterClient) -> MCPServer:
             node_type=node_type, share_scope=share_scope, enabled=enabled,
             model_access_mode=model_access_mode, model_selection=model_selection,
             single_model_mode=single_model_mode, allow_nested_router=allow_nested_router,
+            residency_enabled=residency_enabled,
         )
 
     @mcp.tool()

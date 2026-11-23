@@ -2286,6 +2286,11 @@ async def servers_update(
     # #139: nested-router override checkbox — replace semantics like the #98 box: checked →
     # True, absent (unchecked) → False.
     allow_nested_router: str | None = Form(default=None),
+    # #439: conversation residency checkbox — same replace semantics as the #98 and #139 boxes:
+    # checked → True, absent (unchecked) → False. Owner-only on a foreign server, where the
+    # authority rule below additionally refuses switching it *on*: it spends that owner's other
+    # callers' waiting time.
+    residency_enabled: str | None = Form(default=None),
     # There is no protocol field on this form (#239): what the engine speaks is reported, not set.
     # A crafted POST naming `protocols` therefore binds to nothing and cannot write the column.
     # #243: the marker saying this POST came from the full settings form. An admin editing someone
@@ -2354,6 +2359,8 @@ async def servers_update(
         key_form = upstream_api_key.strip()
     single_form = _checked(single_model_mode) if full else server.single_model_mode
     nested_wanted = _checked(allow_nested_router) if full else server.allow_nested_router
+    # #439: same replace semantics, and same inertness on a foreign server's reduced form.
+    residency_form = _checked(residency_enabled) if full else server.residency_enabled
     changes = ServerChanges(
         name=name_form,
         display_name=display_name.strip(),
@@ -2361,6 +2368,7 @@ async def servers_update(
         max_concurrent=max_form,
         node_type=node_form,
         single_model_mode=single_form,
+        residency_enabled=residency_form,
         allow_nested_router=nested_wanted,
         model_access_mode=mode_form,
         model_selection=selection_form,
@@ -2419,6 +2427,11 @@ async def servers_update(
     # #139: same replace semantics; flipping the nested-router override is a discovery decision, and
     # #328's field set is what makes the save below re-run the forced re-probe in either direction.
     server.allow_nested_router = nested_wanted
+    # #439: residency enforcement, replace semantics like the two flags above. No ownership stamp:
+    # nothing is inferred here, so there is no later inference for a save to retire (#255's concern
+    # applies only to `single_model_mode`). Enforcement still requires the fleet-wide
+    # `conv_residency_enabled`, so ticking this box on a server cannot on its own make anything wait.
+    server.residency_enabled = residency_form
     # #192/#239: nothing here writes `protocols_json` any more. The owner's form used to store what
     # was ticked on every save — which meant that pressing Save wiped a probed set back to
     # "never probed", and that "Refresh models" quietly replaced a pin nobody could see. The column

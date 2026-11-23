@@ -780,6 +780,7 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `cached_tokens` | #159 — the re-prefill economics everything else here is measured against. |
 | `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. |
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
+| `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by` | #439 Phase 3's acting half, written only where a hold could have been made — `conv_residency_enabled` (`false`) on **and** this request's server flagged `residency_enabled` (`false`). The wait is what this caller actually waited **before** a slot was taken (0 when residency was consulted and the arrival went straight through), the saved figure is the re-prefill the hold was buying, and `residency_declined_by` names the rule that refused a hold that was considered: `below-floor`, `over-capacity`, `window-elapsed` or `price`. Null means residency was never asked, which is what keeps "not evaluated" apart from "asked and admitted". |
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
 | `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
@@ -962,11 +963,32 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   a fast `400 "No models loaded"`, which #103 treats as inconclusive, so the client gets the engine's own
   refusal. The control endpoint has to be confirmed on a live instance, because a wrong call evicts the
   resident model. Not built.
-* **#165's residency planner is shadow-only.** Phase 1 instruments conversations, Phase 2b records what a
-  residency window would have protected and cost, Phase 3 is not built. Nothing routes on conversation
-  identity. `conv_shadow_enabled` defaults **off** while #352's and #344's shadows default **on** — an
-  asymmetry that is deliberate (the residency shadow is the one that would delay a request, so it needs
-  an operator to ask for it) and that a report must know.
+* **#165's residency planner now has an acting path, off by default (#439).** Phase 1 instruments
+  conversations, Phase 2b records what a residency window would have protected and cost, and #439
+  added the half that acts: when `conv_residency_enabled` **and** the server's own
+  `residency_enabled` are both on, a conversation at or above `conv_residency_floor_chars` keeps the
+  (server, model) pair for its horizon, and an arriving request from a *different* conversation waits
+  out the rest of that horizon — capped by `conv_residency_hold_cap_s`, abandoned if the caller
+  leaves — **before** `acquire_slot`, so a held request never occupies an engine. Nothing about the
+  default changes: with either switch off, dispatch is byte-identical to the shadow build.
+  The reason it is per-server and not global is measurement rather than taste. A controlled
+  interleaving run on one box in the reference fleet (#438) measured the avoidable cost of
+  interleaving at ~10 ms per 1,000 canonical characters — that engine retains no prefix in either
+  schedule, so a hold there defends nothing and only adds waiting — against a 1.97× interruption
+  penalty on another box that retains a prefix and loses it under contention. A single global switch
+  would have been wrong on both machines.
+  What enforcement **did** reads beside what the shadow predicted: `GET /admin/api/v1/analytics/thrash`
+  and `python -m scripts.thrash_report` carry an `enforcement` block per server — dispatches the gate was
+  asked about, holds taken, the wait callers really paid (median and max as well as total), the re-prefill
+  those holds were buying, and the arrivals it let through counted by the rule that refused them. A machine
+  nobody switched on reports 0 evaluated rather than a verdict, so an A/B is one box's measured line read
+  against its own shadow line in the same report, not two reports to diff.
+  What is **not** built is the pricing: `conv_prefill_ms_per_kchar` is still one global constant, and
+  #438 measured it 4.7× too cheap for one box while #436 shows the only in-repo alternative is
+  fabricated from TTFT. `conv_residency_enforce_ratio` defaults to **0** so eligibility alone decides
+  — a hold that can never fire because one number is wrong for the hardware would hide that the
+  switch is on. What a hold should be credited, and against which currency, is **#438**'s open
+  decision.
 * **#352's flip and #344's eviction are measurement.** Both are record-only; routing is identical either
   way. Their defaults are on, so the columns fill without anyone turning anything, and the verdicts are
   evidence for a decision that has not been made yet.
@@ -1023,11 +1045,14 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `conv_block_chars` | `4096` | §10 — the prefix block size the instrument counts |
 | `conv_ttl_s` | `1800` | §10 — how long a conversation identity lives |
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
-| `conv_residency_floor_chars` | `32768` | §12 — the residency floor the shadow would apply |
-| `conv_residency_window_s` | `60` | §12 — the hold the shadow would grant |
+| `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
+| `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |
+| `conv_residency_window_s` | `60` | §12 — the hold the shadow would grant, and the one enforcement takes |
 | `conv_residency_deficit_turns` | `3` | §12 |
-| `conv_residency_hold_cap_s` | `300` | §12 |
-| `conv_prefill_ms_per_kchar` | `250` | §10/#12 — the price both shadows rebuild a prompt at |
+| `conv_residency_hold_cap_s` | `300` | §12 — the starvation floor on a real wait once enforcement is on |
+| `conv_residency_enforce_ratio` | `0` | §12 — #439: 0 means eligibility alone decides; positive reinstates #165 §12's price gate |
+| `conv_residency_credit_turns` | `1` | §12 — #439: how many re-prefills one hold is credited with |
+| `conv_prefill_ms_per_kchar` | `250` | §10/#12 — the price both shadows rebuild a prompt at, and what enforcement prices a hold against. #438 measured one global value cannot be right across a fleet |
 | `pin_flip_shadow_enabled` | `true` | §10 — #352's displacement verdict, record-only |
 | `pin_flip_cooldown_s` | `90` | §12 — the window that would refuse to move a client twice |
 | `model_evict_shadow_enabled` | `true` | §10 — #344's eviction verdict, record-only |
