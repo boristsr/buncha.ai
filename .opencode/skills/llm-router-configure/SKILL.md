@@ -195,13 +195,21 @@ If your harness has the router's MCP tools registered (`uv run llm-router-mcp`, 
 3. Poll `get_server(server_id)` until **`routable: true`** (`server_id` is the tool's parameter name).
 4. `list_models()` → the exact `<server>/<model_id>` ids clients send to `/v1`.
 
-The remaining nine: `list_servers`, `update_server`, `enable_server`/`disable_server`,
+Beyond those four, the tools cover `list_servers`, `update_server`, `enable_server`/`disable_server`,
 `revoke_server`, `regenerate_token`, `delete_server`, `connect_instructions` (command without
 rotating the token) and `model_capacity(model)` — how much of a model is serveable right now,
-excluding offline and tombstoned contributors. Client keys are not an MCP tool — mint them via
-`POST /admin/api/v1/keys`. One default bites: `list_servers` defaults to `deleted="active"` while
-the REST endpoint behind it defaults to `all`, so a tool call and a `curl` of the same URL disagree
-unless you pass `?deleted=all` (`docs/mcp.md`).
+excluding offline and tombstoned contributors — plus, since #430, everything the `curl` steps above do
+by hand: `list_model_costs` / `set_model_cost` / `clear_model_cost`, the generation-default tools
+(`list_param_fields`, `list_model_params`, `get_model_params`, `set_model_params`,
+`copy_model_params`, `apply_model_params_to_server`), and all four key tools — step 5's mint as
+`create_client_key` (its `key` shown once), `list_client_keys` (prefixes and `last_used_at`, never the
+secret), `client_key_snippets` (ready-to-paste client configs for OpenCode/Codex/Claude Code/Open
+WebUI/curl, with the ids this key can address, #123/#350) and `revoke_client_key` — which an agent
+should call when its own test is finished, not leave to a human. `export_config` / `import_config`
+round-trip whole documents; the narrow tools exist so a narrow change stays reviewable. Two defaults
+bite: `list_servers` and `list_client_keys` default to `deleted="active"` while the REST endpoints
+behind them default to `all`, so a tool call and a `curl` of the same URL disagree unless you pass
+`?deleted=all` (`docs/mcp.md`).
 
 ## Common server operations
 

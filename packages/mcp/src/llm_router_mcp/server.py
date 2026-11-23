@@ -471,6 +471,129 @@ def build_server(client: RouterClient) -> MCPServer:
         return await client.apply_model_params_to_server(server_id, model)
 
     @mcp.tool()
+    async def list_client_keys(deleted: str = "active") -> list[dict[str, Any]]:
+        """The client keys (`sk-lr-…`) this token's account owns — all of them for an admin.
+
+        **No secret is here, and none can be added.** `key_prefix` is the only fragment the API ever
+        exposes: enough to recognise a key a client is holding, never enough to use one. So this is the
+        call that answers "is that key still live?" without a re-mint, and the answer to "what keys are
+        out there?" is a list of prefixes and dates, not credentials.
+
+        Each row carries `id`, `name`, `key_prefix`, `priority`, `privacy_mode`, `created_at`,
+        `revoked_at` and `last_used_at`. Two of those are worth reading deliberately:
+
+        * **`last_used_at: null` means the key has never authenticated a `/v1` request.** It is derived
+          from the newest request-log row rather than a stored column, so nothing is written on the hot
+          request path, and a null is how an orphaned credential announces itself.
+        * **Revoked keys stay listed** with `revoked_at` stamped rather than disappearing: the point of
+          this list is auditing what is still live, and request history keeps its attribution.
+
+        `deleted` is `active` | `deleted` | `all`. The tool defaults to `active`; the REST route it
+        calls defaults to `all`, so `curl` on the same URL returns a superset — pass `deleted="all"` to
+        compare like for like. Scope: a normal account is answered its **own** keys, an administrator
+        every account's.
+        """
+        return await client.list_client_keys(deleted)
+
+    @mcp.tool()
+    async def create_client_key(name: str, priority: str = "medium",
+                                privacy_mode: bool = False) -> dict[str, Any]:
+        """Mint a client key for the OpenAI-compatible `/v1` proxy — **`key` is shown once, ever**.
+
+        Capture the `key` field from this response and put it where the client needs it. It is stored as
+        SHA-256, so **it cannot be re-read**: `list_client_keys` gives you a prefix, `client_key_snippets`
+        references the key without printing it, and a lost key is revoked and replaced, never recovered.
+        That is the whole contract, and it is why the response says "re-mint to replace" rather than
+        offering a lookup.
+
+        The key belongs to the account this credential belongs to — a normal account mints a key for
+        itself, and an admin's mint lands on the admin's own account, not somebody else's. Which servers
+        and virtual profiles it may reach is decided per request, from what that account owns or has been
+        shared (#206). A deactivated account is refused `403` (#292): its existing keys already refuse
+        inference, so minting one would only hand out a credential that cannot work.
+
+        **`priority` is a queue tier, not a politeness setting** (`low` | `medium` | `high`). A request's
+        `x-priority` header orders it **inside** the tier its credential carries and can never lift it
+        above that tier (#402), which is why the two halves make nine dispatch levels; the lower tier
+        goes first when a server's slots are saturated, and a higher tier never preempts a request
+        already running. `anonymous` — the fourth member of the enum — is refused here with `422`: it is
+        the tier a request with **no** credential queues on (#208), so minting it onto a key would buy
+        that key the keyless queue position its credential exists to avoid.
+
+        **`privacy_mode=true`** confines the key to servers its own owner runs, so a prompt sent on it
+        never crosses to somebody else's hardware. Both values are chosen at creation: there is no
+        update route for either, so a mistake is a new key.
+
+        **Revoke what you mint.** A throwaway key for a load test or a repro is finished when the run is,
+        and leaving it alive is how a runaway client loop spends somebody's fleet: #338's 140,742 ledger
+        rows in one hour were minted by a throwaway key and left answering refusals for an hour. Call
+        `revoke_client_key` when you are done, and say so in your report.
+        """
+        return await client.create_client_key(name, priority=priority, privacy_mode=privacy_mode)
+
+    @mcp.tool()
+    async def client_key_snippets(key_id: int, base_url: str | None = None,
+                                  model: str | None = None, include_params: bool = False,
+                                  include_models: bool = False) -> dict[str, Any]:
+        """Ready-to-paste client configs for one key (#123) — OpenCode, Codex CLI, Claude Code,
+        Open WebUI, and a generic OpenAI-compatible block.
+
+        Read-only, and safe to call after the reveal: every snippet references the key only through
+        `LLM_ROUTER_API_KEY`, so this works whenever you can see the key's `id`, and it never prints a
+        secret. A **revoked** key still renders its snippets with `revoked: true` — they will not
+        authenticate, and the flag is how you tell an old config from a working one. The answer is
+        `{key_id, key_name, key_prefix, revoked, base_url, tools}`, where `tools` is
+        `[{id, label, note, snippet}]`.
+
+        Four query knobs, sent to the route only when you name them:
+
+        * `base_url` replaces the base clients call `/v1` on. Without it the router uses its
+          `public_url` setting, then this request's own host, then a localhost fallback — which on a
+          remote deployment is a snippet that points at the wrong machine, so pass the URL your client
+          will actually reach. A value that is not an absolute http(s) URL is `422`, not used as typed.
+        * `model` bakes a concrete `<server>/<model>` id in instead of the `MODEL_ID` placeholder.
+        * `include_params` embeds that model's pinned generation defaults (#150) in the three renderings
+          that carry per-model options: OpenCode's `models.<id>.options`, Codex's two keys it
+          understands (the rest as a comment), and the generic curl body.
+        * `include_models` writes **every id this key can address** into OpenCode's `models` block
+          (#350). This is the one that saves an agent the hand-written provider block: OpenCode
+          discovers nothing for a custom OpenAI-compatible provider, so that block is the only thing its
+          picker can offer, and the flags in it are the router's own capability verdict (#64).
+
+        `model` and `include_params` need a **qualified, live id this key may route to**. A bare model
+        id or a virtual profile id renders plain snippets with no note that nothing was injected, so
+        check the output rather than assuming your pins landed. The catalog and pins resolve from the
+        **key's** row, not the caller's, so an admin looking at somebody else's key sees what *that key*
+        can route to (#350). A key that is not yours is `404` to a normal account.
+        """
+        return await client.client_key_snippets(
+            key_id, base_url=base_url, model=model,
+            include_params=include_params, include_models=include_models,
+        )
+
+    @mcp.tool()
+    async def revoke_client_key(key_id: int) -> None:
+        """Revoke a client key so it stops authenticating against `/v1` — and mean it in the same turn.
+
+        Takes effect on the next call: the route flushes the router's key cache, so this is not "will
+        expire out of the lookup cache shortly". **This is the only way to retire a key**, which is why
+        it sits beside `create_client_key` rather than behind a human's reminder — #338 measured what a
+        live throwaway key costs (140,742 refusal rows in one hour), and the whole load-test discipline
+        of "revoke it when the run is over" was unreachable from the tool surface until #430.
+
+        A revocation, not a deletion: the row survives with `revoked_at` stamped, so the request history
+        attributed to that key keeps its attribution and the key stays visible in `list_client_keys`.
+        Re-running the revoke is a no-op (`204` again, no body).
+
+        Rights: owner-or-admin. Someone else's key answers `404` to a normal account, exactly as an
+        unknown id does — this API hides objects that are not yours rather than telling you they exist.
+        An administrator revoking another account's key is a legitimate act (cutting off a runaway
+        client is the point) and should be reported, because the account notices when its credential
+        stops working.
+        """
+        return await client.revoke_client_key(key_id)
+
+    @mcp.tool()
     async def export_config(format: str = "json") -> Any:
         """Read the whole declarative config of this router as one document.
 

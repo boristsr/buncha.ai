@@ -28,12 +28,13 @@ import pytest
 from sqlmodel import select
 
 from llm_router.admin.server_authority import PRICE_RULE
-from llm_router.auth.tokens import hash_token
+from llm_router.auth.tokens import hash_token, key_prefix
 from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import (
     EDIT_SOURCE_CONFIG_RESTORE,
     AdminApiToken,
+    ClientKey,
     ConnectMode,
     ModelAccessMode,
     ModelStatus,
@@ -107,6 +108,8 @@ async def test_mcp_server_exposes_expected_tools():
         # #430 again: generation defaults, same row-address shape, six tools over five routes.
         "list_param_fields", "list_model_params", "get_model_params", "set_model_params",
         "copy_model_params", "apply_model_params_to_server",
+        # #430 again: the key lifecycle in one surface — mint, audit, snippets, revoke.
+        "list_client_keys", "create_client_key", "client_key_snippets", "revoke_client_key",
         # #297: the config document is what makes a capability overlay or a price reachable at all.
         "export_config", "import_config",
     }
@@ -778,6 +781,311 @@ async def test_the_params_tools_carry_the_rules_the_routes_enforce():
     assert "clears" in applied, "applying from an empty row is a machine-wide clear, not a no-op"
 
 
+# --------------------------------------------------------------------------- client keys (#430)
+async def _admin_id() -> int:
+    async with get_session_factory()() as s:
+        admin = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _add_client_key(user_id: int, name: str) -> tuple[int, str]:
+    """A client key built directly in the DB, returning its id and its raw secret.
+
+    Used for rows the caller under test must **not** be able to mint itself — another account's key, so
+    the scope rules have something real to apply to. The secret is generated here only so a test can
+    prove `/v1` accepts the key before it is revoked; nothing prints it.
+    """
+    raw = f"sk-lr-mcp-{uuid.uuid4().hex}"
+    async with get_session_factory()() as s:
+        record = ClientKey(user_id=user_id, name=name, key_hash=hash_token(raw),
+                           key_prefix=key_prefix(raw))
+        s.add(record)
+        await s.commit()
+        await s.refresh(record)
+        assert record.id is not None
+        return record.id, raw
+
+
+@asynccontextmanager
+async def account_client(username: str, *, is_admin: bool = False, is_active: bool = True):
+    """A `RouterClient` whose token belongs to one ordinary account — the non-admin half of #430.
+
+    Identical to `admin_client` in every way that the code shares, and different in exactly one: the
+    account behind the token is not an administrator. That single fact is what makes every scope rule
+    these routes enforce stop being a docstring, so the tool surface needs it exercised rather than
+    reasoned about. Yields the account's id alongside the client, because the tests need to plant rows
+    for it.
+    """
+    raw = f"lr-acct-test-{uuid.uuid4().hex}"
+    async with app.router.lifespan_context(app):
+        async with get_session_factory()() as s:
+            admin = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert admin is not None and admin.id is not None
+            user = User(username=username, password_hash=hash_password("acctpwd123"),
+                        is_admin=is_admin, is_active=is_active)
+            s.add(user)
+            await s.commit()
+            await s.refresh(user)
+            s.add(AdminApiToken(user_id=user.id, created_by=admin.id, name="mcp-acct",
+                                token_hash=hash_token(raw)))
+            await s.commit()
+            assert user.id is not None
+            account_id = user.id
+
+        rc = RouterClient(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+            headers={"Authorization": f"Bearer {raw}"},
+        ))
+        try:
+            yield account_id, rc
+        finally:
+            await rc.aclose()
+
+
+async def test_a_minted_client_key_shows_the_secret_once_and_nothing_can_read_it_back():
+    """#430's shown-once acceptance item, checked against inference rather than only against the shape.
+
+    Three things have to hold at once, and only the first is obvious:
+    * `create_client_key` returns the secret, because it is the only route that ever will;
+    * no later call repeats it — the listing carries `key_prefix`, and the snippets reference the key
+      through `LLM_ROUTER_API_KEY` instead of printing it (#123), which is what makes the snippet safe
+      to fetch after the reveal;
+    * and `revoke_client_key` is real on the next request rather than "expires out of a cache": the
+      same secret authenticates `/v1/models` before the call and is refused after it, since the route
+      flushes the key cache (#10.1). That is the difference between "revoked" and "revoked soon".
+    """
+    async with admin_client() as rc:
+        created = await rc.create_client_key(name="mcp-once", priority="high")
+        secret = created["key"]
+        assert secret.startswith("sk-lr-")
+        assert created["key_prefix"] and secret.startswith(created["key_prefix"])
+        assert created["revoked_at"] is None and created["last_used_at"] is None
+
+        rows = [k for k in await rc.list_client_keys() if k["id"] == created["id"]]
+        assert len(rows) == 1
+        assert "key" not in rows[0], "the listing must never carry a secret"
+        assert rows[0]["priority"] == "high"
+
+        snippets = await rc.client_key_snippets(created["id"])
+        assert snippets["revoked"] is False
+        assert secret not in json.dumps(snippets), "a snippet describes the key, it does not print it"
+        assert "LLM_ROUTER_API_KEY" in json.dumps(snippets)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://testserver") as proxy:
+            before = await proxy.get("/v1/models", headers={"Authorization": f"Bearer {secret}"})
+            assert before.status_code == 200, "a freshly minted key authenticates inference"
+
+            assert await rc.revoke_client_key(created["id"]) is None, "204 has no body"
+
+            after = await proxy.get("/v1/models", headers={"Authorization": f"Bearer {secret}"})
+            assert after.status_code == 401, (
+                "the cache is flushed on revocation, so the cut takes effect on the next call")
+
+        gone = next(k for k in await rc.list_client_keys(deleted="all") if k["id"] == created["id"])
+        assert gone["revoked_at"] is not None, "a revoked key stays listed for the audit"
+        assert [k["id"] for k in await rc.list_client_keys()] == [], "and is out of the active view"
+        assert (await rc.client_key_snippets(created["id"]))["revoked"] is True, (
+            "its snippets still render, flagged, and will not authenticate (#123)")
+
+
+async def test_priority_is_a_queue_tier_and_the_keyless_one_cannot_be_minted():
+    """The two things an agent gets wrong when minting, both refused or both reported (#402, #208).
+
+    `priority` is not a politeness setting: it is the tier a request queues in, and `x-priority` orders
+    inside it rather than above it, so picking `low` for a real workload is a routing decision. The
+    fourth enum member, `anonymous`, is the tier a *credentialless* request uses — minting it would buy
+    a key the queue position its credential exists to avoid, and the schema refuses it with `422`
+    rather than storing it. That refusal is asserted here **and** that nothing was minted, because a
+    partially-applied create would leave a live credential behind a validation error.
+    """
+    async with admin_client() as rc:
+        for tier in ("low", "medium", "high"):
+            minted = await rc.create_client_key(name=f"mcp-prio-{tier}", priority=tier)
+            assert minted["priority"] == tier
+
+        private = await rc.create_client_key(name="mcp-private", privacy_mode=True)
+        assert private["privacy_mode"] is True, "confined to its owner's own hardware"
+        assert (await rc.list_client_keys(deleted="active"))[-1]["privacy_mode"] is True
+
+        count_before = len(await rc.list_client_keys())
+        with pytest.raises(RouterAPIError) as caught:
+            await rc.create_client_key(name="mcp-keyless", priority="anonymous")
+        assert caught.value.status_code == 422
+        assert "keyless" in json.dumps(caught.value.detail)
+        assert len(await rc.list_client_keys()) == count_before, "a refused mint mints nothing"
+
+
+async def test_a_normal_account_lists_only_its_own_keys_and_cannot_touch_another_account_ones():
+    """The scope half of #430's acceptance list, on a credential that is not an administrator.
+
+    Every key route scopes itself — the MCP layer adds no rule of its own — so this is the test that
+    says the tools inherit that rather than widening it. A normal account mints a working key for
+    itself, sees only its own in the list, and is answered `404` (not `403`) when it names another
+    account's key, which is how this API hides objects that are not theirs: the refusal must not confirm
+    that the id exists.
+    """
+    username = f"mcp-keys-user-{uuid.uuid4().hex[:8]}"
+    async with account_client(username) as (_, rc):
+        mine = await rc.create_client_key(name="mcp-own-key")
+        admin_key_id, _ = await _add_client_key(await _admin_id(), f"mcp-admin-key-{uuid.uuid4().hex[:6]}")
+
+        listed = await rc.list_client_keys()
+        assert [k["id"] for k in listed] == [mine["id"]], "own keys only"
+        assert admin_key_id not in {k["id"] for k in listed}
+
+        with pytest.raises(RouterAPIError) as rev:
+            await rc.revoke_client_key(admin_key_id)
+        assert rev.value.status_code == 404
+        with pytest.raises(RouterAPIError) as snip:
+            await rc.client_key_snippets(admin_key_id)
+        assert snip.value.status_code == 404
+
+        assert await rc.revoke_client_key(mine["id"]) is None
+        assert next(k for k in await rc.list_client_keys(deleted="all")
+                    if k["id"] == mine["id"])["revoked_at"] is not None, "and it cuts its own key"
+
+
+async def test_an_admin_sees_every_key_and_may_cut_one_it_does_not_own():
+    """Cutting off a runaway client is an administrator's job, and #338 is why the tool exists.
+
+    An admin's list spans accounts, and revocation is owner-**or**-admin — a deliberately wider right
+    than pricing (#243), because stopping traffic spends nobody's money. The revoked key is then seen
+    in its own owner's listing with `revoked_at` set: the account is not left guessing why its client
+    started failing.
+    """
+    username = f"mcp-keys-victim-{uuid.uuid4().hex[:8]}"
+    async with account_client(username) as (_, account):
+        victim = await account.create_client_key(name="mcp-runaway")
+        assert await account.list_client_keys() != []
+
+        async with admin_client() as admin:
+            mine = [k for k in await admin.list_client_keys() if k["id"] == victim["id"]]
+            assert len(mine) == 1, "an admin's list spans accounts"
+            assert await admin.revoke_client_key(victim["id"]) is None
+
+        after = next(k for k in await account.list_client_keys(deleted="all") if k["id"] == victim["id"])
+        assert after["revoked_at"] is not None, "the owner can see it was cut, not merely that it fails"
+
+
+async def test_a_deactivated_account_cannot_mint_a_key():
+    """#292's gate on the mint route, from the tool that would otherwise hand out a dead credential.
+
+    A deactivated account authenticates — identity is exactly what it keeps — but every route that
+    *makes* something refuses it `403`. Minting a key for such an account would produce a credential
+    that cannot reach inference at all, so the refusal is the kindness, and the tool has to say so
+    before an agent reads `403` as a permission bug and retries.
+    """
+    username = f"mcp-keys-off-{uuid.uuid4().hex[:8]}"
+    async with account_client(username, is_active=False) as (_, rc):
+        with pytest.raises(RouterAPIError) as caught:
+            await rc.create_client_key(name="mcp-should-not-exist")
+        assert caught.value.status_code == 403
+        assert "deactivated" in str(caught.value.detail)
+
+
+async def test_the_key_tools_make_the_calls_the_rest_routes_document():
+    """#430's acceptance rule on the third group: one documented route per tool, and optional query
+    parameters sent only when the caller names them.
+
+    `snippets` is the interesting trace. It has four optional query parameters, each of which changes
+    what the router renders (a different base URL, a baked model, pinned params, the whole catalog), so
+    a default call must reach the route **with no query at all** — the same rule `include_tombstoned`
+    and `acknowledge_posture` follow. `list_client_keys` is the mirror case: the tool always sends
+    `deleted`, because its own default differs from the route's.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        if request.method == "POST":
+            return httpx.Response(201, json={"id": 5, "name": "k", "key_prefix": "sk-lr-ab",
+                                             "priority": "medium", "privacy_mode": False,
+                                             "created_at": "2026-11-23T00:00:00Z",
+                                             "revoked_at": None, "last_used_at": None,
+                                             "key": "sk-lr-ab-cdef"})
+        if request.url.path.endswith("/snippets"):
+            return httpx.Response(200, json={"key_id": 5, "key_name": "k", "key_prefix": "sk-lr-ab",
+                                             "revoked": False, "base_url": "https://r.test",
+                                             "tools": []})
+        return httpx.Response(200, json=[])
+
+    rc = _recording_client(handler)
+    try:
+        await rc.list_client_keys()
+        assert calls[-1].url.path == "/admin/api/v1/keys"
+        assert calls[-1].url.params.get("deleted") == "active"
+        await rc.list_client_keys(deleted="all")
+        assert calls[-1].url.params.get("deleted") == "all"
+
+        await rc.create_client_key(name="k", priority="low", privacy_mode=True)
+        assert calls[-1].method == "POST" and calls[-1].url.path == "/admin/api/v1/keys"
+        assert json.loads(calls[-1].content) == {"name": "k", "priority": "low",
+                                                "privacy_mode": True}
+
+        calls.clear()
+        await rc.revoke_client_key(9)
+        assert [f"{r.method} {r.url.path}" for r in calls] == ["DELETE /admin/api/v1/keys/9"]
+
+        await rc.client_key_snippets(5)
+        assert calls[-1].url.path == "/admin/api/v1/keys/5/snippets"
+        assert not calls[-1].url.params, f"a default snippets call sends no query: {calls[-1].url}"
+
+        await rc.client_key_snippets(5, base_url="https://edge.test", model="srv/m",
+                                     include_models=True)
+        params = calls[-1].url.params
+        assert params.get("base_url") == "https://edge.test"
+        assert params.get("model") == "srv/m"
+        assert params.get("include_models") == "true"
+        assert "include_params" not in params, "only what the caller named"
+    finally:
+        await rc.aclose()
+
+
+async def test_the_key_tools_carry_the_rules_the_routes_enforce():
+    """The schema text is the only place an agent learns a key's secret is gone for good.
+
+    `create_client_key` is the second-widest tool in this server after `import_config`: it produces a
+    live credential that can spend a fleet. So its description carries the shown-once rule, the revoke
+    afterwards (#338 measured what a live throwaway key costs), and the queue-tier meaning of
+    `priority` — none of which any response reports. The list tool's description has to say no secret
+    can appear in it, because the alternative reading ("prefix only, so the full key is one call away")
+    is what sends an agent looking for one.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    tools = {t.name: t for t in await mcp.list_tools()}
+
+    assert set(tools["list_client_keys"].input_schema["properties"]) == {"deleted"}
+    assert set(tools["create_client_key"].input_schema["properties"]) == {
+        "name", "priority", "privacy_mode"}
+    assert tools["create_client_key"].input_schema["required"] == ["name"]
+    assert set(tools["revoke_client_key"].input_schema["properties"]) == {"key_id"}
+    assert set(tools["client_key_snippets"].input_schema["properties"]) == {
+        "key_id", "base_url", "model", "include_params", "include_models"}
+
+    listed = tools["list_client_keys"].description
+    assert "key_prefix" in listed and "never" in listed, "no secret is here, and none can be added"
+    assert "last_used_at" in listed, "the null that identifies an orphaned credential"
+
+    minted = tools["create_client_key"].description
+    assert "shown once" in minted and "re-mint" in minted, "the secret's lifecycle, before the call"
+    assert "Revoke" in minted and "#338" in minted, "a key you mint, you retire"
+    assert "422" in minted and "anonymous" in minted, "the tier that cannot be minted"
+    assert "403" in minted and "deactivated" in minted, "#292's gate, as a cause not a mystery"
+
+    revoked = tools["revoke_client_key"].description
+    assert "404" in revoked and "owner-or-admin" in revoked, "hiding, not confirming"
+    assert "cache" in revoked, "the cut is immediate, which is the whole point"
+
+    snippets = tools["client_key_snippets"].description
+    assert "LLM_ROUTER_API_KEY" in snippets, "how the secret is referenced instead of printed"
+    assert "revoked" in snippets and "422" in snippets, "a revoked key renders, and a bad base URL does not"
+    assert "#350" in snippets, "the models block is the reason this tool is in the ticket's group"
+
+
 async def test_error_from_rest_is_surfaced():
     async with admin_client() as rc:
         try:
@@ -786,6 +1094,7 @@ async def test_error_from_rest_is_surfaced():
             assert exc.status_code == 404
         else:  # pragma: no cover
             raise AssertionError("expected RouterAPIError for a missing server")
+
 
 
 # --------------------------------------------------------------------------- config document (#297)

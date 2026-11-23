@@ -22,6 +22,9 @@ ME_PATH = "/admin/api/v1/me"
 MODEL_COSTS_PATH = "/admin/api/v1/models"
 # Per-model generation defaults (#150, #152), same address shape as the prices, same reason (#430).
 MODEL_PARAMS_PATH = "/admin/api/v1/model-params"
+# Client keys (§10.1-10.2): the credential inference clients run on. Reached through MCP by #430
+# because mint-and-forget is how keys rot.
+KEYS_PATH = "/admin/api/v1/keys"
 
 
 class RouterAPIError(RuntimeError):
@@ -369,6 +372,84 @@ class RouterClient:
         data: dict[str, Any] = await self._call(
             "POST", f"{MODEL_PARAMS_PATH}/{row['id']}/apply-to-server"
         )
+        return data
+
+    # ---- client keys (§10.1-10.2, through MCP by #430) --------------------------------------
+    async def list_client_keys(self, deleted: str = "active") -> list[dict[str, Any]]:
+        """The client keys this caller owns — all of them for an administrator — with no secret attached.
+
+        Only `key_prefix` is ever returned, enough to recognise a key a client is holding. `last_used_at`
+        is derived from the newest request-log row rather than a stored column, so a key that has never
+        authenticated a `/v1` call reports null — which is how an unused credential is spotted.
+        `deleted` filters on revocation: `active` / `deleted` / `all`, and the tool defaults to `active`
+        while the REST route it calls defaults to `all`, so `curl` on the same URL answers a superset.
+
+        Revoked keys stay listed rather than vanishing, because the list's purpose is auditing what is
+        still live.
+        """
+        data: list[dict[str, Any]] = await self._call("GET", KEYS_PATH, params={"deleted": deleted})
+        return data
+
+    async def create_client_key(self, name: str, priority: str = "medium",
+                                privacy_mode: bool = False) -> dict[str, Any]:
+        """Mint an ``sk-lr-…`` client key for the ``/v1`` proxy — **the secret is shown once**.
+
+        Stored as SHA-256, so it can never be read back: a lost key is revoked and replaced, never
+        recovered. Anything other than `key` is readable later from `list_client_keys`; the `key` field
+        here is the only place it ever appears.
+
+        The key belongs to the account this credential belongs to — a normal account mints a key for
+        itself — and which servers and profiles it reaches is what that account owns or has been shared,
+        decided per request. A deactivated account is refused `403`: its existing keys already refuse
+        inference, so minting one would hand out a credential that cannot work.
+        """
+        data: dict[str, Any] = await self._call(
+            "POST", KEYS_PATH,
+            json={"name": name, "priority": priority, "privacy_mode": privacy_mode},
+        )
+        return data
+
+    async def revoke_client_key(self, key_id: int) -> None:
+        """Revoke a client key so it stops authenticating against ``/v1`` (204, no body, idempotent).
+
+        A revocation, not a deletion: the row survives with `revoked_at` stamped so request history
+        keeps its attribution and the key stays visible in the list. The router's key cache is flushed
+        on the route, so the cut takes effect on the next call rather than after the lookup cache ages.
+
+        Owner-or-admin — another account's key answers `404` to a normal account, as does an unknown id.
+        """
+        return await self._call("DELETE", f"{KEYS_PATH}/{key_id}")
+
+    async def client_key_snippets(self, key_id: int, base_url: str | None = None,
+                                  model: str | None = None, include_params: bool = False,
+                                  include_models: bool = False) -> dict[str, Any]:
+        """Ready-to-paste client configs for one key (#123) — read-only, and never prints the secret.
+
+        The snippets refer to the key only through `LLM_ROUTER_API_KEY`, so this works long after the
+        one-time reveal, and a revoked key still renders them with `revoked: true` while they will not
+        authenticate. Query parameters are sent only when you name them: `base_url` overrides the base
+        clients call `/v1` on (a non-absolute or non-http(s) value is `422`, not used as typed),
+        `model` bakes a concrete `<server>/<model>` id in place of the `MODEL_ID` placeholder,
+        `include_params` embeds that model's pinned generation defaults in the renderings that carry
+        per-model options (#150), and `include_models` writes every id this **key** can address into
+        OpenCode's `models` block (#350) — OpenCode discovers nothing for a custom OpenAI-compatible
+        provider, so that block is all its picker can offer.
+
+        The catalog and pinned params are resolved from the key's own row, not the caller's, so an
+        admin browsing somebody else's key sees what *that key* can route to (#350). A key that is not
+        yours answers `404` to a normal account.
+        """
+        params: dict[str, Any] = {}
+        if base_url is not None:
+            params["base_url"] = base_url
+        if model is not None:
+            params["model"] = model
+        if include_params:
+            params["include_params"] = True
+        if include_models:
+            params["include_models"] = True
+        data: dict[str, Any] = await self._call("GET", f"{KEYS_PATH}/{key_id}/snippets",
+                                                params=params or None)
         return data
 
     # ---- whole-config document (#297) ------------------------------------------------------
