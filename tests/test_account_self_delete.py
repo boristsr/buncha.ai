@@ -687,8 +687,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # to (126, 103): a benchmark compares machines only if every machine is asked the same question,
     # and #381 Phase 1's rotation-lease kill switch to (127, 104) — one field, default **on**, so the
     # machine-rotation intervals a future ceiling is chosen from are being recorded by default.
+    # #432's tunneled head-wait knob took it to (128, 105), #439's enforcement switch with the two
+    # knobs that price a hold to (131, 108), and #441's grace boundary to (132, 109): enforcement is
+    # default-off both fleet-wide and per server, so those fields add a behaviour only where an
+    # operator switches them on.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (127, 104)
+    assert (fields, runtime) == (132, 109)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

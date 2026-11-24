@@ -1036,8 +1036,13 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # the making-real of an old one — the tunnel transport waited 30 s for an engine's first byte
     # with no way to ask it for more, and this is that number as a setting, defaulting to the same
     # patience `upstream_read_timeout` already offers a direct-mode engine.
+    # #439's enforcement switch with the two knobs that price a hold then took it to (131, 108), and
+    # #441 rewrote what those knobs mean and added the grace boundary, to (132, 109): enforcement is
+    # default-off fleet-wide and per server, so the fields add a behaviour only where an operator
+    # switches both on — which is exactly the rule that lets this pair move without an operator
+    # getting anything new by default.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (128, 105)
+    assert (fields, runtime) == (132, 109)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")
