@@ -987,17 +987,19 @@ none of it. `residency_enabled` on the server row, together with the fleet-wide
 
 - A conversation whose prefix reaches `conv_residency_floor_chars` keeps the pair while it is using
   it, and for `conv_residency_grace_s` afterwards.
-- An arriving request from a **different** conversation waits **before** it asks for a slot, and the
-  wait ends at the earliest of three things: the resident's turn completing, its grace running out,
-  or the resident having owned the pair for `conv_residency_window_s` in one unbroken run. It never
-  waits inside a slot, so a hold cannot manufacture queue pressure, and it never waits past
-  `conv_residency_hold_cap_s`, which is the starvation floor. The wait is re-evaluated in slices, so
-  an early release is early, and the row records the milliseconds actually spent. A client that
-  closes its connection while held stops being held (#169's switch, `cancel_queued_on_disconnect`,
-  decides whether that watching happens at all).
+- An arriving request from a **different** conversation waits **before** it asks for a slot, while the
+  resident still has ownership left to defend, and the wait ends at the earliest of three things: the
+  resident's turn completing, its grace running out, or its run of ownership reaching
+  `conv_residency_window_s`. Once that run is spent the arrival is not held at all — it goes straight
+  to the queue, behind whatever turn is in flight and **ahead of the owner's next turn**, which is how
+  the ceiling becomes a yield (#446). It never waits inside a slot, so a hold cannot manufacture queue
+  pressure, and it never waits past `conv_residency_hold_cap_s`, which is the starvation floor. The
+  wait is re-evaluated in slices, so an early release is early, and the row records the milliseconds
+  actually spent. A client that closes its connection while held stops being held (#169's switch,
+  `cancel_queued_on_disconnect`, decides whether that watching happens at all).
 - A continuation of the resident conversation is never held — it is what the window exists for. Its
-  run of ownership does not restart, though, which is what makes `conv_residency_window_s` a
-  guarantee that a busy agent eventually yields.
+  run of ownership does not restart, though, so it cannot renew its way past the ceiling: once the run
+  is spent, a waiting conversation takes the slot first.
 - A turn that never reports a completion (client abort, engine error) does not make the machine
   unclaimable: an in-flight flag older than `conv_residency_hold_cap_s` has spent its claim and the
   next arrival goes through, refusing as `cap-spent`.
@@ -1017,6 +1019,14 @@ one caller waited 299,750 ms behind a conversation that had finished minutes ear
 back. Holding across silence had never been a rule before it was measured. `conv_residency_deficit_turns`
 still shapes the shadow's counterfactual and #344's eviction window, which keep §3's arithmetic so
 their recorded history stays comparable.
+
+**#446 is why the ceiling has to bind the owner rather than only answer the waiter.** Those three
+release points all sit *between* the resident's turns, and an agent loop dispatches its next turn at the
+instant its last one answers — on the live fleet, 88 of 88 gaps under 2 s, median about zero — so a
+caller re-asking every 250 ms never saw one, and a resident whose run was long spent kept the machine
+anyway: measured ownership runs of 148, 130 and 117 s against a 60 s setting, with the wait a late
+arrival was quoted raised from the remaining window to the full cap. Past the run, the pair is now
+simply not defended, which is the difference between a ceiling and a number.
 
 The switch is **per server** because the economics are per machine and were measured so (#438): a
 controlled interleaving run on one box in the reference fleet found the avoidable cost of

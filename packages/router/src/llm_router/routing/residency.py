@@ -251,9 +251,12 @@ class ResidencyPlanner:
           `conv_residency_grace_s` while it thinks. Past that its claim is spent and the arrival goes
           through: holding a machine against a conversation that is not coming back defends nothing,
           and #438 measured what defending nothing costs.
-        * **Ownership is capped absolutely.** `conv_residency_window_s` is now how long one
-          conversation may hold a pair in an unbroken run, measured from when it took it, not a base
-          that its turn cost inflates. Past the boundary an in-flight turn still finishes, then yields.
+        * **Ownership is capped absolutely, and the cap yields.** `conv_residency_window_s` is how long
+          one conversation may hold a pair in an unbroken run, measured from when it took it, not a base
+          that its turn cost inflates. Past the boundary the pair stops being defended *for* that
+          conversation, including while its turn is still running: arrivals are told to go and queue,
+          which puts them ahead of the owner's next turn instead of behind a re-ask that could never
+          catch a gap between its turns (#446). The turn already in flight still runs to its end.
         * **The caller re-asks.** `wait_ms` is the outer bound on *this* evaluation, not a promise of
           how long the wait lasts. The caller sleeps a slice and asks again, so a pair frees the moment
           the grace expires or the turn completes rather than when a pre-computed timer says so.
@@ -300,11 +303,26 @@ class ResidencyPlanner:
             # a turn we can no longer prove is running.
             if (now - resident.dispatched_at) * 1000.0 >= cap_ms:
                 return ResidencyHold(None, None, None, HOLD_DECLINED_CAP_SPENT)
-            # Never preempted mid-message. While the ownership window still has room, the bound is its
-            # boundary; past the boundary the bound is the cap, because the turn in flight still gets
-            # to finish and the caller re-asks in slices either way.
-            left_ms = window_ms - owned_ms
-            wait_ms = int(cap_ms if left_ms <= 0 else min(cap_ms, left_ms))
+            if owned_ms >= window_ms:
+                # #446: the run is spent, and saying so is what makes the window a cap rather than a
+                # number a busy owner walks straight past. Measured on the live fleet, every release
+                # branch below sits *between* the owner's turns, and an agent loop dispatches its next
+                # turn at the instant its last one completes — 88 of 88 gaps under 2 s, median about
+                # zero — so an arrival never saw one. Returning the cap here instead made a late
+                # waiter pay *more* than an early one: the fleet's waits split into eight at 60—80 s
+                # (arrived inside the run, released at its boundary) and thirteen at 84—294 s (arrived
+                # after it), with three of those at the ceiling.
+                #
+                # Declining does not preempt the turn in flight, which is the rule that stays: the
+                # resident's message runs to its end. What changes is where the arrival waits — it
+                # goes to the scheduler's queue, behind the turn in flight and *ahead of the owner's
+                # next turn*, which it would otherwise have lost to a 250 ms poll against a gap that
+                # does not exist. The window is thereby a yield to the next conversation, and one
+                # conversation was measured holding a pair for 148 s of a 60 s setting.
+                return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW)
+            # Never preempted mid-message, and the run still has room: the bound is its boundary, and
+            # the caller re-asks there rather than trusting this figure.
+            wait_ms = int(min(cap_ms, window_ms - owned_ms))
             return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None)
 
         grace_left_ms = (resident.finished_at + settings.conv_residency_grace_s) * 1000.0 - now * 1000.0

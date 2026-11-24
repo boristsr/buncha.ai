@@ -989,12 +989,24 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
     `residency_declined_by` naming `grace-elapsed`. Defending a warm prefix, right now, against the
     arrival that is actually here, for a conversation that has not come back, is a trade that
     conversation already refused.
-  * **Ownership is bounded absolutely.** `conv_residency_window_s` is now how long one conversation
-    may hold a pair in an unbroken run, measured from when it *took* it — not a base its turn cost
-    inflates. This is the guarantee that a busy agent eventually yields: its grace renews on every
-    arrival, so without an absolute ceiling one conversation could hold a machine forever in
-    instalments. Past the boundary an in-flight turn still completes, then yields, and the refusal
-    names itself `window-elapsed`.
+  * **Ownership is bounded absolutely, and the bound yields.** `conv_residency_window_s` is how long one
+    conversation may hold a pair in an unbroken run, measured from when it *took* it — not a base its
+    turn cost inflates. This is the guarantee that a busy agent eventually yields: its grace renews on
+    every arrival, so without an absolute ceiling one conversation could hold a machine forever in
+    instalments. Past the boundary the pair stops being defended *for* that conversation, including
+    while its turn is still running: an arrival is refused the hold there and then, names itself
+    `window-elapsed`, and queues behind the turn in flight — ahead of the owner's next turn, which is
+    the yield. The turn already running is still never cut off.
+
+    **#446 is why this is stated as a yield rather than as a boundary.** The rule above shipped in #441
+    answered "past the boundary, still in flight" with the *cap*, on the reasoning that the caller would
+    re-ask in slices and catch the moment the turn ended. On a live fleet it could not: a release only
+    exists between the owner's turns, and an agent loop dispatches its next turn at the instant its last
+    one answers — 88 of 88 gaps under 2 s, median about zero — so a 250 ms re-ask never caught one. The
+    effect was inverted: eight arrivals waited 60–80 s (they asked while the run still had room, and
+    were released at its boundary), thirteen waited 84–294 s (they asked after it), three at the ceiling,
+    while one conversation held the pair for 148 s of a 60 s setting. Answering a late waiter with the
+    cap made the ceiling a penalty for arriving late instead of a limit on the owner.
   * **The caller re-asks.** The wait is re-evaluated in slices, so a pair that frees early — grace
     expired, or the turn completed — releases the caller then. The row carries what was *spent*,
     not what was proposed, the same discipline as the queue's wait.
@@ -1086,7 +1098,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
 | `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
 | `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |
-| `conv_residency_window_s` | `60` | §12 — since #441 the absolute run one conversation may own a machine for; the shadow still reads it as #165 §3's base |
+| `conv_residency_window_s` | `60` | §12 — the absolute run one conversation may own a machine for, enforced against an owner whose turn is still running (#446); the shadow still reads it as #165 §3's base |
 | `conv_residency_grace_s` | `10` | §12 — #441: how long a finished conversation keeps its claim while it thinks between calls |
 | `conv_residency_deficit_turns` | `3` | §12 — since #441 shapes only the shadow's horizon and #344's eviction window, not a real wait |
 | `conv_residency_hold_cap_s` | `300` | §12 — the starvation floor on a real wait once enforcement is on |

@@ -312,7 +312,10 @@ class Server(SQLModel, table=True):
     # flight, for `conv_residency_grace_s` afterwards, and until it has owned the pair for
     # `conv_residency_window_s` in one run; an arriving request from a *different* conversation waits
     # before it may take a slot — never while holding one, and never past
-    # `conv_residency_hold_cap_s`, which is the starvation floor. #441 is what bounded those three.
+    # `conv_residency_hold_cap_s`, which is the starvation floor. #441 is what bounded those three,
+    # and #446 is what made the run a yield: once it is spent the pair is no longer defended for that
+    # conversation even while its turn still runs, so a waiting conversation takes the slot ahead of
+    # the owner's next turn.
     # Per-server rather than global because the economics are per-machine and measured so (#438):
     # one box in this fleet retained no prefix at all, so a hold there defends nothing and only
     # added waiting; another retains a prefix and loses it under contention, where the same hold is

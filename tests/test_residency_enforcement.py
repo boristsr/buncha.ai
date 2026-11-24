@@ -449,6 +449,40 @@ def test_the_ownership_window_is_absolute_across_turns():
         assert h is not None and h.wait_ms is None and h.declined_by == HOLD_DECLINED_WINDOW
 
 
+def test_an_owner_past_its_window_is_not_defended_while_it_generates():
+    """#446: the window has to bind the owner, and bind it while its turn is still running.
+
+    `test_the_ownership_window_is_absolute_across_turns` proves the clock does not reset. It does not
+    prove the ceiling *releases*, and on the live fleet it did not: every release branch sits between
+    the owner's turns, and an agent loop dispatches its next turn at the instant its last one completes
+    (88 of 88 gaps under 2 s, median about zero), so an arrival never saw one. The in-flight branch
+    answered with the 300 s cap once the run was past its boundary, which made a late waiter pay more
+    than an early one — the fleet's waits split into eight at 60–80 s and thirteen at 84–294 s, three
+    of them at the ceiling, while one conversation held the pair for 148 s of a 60 s setting.
+    """
+    with _planner(**_enforce(conv_residency_window_s=10, conv_residency_grace_s=8)):
+        residency_planner.note_dispatch(1, "m", _conv("busy", 40_000), now=1_000.0)
+        # Inside the run: held, for the remainder of the boundary and nothing more.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_005.0)
+        assert h is not None and h.wait_ms == 5_000 and h.declined_by is None
+
+        # At the boundary, with the owner's turn still in flight and no completion recorded: the pair
+        # is no longer defended *for* it. Declining is not preemption — the turn runs to its end — it
+        # moves the arrival to the scheduler's queue, where it sits ahead of the owner's next turn.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_010.0)
+        assert h is not None and h.wait_ms is None and h.declined_by == HOLD_DECLINED_WINDOW
+
+        # And renewing does not re-arm it. The owner takes another turn; `owner_since` survives, so the
+        # next arrival is told the same thing. A ceiling an active conversation could renew past was
+        # what let 148 s happen on a 60 s machine.
+        residency_planner.note_dispatch(1, "m", _conv("busy", 42_000), now=1_011.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_012.0)
+        assert h is not None and h.wait_ms is None and h.declined_by == HOLD_DECLINED_WINDOW
+
+
 def test_a_turn_estimate_survives_the_resident_s_next_turn():
     """#441's root cause, held in place: `note_dispatch` must not wipe what the last turn measured.
 
@@ -591,6 +625,63 @@ def test_a_held_caller_pays_nothing_toward_the_queue():
     # most of A's remaining ~900 ms and the check fails.
     assert second.queue_wait_ms is not None and second.queue_wait_ms < 300
     assert all(r.status == 200 for r in rows)
+
+
+@pytest.mark.slow
+def test_a_chained_owner_cannot_starve_a_waiting_conversation():
+    """#446 end to end: an owner that leaves no gap between its turns must still yield.
+
+    The unit test says a release exists. That was never the live failure — on the fleet, a release
+    only ever happens *between* the owner's turns, and an agent loop dispatches its next turn at the
+    instant its last one answers (88 of 88 gaps under 2 s, median about zero), so a caller polling
+    every 250 ms never saw one. Conversation A runs six back-to-back turns on a one-slot machine and
+    B arrives 2.5 s in — past a 1 s ownership window, while A is mid-turn.
+
+    Under the rule this test replaces, B stood aside until its own cap while the machine was busy and
+    then until it was not. Here B is told to go at once (`residency_wait_ms` 0, named
+    `window-elapsed`) and its wait becomes `queue_wait_ms`: behind A's turn in flight, ahead of A's
+    next turn, which is the yield.
+    """
+    port = _free_port()
+
+    async def _go() -> list[RequestLog]:
+        engine_port, router_port = _free_port(), _free_port()
+        engine = await _start(engine_app, engine_port)
+        router = await _start(router_app, router_port)
+        try:
+            admin_id = await _admin_id()
+            key = await _create_key(admin_id)
+            await _create_direct_server(admin_id, engine_port, name=f"enforce-y-{port}",
+                                        residency_enabled=True)
+            model = f"slow-{engine_port}"
+            with _settings(**_enforce(conv_residency_window_s=1)):
+                residency_planner.clear()
+
+                async def _chain_a() -> list[int]:
+                    codes = []
+                    for _ in range(6):
+                        r = await _send(router_port, key, model, "A" * 4_000)
+                        codes.append(r.status_code)
+                    return codes
+
+                a_task = asyncio.create_task(_chain_a())
+                await asyncio.sleep(2.5)  # A owns the pair, is mid-turn, and is past its window
+                second = await _send(router_port, key, model, "B" * 4_000)
+                a_codes = await a_task
+                assert second.status_code == 200, f"the waiting conversation was refused: {second.status_code}"
+                assert all(c == 200 for c in a_codes)
+            return await _rows(model)
+        finally:
+            await _shutdown(engine, router)
+
+    rows = asyncio.run(_go())
+    assert len(rows) == 7
+    released = [r for r in rows if r.residency_declined_by == HOLD_DECLINED_WINDOW]
+    assert len(released) == 1, "B was not released by the ownership ceiling"
+    assert released[0].residency_wait_ms == 0, (
+        f"B was held rather than released: {released[0].residency_wait_ms} ms")
+    assert released[0].queue_wait_ms and released[0].queue_wait_ms < 3_000, (
+        "B's wait did not land in the queue, so it did not get in line ahead of its owner")
 
 
 def test_the_per_server_flag_off_is_byte_identical_to_enforcement_off():
