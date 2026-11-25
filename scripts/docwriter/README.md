@@ -19,7 +19,7 @@ The four steps, and where each one happens:
 | step | who does it | what happens |
 |---|---|---|
 | 1. copy | the tool | reads the block and works on a copy; the file is untouched |
-| 2. rewrite with context | the model | one `/v1/chat/completions` call with the copy plus a note about the text |
+| 2. rewrite with context | the model | one `/v1/chat/completions` call with the copy plus what the text is *for* — typed on the command line, or read from the `copy note` filed beside it (#460) |
 | 3. verify | the agent | reads the rewrite against the code; the tool prints the deterministic checks and refuses on any failure |
 | 4. replace | the tool, only with `--apply` | prints a unified diff, writes the file when told, and leaves a `copy ok` marker beside the string it changed (#457) |
 
@@ -35,13 +35,21 @@ From the repo root, with the venv active (`uv sync`):
 python -m scripts.docwriter list --kind title,intro,hint
 python -m scripts.docwriter list --path docs --kind md --json
 python -m scripts.docwriter scan --state todo            # every string, reviewed or not, from every source
+python -m scripts.docwriter note \
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
+  --text "Per-server cap, multiplied by the global depth: a 2.0 lets one busy server take twice the share." \
+  --apply                                               # worked out once from the code, filed in the file
 python -m scripts.docwriter rewrite \
-  --path packages/router/src/llm_router/templates/servers.html --line 151 --kind title \
-  --context "Status badge on the servers table. Says why a degraded server is excluded from routing." \
+  --path packages/router/src/llm_router/templates/servers.html --line 184 --kind title \
+  --context "Tooltip on a server card's public id. Says that the id a client types is this prefix, not the " \
+            "label shown beside it." \
   --max-words 30 --ticket 458
 python -m scripts.docwriter rewrite \
   --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
   --keep --ticket 458                                    # read, checked, left exactly as it stands
+python -m scripts.docwriter rewrite \
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
+  --ticket 458                                           # no --context: `note` already filed it (#460)
 python -m scripts.docwriter rewrite --text "One sentence of docs prose about queueing." \
   --context "deployment.md §2, read by an operator tuning queue_wait_timeout_s."
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "agent image" \
@@ -117,6 +125,7 @@ is there, and has anyone read it already*. It reads the templates, `docs/`, `REA
 | `--path` | file or directory. Default: the admin templates, `docs/`, `README.md` and `settings_catalog.py` |
 | `--kind` | `title`, `intro`, `hint` (templates), `md` (docs prose), `label`, `help`, `group` (the settings catalog). Any comma-separated subset |
 | `--state` | report only one of `todo`, `ok`, `keep`, `drift`, `markup` (#457) |
+| `--explained` | report only strings with a written note, with an inherited one, or with neither: `--explained none` is the list of strings a rewrite would be guessing at (#460) |
 | `--json` | machine-readable rows, for scripted passes |
 | `--limit` | cap the rows |
 
@@ -125,13 +134,19 @@ is there, and has anyone read it already*. It reads the templates, `docs/`, `REA
 …/settings_catalog.py:49   label queue_per_server_factor  words=3   spans=0  state=ok    quoted_by=test_settings_page_labels.py  Per-server queue factor
 ```
 
-Two columns a candidate list cannot have:
+Three columns a candidate list cannot have:
 
 * **state**, from the `copy ok` / `copy keep` marker beside the string (#457). `todo` has never been
   through the pass. `ok` was rewritten and reviewed; `keep` was read and judged already right — the verdict
-  that otherwise leaves no trace at all. `drift` was reviewed and then edited by hand, so its claim no
-  longer matches the text and it reopens for one re-read. `markup` means nothing is left once the protected
-  spans are lifted, so nobody is asked to rewrite a `{{ SLUG_HINT }}`.
+  that otherwise leaves no trace at all. `drift` was reviewed and then edited by hand, or its note was
+  rewritten, so its claim no longer matches and it reopens for one re-read. `markup` means nothing is left
+  once the protected spans are lifted, so nobody is asked to rewrite a `{{ SLUG_HINT }}`.
+* **explained**, from what sits beside the string (#460). `written` is an explanation someone filed with
+  `note`; `inherited` is a fact the module already states about that key — which Settings card it renders
+  on and what that card is for, or that no control on the page changes it. A row with neither is a row a
+  rewrite would take its facts from the model about, which is the count a pass drives toward zero. On the
+  real catalog 197 of 278 strings are explained without anyone typing a word, because `ROUTING_GROUPS` and
+  `BOOT_ONLY_HELP` already say them.
 * **quoted_by**, the test files asserting on this exact phrase. Page tests quote labels and tooltips
   verbatim, so a rewrite that reads better can apply cleanly and break the suite: a flagged string changes
   in the same commit as the test that names it. The rule is two tiers on purpose — six words or more is a
@@ -155,7 +170,7 @@ help dicts it shares with them (reporting a string twice would make every count 
 | `--text-file` | rewrite the block in this file, or on stdin with `-` — the way to feed in text you lifted out of a template yourself |
 | `--out` | where the rewrite goes, for `--text` and `--text-file` |
 | `--guard` | `markdown`, `ui` or `plain`; `auto` (default) picks by what the text contains |
-| `--context` | **required.** What the text is for: which page or feature, who reads it, what must not change |
+| `--context` | **required** unless the string already has something filed beside it: what the text is for — which page or feature, who reads it, what must not change (#460) |
 | `--context-file` | a file of facts to send *with* the text — the code references, the rules the text must not contradict |
 | `--max-words` | length limit, enforced before the rewrite is shown |
 | `--max-tokens` | answer budget; defaults to 4000 for a block and 800 for a node |
@@ -188,6 +203,56 @@ checks are the same either way and are not relaxable — on a failure stdout sta
 stderr and the exit is 1 — and `--raw` with `--apply` is refused, because a write is gated on reading the
 diff, which is exactly what `--raw` hides. Persistent text keeps its path, its diff and `--apply`.
 
+## `note` — what a string is for, filed beside it (#460)
+
+`--context` says what a piece of copy means, and then it evaporates. The person who worked out that a knob
+is read only when the queue refuses, or that a card is boot-only, is the same person who would have to
+work it out again next month — and a rewrite that has to re-derive the facts is a rewrite free to invent
+them. `note` puts the explanation in the file instead, in that file's comment syntax, next to the string it
+explains:
+
+```bash
+python -m scripts.docwriter note \
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
+  --text "Per-server cap, multiplied by the global depth: a 2.0 lets one busy server take twice the share."
+python -m scripts.docwriter note --path …/servers.html --line 184 --kind title   # what is filed now
+python -m scripts.docwriter note --path …/servers.html --line 184 --text - --apply   # the note from stdin
+python -m scripts.docwriter note --path …/servers.html --line 184 --remove --apply
+```
+
+| flag | meaning |
+|---|---|
+| `--path`, `--line`, `--key`, `--kind` | the same selection `scan` prints. `--key` survives a write moving the lines below it |
+| `--text` | the explanation, or on stdin with `-`. Omit it to read what is filed now, with the string's state |
+| `--remove` | take the note back out, leaving the string and its claim untouched |
+| `--apply` | write the file. Without it the note is only shown as a diff |
+
+It selects a string, never a rewrite: no model, no key, no text change, so it works on copy whose wording is
+already right — which is the common case, and the reason it is a command of its own rather than a flag on
+`rewrite`. The line it writes is `copy note: …`, one comment line per line of the note, **above** the
+review marker, so the file reads explanation, verdict, string. A note that would close its own comment —
+`#}` in a template, `-->` in markdown — is refused rather than truncated, and a string written as a
+`"""` literal is refused outright, because a comment above it lands inside the string.
+
+Then `rewrite` reads it back and sends it as context by itself, and says so in its report:
+
+```
+context Filed beside this string: Per-server cap, multiplied by the global queue depth: … Stated by the
+        module that holds this string: On the Settings page this key belongs to the Queueing & admission …
+        briefed by: note filed beside it + stated by the module that holds it
+```
+
+`--context` still carries whatever is *new* ("operators read this on a phone"), and it is still required
+when the tool found nothing filed — that rule is what stops a rewrite inventing behaviour, and #460 does
+not relax it.
+
+**Inheritance: the context that is already machine-readable.** Most of what a settings string means belongs
+to its card, not to the string, and `settings_catalog.py` already states it: `ROUTING_GROUPS` names the card
+that owns each knob and what that card is for, `BOOT_ONLY_HELP` names the keys no control on the page changes.
+`scan` and `rewrite` attach those to every entry of that key, which is why 197 of the catalog's 278 strings
+are briefed with no typing at all, and why a field's label and its tooltip — sitting on neighbouring lines —
+carry the *same* explanation instead of two that drift apart. `scan --explained none` is the remainder.
+
 ## The review marker: what a write leaves behind (#457)
 
 An applied rewrite writes one comment line, directly above the string it changed, in the comment syntax that
@@ -204,6 +269,12 @@ deliberately left alone — both mean *a reader has been here*, which is the who
 The fingerprint is a short hash of the reviewed prose, and it is what makes the claim fail safe: text edited
 by hand since then hashes differently, so `scan` reports it as `drift` and the string is open again. The
 ticket is where the argument for that wording lives, so a reader can check the decision without asking anyone.
+
+The hash covers the `copy note` beside the string as well as the sentence, because that is what the reviewer
+actually read (#460). Filing a note on a string somebody already ticked reopens it, and rewriting the note
+reopens it: a verdict about a string and a *different* explanation of it is not the same verdict. An empty
+note hashes exactly as the sentence alone does, so no marker written before #460 reopened when the note
+grammar arrived.
 
 What the tool then refuses to do is the point of the whole mechanism:
 

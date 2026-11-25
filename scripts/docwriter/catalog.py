@@ -43,6 +43,10 @@ _LABEL_CONSTANTS = frozenset({"SETTING_LABELS", "CARD_TITLES", "NOTIFY_TOGGLES"}
 # one would break the generator's round trip rather than improve anyone's reading.
 _NON_COPY_CONSTANTS = frozenset({"REFERENCE_MARKER", "REFERENCE_END"})
 
+# The constant that names the settings no control on the page changes (#303). Membership in it is the fact
+# #460 inherits, so it is named here rather than paraphrased: the module already states it.
+_BOOT_CONSTANT = "BOOT_ONLY_HELP"
+
 # A key, a slug, an id or an environment variable name: not text a reader reads. Every character is
 # lower-case, so `Logging` and `log_level` are told apart without a list of exceptions.
 _SLUG_RE = re.compile(r"^[a-z0-9_]+$")
@@ -75,6 +79,7 @@ class CatalogString(Node):
     constant: str = ""
     key: str = ""
     multiline: bool = False
+    inherited: tuple[str, ...] = ()
 
     @property
     def rewritable(self) -> bool:
@@ -167,6 +172,93 @@ def _assignment_name(node: ast.AST) -> str:
     return ""
 
 
+def _str_sequence(node: ast.AST | None) -> tuple[str, ...] | None:
+    """A tuple or list written entirely of string literals, as its strings, or None."""
+    if not isinstance(node, (ast.Tuple, ast.List)) or not node.elts:
+        return None
+    values = [element.value for element in node.elts
+              if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+    return tuple(values) if len(values) == len(node.elts) else None
+
+
+def _named_keys(tree: ast.Module) -> dict[str, tuple[str, ...]]:
+    """Constants that are only a list of settings keys: `NOTIFY_TUNING` and its neighbours."""
+    named: dict[str, tuple[str, ...]] = {}
+    for node in tree.body:
+        name = _assignment_name(node)
+        keys = _str_sequence(getattr(node, "value", None))
+        if name and keys:
+            named[name] = keys
+    return named
+
+
+def _card_of_group(node: ast.AST, named: dict[str, tuple[str, ...]]) -> tuple[str, str, tuple[str, ...]] | None:
+    """One `(slug, title, blurb, keys)` group tuple as (card, what the card is for, keys), or None.
+
+    The keys may be written out or named — the real catalog ends `NOTIFY_ADVANCED_GROUP` with
+    `NOTIFY_TUNING` — so a bare name is resolved against the key tuples in the same module. The slug is
+    dropped because a reader never sees it; the card's *name* and its blurb are what a tooltip needs to be
+    understood in.
+    """
+    if not isinstance(node, ast.Tuple) or len(node.elts) != 4:
+        return None
+    title, blurb, keys = node.elts[1], node.elts[2], node.elts[3]
+    if not all(isinstance(part, ast.Constant) and isinstance(part.value, str) for part in (title, blurb)):
+        return None
+    if not isinstance(keys, (ast.Tuple, ast.List, ast.Name)):
+        # A group's last element is its keys. Requiring that shape is what keeps a four-string tuple
+        # elsewhere in the module — four labels, say — from being read as a card definition.
+        return None
+    claimed = _str_sequence(keys)
+    if claimed is None and isinstance(keys, ast.Name):
+        claimed = named.get(keys.id)
+    return title.value, blurb.value, claimed or ()
+
+
+def _inherited_context(tree: ast.Module) -> dict[str, tuple[str, ...]]:
+    """key -> what this module already says about that key, without anyone typing it (#460).
+
+    Two facts are already machine-readable here, and they are the two most repeated things an agent would
+    otherwise write per string: which card a key renders on and what that card is for (`ROUTING_GROUPS`,
+    `NOTIFY_ADVANCED_GROUP`), and which keys no control on the page changes (`BOOT_ONLY_HELP`, whose
+    comment states why). Deriving them from the parse is what stops "this card is only read at boot" being
+    typed twenty times, and it gives a field's label and its tooltip the *same* explanation instead of two
+    adjacent ones that drift apart.
+    """
+    named = _named_keys(tree)
+    cards: list[tuple[str, str, tuple[str, ...]]] = []
+    boot_only: frozenset[str] = frozenset()
+    for node in tree.body:
+        name, value = _assignment_name(node), getattr(node, "value", None)
+        if value is None:
+            continue
+        if name == _BOOT_CONSTANT and isinstance(value, ast.Dict):
+            boot_only = frozenset(key.value for key in value.keys
+                                   if isinstance(key, ast.Constant) and isinstance(key.value, str))
+        # A constant whose every element is a four-part tuple is a *list* of cards; one whose value is a
+        # single four-part tuple (`NOTIFY_ADVANCED_GROUP`) is one card. Checking all of the elements, not
+        # any of them, is what keeps a group whose keys are written out inline from being read as a list of
+        # cards whose last card is a tuple of key names.
+        if isinstance(value, ast.Tuple) and value.elts and all(
+                isinstance(part, ast.Tuple) and len(part.elts) == 4 for part in value.elts):
+            candidates: list[ast.AST] = list(value.elts)
+        else:
+            candidates = [value]
+        for group in candidates:
+            found = _card_of_group(group, named)
+            if found:
+                cards.append(found)
+    inherited: dict[str, list[str]] = {}
+    for card, blurb, claimed in cards:
+        for key in claimed:
+            inherited.setdefault(key, []).append(f"On the Settings page this key belongs to the {card} card: {blurb}")
+    for key in boot_only:
+        inherited.setdefault(key, []).append(
+            "Boot environment only: no control on the Settings page changes this key, because what it "
+            "configures is built when the router starts.")
+    return {key: tuple(lines) for key, lines in inherited.items()}
+
+
 def _constant_texts(source: str, constant: str) -> list[str]:
     """Every copy string written in one module-level constant, by the same rules `scan` reports."""
     tree = ast.parse(source)
@@ -210,7 +302,8 @@ def _offset(source: str, line_starts: list[int], line: int, column: int) -> int:
 
 
 def _collect(node: ast.AST, constant: str, key: str, found: list[CatalogString], path: str, source: str,
-             line_starts: list[int]) -> None:
+             line_starts: list[int], inherited: dict[str, tuple[str, ...]] | None = None) -> None:
+    inherited = inherited or {}
     if isinstance(node, ast.Dict):
         for entry_key, value in zip(node.keys, node.values, strict=True):
             # `**OTHER`: the strings are literal entries of the other constant, where they are already
@@ -219,11 +312,11 @@ def _collect(node: ast.AST, constant: str, key: str, found: list[CatalogString],
                 continue
             label = entry_key.value if isinstance(entry_key, ast.Constant) and isinstance(
                 entry_key.value, str) else ""
-            _collect(value, constant, label, found, path, source, line_starts)
+            _collect(value, constant, label, found, path, source, line_starts, inherited)
         return
     if isinstance(node, ast.Tuple):
         for element in node.elts:
-            _collect(element, constant, key, found, path, source, line_starts)
+            _collect(element, constant, key, found, path, source, line_starts, inherited)
         return
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         text = node.value
@@ -240,20 +333,27 @@ def _collect(node: ast.AST, constant: str, key: str, found: list[CatalogString],
             kind=_kind_for(constant, text), path=path, line=node.lineno, text=text,
             note=key or constant, start=start if located else -1, end=end if located else -1,
             constant=constant, key=key, multiline=node.end_lineno > node.lineno,
+            inherited=inherited.get(key, ()) if key else (),
         ))
 
 
 def catalog_strings(path: Path, repo_root: Path) -> list[CatalogString]:
-    """Every operator-facing string literal in one Python module, in line order."""
+    """Every operator-facing string literal in one Python module, in line order.
+
+    Each entry carries the context its *key* inherits from this module's own structures (#460), which is
+    why the parse is done once for the whole module before the strings are collected: the card a key sits
+    on is stated by a different constant than the key's own tooltip.
+    """
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     rel = rel_path(path, repo_root)
     line_starts = _line_starts(source)
+    inherited = _inherited_context(tree)
     found: list[CatalogString] = []
     for node in tree.body:
         name = _assignment_name(node)
         value = getattr(node, "value", None)
         if not name or name.startswith("_") or name in _NON_COPY_CONSTANTS or value is None:
             continue
-        _collect(value, name, "", found, rel, source, line_starts)
+        _collect(value, name, "", found, rel, source, line_starts, inherited)
     return sorted(found, key=lambda item: (item.path, item.line, item.key))

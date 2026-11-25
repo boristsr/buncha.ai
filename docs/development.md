@@ -358,10 +358,15 @@ itself lives in `secure_content/`, which git ignores.
 python -m scripts.docwriter list --kind title,intro,hint --json      # the #223 work list
 python -m scripts.docwriter scan                                     # every string, its review state, and which test quotes it (#458)
 python -m scripts.docwriter scan --path packages/router/src/llm_router/settings_catalog.py --state todo
+python -m scripts.docwriter scan --explained none                     # every string a rewrite would be guessing at (#460)
+python -m scripts.docwriter note --path packages/router/src/llm_router/settings_catalog.py \
+  --key queue_per_server_factor --kind help --text "what this knob actually does, worked out from the code" --apply
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "what this text is for, and what must not change" --max-words 30 --ticket <n>
 python -m scripts.docwriter rewrite --path packages/router/src/llm_router/settings_catalog.py \
   --key queue_per_server_factor --kind help --keep --ticket <n>       # read, left as it stands
+python -m scripts.docwriter rewrite --path packages/router/src/llm_router/settings_catalog.py \
+  --key queue_per_server_factor --kind help --ticket <n>              # no --context: the note filed it (#460)
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
   --context "how an operator starts the tunnel container" --context-file facts.md
 echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text - \
@@ -372,12 +377,14 @@ python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "…" --candidate my-text.txt --ticket <n> --apply          # your own wording, no model call
 ```
 
-Two read commands and one write command. `list` prints the candidates it can extract from templates and
-markdown; `scan` (#458) reports the whole corpus — those, plus the 278 operator-facing strings written as
-literals in `settings_catalog.py` — with each string's review state from the `copy ok` / `copy keep` marker
-beside it (#457), and the test files quoting it verbatim, because a page test asserts on exact phrases and a
-nicer sentence can otherwise apply cleanly and break the suite. `scan` makes no model call, so it needs no
-key and runs anywhere the tests do.
+Two read commands, and two write commands that never touch a model's output. `list` prints the candidates it
+can extract from templates and markdown; `scan` (#458) reports the whole corpus — those, plus the 278
+operator-facing strings written as literals in `settings_catalog.py` — with each string's review state from
+the `copy ok` / `copy keep` marker beside it (#457), whether anything explains it (#460), and the test files
+quoting it verbatim, because a page test asserts on exact phrases and a nicer sentence can otherwise apply
+cleanly and break the suite. `scan` makes no model call, so it needs no key and runs anywhere the tests do.
+`note` (#460) writes or removes the `copy note: …` comment that says what one string is *for*; `rewrite`
+then sends that comment to the model as context by itself, and says in its report that it did.
 
 A write is a claim, and the claim is the reason the tool can be run twice on the same page. `--apply` on one
 string writes `copy ok <fingerprint> #<ticket>` directly above it, in that file's own comment syntax, which is
@@ -387,9 +394,10 @@ matches its marker is refused by `rewrite` unless you pass `--force` — reviewe
 model again. `--keep` records the verdict that would otherwise leave no trace (read, checked, left exactly as
 it stands) without changing a character or calling a model. A hand edit since the review changes the
 fingerprint, so the string reopens as `drift` and the next write replaces the stale claim instead of stacking
-a second one beside it. Lines another file generates are refused outright: `docs/settings.md`'s tables come
-from `settings_catalog.py`, and editing the generated half of them is a divergence the generator's own test
-catches.
+a second one beside it; so does rewriting the note beside it, because the fingerprint covers the explanation
+the reviewer actually read (#460). Lines another file generates are refused outright: `docs/settings.md`'s
+tables come from `settings_catalog.py`, and editing the generated half of them is a divergence the generator's
+own test catches.
 
 The checks are what make a template safe to hand to a model: a `{{ … }}` or `<code>` span must come
 back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain numbers must survive, a
@@ -400,7 +408,9 @@ cannot drop a section or invent a code block. Text with no markup contract runs 
 (quotes, braces and backticks are allowed, but names, numbers and length are still checked) — and
 `--guard ui` forces the template rules on text auto cannot tell the difference about. `--context` is
 required — it is the only thing that separates "make this clearer" from a rewrite that invents behaviour —
-and `--context-file` is where the verified code facts go. `--candidate` runs the same
+unless something is already filed beside the string, in which case `note` wrote it once and every later
+rewrite is briefed by it (#460). `--context-file` is where the verified code facts go. `--candidate` runs
+the same
 checks on text you wrote yourself, which is the honest path when a node carries too many placeholders for a
 model to hold (a 198-word legend with 14 spans) or when the change is to a word the model is told to keep.
 `--raw` prints only the rewrite on stdout, for copy that is not going anywhere (a changelog line, a ticket

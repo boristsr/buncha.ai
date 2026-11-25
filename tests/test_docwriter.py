@@ -1060,6 +1060,344 @@ def test_a_reviewed_corpus_reports_nothing_to_do(tmp_path, capsys):
     assert "nothing to do" in capsys.readouterr().out
 
 
+# --- the explanation filed beside the string, and the context it saves (#460) -------------------
+
+NOTE = "Only read when the queue is full: this is the number behind a 503 queue_full."
+
+CATALOG_WITH_GROUP = """\
+ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("queue", "Queue", "How deep the queue is and how long a request may wait in it.",
+     ("queue_depth",)),
+)
+BOOT_ONLY_HELP: dict[str, str] = {
+    "data_dir": "Read once at boot: the router opens its database where it starts.",
+}
+ROUTING_HELP: dict[str, str] = {
+    "queue_depth": "How many requests the router holds in its queue at once, past which it refuses.",
+    "data_dir": "Where the router keeps its database and its request log.",
+}
+"""
+
+
+def _note_args(path: Path, extra: list[str]) -> list[str]:
+    return ["note", "--path", str(path), *extra]
+
+
+def test_note_files_an_explanation_above_the_string_in_the_files_own_comment(tmp_path, capsys):
+    """`# copy note:` in a module, `{# copy note: … #}` in a template: a comment, never page content."""
+    module = _catalog(tmp_path)
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE])) == 0
+    out = capsys.readouterr().out
+    assert f"# copy note: {NOTE}" in out and "not written" in out
+    assert module.read_text(encoding="utf-8") == TOOLTIPS, "a preview writes nothing"
+
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE,
+                                    "--apply"])) == 0
+    lines = module.read_text(encoding="utf-8").splitlines()
+    assert lines[5] == f"    # copy note: {NOTE}", "the note sits directly above the string it explains"
+    assert lines[6] == '    "queue_depth": "How many requests the router holds in its queue at once, ' \
+                       'past which it refuses.",', "the string itself is byte-for-byte the same"
+
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(_note_args(path, ["--line", "8", "--kind", "title", "--text", "Shown on the Servers page.",
+                                  "--apply"])) == 0
+    assert "{# copy note: Shown on the Servers page. #}" in path.read_text(encoding="utf-8")
+
+
+def test_a_note_in_a_template_renders_as_the_same_page(tmp_path):
+    """`{# … #}` is a Jinja comment, so the page a browser gets is byte-for-byte what it was.
+
+    This is the one failure mode a copy tool must not have: a line written beside a tooltip showing up as
+    text on the Settings page.
+    """
+    from jinja2 import Environment
+
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    variables = {"servers": [], "SLUG_HINT": "a slug"}
+    rendered = Environment().from_string(TEMPLATE).render(**variables)
+
+    assert main(_note_args(path, ["--line", "8", "--kind", "title", "--text",
+                                  "Shown on the Servers page, on the row's Refresh button.",
+                                  "--apply"])) == 0
+    assert Environment().from_string(path.read_text(encoding="utf-8")).render(**variables) == rendered
+    assert "Shown on the Servers page" not in rendered, "and the explanation never reaches the reader"
+
+
+def test_note_needs_no_client_key_and_makes_no_model_call(tmp_path):
+    """Reading or filing an explanation asks nothing of a model, so it works with no credential at all."""
+    module = _catalog(tmp_path)
+    assert main(_note_args(module, ["--key", "log_level", "--kind", "label", "--text", "A label.",
+                                    "--apply"]), completer=_forbidden) == 0
+    assert main(_note_args(module, ["--key", "log_level", "--kind", "label"]),
+                completer=_forbidden) == 0
+
+
+def test_a_note_changes_what_a_file_says_about_its_strings_and_not_the_strings(tmp_path, capsys):
+    """#460's acceptance line: the entry's own text is unchanged, and nothing else moved.
+
+    A note is a comment, so the module the copy lives in must still hold exactly the same strings. The
+    check is Python's own parser rather than a text diff, because the thing that would break is the module
+    reading back as something other than what it held.
+    """
+    module = _catalog(tmp_path, CATALOG_WITH_GROUP)
+    before = _catalog_values(module)
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE,
+                                    "--apply"]), completer=_forbidden) == 0
+    assert _catalog_values(module) == before, "a comment was added, not a value changed"
+    capsys.readouterr()
+    assert main(["scan", "--path", str(module)]) == 0
+    assert "nothing to do" not in capsys.readouterr().out, "and the strings are still reported"
+
+
+def test_note_without_a_payload_reports_what_is_filed_and_what_the_module_states(tmp_path, capsys):
+    """A pass has to be able to ask "does anything explain this string" without opening the file."""
+    module = _catalog(tmp_path, CATALOG_WITH_GROUP)
+    assert main(_note_args(module, ["--key", "data_dir", "--kind", "help"])) == 0
+    out = capsys.readouterr().out
+    assert "state   todo" in out
+    assert "filed   (nothing — a rewrite here is guessing)" in out
+    assert "stated  Boot environment only: no control on the Settings page changes this key" in out, \
+        "the module already says this key is boot-only, and the tool knows it"
+
+
+def test_a_filed_note_becomes_the_next_rewrites_context_without_anyone_typing_it(tmp_path, capsys):
+    """The point of #460: the explanation an agent worked out from the code is typed once, not every run."""
+    module = _catalog(tmp_path, CATALOG_WITH_GROUP)
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE,
+                                    "--apply"]), completer=_forbidden) == 0
+    capsys.readouterr()
+
+    reply = "How many requests the router holds in its queue at once. Past that many, it refuses."
+    completer = _fake_completer(reply)
+    # No --context anywhere in these arguments.
+    assert main(["rewrite", "--path", str(module), "--key", "queue_depth", "--kind", "help",
+                 "--api-key", "sk-lr-test", "--ticket", "460"], completer=completer) == 0
+    sent = completer.calls[0]["context"]
+    assert NOTE in sent, "the note a reader filed is what the model is briefed with"
+    assert "Queue card" in sent, "and the card the string renders on comes along with it"
+    assert "briefed by: note filed beside it" in capsys.readouterr().out, \
+        "the report says the model was briefed by the note, not by anyone typing the same sentence again"
+
+
+def test_the_context_a_module_states_about_its_own_keys_is_sent_without_being_written(tmp_path):
+    """Which card a setting is on, and that no control changes it, are already in the file (#460)."""
+    module = _catalog(tmp_path, CATALOG_WITH_GROUP)
+    completer = _fake_completer("Where the router keeps its database and its request log.")
+    assert main(["rewrite", "--path", str(module), "--key", "data_dir", "--kind", "help", "--context",
+                 "Settings tooltip for an operator.", "--api-key", "sk-lr-test", "--ticket", "460"],
+                completer=completer) == 0
+    sent = completer.calls[0]["context"]
+    assert "Settings tooltip for an operator." in sent, "what the caller typed is not replaced"
+    assert "Boot environment only: no control on the Settings page changes this key" in sent, \
+        "the boot-only fact is inherited from BOOT_ONLY_HELP"
+    assert "Queue card" not in sent, "a key in no group is not given a card it is not on"
+
+
+def test_a_string_with_nothing_filed_beside_it_still_needs_context(capsys):
+    """The saved guesswork is the point; refusing to guess is what keeps the rule honest."""
+    assert main(["rewrite", "--text", "Some tooltip about the queue.", "--api-key", "sk-lr-test"],
+                completer=_fake_completer("x")) == 2
+    err = capsys.readouterr().err
+    assert "--context is required" in err and "`note`" in err and "#460" in err
+
+
+def test_scan_says_which_strings_have_an_explanation_and_which_are_guesswork(tmp_path, capsys):
+    """`explained=written`, `explained=inherited`, or neither: the state a copy pass drives to zero."""
+    module = _catalog(tmp_path, CATALOG_WITH_GROUP)
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE,
+                                    "--apply"]), completer=_forbidden) == 0
+    capsys.readouterr()
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = {row["key"]: row for row in json.loads(capsys.readouterr().out) if row["key"]}
+    assert rows["queue_depth"]["kind"] == "help" and rows["queue_depth"]["explained"] == "written"
+    assert rows["queue_depth"]["note"] == NOTE
+    assert rows["data_dir"]["explained"] == "inherited" and rows["data_dir"]["note"] == ""
+    assert any("Queue card" in line for line in rows["queue_depth"]["inherited"])
+    assert main(["scan", "--path", str(module)]) == 0
+    assert "3 explained" in capsys.readouterr().out, "the summary counts what a pass still has to brief"
+
+
+def test_an_unbriefed_string_reads_as_no_explanation_rather_than_a_blank_one(tmp_path, capsys):
+    """`none` is a state, not an empty column: it is the row a pass should work down to zero of."""
+    module = _catalog(tmp_path, CATALOG_WITH_GROUP)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    unexplained = [row for row in rows if row["explained"] == "none"]
+    assert [row["kind"] for row in unexplained] == ["group", "label"], \
+        "a group title and its blurb explain other keys; nothing explains them"
+
+    capsys.readouterr()
+    assert main(["scan", "--path", str(module), "--explained", "none", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == unexplained, \
+        "`--explained none` is that list on its own: the backlog a pass drives to zero"
+    capsys.readouterr()
+    assert main(["scan", "--path", str(module), "--explained", "inherited", "--json"]) == 0
+    assert [row["key"] for row in json.loads(capsys.readouterr().out)] == ["data_dir", "queue_depth",
+                                                                          "data_dir"], \
+        "and the inherited half is what the module states, listed by the key it states it for"
+
+
+def test_changing_the_note_reopens_the_review_that_was_about_it(tmp_path, capsys):
+    """A verdict was about the prose *and* the explanation beside it; move the explanation, reopen it."""
+    from scripts.docwriter.state import unit_fingerprint
+
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # copy note: {NOTE}\n'
+            f'    # copy ok {unit_fingerprint(QUEUED, NOTE)} #456\n'
+            f'    "queue_depth": "{QUEUED}",\n}}\n')
+    module = _catalog(tmp_path, body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "ok", "the claim matches text plus note"
+
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text",
+                                    "Actually this one is read on every page load.", "--apply"])) == 0
+    out = capsys.readouterr().out
+    assert "state   ok → drift" in out
+    assert "the ok claim in #456 is now about a different explanation" in out
+    assert module.read_text(encoding="utf-8").count("copy note") == 1, \
+        "the old explanation is replaced in place, not left stacked under the new one"
+
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "drift", "and `scan` agrees"
+
+
+def test_a_note_written_beside_a_reviewed_string_reopens_it_rather_than_joining_the_claim(tmp_path,
+                                                                                           capsys):
+    """Adding an explanation to text somebody already ticked is a change of claim, not paperwork."""
+    from scripts.docwriter.state import fingerprint
+
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # copy ok {fingerprint(QUEUED)} #456\n'
+            f'    "queue_depth": "{QUEUED}",\n}}\n')
+    module = _catalog(tmp_path, body)
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE,
+                                    "--apply"]), completer=_forbidden) == 0
+    written = module.read_text(encoding="utf-8").splitlines()
+    assert written[1] == f"    # copy note: {NOTE}" and written[2] == f"    # copy ok {fingerprint(QUEUED)} #456", \
+        "the note goes above the claim, so the file reads explanation, verdict, string"
+    capsys.readouterr()
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "drift", \
+        "the ok was about this sentence with no explanation, and now there is one"
+
+
+def test_a_note_is_removed_without_touching_the_string_or_the_claim_beside_it(tmp_path):
+    """The note is maintained, which includes being taken back out again."""
+    from scripts.docwriter.state import fingerprint
+
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # copy note: {NOTE}\n'
+            f'    # copy keep {fingerprint(QUEUED)} #456\n'
+            f'    "queue_depth": "{QUEUED}",\n}}\n')
+    module = _catalog(tmp_path, body)
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--remove",
+                                    "--apply"]), completer=_forbidden) == 0
+    assert module.read_text(encoding="utf-8") == ('ROUTING_HELP: dict[str, str] = {\n'
+                                                  f'    # copy keep {fingerprint(QUEUED)} #456\n'
+                                                  f'    "queue_depth": "{QUEUED}",\n}}\n')
+
+
+def test_a_note_that_would_end_its_own_comment_is_refused(tmp_path, capsys):
+    """A note truncated mid-sentence by a brace is worse than no note, and silently so."""
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(_note_args(path, ["--line", "8", "--kind", "title",
+                                  "--text", "A tooltip holding #} inside it."])) == 2
+    err = capsys.readouterr().err
+    assert "cannot contain '#}'" in err and "lost" in err
+
+
+def test_a_string_written_as_a_triple_quoted_literal_is_refused_before_the_file_breaks(tmp_path, capsys):
+    """A comment above a `\"\"\"` value lands *inside* the string, and the module stops parsing.
+
+    Every value in the real catalog is written as quoted literals, so this is the guard against the shape
+    appearing later rather than a limitation someone finds by corrupting a module.
+    """
+    module = _catalog(tmp_path, 'ROUTING_HELP: dict[str, str] = {\n'
+                                '    "queue_depth": """How many requests the router holds.\n'
+                                'Past that many, it refuses.""",\n}\n')
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE,
+                                    "--apply"]), completer=_forbidden) == 2
+    err = capsys.readouterr().err
+    assert "multi-line string literal" in err and "Edit it by hand" in err
+    assert _catalog_values(module)["ROUTING_HELP"]["queue_depth"].startswith("How many"), \
+        "and the refusal left the module exactly as it found it"
+
+
+def test_a_note_stays_with_the_string_it_was_filed_on(tmp_path, capsys):
+    """Positional again: a note above one entry must not explain its neighbour.
+
+    The failure mode is the same as the marker's, and just as quiet — a dict where the first tooltip has
+    an explanation and every entry below it appears explained too.
+    """
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # copy note: {NOTE}\n'
+            f'    "queue_depth": "{QUEUED}",\n'
+            '    "queue_wait": "How long a request may wait in a queue before it is refused.",\n}\n')
+    module = _catalog(tmp_path, body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = {row["key"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["queue_depth"]["note"] == NOTE
+    assert rows["queue_wait"]["note"] == "", "the neighbour below is not explained by it"
+
+
+def test_a_note_only_explains_the_string_it_is_adjacent_to(tmp_path, capsys):
+    """Adjacency is the whole rule, and it is what `note` itself writes.
+
+    A module comment explaining a constant is not #460's note, and a note explaining a constant is not an
+    explanation of the first entry inside it. Without adjacency the two are indistinguishable, and every
+    entry below a note would inherit it — the same quiet failure #457's marker rule refuses.
+    """
+    body = ('# Set by the deployment, not by the page.\n'
+            f'# copy note: {NOTE}\n'
+            'ROUTING_HELP: dict[str, str] = {\n'
+            f'    "queue_depth": "{QUEUED}",\n'
+            f'    # copy note: {NOTE}\n'
+            '    "queue_wait": "How long a request may wait in a queue before it is refused.",\n}\n')
+    module = _catalog(tmp_path, body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = {row["key"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["queue_depth"]["note"] == "", "the line of code between them is the edge"
+    assert rows["queue_wait"]["note"] == NOTE, "the note written directly above does attach"
+
+
+def test_rewriting_a_string_with_a_note_claims_the_pair_not_the_sentence_alone(tmp_path, capsys):
+    """The fingerprint has to cover what a reader actually read, or every note makes a lie of `ok`."""
+    from scripts.docwriter.state import unit_fingerprint
+
+    module = _catalog(tmp_path, CATALOG_WITH_GROUP)
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", NOTE,
+                                    "--apply"]), completer=_forbidden) == 0
+    capsys.readouterr()
+    reply = "How many requests the router holds in its queue at once. Past that many, it refuses."
+    assert main(["rewrite", "--path", str(module), "--key", "queue_depth", "--kind", "help",
+                 "--api-key", "sk-lr-test", "--ticket", "460", "--apply"],
+                completer=_fake_completer(reply)) == 0
+    written = module.read_text(encoding="utf-8")
+    assert f"    # copy ok {unit_fingerprint(reply, NOTE)} #460" in written
+    capsys.readouterr()
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = {row["key"]: row for row in json.loads(capsys.readouterr().out) if row["kind"] == "help"}
+    assert rows["queue_depth"]["state"] == "ok", "the claim still matches text plus note"
+    assert main(["rewrite", "--path", str(module), "--key", "queue_depth", "--kind", "help",
+                 "--context", "Settings tooltip.", "--api-key", "sk-lr-test", "--ticket", "460"],
+                completer=_forbidden) == 2
+    assert "already reviewed: ok" in capsys.readouterr().err, "and it is still refused as reviewed"
+
+
+def test_rewriting_note_lines_are_kept_one_per_line_and_read_back_as_one_explanation(tmp_path):
+    """A long explanation wraps as several comment lines, and still hashes as one claim."""
+    from scripts.docwriter.state import note_above, unit_fingerprint
+
+    module = _catalog(tmp_path)
+    long_note = f"{NOTE} It is the number a 503 names, and it is not the per-server limit."
+    assert main(_note_args(module, ["--key", "queue_depth", "--kind", "help", "--text", long_note,
+                                    "--apply"]), completer=_forbidden) == 0
+    lines = module.read_text(encoding="utf-8").splitlines()
+    index = next(i for i, line in enumerate(lines) if "queue_depth" in line and i > 4)
+    assert note_above(lines, index + 1) == long_note
+    assert unit_fingerprint(QUEUED, long_note) != unit_fingerprint(QUEUED, NOTE)
+
+
 # --- the model call ----------------------------------------------------------------------------
 
 def test_the_prompt_carries_the_context_the_limit_and_the_last_rejection():

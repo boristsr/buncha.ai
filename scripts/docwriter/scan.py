@@ -13,6 +13,12 @@ Three things a work list alone cannot tell an agent:
 * **whether a test quotes it.** Page tests assert on exact phrases from templates, so a rewrite that reads
   better can apply cleanly and break the suite. A string with a quote against it has to be changed in the
   test in the same commit, and the only way an agent knows that is if the tool says so.
+
+A fourth, added by #460: **whether anything explains it.** Each row carries the note written beside the
+string (`explained=written`), or the fact the module already states about that key — which card it is on
+and what that card is for, or that no control on the page changes it (`explained=inherited`). A row with
+neither is a row where a rewrite would be guessing, which is the state a copy pass is supposed to work down
+to zero.
 """
 from __future__ import annotations
 
@@ -23,7 +29,7 @@ from pathlib import Path
 
 from .catalog import CATALOG_KINDS, catalog_strings
 from .nodes import KINDS, extract, prose_counts, rel_path
-from .state import Marker, classify, marker_above, normalise, state_counts
+from .state import Marker, classify, marker_above, normalise, note_above, state_counts
 
 # What `scan` looks at when told nothing: every place the repo keeps copy an operator or a reader sees.
 # `docs/` and `README.md` are here because they are read by other people and go stale; the catalog module
@@ -36,6 +42,11 @@ _SOURCES = (_TEMPLATES, "docs", "README.md", CATALOG_PATH)
 # is why the catalog ones are not called `title`: a card's title and a `title="…"` tooltip would otherwise
 # be selected by the same word.
 ALL_KINDS = KINDS + CATALOG_KINDS
+
+# The three answers to "what says what this string is for", in the order a copy pass works down them.
+# `none` is the backlog #460 exists to clear: a rewrite of a row in that state takes its facts from the
+# model rather than from the code beside it.
+EXPLAINED = ("written", "inherited", "none")
 
 # A test string counts as a quote of interface text in two shapes. A sentence of six words or more is a
 # quote: a test does not write a paragraph unless it is pinning one. Below that, 2-5 words count only if
@@ -66,7 +77,7 @@ _QUOTED_BY = 3
 
 @dataclass(frozen=True)
 class Row:
-    """One string, where it lives, and the two facts that decide whether to touch it."""
+    """One string, where it lives, and the three facts that decide whether to touch it."""
 
     path: str
     line: int
@@ -78,6 +89,8 @@ class Row:
     key: str = ""
     constant: str = ""
     marker: Marker | None = None
+    note: str = field(default="", compare=False)
+    inherited: tuple[str, ...] = field(default=(), compare=False)
     quoted_by: tuple[str, ...] = field(default=(), compare=False)
 
     @property
@@ -88,6 +101,19 @@ class Row:
     def ticket(self) -> int | None:
         return self.marker.ticket if self.marker else None
 
+    @property
+    def explained(self) -> str:
+        """Whether this string is being rewritten on a written explanation, an inherited one, or a guess.
+
+        `none` is the state #460 exists to eliminate: a rewrite with nothing beside the string to say what
+        it is for is a rewrite whose facts come from the model.
+        """
+        if self.note:
+            return "written"
+        if self.inherited:
+            return "inherited"
+        return "none"
+
     def display(self, width: int = 96) -> str:
         flat = " ".join(self.text.split())
         return flat if len(flat) <= width else flat[: width - 1] + "…"
@@ -96,7 +122,9 @@ class Row:
         payload = asdict(self)
         payload["marker"] = str(self.marker) if self.marker else None
         payload["quoted_by"] = list(self.quoted_by)
+        payload["inherited"] = list(self.inherited)
         payload["ticket"] = self.ticket  # a scripted pass wants the ticket, not the comment it parsed
+        payload["explained"] = self.explained  # and the reason this row is safe to rewrite or not
         return payload
 
 
@@ -158,12 +186,17 @@ def quoted_by(text: str, quotes: list[tuple[str, str]]) -> tuple[str, ...]:
 
 
 def _row(path: str, line: int, kind: str, text: str, key: str, constant: str, source_lines: list[str],
-         quotes: list[tuple[str, str]]) -> Row:
+         quotes: list[tuple[str, str]], inherited: tuple[str, ...] = ()) -> Row:
     words, spans, all_markup = prose_counts(text)
     marker = marker_above(source_lines, line)
+    # The note is read before the state is decided because #460 put the note inside the claim's fingerprint:
+    # the verdict a marker carries is about the prose *and* the explanation that was beside it when it was
+    # written, so a note edited since then has to show up as `drift` here and nowhere else.
+    note = note_above(source_lines, line)
     return Row(path=path, line=line, kind=kind, text=text,
-               state=classify(text, marker, all_markup), words=words, spans=spans, key=key,
-               constant=constant, marker=marker, quoted_by=quoted_by(text, quotes))
+               state=classify(text, marker, all_markup, note), words=words, spans=spans, key=key,
+               constant=constant, marker=marker, note=note, inherited=inherited,
+               quoted_by=quoted_by(text, quotes))
 
 
 def rows_for(target: Path, repo_root: Path, kinds: tuple[str, ...] = ALL_KINDS,
@@ -177,7 +210,7 @@ def rows_for(target: Path, repo_root: Path, kinds: tuple[str, ...] = ALL_KINDS,
             for item in catalog_strings(path, repo_root):
                 if item.kind in kinds:
                     rows.append(_row(item.path, item.line, item.kind, item.text, item.key, item.constant,
-                                     source_lines, found_quotes))
+                                     source_lines, found_quotes, item.inherited))
             continue
         for node in extract(path, repo_root, kinds):
             rows.append(_row(node.path, node.line, node.kind, node.text, "", "",
@@ -204,11 +237,17 @@ def _sorted_unique(rows: list[Row]) -> list[Row]:
 
 
 def render_row(row: Row, width: int = 96) -> str:
-    """One line, in the shape `list` prints, plus the state and the quote flag."""
+    """One line, in the shape `list` prints, plus the state, the explanation and the quote flag."""
     identity = f"{row.ref}  {row.kind:<6}"
     if row.key or row.constant:
         identity += f" {(row.key or row.constant):<26}"
     tail = f" state={row.state}"
+    if row.explained != "none":
+        # #460's column: a string with something written beside it saying what it is for. `written` is an
+        # explanation a reader authored with `note`; `inherited` is the card or boot-only fact the module
+        # already states about that key. Neither means the copy is good — both mean a rewrite of it is not
+        # guessing.
+        tail += f" explained={row.explained}"
     if row.quoted_by:
         tail += f" quoted_by={','.join(Path(name).name for name in row.quoted_by)}"
     return f"{identity} words={row.words:<3} spans={row.spans:<2}{tail}  {row.display(width)}"
@@ -221,15 +260,22 @@ def summarise(rows: list[Row], by_file: bool = False) -> str:
         # that prints no rows and no counts is indistinguishable from a report that found nothing to look at.
         return "0 strings · nothing to do"
     if not by_file:
-        parts = " · ".join(f"{count} {state}" for state, count in state_counts(rows).items())
-        return f"{len(rows)} strings · {parts}"
+        return f"{len(rows)} strings · {_counts(rows)}"
     lines = []
     for path in sorted({row.path for row in rows}):
         mine = [row for row in rows if row.path == path]
-        parts = " · ".join(f"{count} {state}" for state, count in state_counts(mine).items())
-        lines.append(f"{path}: {len(mine)} strings · {parts}")
+        lines.append(f"{path}: {len(mine)} strings · {_counts(mine)}")
     lines.append(summarise(rows))
     return "\n".join(lines)
+
+
+def _counts(rows: list[Row]) -> str:
+    """`12 todo · 3 ok · 4 explained` — how far along a corpus is, and how much of it is guesswork."""
+    parts = [f"{count} {state}" for state, count in state_counts(rows).items()]
+    explained = sum(1 for row in rows if row.explained != "none")
+    if explained:
+        parts.append(f"{explained} explained")
+    return " · ".join(parts)
 
 
 def render(rows: list[Row], as_json: bool = False, summary: bool = True) -> str:
