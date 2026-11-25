@@ -1,0 +1,1228 @@
+"""Queueing **design** guards over the live fleet's ledger (#467, #386 comment 14113).
+
+The simulated-fleet corpus in `tests/test_design_*.py` asks whether the router does what the
+maintainer ruled, on traffic built to make each rule bite. That answers "is the design implemented"
+but not "is the fleet behaving the way it did when we checked" — the real fleet has traffic shapes
+nobody would think to encode, and a fix to one rule can quietly move another. This is the second
+form of each test: the same ruled behaviours, measured against the request ledger of a running
+router, on demand.
+
+Run it when you want a number, not on a schedule:
+
+    python -m scripts.queue_guard --data-dir ~/router-data                  # last 24 h, text
+    python -m scripts.queue_guard --base https://router.example --token-file tok   # remote
+    python -m scripts.queue_guard --window 7d --json out.json               # machine-readable
+    python -m scripts.queue_guard --baseline out.json                       # what moved since then
+    python -m scripts.queue_guard --strict                                  # exit 1 on any gap
+
+Nine checks, one per ruled behaviour, sharing their ids with the corpus and with
+`docs/routing-spec.md` so a ticket, a test and a live number all name the same thing:
+
+  SPEC-Q1  one global queue feeding the machines as slots free up
+  SPEC-P1  the ladder: owner lifts a request one tier and no further
+  SPEC-M1  model thrash: a machine keeps its model long enough for the load to pay
+  SPEC-C1  prefill thrash: a conversation keeps its prefix, and a chain survives its box
+  SPEC-H1  a residency hold ends when the machine stops changing hands
+  SPEC-H2  a declined hold names the arrival's own reason
+  SPEC-H3  the price gate sees the holds it exists to price
+  SPEC-R1  refusal posture: only the fleet bound turns a caller away
+  SPEC-S1  the routing scores survive a restart
+
+`SPEC-H1`–`H3` are the residency rule's three measured defects (#446, #465, #466). The ruling they are
+measured against has no verbatim record yet — see the residency section of `docs/routing-spec.md` — so
+they report what the mechanism did, and the tickets carry what to do about it.
+
+Each check states the ruling, the measurement, and a verdict:
+
+  `match` the fleet is behaving as ruled;
+  `gap`   the fleet is not — this is the design expectation failing on real traffic;
+  `info`  a number worth tracking, where the ruling names no bound to check against;
+  `nodata` this instance's ledger cannot answer it, with the reason.
+
+Two data paths, because the two ways to reach a router see different amounts. The **ledger** path
+(`--data-dir`) reads SQLite directly, as `scripts/thrash_report.py` does, and gets every column. The
+**API** path reads `GET /admin/api/v1/analytics/requests`, which works against a remote router and
+needs only an admin token — and does not carry the priority tier or the account that owns a machine,
+so the two checks that need them report `nodata` with that reason rather than guessing. The gap is
+named in `SPEC-P1`'s output so a reader is never misled into thinking the ladder was checked.
+
+Nothing here writes anything: ledger reads, and three admin GETs on the API path — the request window,
+the server list (for `single_model_mode`), and `/settings` (so a threshold is quoted from the router
+being measured rather than assumed). The ledger path reads the persisted `Setting` rows for the same
+purpose, and says when a number is a shipped default rather than a live one.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import itertools
+import json
+import os
+import statistics
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlmodel import select
+
+from llm_router.db import dispose_engine, get_session_factory
+from llm_router.models import RequestLog, Server, Setting, User, utcnow
+
+# Named windows use the same grammar as the analytics API and `thrash_report`, so a reader who
+# switches between the two is not translating.
+_WINDOWS = {"1h": 1, "6h": 6, "24h": 24, "7d": 168, "30d": 720}
+
+# The API route cuts at 500 rows and has no offset, so a long window is fetched as slices. A slice
+# that comes back exactly full is truncated; halving until one returns short is the only honest way
+# to know a chunk was read completely.
+_API_LIMIT = 500
+_API_MIN_SLICE_S = 30
+
+# The rulings' numbers, as defaults rather than read from settings: a guard is a statement about
+# what was asked for, so it must not quietly follow a Save on the Settings page. Pass them on the
+# command line to ask "what if the bound were different".
+DEFAULT_MIN_TURNS_PER_SWAP = 2.0     # the corpus floor: a slice is a run of turns, not one request
+DEFAULT_MAX_SWAPS_PER_HOUR = 30.0    # 2-3 minute slices, back to back, cannot exceed this
+DEFAULT_COLD_RESUME_MS = 1500.0      # a prefix a chain lost re-prefills; this says "it cost"
+DEFAULT_HOLD_CAP_S = 300.0           # conv_residency_hold_cap_s, when the reader cannot see the router's
+
+MATCH, GAP, INFO, NODATA = "match", "gap", "info", "nodata"
+
+
+# --------------------------------------------------------------------------- row shape
+@dataclass
+class Row:
+    """One ledger attempt, in the columns the guards read.
+
+    `key_priority`/`request_priority`/`owner_id` are `None` on the API path, which does not expose
+    them: the distinction between "no priority recorded" and "this reader cannot see it" is the
+    whole difference between `nodata` and a wrong number.
+    """
+
+    id: int
+    ts: datetime
+    server_id: int | None
+    server_name: str | None
+    model_resolved: str | None
+    status: int
+    error_class: str | None
+    queue_wait_ms: int | None
+    residency_wait_ms: int | None
+    residency_saved_ms: int | None
+    warm_gate_ms: int | None
+    latency_ms: int | None
+    backlog_verdict: str | None
+    backlog_alt_startable: str | None
+    admission_note: str | None
+    pin_state: str | None
+    conversation_id: str | None
+    # `residency_declined_by` sits with the optional-read fields because it is the one column here
+    # that a reader may find missing on both paths: a row that consulted residency and refused a hold
+    # names the rule, and #465 is about what that name means.
+    residency_declined_by: str | None = None
+    key_priority: str | None = None
+    request_priority: str | None = None
+    caller_is_owner: bool | None = None
+    router_work: bool = False
+
+    @property
+    def served(self) -> bool:
+        return self.status < 400 and self.server_id is not None
+
+    @property
+    def start_s(self) -> float:
+        """Service-start, not the completion stamp `ts` is.
+
+        Sorting a window by `ts` orders it by who finished first, which is not the order admission
+        decided: two overlapping turns on one machine come out of a `ts` sort in the wrong order.
+        """
+        return self.ts.timestamp() - (self.latency_ms or 0) / 1000.0
+
+    @property
+    def waited_ms(self) -> int:
+        """What the caller paid before the engine started: the queue wait plus any residency hold.
+
+        #439 moved a hold *before* the slot, so the two windows are consecutive, not alternative.
+        Reading only `queue_wait_ms` under-reports a fleet with residency on.
+        """
+        return (self.queue_wait_ms or 0) + (self.residency_wait_ms or 0)
+
+
+@dataclass
+class Check:
+    """One ruled behaviour, measured."""
+
+    spec: str
+    title: str
+    ruling: str
+    how: str
+    verdict: str
+    summary: str
+    metrics: dict[str, Any] = field(default_factory=dict)
+    hints: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"spec": self.spec, "title": self.title, "ruling": self.ruling, "how": self.how,
+                "verdict": self.verdict, "summary": self.summary, "metrics": self.metrics,
+                "hints": self.hints}
+
+
+# --------------------------------------------------------------------------- time helpers
+def parse_window(window: str) -> timedelta:
+    hours = _WINDOWS.get(window.lower())
+    if hours is None:
+        try:
+            hours = int(window)
+        except (TypeError, ValueError):
+            raise SystemExit(
+                f"unrecognised window {window!r} (try 1h, 24h, 7d, or a number of hours)") from None
+    return timedelta(hours=max(1, min(hours, 720)))
+
+
+def _aware(value: Any) -> datetime:
+    """Parse a stamp to aware UTC, accepting the naive stamps the ledger itself carries (#155)."""
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).replace("Z", "+00:00")
+        dt = datetime.fromisoformat(text)
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _pct(rows: Iterable[Row], take) -> dict[str, float | None]:
+    vals = [float(take(r)) for r in rows if take(r) is not None]
+    if not vals:
+        return {"n": 0, "mean": None, "p50": None, "max": None}
+    return {"n": len(vals), "mean": round(statistics.fmean(vals), 1),
+            "p50": round(statistics.median(vals), 1), "max": round(max(vals), 1)}
+
+
+def _share(part: int, whole: int) -> float | None:
+    return round(part / whole, 4) if whole else None
+
+
+def _fmt_ms(value: float | None) -> str:
+    """Milliseconds with separators: `63,846 ms` reads on a tablet, `63846.0` does not."""
+    return "n/a" if value is None else f"{value:,.0f} ms"
+
+
+# --------------------------------------------------------------------------- ledger path
+async def _read_db(since: datetime, until: datetime, server_ids: list[int] | None) -> list[Row]:
+    factory = get_session_factory()
+    async with factory() as session:
+        # The owner column is the ladder's other half, so the server row is joined rather than the
+        # id being taken on faith: an account asking through a shared machine is not an owner.
+        stmt = (
+            select(RequestLog, Server.name, Server.owner_id, User.username)
+            .outerjoin(Server, RequestLog.server_id == Server.id)
+            .outerjoin(User, RequestLog.user_id == User.id)
+            .where(RequestLog.ts >= since, RequestLog.ts <= until)
+            .order_by(RequestLog.id)
+        )
+        if server_ids:
+            stmt = stmt.where(RequestLog.server_id.in_(server_ids))
+        out: list[Row] = []
+        for log, server_name, owner_id, _ in (await session.exec(stmt)).all():
+            out.append(Row(
+                id=int(log.id or 0), ts=_aware(log.ts), server_id=log.server_id,
+                server_name=server_name, model_resolved=log.model_resolved, status=log.status,
+                error_class=log.error_class, queue_wait_ms=log.queue_wait_ms,
+                residency_wait_ms=log.residency_wait_ms, residency_saved_ms=log.residency_saved_ms,
+                residency_declined_by=log.residency_declined_by,
+                warm_gate_ms=log.warm_gate_ms, latency_ms=log.latency_ms,
+                backlog_verdict=log.backlog_verdict,
+                backlog_alt_startable=log.backlog_alt_startable,
+                admission_note=log.admission_note, pin_state=log.pin_state,
+                conversation_id=log.conversation_id,
+                key_priority=log.key_priority.value if log.key_priority else None,
+                request_priority=log.request_priority.value if log.request_priority else None,
+                caller_is_owner=(log.user_id is not None and owner_id is not None
+                                 and log.user_id == owner_id) if owner_id is not None else None,
+                # The router's own housekeeping is not traffic: a pre-warm load would otherwise look
+                # like a caller that paid a load and waited for nothing.
+                router_work=log.error_class == "prewarm_load",
+            ))
+        return out
+
+
+async def _resolve_servers(names: list[str]) -> list[int]:
+    ids: list[int] = []
+    factory = get_session_factory()
+    async with factory() as session:
+        for value in names:
+            if value.isdigit():
+                ids.append(int(value))
+                continue
+            row = (await session.exec(select(Server).where(Server.name == value))).first()
+            if row is None:
+                raise SystemExit(f"no server named {value}")
+            ids.append(int(row.id))
+    return ids
+
+
+# --------------------------------------------------------------------------- API path
+async def _read_api(base: str, token: str, since: datetime, until: datetime,
+                    server_ids: list[int] | None) -> list[Row]:
+    """Slice the window into chunks under the route's 500-row cap, halving any truncated chunk."""
+    import httpx
+
+    rows: dict[int, Row] = {}
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        async def _fetch(lo: datetime, hi: datetime) -> None:
+            if hi - lo < timedelta(seconds=_API_MIN_SLICE_S):
+                return
+            query = {"from": lo.astimezone(UTC).isoformat(),
+                     "to": hi.astimezone(UTC).isoformat(), "limit": _API_LIMIT}
+            if server_ids:
+                # The route has no server filter of its own; scoping is by viewer, so this path
+                # fetches the fleet window and filters locally rather than pretending otherwise.
+                pass
+            r = await client.get(f"{base.rstrip('/')}/admin/api/v1/analytics/requests",
+                                 params=query, headers={"Authorization": f"Bearer {token}"})
+            r.raise_for_status()
+            batch = r.json()
+            if len(batch) >= _API_LIMIT:
+                mid = lo + (hi - lo) / 2
+                await _fetch(lo, mid)
+                await _fetch(mid, hi)
+                return
+            for item in batch:
+                row = Row(
+                    id=int(item["id"]), ts=_aware(item["ts"]), server_id=item.get("server_id"),
+                    server_name=item.get("server_name"), model_resolved=item.get("model_resolved"),
+                    status=int(item["status"]), error_class=item.get("error_class"),
+                    queue_wait_ms=item.get("queue_wait_ms"),
+                    residency_wait_ms=item.get("residency_wait_ms"),
+                    residency_saved_ms=item.get("residency_saved_ms"),
+                    residency_declined_by=item.get("residency_declined_by"),
+                    warm_gate_ms=item.get("warm_gate_ms"), latency_ms=item.get("latency_ms"),
+                    backlog_verdict=item.get("backlog_verdict"),
+                    backlog_alt_startable=item.get("backlog_alt_startable"),
+                    admission_note=item.get("admission_note"), pin_state=item.get("pin_state"),
+                    conversation_id=item.get("conversation_id"),
+                    router_work=bool(item.get("router_work")),
+                )
+                if row.router_work:
+                    continue
+                rows[row.id] = row
+
+        # Coarse first: a day of a quiet router is a handful of slices, and a storm halves itself
+        # down to the pieces that are actually complete.
+        step = timedelta(hours=1)
+        cursor = since
+        while cursor < until:
+            await _fetch(cursor, min(cursor + step, until))
+            cursor += step
+    if server_ids:
+        return [r for r in rows.values() if r.server_id in server_ids]
+    return sorted(rows.values(), key=lambda r: r.id)
+
+
+async def _api_server_meta(base: str, token: str) -> dict[int, dict[str, Any]]:
+    """`single_model_mode` per server, for the model-thrash check's denominator."""
+    import httpx
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.get(f"{base.rstrip('/')}/admin/api/v1/servers",
+                             headers={"Authorization": f"Bearer {token}"})
+        r.raise_for_status()
+        data = r.json()
+    items = data if isinstance(data, list) else data.get("servers", [])
+    return {int(s["id"]): {"name": s.get("name"), "single_model_mode": bool(s.get("single_model_mode"))}
+            for s in items if s.get("id") is not None}
+
+
+_KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency_grace_s",
+          "conv_residency_window_s", "conv_residency_floor_chars", "conv_residency_enforce_ratio",
+          "conv_residency_credit_turns", "queue_global_depth", "queue_per_server_factor",
+          "queue_wait_timeout_s", "fleet_wide_queue_enabled", "backlog_shadow_enabled",
+          "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_quiet_period_s")
+
+
+async def _api_settings(base: str, token: str) -> dict[str, Any]:
+    """The running router's own settings, so the guard quotes its numbers instead of guessing.
+
+    Read-only. Only `_KNOBS` are kept: a guard that dumped the whole settings map would be one
+    `--json` away from printing a masked credential, and none of the rest changes a verdict.
+    """
+    import httpx
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.get(f"{base.rstrip('/')}/admin/api/v1/settings",
+                             headers={"Authorization": f"Bearer {token}"})
+        r.raise_for_status()
+        data = r.json()
+    effective = data.get("effective") or {}
+    return {k: effective[k] for k in _KNOBS if k in effective}
+
+
+async def _db_settings() -> dict[str, Any]:
+    """Persisted runtime overrides, from the same data directory the ledger came from.
+
+    Only what was changed at runtime is in the `Setting` table; everything else this returns nothing
+    for, and the checks say they assumed the shipped default rather than pretending to know.
+    """
+    import json
+
+    factory = get_session_factory()
+    out: dict[str, Any] = {}
+    async with factory() as session:
+        for row in (await session.exec(select(Setting))).all():
+            if row.key in _KNOBS:
+                try:
+                    out[row.key] = json.loads(row.value_json)
+                except json.JSONDecodeError:
+                    continue
+    return out
+
+
+async def _db_server_meta(server_ids: Iterable[int]) -> dict[int, dict[str, Any]]:
+    factory = get_session_factory()
+    out: dict[int, dict[str, Any]] = {}
+    async with factory() as session:
+        for sid in set(server_ids):
+            row = (await session.exec(select(Server).where(Server.id == sid))).first()
+            if row is not None:
+                out[sid] = {"name": row.name, "single_model_mode": bool(row.single_model_mode)}
+    return out
+
+
+# --------------------------------------------------------------------------- SPEC-Q1
+def check_queue_shape(rows: list[Row]) -> Check:
+    """SPEC-Q1: the fleet's one queue should feed any machine whose slot frees.
+
+    The router already compares its own per-machine pick against what one fleet-wide queue would
+    have chosen (#315's shadow) and writes the answer on the row, so this is not an estimate built
+    from timings: it is the counterfactual the dispatcher computed at the instant of the award.
+    `cross_server` and `idle_fill` are the two verdicts that can only exist while awards are
+    machine-local — the first names a better-ranked waiter sitting in another machine's queue, the
+    second a slot that went unused while a waiter elsewhere in the fleet was entitled to it.
+    """
+    evaluated = [r for r in rows if r.backlog_verdict]
+    if not evaluated:
+        return Check(
+            spec="SPEC-Q1", title="one queue feeds every machine",
+            ruling="One global queue feeding machines as slots free up (#386 ruling 1).",
+            how="count of #315's shared-backlog shadow verdicts, which compare today's award with "
+                "one fleet-wide queue's pick",
+            verdict=NODATA,
+            summary="no row carries a shared-backlog verdict, so the award locality question is "
+                    "unmeasured here",
+            hints=["turn on `backlog_shadow_enabled` (it changes nothing and measures the "
+                   "counterfactual), or widen the window"],
+        )
+    counts: dict[str, int] = {}
+    for r in evaluated:
+        counts[r.backlog_verdict] = counts.get(r.backlog_verdict, 0) + 1
+    locality = counts.get("cross_server", 0) + counts.get("idle_fill", 0)
+    # `idle_fill` with a startable alternative is the sharpest form: the machine had nothing to
+    # run, and what was waiting elsewhere was not merely permitted here but able to begin.
+    # `idle_fill` with a startable alternative is the sharpest form: the machine had nothing to run, and
+    # what was waiting elsewhere was not merely permitted here but able to begin. `unknown` is neither:
+    # it means the startability projection held no fact for that (machine, model) pair, so those rows
+    # prove a missed award without saying whether the miss was avoidable — #470 is about exactly that.
+    idle_rows = [r for r in evaluated if r.backlog_verdict == "idle_fill"]
+    idle_startable = sum(1 for r in idle_rows if r.backlog_alt_startable in {"resident", "loading",
+                                                                            "loadable"})
+    idle_startable_by_state: dict[str, int] = {}
+    for r in idle_rows:
+        key = r.backlog_alt_startable or "not_recorded"
+        idle_startable_by_state[key] = idle_startable_by_state.get(key, 0) + 1
+    starved = idle_rows
+    metrics = {
+        "evaluated": len(evaluated),
+        "by_verdict": counts,
+        "locality_misses": locality,
+        "locality_share": _share(locality, len(evaluated)),
+        "idle_fill_with_startable_alt": idle_startable,
+        "idle_fill_alt_startable_by_state": idle_startable_by_state,
+        "waited_ms_when_idle_filled": _pct(starved, lambda r: r.waited_ms),
+    }
+    return Check(
+        spec="SPEC-Q1", title="one queue feeds every machine",
+        ruling="One global queue feeding machines as slots free up (#386 ruling 1).",
+        how="count of #315's shared-backlog shadow verdicts: the award the fleet queue would have "
+            "made, against the one this machine's own queue made",
+        verdict=GAP if locality else MATCH,
+        summary=(f"{locality} of {len(evaluated)} evaluated awards ({_share(locality, len(evaluated))}) "
+                 f"went to a machine-local pick over a waiter the fleet queue preferred"
+                 if locality else
+                 f"all {len(evaluated)} evaluated awards agree with the fleet queue's pick"),
+        metrics=metrics,
+        hints=([f"{idle_startable} award(s) left a machine idle while something it could have "
+                f"started was waiting elsewhere"] if idle_startable else []) +
+               ([] if locality else [
+                   # A zero here is a statement about this window's traffic, not about the code: the
+                   # two orders can only differ when one machine is busy enough to have a queue while
+                   # another has a free slot, and a fleet below that point never gets the chance to
+                   # disagree. The simulated corpus shows the capability is absent.
+                   "0 misses means this window never offered the fleet a chance to disagree, not that "
+                   "the award is fleet-wide: `tests/test_design_queue_shape.py` (SPEC-Q1) shows the "
+                   "capability is missing"
+               ]),
+    )
+
+
+# --------------------------------------------------------------------------- SPEC-R1
+def check_refusals(rows: list[Row]) -> Check:
+    """SPEC-R1: a caller should be turned away only when the fleet's waiting room is full.
+
+    `queue_full` is the refusal `queue_per_server_factor × max_concurrent` produces — a bound the
+    ruling says makes no sense once one queue feeds the machines. `queue_timeout` is the patience
+    bound, which the ruling does not object to.
+    """
+    refusals = [r for r in rows if r.status >= 400]
+    if not refusals:
+        return Check(
+            spec="SPEC-R1", title="only the fleet bound refuses",
+            ruling="`queue_global_depth` is the knob; the per-machine cap does not make sense "
+                   "once one queue feeds the machines (#386 ruling 6).",
+            how="refusals grouped by error_class", verdict=INFO,
+            summary="no refusals in the window — nothing to posture against",
+        )
+    by_class: dict[str, int] = {}
+    for r in refusals:
+        key = r.error_class or "unclassified"
+        by_class[key] = by_class.get(key, 0) + 1
+    cap_refusals = [r for r in refusals if r.error_class == "queue_full"]
+    timeout_refusals = [r for r in refusals if r.error_class == "queue_timeout"]
+    # #341's note names which hosts admission ruled out and under which rule, so a refusal that
+    # was deferred away from a machine whose own queue was at its cap is visible even when the
+    # refusal itself was answered for another reason.
+    noted = sum(1 for r in refusals if r.admission_note and "queue_full" in r.admission_note)
+    metrics = {
+        "refusals": len(refusals),
+        "by_error_class": by_class,
+        "queue_full": len(cap_refusals),
+        "queue_full_share": _share(len(cap_refusals), len(refusals)),
+        "queue_timeout": len(timeout_refusals),
+        "rows_naming_a_capped_host": noted,
+        "waited_ms_on_cap_refusal": _pct(cap_refusals, lambda r: r.waited_ms),
+    }
+    return Check(
+        spec="SPEC-R1", title="only the fleet bound refuses",
+        ruling="`queue_global_depth` is the knob; the per-machine cap does not make sense once one "
+               "queue feeds the machines (#386 ruling 6).",
+        how="refusals by error_class: `queue_full` is the per-machine cap answering, `queue_timeout` "
+            "is the patience bound answering",
+        verdict=GAP if cap_refusals else MATCH,
+        summary=(f"{len(cap_refusals)} of {len(refusals)} refusals came from a machine's own queue "
+                 f"cap, not the fleet bound ({_share(len(cap_refusals), len(refusals))})"
+                 if cap_refusals else
+                 f"{len(refusals)} refusals, none from the per-machine cap"),
+        metrics=metrics,
+        hints=[f"{by_class} by class"] if len(by_class) > 1 else [],
+    )
+
+
+# --------------------------------------------------------------------------- SPEC-P1
+def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
+    """SPEC-P1: ownership should lift a request one tier and no further.
+
+    The ledger's own instrument is #315's `owner_pass` verdict: it is recorded only when §6.2's
+    owner pass put this request ahead of a waiter a global queue ranked or timed first, which is
+    exactly the case the ruled ladder re-decides.
+
+    The ladder's *observable* half — whose wait is longer — needs the caller's tier and the machine's
+    owner, and `GET /analytics/requests` carries neither. Those figures are reported when the run
+    reads the ledger directly and named as absent when it does not.
+    """
+    owner_pass = [r for r in rows if r.backlog_verdict == "owner_pass"]
+    known_owner = [r for r in rows if r.caller_is_owner is not None]
+    evaluated = [r for r in rows if r.backlog_verdict]
+    # A zero count is only evidence when the instrument was running: with the shared-backlog shadow
+    # off there are no `owner_pass` verdicts to find, and reporting "no award was decided by the
+    # owner pass" as a match would credit the fleet with behaviour it never measured.
+    if not evaluated and not known_owner:
+        return Check(
+            spec="SPEC-P1", title="ownership lifts one tier, no further",
+            ruling="Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low "
+                   "(#386 ruling 2, superseding §11 and #393).",
+            how="#315's `owner_pass` verdicts, plus wait by tier and ownership where the ledger is "
+                "read directly",
+            verdict=NODATA, summary="neither the owner-pass shadow nor the owner column is present",
+            hints=["run with --data-dir on the router's own box to see the owner/tier columns",
+                   "turn on `backlog_shadow_enabled` to see the owner-pass verdicts"],
+        )
+    waits_owner = _pct([r for r in known_owner if r.caller_is_owner], lambda r: r.waited_ms)
+    waits_other = _pct([r for r in known_owner if r.caller_is_owner is False], lambda r: r.waited_ms)
+    # The ladder's test in one comparison: a stranger's High must not wait behind an owner's Low.
+    # Tier columns exist only on the ledger path, so this is computed when it can be.
+    tiered = [r for r in rows if r.key_priority]
+    inversion: dict[str, Any] | None = None
+    if tiered:
+        def med(pred):
+            return [r.waited_ms for r in tiered if pred(r)] or [0]
+        owner_low = statistics.median(med(lambda r: r.caller_is_owner and r.key_priority == "low"))
+        other_high = statistics.median(med(lambda r: r.caller_is_owner is False
+                                           and r.key_priority == "high"))
+        inversion = {"owner_low_median_wait_ms": round(owner_low, 1),
+                     "other_high_median_wait_ms": round(other_high, 1),
+                     "stranger_high_waits_longer": other_high > owner_low}
+    metrics = {
+        "owner_pass_verdicts": len(owner_pass),
+        "owner_pass_share_of_evaluated": _share(
+            len(owner_pass), sum(1 for r in rows if r.backlog_verdict)) or 0,
+        "waited_ms_owner": waits_owner, "waited_ms_other": waits_other,
+        "ladder_inversion": inversion,
+    }
+    hints = []
+    if inversion and inversion["stranger_high_waits_longer"]:
+        hints.append("a stranger's high-tier traffic waits longer than an owner's low-tier traffic "
+                     "on this fleet — the ladder says the opposite")
+    if not tiered:
+        hints.append("tier columns are not on the API surface, so only the owner-pass half ran")
+    verdict = GAP if (owner_pass or (inversion and inversion["stranger_high_waits_longer"])) else MATCH
+    return Check(
+        spec="SPEC-P1", title="ownership lifts one tier, no further",
+        ruling="Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low "
+               "(#386 ruling 2).",
+        how="#315's `owner_pass` verdicts (the owner pass beating the fleet queue's pick), and "
+            "median wait for owners against strangers, and across tiers, on the ledger path",
+        verdict=verdict,
+        # The wait comparison is stated only where it was measured. Printing "owners waited None ms
+        # against strangers' None ms" reads like a finding of equality, which is the opposite of what
+        # a missing owner column means.
+        summary=(
+            f"{len(owner_pass)} award(s) went to the owner pass over the fleet queue's pick"
+            if owner_pass else
+            f"no award in the window was decided by the owner pass ({len(evaluated)} awards were "
+            f"evaluated by the shared-backlog shadow, so the instrument was running)"
+        ) + ("; " + (
+            f"owners waited {waits_owner['p50']} ms median against strangers' {waits_other['p50']} ms"
+            if known_owner else
+            "the owner/stranger wait comparison could not run here: this reader cannot see which "
+            "account owns each machine"
+        )),
+        metrics=metrics, hints=hints,
+    )
+
+
+# --------------------------------------------------------------------------- SPEC-M1
+def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], *,
+                       min_turns_per_swap: float, max_swaps_per_hour: float) -> Check:
+    """SPEC-M1: a machine should hold its model long enough for the load to pay for itself.
+
+    Measured as the ledger's own service order per machine: how many turns were served between two
+    changes of `model_resolved`. That is the same `turns / loads` number the simulated corpus asserts,
+    read off real traffic. A machine with the warm gate on also says what the changes cost —
+    `warm_gate_ms` is the load window the router watched itself sit in (#211), not an estimate.
+    """
+    per_server: dict[int, list[Row]] = {}
+    for r in rows:
+        if r.served and not r.router_work and r.server_id is not None:
+            per_server.setdefault(r.server_id, []).append(r)
+    single = {sid: rs for sid, rs in per_server.items()
+              if meta.get(sid, {}).get("single_model_mode")}
+    # Every machine's mix is reported even where the ruling cannot bite, because "did the pattern
+    # change" is asked of the whole fleet: a box that stops being one model's and starts being
+    # three's is exactly the drift worth seeing, whether or not it pays a load for it.
+    shape = {}
+    for sid, rs in sorted(per_server.items(), key=lambda kv: -len(kv[1])):
+        rs.sort(key=lambda r: r.start_s)
+        seq = [r.model_resolved for r in rs if r.model_resolved]
+        shape[str(meta.get(sid, {}).get("name") or sid)] = {
+            "served_turns": len(rs), "distinct_models": len(set(seq)),
+            "model_changes": sum(1 for a, b in itertools.pairwise(seq) if a != b),
+            "single_model_mode": bool(meta.get(sid, {}).get("single_model_mode")),
+            "warm_gate_ms": sum(r.warm_gate_ms or 0 for r in rs),
+        }
+    if not single or all(len(rs) < 5 for rs in single.values()):
+        return Check(
+            spec="SPEC-M1", title="model slices, not model ping-pong",
+            ruling="A one-model box runs a 2-3 minute slice, drains it, loads the next; the swap "
+                   "rate cap then falls out (#386 ruling 4).",
+            how="served turns per change of resident model per single-model machine, from the "
+                "ledger's own service order, plus the warm-gate load window (#211) it cost; every "
+                "machine's model mix is reported beside it",
+            verdict=NODATA,
+            summary=("no machine in the ruled shape — one resident model while several are wanted — "
+                     "served traffic in the window" if not single else
+                     "single-model machines served too few turns to measure a slice"),
+            metrics={"fleet_shape": shape, "min_turns_to_measure": 5},
+            hints=["the ruling is about a box holding one model while another is wanted. Here "
+                   "single-model mode is off on every machine carrying traffic, so live traffic "
+                   "cannot show a slice; `scripts/thrash_report.py` prices the warm-gate loads that "
+                   "do occur, and `tests/test_design_thrash.py` (SPEC-M1) measures the slice itself",
+                   "widen the window, or pass --server to name the machine you care about"],
+        )
+    servers: dict[str, dict[str, Any]] = {}
+    worst_turns, worst_name = None, None
+    total_gate_ms = 0
+    for sid, rs in single.items():
+        rs.sort(key=lambda r: r.start_s)
+        seq = [r.model_resolved for r in rs if r.model_resolved]
+        swaps = sum(1 for a, b in itertools.pairwise(seq) if a != b)
+        hours = max((rs[-1].start_s - rs[0].start_s) / 3600.0, 1e-9)
+        gate_ms = sum(r.warm_gate_ms or 0 for r in rs)
+        total_gate_ms += gate_ms
+        per_load = len(seq) / swaps if swaps else None
+        name = str(meta.get(sid, {}).get("name") or sid)
+        servers[name] = {
+            "served_turns": len(seq), "model_changes": swaps,
+            "turns_per_change": round(per_load, 2) if per_load is not None else None,
+            "changes_per_hour": round(swaps / hours, 2) if swaps else 0.0,
+            "warm_gate_ms": gate_ms,
+            "gate_ms_per_turn": round(gate_ms / len(seq), 1) if seq else 0.0,
+            "distinct_models": len(set(seq)),
+        }
+        if per_load is not None and (worst_turns is None or per_load < worst_turns):
+            worst_turns, worst_name = per_load, name
+    bad = {n: s for n, s in servers.items()
+           if s["turns_per_change"] is not None and s["turns_per_change"] < min_turns_per_swap}
+    hot = {n: s for n, s in servers.items() if s["changes_per_hour"] > max_swaps_per_hour}
+    measured = {n: s for n, s in servers.items() if s["turns_per_change"] is not None}
+    never_moved = [n for n, s in servers.items() if not s["model_changes"]]
+    metrics = {
+        "servers": servers,
+        "min_turns_per_change": worst_turns,
+        "worst_server": worst_name,
+        "warm_gate_ms_total": total_gate_ms,
+        "bound_turns_per_change": min_turns_per_swap,
+        "bound_changes_per_hour": max_swaps_per_hour,
+        "machines_never_changing_model": never_moved,
+    }
+    verdict = GAP if (bad or hot) else (MATCH if measured or never_moved else NODATA)
+    if measured:
+        tail = f"worst {worst_name} at {worst_turns} turns per change"
+    else:
+        tail = f"{len(never_moved)} machine(s) never changed model in the window"
+    return Check(
+        spec="SPEC-M1", title="model slices, not model ping-pong",
+        ruling="A one-model box runs a 2-3 minute slice, drains what that model has queued, loads "
+               "the next; the swap rate cap then falls out (#386 ruling 4).",
+        how="served turns between changes of resident model per single-model machine, from the "
+            "ledger's own service order, plus the warm-gate load window (#211) those changes cost",
+        verdict=verdict,
+        summary=(f"{len(bad)} of {len(servers)} single-model machine(s) changed model more often than "
+                 f"every {min_turns_per_swap:g} turns; {tail}; the fleet paid {total_gate_ms} ms of "
+                 f"warm-gate load"
+                 if bad or hot else
+                 f"{len(servers)} single-model machine(s) held at least {min_turns_per_swap:g} turns "
+                 f"per model change ({tail}); {total_gate_ms} ms of warm-gate load"),
+        metrics=metrics,
+        hints=([f"{n}: {s['model_changes']} changes over {s['served_turns']} turns "
+                f"({s['changes_per_hour']}/h, {s['gate_ms_per_turn']} ms of load per turn served)"
+                for n, s in sorted(bad.items())][:8] or []),
+    )
+
+
+# --------------------------------------------------------------------------- SPEC-C1
+def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
+    """SPEC-C1: a conversation keeps its prefix, and a chain survives the box it was built on.
+
+    Two halves the ruling joins. The cost half is residency's own accounting: a hold is the wait
+    bought to protect a prefix, `residency_saved_ms` is the re-prefill it bought back, and the
+    refusals named `sticky_target_unavailable` are conversations the router killed because the one
+    machine holding their prefix was gone — which is precisely what ruling 3 forbids.
+
+    The cache half is readable from turn gaps: how long a conversation actually waits between
+    turns decides whether a prefix can still be warm when it comes back. Chaining is only
+    profitable on a box that still has it, so a long-gap resumption is reported separately, with
+    the load window it paid — that is the number that says whether disk-backed caches are real.
+    """
+    turns: dict[str, list[Row]] = {}
+    for r in rows:
+        if r.served and r.conversation_id:
+            turns.setdefault(r.conversation_id, []).append(r)
+    holds = [r for r in rows if (r.residency_wait_ms or 0) > 0]
+    dead_chains = [r for r in rows if r.error_class == "sticky_target_unavailable"]
+    unknown_chain = [r for r in rows if r.error_class == "previous_response_id_not_found"]
+    # §6.4's four states, counted rather than one of them picked out: `hit` is a request served by the
+    # machine already pinned (the pin holding), `renewed` is a pin that moved (failover, expiry, or a
+    # machine that could not take it), `created` is a first turn, `sticky` is a turn routed by
+    # previous_response_id instead of the pin table. A single one of these printed alone reads as
+    # "pinning is not happening" when it only means a different state was in the vocabulary.
+    pin_states: dict[str, int] = {}
+    for r in rows:
+        key = r.pin_state or "not_recorded"
+        pin_states[key] = pin_states.get(key, 0) + 1
+    # #315/#446's other half: the rule that refused a hold the router considered. Read it with #465's
+    # caveat — `below-floor` today describes the *resident* conversation's size, not the arrival's, so a
+    # count of it is a count of pairs, not of callers who were too small to be worth holding.
+    declined: dict[str, int] = {}
+    for r in rows:
+        if r.residency_declined_by:
+            declined[r.residency_declined_by] = declined.get(r.residency_declined_by, 0) + 1
+    if not turns and not holds and not dead_chains:
+        return Check(
+            spec="SPEC-C1", title="prefill thrash, and chains that outlive their box",
+            ruling="`previous_response_id` is a hint, not a hard route; chains resume days later on "
+                   "disk-backed caches (#386 ruling 3).",
+            how="residency holds and what they saved, chain-death refusals, and the gap between a "
+                "conversation's own turns against the load each resumption paid",
+            verdict=NODATA, summary="no conversation identity, holds or chain refusals in the window",
+            hints=["widen the window, or check that conversation telemetry is on"],
+        )
+    # Gaps between successive turns of one conversation, and the load window the resumption paid:
+    # a turn that comes back after minutes and still pays a warm-gate load is a prefix that was lost.
+    gaps = [b.start_s - a.start_s for seq in turns.values() for a, b in zip(
+        sorted(seq, key=lambda r: r.start_s), sorted(seq, key=lambda r: r.start_s)[1:], strict=False)]
+    far = [g for g in gaps if g > 60.0]
+    # `residency_wait_ms` is NULL when the rule was never consulted and 0 when it was consulted and
+    # the arrival went straight through, so "no holds" means two very different things depending on
+    # which of the two the window is full of.
+    consulted = sum(1 for r in rows if r.residency_wait_ms is not None)
+    paid_resume = [r for r in rows if r.served and (r.warm_gate_ms or 0) > cold_resume_ms]
+    sum(1 for r in paid_resume if r.conversation_id in turns)
+    metrics = {
+        "conversations": len(turns),
+        "turns_in_a_run": sum(1 for seq in turns.values() if len(seq) > 1),
+        "residency_consulted_rows": consulted,
+        "turn_gaps_s": _pct(gaps, lambda g: g),
+        "gaps_over_60s": len(far),
+        "gaps_over_1h": sum(1 for g in gaps if g > 3600.0),
+        "holds": len(holds),
+        "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
+        # A hold's credit is booked on the turn the hold *enabled*, not on the turn that waited for it,
+        # so the two sums differ by an order of magnitude and only the second one is the mechanism's
+        # earnings. #438 is an argument about which of these a price gate is allowed to see.
+        "saved_ms_on_holding_rows": sum(r.residency_saved_ms or 0 for r in holds),
+        "saved_ms_credited_rows": sum(r.residency_saved_ms or 0 for r in rows if r.residency_saved_ms),
+        "credited_rows": sum(1 for r in rows if r.residency_saved_ms),
+        "declined_by": declined,
+        "dead_chain_refusals": len(dead_chains),
+        "unknown_chain_refusals": len(unknown_chain),
+        "pin_states": pin_states,
+        "resumptions_paying_a_cold_load": len(paid_resume),
+        "cold_load_per_served_turn": _pct([r for r in rows if r.served],
+                                          lambda r: r.warm_gate_ms or 0),
+    }
+    hints = []
+    if dead_chains:
+        hints.append(f"{len(dead_chains)} conversation(s) refused because the machine holding their "
+                     f"prefix was unavailable — ruling 3 says continue elsewhere instead")
+    if far and paid_resume:
+        hints.append(f"{len(far)} turn(s) came back more than a minute later and {len(paid_resume)} "
+                     f"paid a cold load window: a prefix that did not survive the gap")
+    if holds:
+        hold_wait_total = sum(r.residency_wait_ms or 0 for r in holds)
+        hints.append(f"the holds in this window cost {hold_wait_total / 1000.0:.0f} s of caller wait "
+                     f"and were credited {metrics['saved_ms_credited_rows'] / 1000.0:.0f} s of "
+                     f"re-prefill — read #466 and #438 before treating that ratio as the gate's work")
+    if pin_states.get("renewed"):
+        hints.append(f"{pin_states['renewed']} turn(s) had a pin and were served elsewhere (§6.4 "
+                     f"`renewed`): failover, expiry, or a pinned machine that could not take them")
+    verdict = GAP if dead_chains else (INFO if far else MATCH)
+    return Check(
+        spec="SPEC-C1", title="prefill thrash, and chains that outlive their box",
+        ruling="`previous_response_id` is a hint, not a hard route; chains resume days later on "
+               "disk-backed caches (#386 ruling 3).",
+        how="residency holds against what they saved, chain-death refusals, and each conversation's "
+            "own turn gaps against the warm-gate window a resumption paid",
+        verdict=verdict,
+        summary=(f"{len(holds)} hold(s) waited {metrics['hold_wait_ms']['p50']} ms median, "
+                 f"{metrics['credited_rows']} row(s) credit {metrics['saved_ms_credited_rows']} ms of "
+                 f"re-prefill, {len(dead_chains)} chain(s) died on an unavailable prefix holder, and "
+                 f"{len(far)} turn(s) resumed after more than a minute"
+                 if turns else "no conversation turns to measure"),
+        metrics=metrics, hints=hints,
+    )
+
+
+# --------------------------------------------------------------------------- SPEC-H1 / H2 / H3
+def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]:
+    """The residency rule's three measured defects (#446, #465, #466), as monitors.
+
+    `docs/routing-spec.md` states the maintainer's residency intent — a machine holding a model stays
+    with it long enough to serve the requests that want it, and nobody waits for a load another machine
+    could skip — and the three entries below are the ways the shipped mechanism currently misses it.
+    Each is a ledger read the router already makes, because all three findings were found by reading
+    these columns and being misled by them.
+    """
+    cap_s = float(knobs.get("conv_residency_hold_cap_s") or DEFAULT_HOLD_CAP_S)
+    cap_ms = cap_s * 1000.0
+    holds = [r for r in rows if (r.residency_wait_ms or 0) > 0]
+    consulted = [r for r in rows if r.residency_wait_ms is not None]
+    declined: dict[str, int] = {}
+    for r in rows:
+        if r.residency_declined_by:
+            declined[r.residency_declined_by] = declined.get(r.residency_declined_by, 0) + 1
+    at_cap = [r for r in holds if (r.residency_wait_ms or 0) >= cap_ms * 0.98]
+    total_hold_wait = sum(r.residency_wait_ms or 0 for r in holds)
+    gate_fired = declined.get("price", 0)
+    source = ("live settings" if knobs.get("conv_residency_hold_cap_s")
+              else "assumed default (this reader cannot see the running router's settings)")
+
+    # -- H1: the hold is meant to be a short intervention, and grace/window are how it ends ----------
+    ends = {k: declined.get(k, 0) for k in ("grace-elapsed", "window-elapsed", "cap-spent")}
+    h1_metrics = {
+        "holds": len(holds),
+        "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
+        "holds_at_cap": len(at_cap),
+        "cap_s": cap_s, "cap_source": source,
+        "hold_endings": ends,
+        "total_hold_wait_ms": total_hold_wait,
+    }
+    if not holds and not any(ends.values()):
+        h1 = Check(
+            spec="SPEC-H1", title="a hold ends when the machine stops changing hands",
+            ruling="A machine holding a model serves the requests that want it for a reasonable time "
+                   "(residency rule; no verbatim record — see docs/routing-spec.md).",
+            how="hold waits against `conv_residency_hold_cap_s`, and the reasons the router recorded "
+                "for ending or refusing a hold",
+            verdict=NODATA, summary="no holds and no recorded hold endings in the window",
+            hints=["widen the window", "residency needs `conv_residency_enabled` to hold anything"],
+        )
+    else:
+        h1 = Check(
+            spec="SPEC-H1", title="a hold ends when the machine stops changing hands",
+            ruling="A hold is a short intervention: grace and window release are how it ends, and the "
+                   "cap is what it hits when neither can fire (#446).",
+            how="hold waits against `conv_residency_hold_cap_s`, and `grace-elapsed` / `window-elapsed` "
+                "/ `cap-spent` recorded in the window",
+            verdict=GAP if at_cap else INFO,
+            summary=(f"{len(holds)} hold(s) waited {_fmt_ms(h1_metrics['hold_wait_ms']['p50'])} median; "
+                     f"{len(at_cap)} of them ran to the {cap_s:.0f} s cap, for "
+                     f"{total_hold_wait / 1000.0:.1f} s of caller time; endings recorded: "
+                     + ", ".join(f"{k} {v}" for k, v in ends.items())),
+            metrics=h1_metrics,
+            hints=([f"{len(at_cap)} hold(s) reached the cap: on a saturated machine grace and window "
+                    f"release cannot fire, which is #446"] if at_cap else
+                   ["no hold reached the cap in this window: the cap being unused is not the mechanism "
+                    "being correct, it is this window's offered load"]),
+        )
+
+    # -- H2: a decline reason has to describe the request it is written on ----------------------------
+    below_floor = declined.get("below-floor", 0)
+    h2 = Check(
+        spec="SPEC-H2", title="a declined hold names the arrival's own reason",
+        ruling="`residency_declined_by` must answer \"why was this caller not held\" about the caller "
+               "it is written on (#465).",
+        how="counts of `residency_declined_by` across the window",
+        verdict=GAP if below_floor else (INFO if declined else NODATA),
+        summary=(f"{below_floor} row(s) record `below-floor`, which today reports the *resident* "
+                 f"conversation's size rather than the arrival's: each one reads as a verdict about a "
+                 f"request the router never measured"
+                 if below_floor else
+                 "no `below-floor` decline recorded; reasons seen: "
+                 + (", ".join(f"{k} {v}" for k, v in declined.items()) or "none")),
+        metrics={"declined_by": declined, "below_floor_rows": below_floor,
+                 "rows_consulting_residency": len(consulted)},
+        hints=(["#465: fix the column or drop it — a reason that describes the wrong subject gets read "
+                "as an answer"] if below_floor else
+               ["the window had no chance to show the mis-attribution; #465 measured 10 of 16 rows on a "
+                "1-slot machine"]),
+    )
+
+    # -- H3: a price gate has to be consulted for the holds it exists to price ------------------------
+    h3 = Check(
+        spec="SPEC-H3", title="the price gate sees the holds it exists to price",
+        ruling="A hold is refused when it costs more wait than the cache it protects (#466, #438).",
+        how="`price` declines against the wait the window's holds actually cost",
+        verdict=NODATA if not holds and not declined else (GAP if holds and not gate_fired else INFO),
+        summary=(f"{len(holds)} hold(s) cost {total_hold_wait / 1000.0:.1f} s of caller wait and the "
+                 f"price rule refused nothing ({gate_fired} `price` decline(s))"
+                 if holds and not gate_fired else
+                 f"{gate_fired} price decline(s) against {len(holds)} hold(s) costing "
+                 f"{total_hold_wait / 1000.0:.1f} s"),
+        metrics={"holds": len(holds), "total_hold_wait_ms": total_hold_wait,
+                 "price_declines": gate_fired,
+                 "enforce_ratio": knobs.get("conv_residency_enforce_ratio"),
+                 "residency_enabled": knobs.get("conv_residency_enabled"), "ratio_source": source},
+        hints=["a gate that never fires is indistinguishable from a gate that is off: read "
+               "`conv_residency_enforce_ratio` before reading this as compliance (#438's ratio is "
+               "unreachable on a decode-dominated fleet)"],
+    )
+    return [h1, h2, h3]
+
+
+# --------------------------------------------------------------------------- SPEC-S1
+async def _db_boot_boundaries(gap_s: float) -> list[float]:
+    """Boot boundaries from the metrics snapshot loop, which runs whether or not traffic does.
+
+    That is what makes it a restart detector rather than an idleness detector: `ServerMetrics` rows
+    are written every `metrics_snapshot_interval_s` by a task inside the process, so a stretch of
+    them missing means the process was not running, while a quiet fleet keeps writing them. The
+    ledger cannot say this — no rows is exactly what an idle fleet looks like — so the admin-API
+    path, which cannot see the table, falls back to the weaker read and says which it used.
+    """
+    from llm_router.models import ServerMetrics
+
+    factory = get_session_factory()
+    async with factory() as session:
+        stamps = list((await session.exec(
+            select(ServerMetrics.ts)
+            .where(ServerMetrics.ts >= utcnow() - timedelta(days=30))
+            .distinct()
+            .order_by(ServerMetrics.ts)
+        )).all())
+    marks = [_aware(s).timestamp() for s in stamps]
+    return [b for a, b in itertools.pairwise(marks) if b - a >= gap_s]
+
+
+def check_score_persistence(rows: list[Row], *, gap_s: float, window_s: int = 300,
+                            boots: list[float] | None = None) -> Check:
+    """SPEC-S1: what a restart costs, because the routing scores did not survive it.
+
+    The ruling itself — that the EWMA should be reloaded at boot — is asserted in the simulated
+    corpus, where a restart can be created and measured. On the live fleet this check asks the
+    question a restart can actually answer from a ledger: is the traffic right after a boot measurably
+    worse than the traffic right before it? A router that kept its scores has nothing to rediscover
+    and should show no difference; the gap between the two windows is the price of cold start.
+
+    `boots` is the trustworthy list, from the metrics snapshot loop; without it boundaries are
+    stretches with no ledger rows at all, which an idle fleet produces identically to a restart. The
+    count is labelled with which of the two was used, because "29 restarts in six hours" is the kind
+    of number nobody should read as a deploy history.
+    """
+    if len(rows) < 20:
+        return Check(
+            spec="SPEC-S1", title="the fleet starts warm, not cold",
+            ruling="Ranking scores survive a restart (#386 ruling 5).",
+            how="boot boundaries found as ledger gaps, against the wait and error rate in the "
+                "minutes after each one versus the hour before it",
+            verdict=NODATA, summary="too few rows to tell a restart from a quiet stretch",
+        )
+    timeline = sorted(rows, key=lambda r: r.start_s)
+    if boots is not None:
+        source = "gaps in the metrics snapshot loop, which is a restart"
+        boundaries = [(b - gap_s, b) for b in boots]
+    else:
+        source = (f"stretches of {gap_s:g} s with no ledger rows, which cannot tell a restart from "
+                  f"an idle fleet")
+        boundaries = [(a.start_s, b.start_s) for a, b in itertools.pairwise(timeline)
+                      if b.start_s - a.start_s >= gap_s]
+    if not boundaries:
+        return Check(
+            spec="SPEC-S1", title="the fleet starts warm, not cold",
+            ruling="Ranking scores survive a restart (#386 ruling 5).",
+            how=f"boundaries from {source}, against the wait in the minutes after each versus the "
+                "hour before",
+            verdict=INFO,
+            summary=("no boundary in the window — either nothing restarted or the fleet was never "
+                     "idle enough for that to show"),
+        )
+    costs = []
+    for _, boot in boundaries:
+        after = [r for r in timeline if boot <= r.start_s < boot + window_s]
+        before = [r for r in timeline if boot - 3600 <= r.start_s < boot - 60]
+        if len(after) < 3 or len(before) < 10:
+            continue
+        costs.append({
+            "boot": datetime.fromtimestamp(boot, UTC).strftime("%Y-%m-%d %H:%M"),
+            "wait_after_ms": round(statistics.fmean(r.waited_ms for r in after), 1),
+            "wait_before_ms": round(statistics.fmean(r.waited_ms for r in before), 1),
+            "served_before": len(before),
+            "error_rate_after": _share(sum(1 for r in after if r.status >= 400), len(after)),
+            "error_rate_before": _share(sum(1 for r in before if r.status >= 400), len(before)),
+            "served_after": len(after),
+        })
+    if not costs:
+        return Check(
+            spec="SPEC-S1", title="the fleet starts warm, not cold",
+            ruling="Ranking scores survive a restart (#386 ruling 5).",
+            how=f"boundaries from {source}, against the wait after each versus before",
+            verdict=INFO, summary=f"{len(boundaries)} boundary/boundaries found, none with enough "
+                                  f"traffic on both sides to price",
+            metrics={"boundaries": len(boundaries), "gap_threshold_s": gap_s},
+        )
+    # A ratio needs a baseline that actually waited. The window before a boot is, by construction, a
+    # stretch the fleet got through without queueing — so dividing by its mean turn "2538x worse"
+    # out of a 0 ms baseline. Where the before-window had no waiting, the absolute millisecond
+    # difference is the only honest figure, and it is published beside the ratio rather than behind it.
+    priced = [c for c in costs if c["wait_before_ms"] >= 100.0]
+    ratio = (statistics.fmean(c["wait_after_ms"] / c["wait_before_ms"] for c in priced)
+             if priced else None)
+    absolute = statistics.fmean(c["wait_after_ms"] - c["wait_before_ms"] for c in costs)
+    metrics = {"boundaries": len(boundaries), "priced": len(costs),
+               "priced_with_a_waiting_baseline": len(priced), "gap_threshold_s": gap_s,
+               "boundary_source": source, "mean_wait_delta_ms_after_before": round(absolute, 1),
+               "boot_cost": costs,
+               "mean_wait_ratio_after_before": round(ratio, 2) if ratio is not None else None}
+    return Check(
+        spec="SPEC-S1", title="the fleet starts warm, not cold",
+        ruling="Ranking scores survive a restart (#386 ruling 5).",
+        how=f"boundaries from {source}, then the mean wait in the five minutes after each against "
+            "the mean in the hour before it. A proxy by necessity: the mechanism is asserted in the "
+            "simulated corpus, this prices it",
+        verdict=INFO if (ratio is not None and ratio > 1.2) or absolute > 5000 else MATCH,
+        summary=(f"{len(costs)} boot(s) priced: traffic waited {absolute:+.0f} ms more on average "
+                 f"in the five minutes after a boot than in the hour before it, "
+                 + (f"a {ratio:.2f}× multiple" if ratio is not None else
+                    "with no ratio quoted because no pre-boot window had any waiting to compare "
+                    "against")
+                 + f" ({source})"),
+        metrics=metrics,
+        hints=["a positive delta is cold-start cost; the score-persistence fix is the one the "
+               "simulated corpus names (SPEC-S1)"]
+              + ([] if priced else ["no boot here had a baseline that was waiting, so only the "
+                                    "absolute millisecond difference means anything"])
+              + ([] if boots is not None else [
+                  "boundaries here are ledger silence: read with --data-dir to get the real ones"]),
+    )
+
+
+# --------------------------------------------------------------------------- report
+def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
+               boots: list[float] | None = None) -> list[Check]:
+    checks = [
+        check_queue_shape(rows),
+        check_priority(rows, meta),
+        check_model_thrash(rows, meta, min_turns_per_swap=args.min_turns_per_swap,
+                           max_swaps_per_hour=args.max_swaps_per_hour),
+        check_prefill_thrash(rows, cold_resume_ms=args.cold_resume_ms),
+        *check_residency_rules(rows, args.knobs),
+        check_refusals(rows),
+        check_score_persistence(rows, gap_s=args.restart_gap_s, boots=boots),
+    ]
+    wanted = {s.upper() for s in args.spec} if args.spec else None
+    return [c for c in checks if not wanted or c.spec.upper() in wanted]
+
+
+def render_text(checks: list[Check], *, window: str, since: datetime, until: datetime,
+                rows: int, servers: int, baseline: dict | None) -> str:
+    lines = [f"# Queueing design guards — window {window} "
+             f"({since:%Y-%m-%d %H:%M} to {until:%Y-%m-%d %H:%M} UTC)",
+             f"rows {rows} | servers with traffic {servers} | checks {len(checks)}", ""]
+    counts: dict[str, int] = {}
+    for c in checks:
+        counts[c.verdict] = counts.get(c.verdict, 0) + 1
+    lines.append("  ".join(f"{v} {counts[v]}" for v in (MATCH, GAP, INFO, NODATA) if counts.get(v)))
+    lines.append("")
+    for c in checks:
+        lines.append(f"[{c.verdict.upper():6}] {c.spec} — {c.title}")
+        lines.append(f"  ruled:    {c.ruling}")
+        lines.append(f"  measured: {c.summary}")
+        lines.append(f"  method:   {c.how}")
+        for key, value in c.metrics.items():
+            if isinstance(value, dict) and value and all(isinstance(v, dict) for v in value.values()):
+                for name, sub in sorted(value.items()):
+                    parts = " ".join(f"{k}={v}" for k, v in sub.items())
+                    lines.append(f"    {name}: {parts}")
+            elif isinstance(value, list) and value and isinstance(value[0], dict):
+                for item in value[:5]:
+                    lines.append("    " + " ".join(f"{k}={v}" for k, v in item.items()))
+            elif isinstance(value, dict):
+                lines.append(f"    {key}: " + " ".join(f"{k}={v}" for k, v in value.items()))
+            else:
+                lines.append(f"    {key}: {value}")
+        for hint in c.hints:
+            lines.append(f"    → {hint}")
+        if baseline:
+            delta = _delta(c, baseline)
+            if delta:
+                lines.append("    vs baseline: " + "; ".join(delta))
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _delta(check: Check, baseline: dict) -> list[str]:
+    """Named numbers this run has in common with the saved one, as movements."""
+    previous = next((c for c in baseline.get("checks", []) if c.get("spec") == check.spec), None)
+    if not previous:
+        return []
+    out = []
+    for key, value in check.metrics.items():
+        old = previous.get("metrics", {}).get(key)
+        if isinstance(value, (int, float)) and isinstance(old, (int, float)) and value != old:
+            out.append(f"{key} {old} → {value}")
+    if check.verdict != previous.get("verdict"):
+        out.append(f"verdict {previous.get('verdict')} → {check.verdict}")
+    return out
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.queue_guard",
+        description="Measure the live fleet against the queueing design (#467).",
+    )
+    parser.add_argument("--window", default="24h", help="1h | 6h | 24h | 7d | 30d | hours (default 24h)")
+    parser.add_argument("--data-dir", help="router data directory (read the ledger directly)")
+    parser.add_argument("--base", help="router base URL, for the admin API path")
+    parser.add_argument("--token-file", help="file holding the admin bearer token")
+    parser.add_argument("--server", action="append", default=[],
+                        help="restrict to a server, by id or name (repeatable, ledger path)")
+    parser.add_argument("--spec", action="append", default=[],
+                        help="run only these SPEC ids (repeatable)")
+    parser.add_argument("--min-turns-per-swap", type=float, default=DEFAULT_MIN_TURNS_PER_SWAP,
+                        help=f"SPEC-M1 floor (default {DEFAULT_MIN_TURNS_PER_SWAP})")
+    parser.add_argument("--max-swaps-per-hour", type=float, default=DEFAULT_MAX_SWAPS_PER_HOUR,
+                        help=f"SPEC-M1 rate bound (default {DEFAULT_MAX_SWAPS_PER_HOUR})")
+    parser.add_argument("--cold-resume-ms", type=float, default=DEFAULT_COLD_RESUME_MS,
+                        help="a warm-gate window above this says a prefix was lost")
+    parser.add_argument("--restart-gap-s", type=float, default=300.0,
+                        help="missing metrics snapshots (or, on the API path, ledger silence) that "
+                             "count as a boot boundary")
+    parser.add_argument("--baseline", help="compare against a previously saved --json report")
+    parser.add_argument("--out", help="write the JSON report here")
+    parser.add_argument("--json", action="store_true", help="print JSON instead of text")
+    parser.add_argument("--strict", action="store_true", help="exit 1 if any check reports a gap")
+    args = parser.parse_args()
+
+    if not args.data_dir and not args.base:
+        parser.error("pass --data-dir (local ledger) or --base/--token-file (remote admin API)")
+    args.knobs: dict[str, Any] = {}   # filled per path below: the router's settings, or its overrides
+    if args.data_dir:
+        # Set before any session factory is built: the ledger path reads the same database the router
+        # writes, and `llm_router.db` resolves it from this variable.
+        os.environ["LLM_ROUTER_DATA_DIR"] = os.path.abspath(args.data_dir)
+
+    until = utcnow().replace(tzinfo=UTC)
+    since = until - parse_window(args.window)
+    report: dict[str, Any] = {"window": args.window, "since": since.isoformat(),
+                              "until": until.isoformat()}
+
+    async def _go() -> None:
+        boots: list[float] | None = None
+        if args.base:
+            token = pathlib_token(args.token_file)
+            server_ids: list[int] = []
+            rows = await _read_api(args.base, token, since, until, server_ids or None)
+            meta = await _api_server_meta(args.base, token)
+            meta = {sid: m for sid, m in meta.items()
+                    if not args.server or m["name"] in args.server or str(sid) in args.server}
+            # The ruling thresholds come from the router being measured, when it will tell us them.
+            args.knobs = await _api_settings(args.base, token)
+        else:
+            server_ids = await _resolve_servers(args.server) or None
+            rows = await _read_db(since, until, server_ids)
+            rows = [r for r in rows if not r.router_work]
+            meta = await _db_server_meta({r.server_id for r in rows if r.server_id})
+            boots = await _db_boot_boundaries(args.restart_gap_s)
+            args.knobs = await _db_settings()
+            await dispose_engine()
+        report["settings_seen"] = sorted(args.knobs)
+        checks = run_checks(rows, meta, args, boots=boots)
+        report["rows"] = len(rows)
+        report["servers"] = len({r.server_id for r in rows if r.server_id})
+        report["checks"] = [c.as_dict() for c in checks]
+
+    asyncio.run(_go())
+
+    baseline = None
+    if args.baseline:
+        with open(args.baseline) as fh:
+            baseline = json.load(fh)
+    text = render_text(
+        [Check(**dict(c.items())) for c in report["checks"]],
+        window=args.window, since=_aware(report["since"]), until=_aware(report["until"]),
+        rows=report["rows"], servers=report["servers"], baseline=baseline,
+    )
+    if args.out:
+        with open(args.out, "w") as fh:
+            json.dump(report, fh, indent=2)
+    print(json.dumps(report, indent=2) if args.json else text)
+
+    gaps = [c["spec"] for c in report["checks"] if c["verdict"] == GAP]
+    raise SystemExit(1 if (args.strict and gaps) else 0)
+
+
+def pathlib_token(path: str | None) -> str:
+    """Read the admin token from a file, or from the environment if no file was given.
+
+    The token is never printed, and a missing one stops the run rather than sending anonymous
+    requests that would come back 401 and read as "no data".
+    """
+    if path:
+        with open(path) as fh:
+            return fh.read().strip()
+    value = os.environ.get("LLM_ROUTER_ADMIN_TOKEN")
+    if not value:
+        raise SystemExit("no admin token: pass --token-file or set LLM_ROUTER_ADMIN_TOKEN")
+    return value
+
+
+if __name__ == "__main__":
+    main()
