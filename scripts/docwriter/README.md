@@ -43,6 +43,8 @@ python -m scripts.docwriter rewrite --document docs/deployment.md --heading "age
 python -m scripts.docwriter rewrite --document docs/api.md --context "Proxy reference for client authors."
 echo 'A release note from anywhere.' | python -m scripts.docwriter rewrite --text - \
   --context "Changelog line for operators."
+echo 'A sentence you only want rewritten.' | python -m scripts.docwriter rewrite --text - --raw \
+  --context "Changelog line for operators."                          # stdout is the text alone
 ```
 
 Targets are what `list` reports: `--line` is the line `list` prints, and `--heading` matches any heading
@@ -114,6 +116,7 @@ cannot report can still be rewritten as a block.
 | `--feedback` | why the last attempt was rejected, sent to the model on the next try |
 | `--candidate` | verify the text in this file instead of asking the model — no key, no call |
 | `--apply` | write the file. Without it the tool only prints |
+| `--raw` | print **only** the rewritten text on stdout; the report moves to stderr and nothing is written |
 | `--model`, `--base-url`, `--api-key`, `--key-file`, `--timeout` | the model call |
 
 `--context` is required on purpose. The difference between "make this clearer" and a rewrite that invents
@@ -126,6 +129,15 @@ numbers exactly, keep every placeholder exactly once, keep the layout, write pla
 text alone. If it cannot improve the text, it returns it unchanged. A block gets its own brief, worded for
 whole pieces of writing; a truncated answer is refused rather than half-applied, because a document that
 comes back shorter is not a document that was improved.
+
+**`--raw` is for copy that is not going anywhere.** Two kinds of text arrive at this tool: *disposable* — a
+release note about to be pasted, a ticket comment, a changelog line — and *persistent*, the text sitting in a
+template, in `settings_catalog.py` or in a doc, which somebody reads again. Disposable text has no file to
+hold it, so the caller wants the prose back and nothing else: `--raw` prints the rewrite on stdout and moves
+the block/layout/guard/model report to stderr, where a pipe discards it and a terminal still shows it. The
+checks are the same either way and are not relaxable — on a failure stdout stays empty, the reasons go to
+stderr and the exit is 1 — and `--raw` with `--apply` is refused, because a write is gated on reading the
+diff, which is exactly what `--raw` hides. Persistent text keeps its path, its diff and `--apply`.
 
 ## The guards
 

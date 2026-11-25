@@ -362,6 +362,8 @@ python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tun
   --context "how an operator starts the tunnel container" --context-file facts.md
 echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text - \
   --context "who reads this, and what it must stay true to"          # text from anywhere
+echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text - --raw \
+  --context "…"                                                     # stdout holds the text alone
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "…" --candidate my-text.txt --apply                      # your own wording, no model call
 ```
@@ -372,12 +374,15 @@ back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain n
 are produced *from* the English source, never in place of it. A document adds layout: every fenced example
 comes back byte-for-byte in the same place and the heading spine keeps its count and levels, so a rewrite
 cannot drop a section or invent a code block. Text with no markup contract runs under `--guard plain`
-(names, numbers and length only) — that is what makes arbitrary prose usable rather than rejected for
-quoting a term — and `--guard ui` forces the template rules on text auto cannot tell the difference about.
-`--context` is required — it is the only thing that separates "make this clearer" from a rewrite that
-invents behaviour — and `--context-file` is where the verified code facts go. `--candidate` runs the same
+(quotes, braces and backticks are allowed, but names, numbers and length are still checked) — and
+`--guard ui` forces the template rules on text auto cannot tell the difference about. `--context` is
+required — it is the only thing that separates "make this clearer" from a rewrite that invents behaviour —
+and `--context-file` is where the verified code facts go. `--candidate` runs the same
 checks on text you wrote yourself, which is the honest path when a node carries too many placeholders for a
 model to hold (a 198-word legend with 14 spans) or when the change is to a word the model is told to keep.
+`--raw` prints only the rewrite on stdout, for copy that is not going anywhere (a changelog line, a ticket
+comment): the checks are unchanged, the report goes to stderr, and it refuses `--apply` because a write is
+gated on reading the diff.
 
 Step 3 is still your judgment: read the printed diff against the code the text describes before
 `--apply`, and put the before/after wording in the ticket comment. Page tests quote exact phrases from

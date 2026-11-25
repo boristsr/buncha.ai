@@ -296,6 +296,14 @@ def _context_of(args: argparse.Namespace) -> tuple[str, str | None]:
 
 
 def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
+    if args.raw and args.apply:
+        # `--raw` reserves stdout for the text, which is the one thing `--apply` cannot do: the write is
+        # gated on the unified diff, and a rewrite applied without anyone reading what it replaced is how
+        # #109's `--apply` bug wrote a paragraph back as a whole template while exiting 0.
+        print("--raw and --apply do not go together: --raw prints only the text, and --apply writes a "
+              "file that has to be read as a diff first", file=sys.stderr)
+        return 2
+
     context, problem = _context_of(args)
     if problem:
         print(problem, file=sys.stderr)
@@ -308,6 +316,15 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
     if target is None:
         return 2
 
+    def say(*line: object) -> None:
+        """Report a step, except under `--raw`, where stdout belongs to the text alone.
+
+        The report is not dropped, only moved: which model answered and which guard was picked are the
+        two facts a reviewer needs to tell whether the prose is worth reading at all, and under `--raw`
+        they still have to arrive somewhere other than the pipe.
+        """
+        print(*line, file=sys.stderr if args.raw else sys.stdout)
+
     guard_fn = guard_document if target.guard == "markdown" else guard
     try:
         guarded = guard_fn(target.original)
@@ -319,16 +336,16 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
               file=sys.stderr)
         return 2
 
-    print(f"block   {target.described()}")
+    say(f"block   {target.described()}")
     if target.guard == "markdown":
-        print(f"layout  {len(guarded.spans)} protected blocks · "
-              f"{len(guarded.prose.split())} words of prose reach the model "
-              "(code, tables, links and inline code are held aside)")
+        say(f"layout  {len(guarded.spans)} protected blocks · "
+            f"{len(guarded.prose.split())} words of prose reach the model "
+            "(code, tables, links and inline code are held aside)")
     elif target.guard == "plain":
-        print("layout  no markup contract: names, numbers and length are checked, markup characters are "
-              "not. Pass --guard ui if this text goes back into a template attribute")
-    print(f"text    {' '.join(target.original.split())[:400]}")
-    print(f"context {' '.join(context.split())[:200]}")
+        say("layout  no markup contract: names, numbers and length are checked, markup characters are "
+            "not. Pass --guard ui if this text goes back into a template attribute")
+    say(f"text    {' '.join(target.original.split())[:400]}")
+    say(f"context {' '.join(context.split())[:200]}")
 
     if args.candidate:
         # A candidate written by the agent, markup and all: checked the same way, without a model call
@@ -339,7 +356,7 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
             print(f"no such --candidate file: {args.candidate}", file=sys.stderr)
             return 2
         restored = candidate_file.read_text(encoding="utf-8")
-        print(f"candidate {args.candidate}")
+        say(f"candidate {args.candidate}")
         if target.guard == "markdown":
             failures = check_document_plain(target.original, restored, max_words=args.max_words)
         else:
@@ -356,7 +373,7 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
             except RewriteError as exc:
                 print(f"model call failed: {exc}", file=sys.stderr)
                 return 1
-        print(f"model   {model} at {api_origin(args.base_url)}")
+        say(f"model   {model} at {api_origin(args.base_url)}")
         try:
             rewrite = completer(
                 guarded.prose, base_url=args.base_url, api_key=args.api_key, model=model,
@@ -394,6 +411,16 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
             print("\nthe candidate keeps the original's names, numbers and markup; the facts are the "
                   "reader's question — read it against the code before applying.", file=sys.stderr)
         return 1
+
+    if args.raw:
+        # Text out, and stdout holds nothing else. The checks above ran over this same text and returned
+        # 1 before reaching here if any of them failed, so `--raw` cannot hand back unverified prose — it
+        # only decides whether the caller has to cut the report out of the answer.
+        if target.out:
+            Path(target.out).write_text(restored, encoding="utf-8")
+            say(f"written to {target.out}")
+        sys.stdout.write(restored.rstrip("\n") + "\n")
+        return 0
 
     print(f"\nrewrite ({word_count(restored)} words)")
     print(restored.rstrip("\n"))
@@ -457,6 +484,9 @@ def build_parser() -> argparse.ArgumentParser:
     rewrite.add_argument("--feedback", help="why the last attempt was rejected, sent to the model")
     rewrite.add_argument("--candidate", help="verify this file's text instead of asking the model")
     rewrite.add_argument("--apply", action="store_true", help="write the file; without it nothing changes")
+    rewrite.add_argument("--raw", action="store_true",
+                         help="print only the rewritten text on stdout; the report goes to stderr, and "
+                              "nothing is written to the file the text came from")
     rewrite.add_argument("--model",
                          default=_setting("DOCWRITER_MODEL", "LLM_ROUTER_DOCWRITER_MODEL") or DEFAULT_MODEL,
                          help=f"model id, or {DEFAULT_MODEL} to take the endpoint's first Gemma")

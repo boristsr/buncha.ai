@@ -475,6 +475,69 @@ def test_the_text_can_come_from_stdin(tmp_path, capsys, monkeypatch):
     assert "504" in capsys.readouterr().out
 
 
+RAW_TEXT = "The router holds a request in the queue until a server has a free slot, or until 60 seconds pass."
+
+
+def _raw(argv: list[str], reply: str):
+    return main(["rewrite", "--text", RAW_TEXT, "--context", "Release note for operators.",
+                 "--api-key", "sk-lr-test", "--raw", *argv], completer=_fake_completer(reply))
+
+
+def test_raw_prints_the_text_on_stdout_and_the_report_on_stderr(capsys):
+    """`--raw` is text in, text out: stdout is the prose alone, so it can be piped or substituted.
+
+    The report is moved rather than dropped. Which model answered and which guard the text was checked
+    under are what make an answer worth reading at all, so they still arrive — on stderr, where a caller
+    piping stdout can see them and a script can discard them.
+    """
+    assert _raw([], "A request waits in the queue for a free slot, or gives up after 60 seconds.") == 0
+    captured = capsys.readouterr()
+    assert captured.out == "A request waits in the queue for a free slot, or gives up after 60 seconds.\n"
+    for fragment in ("block ", "model ", "context ", "60 seconds"):
+        assert fragment in captured.err
+
+
+def test_raw_still_refuses_a_rewrite_that_lost_a_number(capsys):
+    """Checks are not opt-out with `--raw`: on failure stdout stays empty and the reason is on stderr."""
+    assert _raw([], "A request waits in the queue for a free slot, or gives up after a few seconds.") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "numbers dropped" in captured.err
+
+
+def test_raw_writes_nothing_to_the_file_the_text_came_from(tmp_path, capsys):
+    document = _write(tmp_path, "queue.md", "# Queueing\n\n"
+                                           "The router holds a request until a slot frees or 60 seconds "
+                                           "pass.\n")
+    before = document.read_text(encoding="utf-8")
+    assert main(["rewrite", "--document", str(document), "--context", "Deployment doc.",
+                 "--api-key", "sk-lr-test", "--raw"],
+                completer=_fake_completer("# Queueing\n\nThe router holds a request until a slot frees "
+                                           "or 60 seconds elapse.")) == 0
+    assert document.read_text(encoding="utf-8") == before, "--raw never changes a file"
+    assert "diff" not in capsys.readouterr().out
+
+
+def test_raw_refuses_a_request_to_apply(tmp_path, capsys):
+    """The write is gated on reading a diff, and `--raw` is the mode that hides it (#109's lesson)."""
+    document = _write(tmp_path, "queue.md", "# Queueing\n\nOriginal sentence about 60 seconds.\n")
+    assert main(["rewrite", "--document", str(document), "--context", "Deployment doc.", "--raw",
+                 "--apply", "--api-key", "sk-lr-test"], completer=_fake_completer("Rewritten.")) == 2
+    assert document.read_text(encoding="utf-8") == "# Queueing\n\nOriginal sentence about 60 seconds.\n"
+    assert "--raw and --apply do not go together" in capsys.readouterr().err
+
+
+def test_raw_still_writes_a_file_the_caller_named(tmp_path, capsys):
+    """`--out` is a file the caller chose, not the one the text came from, so it stays available."""
+    destination = tmp_path / "note.txt"
+    assert _raw(["--out", str(destination)],
+                "A request waits in the queue for a free slot, or gives up after 60 seconds.") == 0
+    captured = capsys.readouterr()
+    assert destination.read_text(encoding="utf-8").strip().endswith("after 60 seconds.")
+    assert captured.out.startswith("A request waits in the queue")
+    assert "written to" in captured.err
+
+
 def test_a_missing_context_file_names_itself_rather_than_the_context_flag(tmp_path, capsys):
     """It used to fail as "--context is required", pointing at the one flag the caller had passed."""
     assert main(["rewrite", "--text", "Some text.", "--context", "Real context.",
