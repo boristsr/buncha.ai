@@ -382,18 +382,23 @@ class SimFleet:
 
     # -- traffic ------------------------------------------------------------------
     async def chat(self, key_label: str, short_model: str, *, chain: str = "c", turn: int = 1,
-                   extra: dict | None = None, headers: dict | None = None,
+                   history: bool = False, extra: dict | None = None, headers: dict | None = None,
                    client: httpx.AsyncClient | None = None) -> httpx.Response:
         """One `/v1/chat/completions` turn on conversation `chain`.
 
         `chain` is both the marker the fake engine keys its resident prefix on and the string the
         router hashes into `conversation_id`, so one argument drives both halves of a thrash
         measurement.
+
+        `history` sends the conversation as a client actually sends it — the whole exchange, growing
+        every turn. Without it each turn is one new message, which the router's prefix tree cannot
+        resume (`routing/conversation.py` identifies a continuation by the chain hash the body
+        *reproduces*), so every turn becomes a new conversation and residency has nothing to hold.
+        A test that wants a conversation rather than a sequence of unrelated requests sets it.
         """
-        payload: dict[str, Any] = {
-            "model": self.model(short_model),
-            "messages": [{"role": "user", "content": f"{chain}|{turn}"}],
-        }
+        messages = ([{"role": "user", "content": f"{chain}|{k}"} for k in range(1, turn + 1)]
+                    if history else [{"role": "user", "content": f"{chain}|{turn}"}])
+        payload: dict[str, Any] = {"model": self.model(short_model), "messages": messages}
         if extra:
             payload.update(extra)
         hdrs = {"Authorization": f"Bearer {self.keys[key_label]}"}
@@ -425,7 +430,7 @@ class SimFleet:
                                      headers={"Authorization": f"Bearer {self.keys[key_label]}"})
 
     async def burst(self, key_label: str, short_model: str, *, turns: int, chain: str,
-                    extra: dict | None = None, headers: dict | None = None,
+                    history: bool = False, extra: dict | None = None, headers: dict | None = None,
                     stagger_s: float = 0.0) -> list[asyncio.Task]:
         """Fire N turns of one conversation without awaiting them, in order of issue.
 
@@ -435,7 +440,8 @@ class SimFleet:
         out = []
         for n in range(1, turns + 1):
             out.append(asyncio.create_task(
-                self.chat(key_label, short_model, chain=chain, turn=n, extra=extra, headers=headers)
+                self.chat(key_label, short_model, chain=chain, turn=n, history=history,
+                          extra=extra, headers=headers)
             ))
             if stagger_s:
                 await asyncio.sleep(stagger_s)

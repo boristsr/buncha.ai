@@ -165,6 +165,14 @@ a model swap"* — comment 13300, step 13.
 
 **Status:** not built (the slices), with a rate axis ruled for retirement. Sequencing note below.
 
+**Two slices, one shape, one undecided unit.** This entry slices a machine by **model**;
+SPEC-F1 slices it by **conversation**. They are the same ruling's two faces — bound how long one thing
+keeps the machine, so that whatever is waiting next does not wait indefinitely — and they must be bounded
+in the same unit, because a machine switches models *and* conversations with the same kind of cost: a
+model load, or a re-prefill, paid between turns rather than during one. #472 has not settled that unit
+yet (see SPEC-F3), so neither slice has one, and the numbers quoted here (2–3 minutes) are the
+maintainer's, not an implementation's.
+
 **Today.** No slices exist. What exists is #400's rate axis: `model_swap_cooldown_max_swaps = 12`
 router-caused swaps per machine per `model_swap_cooldown_window_s = 300`, `model_swap_cooldown_s = 60.0`,
 and `model_swap_quiet_period_s = 10.0` — the 10 s grace from the ruling is already the shipped number,
@@ -311,10 +319,13 @@ rulings do not: a machine holding a model should stay with it, serving the reque
 reasonable time, until other factors make switching worth it — and a caller should never be made to
 wait for a model to load on a machine when another machine could take it now.
 
-It is recorded here rather than quoted, because no verbatim record exists. It needs one before any
-residency change is scheduled against it. What follows is therefore **decision pending** — not on the
-rule, which is clear, but on whether these three findings are what "a reasonable time" means in
-practice, and in which order they are fixed.
+It is recorded here rather than quoted, because no verbatim record of *this* rule exists. The fairness
+half of the same mechanism now has one — #472 quotes the maintainer directly, and `SPEC-F1`–`F4` carry
+it — which makes the gap here conspicuous rather than permanent: the rotation is ruled in the
+maintainer's own words, while "a reasonable time" for a hold is still this file's summary of a
+conversation. A verbatim record is needed here before any residency change is scheduled against the
+rule. What follows is therefore **decision pending** — not on the rule, which is clear, but on whether
+these three findings are what "a reasonable time" means in practice, and in which order they are fixed.
 
 ### SPEC-H1 — a hold should end when the machine stops changing hands
 
@@ -332,6 +343,12 @@ machine (`cold_chain_ms` per new conversation), so "held too long" is a number r
 Live 24 h: **gap** — 101 holds, median 63.8 s, and **22 of them ran to the 300 s cap** while `grace-elapsed`
 fired 22 times and `window-elapsed` 30. The cap is the ending that is firing most often, which is the
 shape #446 describes.
+
+Read together with #472: a hold that runs to the cap is not just an expensive wait for one caller, it is
+the window in which other conversations are served on the machine the caller is being held for. Live 48 h
+(`SPEC-F1`): the loneliest held caller watched **19 other turns from 14 different conversations** go by
+inside its own hold. "The machine stops changing hands" is therefore not a property of the pair alone —
+it is a property of who else is asking.
 
 ### SPEC-H2 — the reason a hold was declined must describe the arrival
 
@@ -366,6 +383,138 @@ gate configured never to refuse anything.
 
 ---
 
+## Fairness over one warm machine
+
+Four entries from one ruling, given in the conversation of 2026-11-25 and recorded on
+[#472](https://github.com/boristsr/buncha.ai/issues/472). The mechanism is the residency
+hold, so these sit with the residency rules above rather than with the queue shape: what they add is the
+maintainer's own words about *who the machine is being held for*.
+
+### SPEC-F1 — a warm machine shares itself in slices, one conversation at a time
+
+> "I would want conversations to be served in order if there's multiple conversations being held for a
+> warm conversation slot, so we're not just bouncing between conversation A and conversation B. We need
+> to ensure that conversation C gets a turn — so what I would like to see is conversation A gets a time
+> slice, then conversation B, then conversation C, then it would go back to conversation A." — #472
+
+**Status:** partial — the order exists, the bound does not.
+
+**Today.** Nothing bounds a conversation's run of service. The queue's own key (rank, then the owner
+flag, then arrival, then sequence — `ServerScheduler._ruled_order`) rotates conversations whose demand
+is continuous, and with three conversations asking at the same rate it produces exactly the ruled order:
+`A B C A B C`, measured and green in the corpus. What nothing does is *end* one conversation's turn,
+because "its turn is over" has no definition anywhere in the code. `conv_residency_window_s = 60` bounds
+how long a **hold** may protect a resident from being displaced; it says nothing about how long a
+resident may keep serving once it has the machine. So a caller with a backlog already in flight — or one
+that simply keeps asking — defines its own slice, and the rotation the ruling asks for becomes a function
+of how many requests each client happens to have outstanding.
+
+**Proves it.**
+
+- `tests/test_design_fairness.py::test_conversations_with_equal_demand_are_served_one_at_a_time` —
+  **green control**. The rotation the ruling asks for is what the router does when every conversation
+  asks at the same rate, which keeps this entry about the **bound** rather than about whether the order
+  can appear at all.
+- `scripts/queue_guard.py` SPEC-F1 — **the live read, and the red one**: the longest unbroken run of one
+  conversation per (machine, model), the engine time it held, and whether any other conversation was
+  refused or waiting inside that run.
+
+No red simulated test is written, deliberately, and the reason belongs here rather than in a commit
+message: the monopoly does not reproduce in a rig, and making one appear would require a rule the ruling
+does not state. Under one queue ordered by rank then arrival (#386 ruling 2), a request that queued
+behind twelve others *should* wait for them. A simulated monopolist can therefore only be built by
+rigging the harness, and a test that fails for the harness's reasons teaches nobody anything. This entry
+is measured where the monopoly actually happens — the same division of labour as SPEC-H1–H3, which are
+likewise live-only proofs.
+
+Live 48 h: **gap** — 2 of 8 pairs held one conversation for two turns or more past the 60 s bound
+**while another conversation was refused or waiting**: 112 turns / 1,230 s of the machine on
+`box-anon` x qwen3.8-flash-next-unsloth-ud-iq2_xs, and the loneliest held caller watched **19
+other turns from 14 different conversations** before its own was served. Runs of five turns or more held
+**52–57 %** of the machine time on the two strata boxes. Two counts are kept apart on purpose: a run of
+**one** turn past the bound is not a monopoly — a message is never preempted — and on
+`box-anon` x Qwen3.5-4B-MLX-8bit, where a turn's p50 is 75 s, 58 of 443 turns exceed 60 s by themselves.
+That number is why the slice's *unit* is a decision and not a tuning value: see SPEC-F3.
+
+### SPEC-F2 — priority outranks the machine's turn order
+
+> "Priority decides … [my A/B/C example] was assumed that those were all equal priority, so if
+> conversation D came in at a higher priority, it would win." — #472
+
+**Status:** contradicted, by the residency path. #473's first item is the fix.
+
+**Today.** Rank decides **inside** the queue — `_ruled_order` puts rank ahead of arrival — and a held
+High request never reaches the queue holding that rank. `proxy/router.py` awaits the residency hold
+*before* `acquire_slot` (#439 moved it there deliberately, so a hold is not paid for by a slot), which
+means a High caller held for a warm machine re-enters the queue by its new arrival time, behind the
+medium traffic it should outrank. Measured on a 1-slot machine with a medium backlog queued and one High
+request arriving behind it: **served fifth of seven**, against **second of seven** on the same fleet with
+residency off. `conv_residency_hold_cap_s = 300` bounds the damage but does not restore the standing —
+the cap is a starvation floor, not the ladder. The ladder itself is #386 ruling 2's:
+Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low.
+
+**Proves it.**
+
+- `tests/test_design_fairness.py::test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_in_play`
+  — **xfail (SPEC-F2)**, with the measured position in the failure text.
+- `tests/test_design_fairness.py::test_rank_orders_the_queue_when_no_hold_is_in_play` — **green
+  control**: the queue's own order is rank-first, so the red test above cannot be read as "priority is
+  ignored"; it is about what happens *before* the queue.
+- `scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by the key's tier and
+  counts holds at the cap per tier. Live: **`nodata`** on the API path — the request window carries no
+  tier column (#471); `--data-dir` sees it.
+
+### SPEC-F3 — the slice boundary beats the connection pin, and the re-prefill it costs is intended
+
+**Status:** decision pending — #472's open half. No test, because no rule is settled yet.
+
+The ruling's own arithmetic is about paying a prefill less often, not never: ending a conversation's turn
+mid-run costs the next visit a cold prefix, and the point of slicing is to pay that **"1/10th or 1/100th
+of the time"** instead of on every message. That only works if the boundary is *allowed* to break the
+pin — SPEC-C1's pin exists precisely to keep a conversation on the machine holding its prefix, and a
+rotation hands the machine to somebody else. So the cost is intended, bounded, and paid by design.
+
+Two things must be ruled before this entry can carry a test:
+
+1. **What a slice is made of** — turns, wall-clock seconds, engine seconds, or the smaller of two. The
+   live numbers make this a real choice rather than a naming one: a 5-turn slice is 41 s of machine time
+   at the median on the strata boxes and 375 s on `box-anon`'s slow pair, while a 60-second slice cannot
+   bind there at all — 95 % of that pair's turns are already longer than 60 s, and nothing preempts a
+   message in flight, so a time slice becomes "one message, whatever it costs". The options and their
+   measured consequences are laid out on #472.
+2. **What a boundary costs** — #438 and #466: the residency shadow charges a hold three turns and
+   credits it one re-prefill, and `conv_residency_enforce_ratio` is **0.0** on the live instance, so the
+   router cannot currently say what cutting a run short is worth. A rotation with no price attached is a
+   rotation that cannot be tuned, only argued about.
+
+When the unit is ruled, SPEC-F1's live threshold becomes that unit and a corpus test joins this entry.
+Meanwhile SPEC-F1 measures runs in turns *and* engine seconds, which is unit-independent.
+
+### SPEC-F4 — a newcomer gets no carve-out: under load it is refused
+
+> "26 conversations seems like a weird edge case where essentially that server is now overloaded, so I
+> would expect new conversations to either be refused or timed out. I would lean towards time out at the
+> moment. We can implement caps later." — #472
+
+**Status:** contradicted — in the direction. A refusal happens; the wrong request gets it.
+
+**Today.** `queue_wait_timeout_s = 600` evicts the waiters that have been queued **longest**, so a deep
+backlog clears room for the most recent arrival and refuses the ones that asked first — the reverse of
+"new conversations … refused or timed out". Measured on a 1-slot machine with 28 turns queued from two
+conversations and patience cut to 1 s: 21 of those 28 were refused, and the request issued **last of
+all** was served. There is no admission carve-out for a conversation that has never been served, which
+is as ruled; what is wrong is that patience acts as a jump-the-queue mechanism. #342 (bound how many
+requests one key may have waiting at once) is the argument for fixing this at admission rather than by
+tuning eviction.
+
+**Proves it.**
+`tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
+— **xfail (SPEC-F4)**; the refusal counts and which request was served are in the failure text. No live
+check is invented for this entry: the refusal posture of a running fleet is SPEC-R1's measurement, and a
+second guard check over the same rows would only give one number two names.
+
+---
+
 ## Open decisions this document does not settle
 
 These are `decision`-labelled tickets. Nothing here may proceed on them without the maintainer; the
@@ -373,6 +522,7 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 
 | Ticket | Asks | Where it touches |
 |---|---|---|
+| #472 | What is a conversation's slice made of — turns, wall-clock seconds, engine seconds, or the smaller of two — and where a bounded slice sits against the connection pin | SPEC-F1's bound, all of SPEC-F3, and by extension SPEC-M1's model slice and SPEC-H1's window. The rotation, the priority ruling and the no-carve-out ruling are **answered** (SPEC-F1, F2, F4); only the unit is open |
 | #375 | Is a single-model engine's last-served model a residency fact, or only a hint? | SPEC-M1, SPEC-H1 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-Q1's replacement for the per-machine cap: it bounds a backlog that is no longer a machine's, so it belongs with the global queue's shape |
 | #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered by ruling 3** (yes); needs the answer posted before the ticket closes |
@@ -395,6 +545,7 @@ uvicorn) for pinning, residency and scores.
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-R1
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-C1
+- `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F4
 - `tests/test_design_state.py` — SPEC-S1
 
 Green controls are part of the corpus on purpose. A run of only red tests cannot tell you which part of
