@@ -1,0 +1,809 @@
+"""The simulated-fleet harness for the queueing **design** corpus (#467, #386 comment 14113).
+
+`docs/routing.md` is the current-state contract and most of `tests/` photographs it: a green suite
+says the router still does what it did, not that it does what the maintainer asked. #467 added the
+intent contract — `docs/routing-spec.md`, ruled entries `SPEC-Q1`, `SPEC-P1`, `SPEC-C1`, `SPEC-M1`,
+`SPEC-S1`, `SPEC-R1` — and the corpus in `tests/test_design_*.py` measures *that*. This module is the
+shared rig those tests stand on, so a design claim is written once and both halves of the
+measurement read the same simulated fleet.
+
+Two levels, because the rulings live at two depths:
+
+* **Scheduler level** (`bare_server` + `park_waiter`, real `acquire_slot`): award order, queue shape
+  and refusal posture are decided inside `routing/scheduler.py`. Running them through HTTP would add
+  a client, a worker and a socket for no signal, and would make grant order unobservable. This is the
+  level `test_client_cancel.py` already works at.
+* **Request level** (`sim_fleet`: real router app under uvicorn + N fake engines): pinning, model
+  residency and score persistence are routing decisions — eligibility, scoring, the single-model
+  gate — so the request path has to be real for the answer to mean anything.
+
+The fake engine is what makes thrash measurable rather than rhetorical. It keeps one resident model
+and one resident conversation prefix, like a real box, and charges itself for changing its mind:
+`swap_ms` when the model served differs from the one it last served (a real model load is seconds;
+#400's guard exists because of it) and `cold_chain_ms` when the conversation differs from the last
+one served (a real re-prefill). That is how "90 % of the time is spent prefill thrashing" — the
+maintainer's direct-to-engine measurement — becomes an engine property a scheduler can be scored
+against.
+
+Nothing here asserts design behaviour: read the assertions in `tests/test_design_*.py`.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import itertools
+import os
+import socket
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    RequestLog,
+    Server,
+    ServerModel,
+    ShareScope,
+    User,
+)
+from llm_router.routing.log_writer import flush_logs
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+# A context window wide enough that #439's capacity gate never fires by accident; a test that wants
+# the gate to fire sets its own `context_length` on the `EngineSpec`.
+CTX_WINDOW = 128_000
+
+
+# --------------------------------------------------------------------------- plumbing
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+@contextlib.contextmanager
+def patched_settings(**overrides) -> Any:
+    """Override live settings on the cached instance, restored afterwards.
+
+    The design tests run against seconds, not minutes: #386 ruled model slices of 2–3 minutes and a
+    60-second residency window, and a suite that waited out either would never be run. Scaling a
+    window down is legitimate here because the assertion is about the **shape** of the schedule — who
+    is served, in what order, inside what bound — not the wall-clock constant, which
+    `tests/test_docs_currency.py` pins from the field defaults.
+    """
+    s = get_settings()
+    prev = {k: getattr(s, k) for k in overrides}
+    for k, v in overrides.items():
+        setattr(s, k, v)
+    try:
+        yield
+    finally:
+        for k, v in prev.items():
+            setattr(s, k, v)
+
+
+async def start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+                await asyncio.wait_for(task, timeout=5)
+
+
+async def wait_until(check: Callable[[], bool], *, timeout: float = 10.0,  # noqa: ASYNC109
+                     message: str = "condition") -> None:
+    """Poll a predicate on the running loop until true, or raise naming what it was waiting for."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if check():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"timed out after {timeout}s waiting for {message}")
+
+
+async def wait_scheduler(server_id: int, check: Callable[[Any], bool], **kw) -> None:
+    """`wait_until` over a machine's live scheduler, tolerating one that does not exist yet."""
+    from llm_router.routing.scheduler import scheduler_registry
+
+    def _read() -> bool:
+        sched = scheduler_registry.peek(server_id)
+        return sched is not None and check(sched)
+
+    await wait_until(_read, **kw)
+
+
+# --------------------------------------------------------------------------- fake engine
+def _chain_of(body: dict) -> str:
+    """The conversation the engine is being asked to continue, as the engine can see it.
+
+    The harness sends each turn's first message as `"<chain>|<turn>"`, which is all an engine has:
+    a real box does not know the conversation id either, only the prefix bytes it is prefilling, so
+    a marker the engine can derive from the body is the honest instrument.
+    """
+    for key in ("messages", "input"):
+        value = body.get(key)
+        if isinstance(value, list) and value:
+            first = value[0]
+            text = first if isinstance(first, str) else str(first.get("content") or first.get("text") or "")
+            return text.split("|", 1)[0]
+        if isinstance(value, str):
+            return value.split("|", 1)[0]
+    return str(body.get("previous_response_id") or "")
+
+
+@dataclass
+class EngineSpec:
+    """One simulated inference box.
+
+    `swap_ms` and `cold_chain_ms` are the two thrash costs the rulings are about: the price of
+    changing the resident **model** (SPEC-M1) and the price of losing the resident **prefix**
+    (SPEC-C1, and the residency entries from #439/#446). A spec with both at zero is a box where
+    interleaving is free — the right control for "the guard, not the traffic, cost us the
+    throughput" claims.
+    """
+
+    name: str
+    models: tuple[str, ...] = ("m1",)
+    turn_ms: int = 120
+    swap_ms: int = 0
+    cold_chain_ms: int = 0
+    context_length: int | None = CTX_WINDOW
+
+
+class FakeEngine:
+    """A box with one resident model and one resident prefix, that charges itself for both.
+
+    The resident bookkeeping is deliberately sequential — last model, last conversation, updated as
+    a turn starts — which is the single-model-mode shape the model-slice ruling is written against.
+    A box serving several models concurrently has no single resident prefix, and pretending it does
+    would make the thrash numbers meaningless: leave `swap_ms`/`cold_chain_ms` at 0 for engines that
+    are not standing in for a one-resident-model machine.
+    """
+
+    def __init__(self, spec: EngineSpec, *, model_names: Sequence[str]) -> None:
+        self.spec = spec
+        self.model_names = tuple(model_names)
+        self.app = self._build()
+        self.timeline: list[dict[str, Any]] = []
+        self._last_model: str | None = None
+        self._last_chain: str | None = None
+        self._seq = 0
+
+    # -- the cost model -----------------------------------------------------------
+    def _cost_s(self, model: str, chain: str) -> tuple[float, bool, bool]:
+        spec = self.spec
+        swapped = self._last_model is not None and model != self._last_model
+        re_prefilled = self._last_chain is not None and chain != self._last_chain
+        cost = spec.turn_ms / 1000.0
+        if swapped and spec.swap_ms:
+            cost += spec.swap_ms / 1000.0
+        if re_prefilled and spec.cold_chain_ms:
+            cost += spec.cold_chain_ms / 1000.0
+        return cost, swapped, re_prefilled
+
+    async def _complete(self, body: dict) -> dict:
+        model = str(body.get("model") or "")
+        chain = _chain_of(body)
+        cost, swapped, re_prefilled = self._cost_s(model, chain)
+        self._last_model, self._last_chain = model, chain
+        self._seq += 1
+        entry = {
+            "seq": self._seq, "model": model, "chain": chain,
+            "asked_at": time.monotonic(), "cost_s": cost,
+            "model_swap": swapped, "re_prefill": re_prefilled, "end": None,
+        }
+        self.timeline.append(entry)
+        await asyncio.sleep(cost)
+        entry["end"] = time.monotonic()
+        return {"model": model, "chain": chain, "cost": cost, "n": self._seq}
+
+    def _build(self) -> FastAPI:
+        app = FastAPI(openapi_url=None)
+
+        @app.get("/v1/models")
+        async def _models():
+            data = []
+            for name in self.model_names:
+                row: dict[str, Any] = {"id": name, "object": "model", "owned_by": "sim"}
+                if self.spec.context_length:
+                    row["context_length"] = self.spec.context_length
+                data.append(row)
+            return {"object": "list", "data": data}
+
+        @app.get("/health")
+        async def _health():
+            return {"status": "ok"}
+
+        @app.post("/v1/chat/completions")
+        async def _chat(request: Request):
+            body = await request.json()
+            info = await self._complete(body)
+            return {
+                "id": f"chatcmpl-{self.spec.name}-{info['n']}",
+                "object": "chat.completion",
+                "model": info["model"],
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": self.spec.name},
+                    "finish_reason": "stop",
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                "served_by": self.spec.name,
+            }
+
+        @app.post("/v1/responses")
+        async def _responses(request: Request):
+            body = await request.json()
+            info = await self._complete(body)
+            return {
+                "id": f"resp-{self.spec.name}-{info['n']}",
+                "object": "response",
+                "model": info["model"],
+                "output": [{"type": "message", "content": self.spec.name}],
+                "served_by": self.spec.name,
+            }
+
+        return app
+
+    # -- reader helpers -----------------------------------------------------------
+    @staticmethod
+    def _is_agent_turn(entry: dict) -> bool:
+        """A turn the fleet's own traffic asked for, as opposed to a router warm-up probe.
+
+        The harness always sends `"<chain>|<turn>"`; a probe body carries no marker. Counting probes
+        as served turns is how a thrash measurement hides itself: a machine that loads its model for
+        every probe *and* every request looks like one serving two turns per load.
+        """
+        return "|" in entry["chain"]
+
+    def agent_turn_count(self) -> int:
+        return sum(1 for e in self.timeline if self._is_agent_turn(e))
+
+    def agent_model_swap_count(self) -> int:
+        return sum(1 for e in self.timeline if e["model_swap"] and self._is_agent_turn(e))
+
+    def served_models(self) -> list[str]:
+        return [e["model"] for e in self.timeline]
+
+    def model_swap_count(self) -> int:
+        return sum(1 for e in self.timeline if e["model_swap"])
+
+    def reprefill_count(self) -> int:
+        return sum(1 for e in self.timeline if e["re_prefill"])
+
+    def avoidable_time_s(self, *, agent_only: bool = True) -> float:
+        """Time this box spent on cost a different admission order would have avoided.
+
+        The baseline is `turn_ms` per turn: the work the box had to do anyway. Everything above it
+        is model loading and cold re-prefill, which is exactly what SPEC-M1 and SPEC-C1 exist to
+        stop a scheduler from paying. `agent_only` keeps the router's own warm-up loads out of the
+        number: the router caused them, but they are not the traffic shape the ruling is about.
+        """
+        entries = [e for e in self.timeline if not agent_only or self._is_agent_turn(e)]
+        return (sum(e["cost_s"] for e in entries)
+                - len(entries) * self.spec.turn_ms / 1000.0)
+
+    def gaps_by_model(self, model: str) -> list[float]:
+        """Seconds between successive services of `model` — the starvation read for SPEC-M1."""
+        marks = [e["asked_at"] for e in self.timeline if e["model"] == model]
+        return [later - earlier for earlier, later in itertools.pairwise(marks)]
+
+
+# --------------------------------------------------------------------------- fleet spec
+@dataclass
+class ServerSpec:
+    """One machine in the simulated fleet, bound to one engine."""
+
+    name: str
+    engine: str
+    max_concurrent: int = 1
+    single_model_mode: bool = False
+    residency_enabled: bool = False
+    owner: str = "admin"
+    share: ShareScope = ShareScope.all
+
+
+@dataclass
+class KeySpec:
+    """A client key. `label` is what a test sends traffic with; `priority` is the entitlement."""
+
+    label: str
+    user: str = "admin"
+    priority: KeyPriority = KeyPriority.medium
+
+
+# --------------------------------------------------------------------------- the fleet
+class SimFleet:
+    """A real router process, N simulated engines, and the ledger rows they wrote.
+
+    Useful only inside the `async with` that started it. Model names are namespaced by a per-fleet
+    `uid` so `rows()` reads back exactly this fleet's slice of a database the rest of the suite
+    shares.
+    """
+
+    def __init__(self, *, uid: str, port: int, keys: dict[str, str], users: dict[str, int],
+                 admin_id: int, engines: dict[str, FakeEngine], server_ids: dict[str, int],
+                 server_engine: dict[str, str], engine_pairs: dict[str, tuple]) -> None:
+        self.uid = uid
+        self.port = port
+        self.base = f"http://127.0.0.1:{port}"
+        self.keys = keys
+        self.users = users
+        self.admin_id = admin_id
+        self.engines = engines
+        self.server_ids = server_ids
+        self.server_engine = server_engine
+        self._engine_pairs = engine_pairs
+
+    def model(self, short: str) -> str:
+        """The ledger-visible name of a fleet model: `uid`-namespaced so `rows()` is exact."""
+        return f"{self.uid}-{short}"
+
+    def engine(self, server_name: str) -> FakeEngine:
+        return self.engines[self.server_engine[server_name]]
+
+    def server_name_of(self, server_id: int) -> str:
+        for name, sid in self.server_ids.items():
+            if sid == server_id:
+                return name
+        return f"server-{server_id}"
+
+    # -- traffic ------------------------------------------------------------------
+    async def chat(self, key_label: str, short_model: str, *, chain: str = "c", turn: int = 1,
+                   extra: dict | None = None, headers: dict | None = None,
+                   client: httpx.AsyncClient | None = None) -> httpx.Response:
+        """One `/v1/chat/completions` turn on conversation `chain`.
+
+        `chain` is both the marker the fake engine keys its resident prefix on and the string the
+        router hashes into `conversation_id`, so one argument drives both halves of a thrash
+        measurement.
+        """
+        payload: dict[str, Any] = {
+            "model": self.model(short_model),
+            "messages": [{"role": "user", "content": f"{chain}|{turn}"}],
+        }
+        if extra:
+            payload.update(extra)
+        hdrs = {"Authorization": f"Bearer {self.keys[key_label]}"}
+        if headers:
+            hdrs.update(headers)
+        if client is not None:
+            return await client.post("/v1/chat/completions", json=payload, headers=hdrs)
+        async with httpx.AsyncClient(base_url=self.base, timeout=60.0) as own:
+            return await own.post("/v1/chat/completions", json=payload, headers=hdrs)
+
+    async def response(self, key_label: str, short_model: str, *, chain: str = "c",
+                       turn: int = 1, previous_response_id: str | None = None,
+                       extra: dict | None = None) -> httpx.Response:
+        """One `/v1/responses` turn, the surface that carries `previous_response_id`.
+
+        SPEC-C1 is about that id, so this endpoint is the one the pinning rulings are tested
+        through; `tests/test_routing_integration.py` uses the same surface for the same reason.
+        """
+        payload: dict[str, Any] = {
+            "model": self.model(short_model),
+            "input": f"{chain}|{turn}",
+        }
+        if previous_response_id:
+            payload["previous_response_id"] = previous_response_id
+        if extra:
+            payload.update(extra)
+        async with httpx.AsyncClient(base_url=self.base, timeout=60.0) as client:
+            return await client.post("/v1/responses", json=payload,
+                                     headers={"Authorization": f"Bearer {self.keys[key_label]}"})
+
+    async def burst(self, key_label: str, short_model: str, *, turns: int, chain: str,
+                    extra: dict | None = None, headers: dict | None = None,
+                    stagger_s: float = 0.0) -> list[asyncio.Task]:
+        """Fire N turns of one conversation without awaiting them, in order of issue.
+
+        Used by the slice and saturation tests, where the point is the schedule the router builds
+        while requests are in flight, not the result of each request.
+        """
+        out = []
+        for n in range(1, turns + 1):
+            out.append(asyncio.create_task(
+                self.chat(key_label, short_model, chain=chain, turn=n, extra=extra, headers=headers)
+            ))
+            if stagger_s:
+                await asyncio.sleep(stagger_s)
+        return out
+
+    # -- observation --------------------------------------------------------------
+    async def rows(self, *, models: Sequence[str] | None = None) -> list[RequestLog]:
+        """Every ledger row this fleet can have written, oldest first.
+
+        `flush_logs()` is not optional: the background writer batches, so a design assertion that
+        reads the ledger before the flush is reading the past.
+        """
+        await flush_logs()
+        factory = get_session_factory()
+        async with factory() as session:
+            found = list((await session.exec(select(RequestLog))).all())
+        rows = [r for r in found if str(r.model_requested).startswith(f"{self.uid}-")]
+        if models:
+            wanted = {self.model(m) for m in models}
+            rows = [r for r in rows if r.model_requested in wanted]
+        return sorted(rows, key=lambda r: int(r.id or 0))
+
+    async def wait_rows(self, n: int, *, timeout: float = 25.0,  # noqa: ASYNC109
+                     **kw) -> list[RequestLog]:
+        rows: list[RequestLog] = []
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            rows = await self.rows(**kw)
+            if len(rows) >= n:
+                return rows
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"only {len(rows)} of {n} expected ledger rows appeared")
+
+    @staticmethod
+    def service_order(rows: Sequence[RequestLog]) -> list[tuple[float, str, str]]:
+        """(service-start-ms, conversation, model) — the order the fleet really served things in.
+
+        `ts` is the **completion** stamp, so the start is `ts - latency_ms`; sorting on `ts` orders
+        by who finished first, which is not the order admission decided.
+        """
+        out = []
+        for r in rows:
+            end = r.ts.timestamp() * 1000.0
+            start = end - float(r.latency_ms or 0)
+            out.append((start, str(r.conversation_id or ""),
+                        str(r.model_resolved or r.model_requested)))
+        return sorted(out)
+
+    # -- changing the world -------------------------------------------------------
+    async def bring_down(self, engine_name: str) -> None:
+        """Stop one machine's engine, leaving the router's row for it standing.
+
+        This is the failure SPEC-C1 is written against: the server a chain was built on is gone, and
+        the question is whether the pin is a route or a hint. Name the engines and servers alike in
+        a test that uses this, so the `served_by` an engine echoes is the name you take down.
+        """
+        await shutdown(self._engine_pairs[engine_name])
+
+    async def restart_metrics(self) -> None:
+        """Drop the process's routing memory the way a restart does.
+
+        `metrics_registry`, `scheduler_registry`, `last_used_registry` and the conversation tree are
+        all in-memory; the pin table is the one that is re-read from the database, so it is
+        reloaded rather than cleared — a restart that forgot the pins too would be a different
+        failure than the one SPEC-S1 is about.
+        """
+        from llm_router.routing.conversation import conversation_registry
+        from llm_router.routing.last_used import last_used_registry
+        from llm_router.routing.metrics import metrics_registry
+        from llm_router.routing.pins import pin_table
+        from llm_router.routing.scheduler import scheduler_registry
+
+        scheduler_registry.clear()
+        metrics_registry.clear()
+        last_used_registry.clear()
+        conversation_registry.clear()
+        await pin_table.load()
+
+
+@contextlib.asynccontextmanager
+async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSpec],
+                    keys: Sequence[KeySpec] = (), settings: dict | None = None,
+                    ) -> AsyncIterator[SimFleet]:
+    """Start a router plus an engine farm against the test database and hand back the fleet handle.
+
+    Engines boot, servers are created and discovered, and models are confirmed present **before**
+    the router answers a request, so a test body never races model discovery.
+    """
+    uid = uuid.uuid4().hex[:8]
+    router_port = free_port()
+    overrides = dict(settings or {})
+    engine_pairs: dict[str, tuple] = {}
+    router: tuple | None = None
+    patch = patched_settings(**overrides) if overrides else contextlib.nullcontext()
+    patch.__enter__()
+    try:
+        await ensure_admin()
+        users = {"admin": await admin_id()}
+        for spec in keys:
+            if spec.user not in users:
+                users[spec.user] = await create_user(spec.user)
+
+        engine_handles: dict[str, FakeEngine] = {}
+        engine_ports: dict[str, int] = {}
+        for spec in engines:
+            port = free_port()
+            engine = FakeEngine(spec, model_names=[f"{uid}-{m}" for m in spec.models])
+            pair = await start(engine.app, port)
+            engine_pairs[spec.name] = pair
+            engine_handles[spec.name] = engine
+            engine_ports[spec.name] = port
+
+        server_ids: dict[str, int] = {}
+        server_engine: dict[str, str] = {}
+        for spec in servers:
+            server_ids[spec.name] = await _create_server(
+                owner_id=users[spec.owner], name=f"{uid}-{spec.name}",
+                engine_port=engine_ports[spec.engine], max_concurrent=spec.max_concurrent,
+                single_model_mode=spec.single_model_mode,
+                residency_enabled=spec.residency_enabled, share=spec.share,
+            )
+            server_engine[spec.name] = spec.engine
+            assert await _wait_models(server_ids[spec.name]), f"{spec.name}: no models discovered"
+
+        router = await start(router_app, router_port)
+        key_strings = {spec.label: await _create_key(users[spec.user], spec.priority, spec.label)
+                       for spec in keys}
+        yield SimFleet(uid=uid, port=router_port, keys=key_strings, users=users,
+                       admin_id=users["admin"], engines=engine_handles, server_ids=server_ids,
+                       server_engine=server_engine, engine_pairs=engine_pairs)
+    finally:
+        await shutdown(router)
+        await shutdown(*engine_pairs.values())
+        patch.__exit__(None, None, None)
+
+
+# --------------------------------------------------------------------------- seeding
+async def ensure_admin() -> None:
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(models.SQLModel.metadata.create_all)
+
+
+async def admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        if admin is None:
+            admin = User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True)
+            session.add(admin)
+            await session.commit()
+            await session.refresh(admin)
+        return int(admin.id)
+
+
+async def create_user(name: str) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        user = (await session.exec(select(User).where(User.username == name))).first()
+        if user is None:
+            user = User(username=name, password_hash=hash_password(f"pw-{name}-123"), is_admin=False)
+            session.add(user)
+            await session.commit()
+            await session.refresh(user)
+        return int(user.id)
+
+
+async def _create_key(user_id: int, priority: KeyPriority, name: str) -> str:
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        session.add(ClientKey(
+            user_id=user_id, name=name, key_hash=hash_token(raw),
+            key_prefix="sk-lr-sim", priority=priority, privacy_mode=False,
+        ))
+        await session.commit()
+    return raw
+
+
+async def _create_server(owner_id: int, name: str, *, engine_port: int, max_concurrent: int,
+                         single_model_mode: bool, residency_enabled: bool,
+                         share: ShareScope) -> int:
+    from llm_router.proxy.discovery import discover_server
+
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", share_scope=share,
+            max_concurrent=max_concurrent, single_model_mode=single_model_mode,
+            residency_enabled=residency_enabled,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = int(server.id)
+    await discover_server(server_id)
+    return server_id
+
+
+async def _wait_models(server_id: int, timeout_s: float = 10.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    factory = get_session_factory()
+    while loop.time() < deadline:
+        async with factory() as session:
+            rows = (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == server_id)
+            )).all()
+        if rows:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+# --------------------------------------------------------------------------- scheduler level
+async def bare_server(owner_id: int, name: str, *, max_concurrent: int = 1,
+                      single_model_mode: bool = False) -> Server:
+    """A server row for scheduler-level tests: no engine, no discovery.
+
+    `acquire_slot` reads only this row and the scheduler built from it, so the queue mechanics under
+    test are the production ones with no socket in the way. Same shape as `test_client_cancel.py`'s
+    `_bare_server`.
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url="http://127.0.0.1:9/", share_scope=ShareScope.all,
+            max_concurrent=max_concurrent, single_model_mode=single_model_mode,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        return server
+
+
+@dataclass
+class Waiter:
+    """A parked request, and the outcome it reached.
+
+    The task never raises into the test: a refusal is captured as `(status, code)` so an assertion
+    can name the refusal the design says should not have happened.
+    """
+
+    tag: str
+    outcome: asyncio.Future
+    _release: asyncio.Event
+    _returned: asyncio.Future
+    _task: asyncio.Task
+
+    def outcome_settled(self) -> bool:
+        return self.outcome.done()
+
+    def granted(self) -> bool:
+        return self.outcome.done() and self.outcome.result() == "granted"
+
+    async def result(self, *, timeout: float = 10.0) -> Any:  # noqa: ASYNC109
+        """What the waiter got: `"granted"`, or `(status, code)` for a refusal."""
+        return await asyncio.wait_for(asyncio.shield(self.outcome), timeout=timeout)
+
+    async def hold_slot(self) -> None:
+        """Block until this waiter has actually been granted its slot (or refused)."""
+        value = await self.result()
+        if value != "granted":
+            raise AssertionError(f"waiter {self.tag} was refused: {value}")
+
+    async def release(self) -> None:
+        """Give the slot back and wait until the scheduler has taken it.
+
+        Awaiting the return matters: `Slot.release()` is what re-runs the dispatcher, so a test that
+        reads the next grant without waiting for it races the choice it is trying to observe.
+        """
+        if not self.granted():
+            raise AssertionError(f"waiter {self.tag} holds no slot (outcome={self.outcome.result()})")
+        self._release.set()
+        await asyncio.wait_for(asyncio.shield(self._returned), timeout=5.0)
+
+
+async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: str = "",
+                      tag: str = "w") -> Waiter:
+    """Enqueue one request against `server` and hand back a handle to its outcome.
+
+    A granted waiter keeps its slot until the test calls `release()`, so a test controls the exact
+    moment a slot frees and can name who the dispatcher chose with it.
+    """
+    from llm_router.proxy.errors import OpenAIAPIError
+    from llm_router.routing.scheduler import acquire_slot, scheduler_registry
+
+    loop = asyncio.get_running_loop()
+    outcome: asyncio.Future = loop.create_future()
+    returned: asyncio.Future = loop.create_future()
+    release = asyncio.Event()
+
+    async def _run() -> None:
+        try:
+            slot = await acquire_slot(server, user_id, rank, model=model)
+        except OpenAIAPIError as exc:
+            if not outcome.done():
+                outcome.set_result((exc.status, exc.code))
+            if not returned.done():
+                returned.set_result(None)
+            return
+        except ConnectionError as exc:
+            if not outcome.done():
+                outcome.set_result((503, f"server_unavailable:{type(exc).__name__}"))
+            if not returned.done():
+                returned.set_result(None)
+            return
+        if not outcome.done():
+            outcome.set_result("granted")
+        await release.wait()
+        slot.release()
+        if not returned.done():
+            returned.set_result(None)
+
+    task = asyncio.create_task(_run())
+    # A task that was created has not necessarily reached the queue yet: `acquire_slot` fails its
+    # non-blocking grab and enqueues before its first suspension, but that is one loop turn away.
+    # Waiting here means a test's `queued` assertion describes a waiter that exists.
+    sched = scheduler_registry.get(server)
+    before = sched.queued
+    await wait_until(lambda: sched.queued > before or outcome.done(), timeout=5.0,
+                     message=f"waiter {tag} to reach the queue")
+    return Waiter(tag=tag, outcome=outcome, _release=release, _returned=returned, _task=task)
+
+
+async def drop_waiters(*waiters: Waiter) -> list[Any]:
+    """Reap every waiter's outcome without leaving a task behind.
+
+    A waiter still queued when the test ends must be cancelled rather than held to its grant: the
+    fleet queue outlives the test, and a parked waiter the next test does not know about is a source
+    of flake nobody can read.
+    """
+    results = []
+    for w in waiters:
+        if not w.outcome.done():
+            w._task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await w._task
+            results.append((w.tag, "cancelled"))
+            continue
+        results.append((w.tag, w.outcome.result()))
+        if w.granted():
+            with contextlib.suppress(asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(_return_slot(w), timeout=5.0)
+    return results
+
+
+async def _return_slot(w: Waiter) -> None:
+    w._release.set()
+    await asyncio.shield(w._returned)
+
+
+async def granted_in_order(waiters: Sequence[Waiter], *, timeout: float = 10.0) -> list[str]:  # noqa: ASYNC109
+    """The tags of `waiters` in the order they were granted their slots.
+
+    Each granted waiter must return its slot before the next can be chosen, so the caller drives the
+    release: `release_grants` below does one step of it.
+    """
+    order: list[str] = []
+    for _ in range(len(waiters)):
+        settled = [w for w in waiters if w.granted() and w.tag not in order]
+        if not settled:
+            await wait_until(lambda: any(w.granted() and w.tag not in order for w in waiters),
+                             timeout=timeout, message=f"the next grant of {[w.tag for w in waiters]}")
+        for w in [x for x in waiters if x.granted() and x.tag not in order]:
+            order.append(w.tag)
+            await w.release()
+    return order
