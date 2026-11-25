@@ -119,9 +119,12 @@ an owner's Low; an owner's Medium beats a stranger's Medium.
 - Live: `scripts/queue_guard.py` SPEC-P1. Two halves. #315's `owner_pass` verdict is the ledger's own
   instrument for this exact rule — it is recorded only when §6.2's owner pass beat what a global queue
   ranked or timed first. The observable half (median wait for owners against strangers, and across
-  tiers) needs `key_priority` and the machine's owner, and `GET /admin/api/v1/analytics/requests`
-  carries neither, so on the API path this half reports `nodata` with that reason rather than
-  guessing. Read it with `--data-dir` on the router's own box and both halves run.
+  tiers) needs `key_priority` and the machine's owner, and neither `GET /admin/api/v1/analytics/requests`
+  (which carries the caller's `username` but not their tier) nor `GET /admin/api/v1/servers` (which
+  carries `share_scope` but no owner) supplies them, so on the API path this half reports `nodata` with
+  that reason rather than guessing. Read it with `--data-dir` on the router's own box and both halves
+  run. The gap is logged as **#471**: a ruled reversal with no remote instrument cannot be told apart
+  from a bug.
 
   Live 24 h: no `owner_pass` verdicts at all, across 1,286 awards the shared-backlog shadow did
   evaluate — so the instrument was running and no award in that window was decided by the owner pass.
