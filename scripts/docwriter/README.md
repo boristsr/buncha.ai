@@ -189,7 +189,10 @@ With no model involved, on every answer and on every `--candidate`:
   never in place of it.
 
 A rejection prints what failed and exits non-zero, so the retry is informed rather than silent: re-run with
-`--feedback "it added a claim about retries"`, or leave the original text alone.
+`--feedback "it added a claim about retries"`, or leave the original text alone. A network failure prints one
+line too: a router still holding your request in its queue looks exactly like a dead endpoint from here, and
+since #409 it may hold it for 600 s — longer than this tool's own 180 s read timeout — so the message names
+the timeout in force and points at `--timeout`.
 
 ## The part the tool cannot do
 

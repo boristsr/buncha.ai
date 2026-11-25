@@ -782,6 +782,46 @@ def test_an_error_or_an_empty_answer_is_a_failure_not_an_empty_rewrite():
                        client=_Client(_Response(200, {})))
 
 
+class _FailingClient:
+    """A network that never answers: an httpx transport error rather than a status code."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.closed = False
+
+    def post(self, *args, **kwargs):
+        raise self.error
+
+    def get(self, *args, **kwargs):
+        raise AssertionError("a named model needs no model list")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_transport_failure_is_a_model_failure_not_a_traceback():
+    """The completion call had no transport guard, so the one call that does the work crashed (#462).
+
+    Measured against a real router, not invented: a completion the endpoint was still holding came back as
+    forty lines of httpx internals, where every other failure prints one line the caller can act on. Since
+    #409 the router may hold a caller for 600 s — longer than this tool's own 180 s read timeout — so a
+    request that was *working* looked like a crash. `list_models` already had this guard; the message names
+    the timeout in force because `--timeout` is the thing the caller can change.
+    """
+    for error in (httpx.ReadTimeout("The read operation timed out"),
+                  httpx.ConnectError("[Errno 111] Connection refused")):
+        client = _FailingClient(error)
+        with pytest.raises(gemma.RewriteError) as raised:
+            gemma.complete("x", base_url="https://router.example", api_key="k",
+                           model="box-anon/gemma-4-26B-A4B-it-MLX-8bit", context="c",
+                           timeout=180.0, client=client)
+        message = str(raised.value)
+        assert "could not get a completion" in message
+        assert "180" in message and "--timeout" in message
+        assert "gemma-4-26B-A4B-it-MLX-8bit" in message
+        assert "router.example" in message
+
+
 # --- whole blocks: one call for a section, an article, or a template chunk --------------------
 
 ARTICLE = """# Queue behaviour

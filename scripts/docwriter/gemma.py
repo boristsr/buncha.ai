@@ -258,6 +258,18 @@ def complete(
             headers={"Authorization": f"Bearer {api_key}"},
             json=body,
         )
+    except httpx.HTTPError as exc:
+        # A request the endpoint is still holding in its queue is indistinguishable from a dead one here.
+        # Since #409 the router may hold a caller for 600 s, which is longer than this call's own timeout,
+        # so a *working* request used to arrive as forty lines of httpx internals; `list_models` had this
+        # guard and `complete` did not. The timeout in force is part of the diagnosis because `--timeout`
+        # is the thing the caller can actually change.
+        raise RewriteError(
+            f"could not get a completion from {api_origin(base_url)}{CHAT_PATH} with model '{model}' "
+            f"after {timeout:g}s: {exc}. The endpoint may still be holding the request in its queue — "
+            "pass --timeout above that (the router's queue_wait_timeout_s defaults to 600), or name a "
+            "less loaded model with --model"
+        ) from exc
     finally:
         if own:
             http.close()
