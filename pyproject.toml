@@ -29,6 +29,10 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# pytest-asyncio 1.5 warns that this default is about to change from "function" to "the fixture's own
+# scope". Pinning "function" keeps exactly what every version up to here has done — and no async
+# fixture in this suite is broader than function scope, so nothing else could change anyway.
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 # #256: `tests/test_docwriter.py` imports the repo-root `scripts` package, and nothing else puts the
 # root on sys.path — pytest's `prepend` mode inserts `tests/` (there is no `tests/__init__.py`), and
@@ -106,18 +110,26 @@ disable_error_code = ["arg-type", "union-attr", "attr-defined", "call-overload",
 include = ["packages/router/src", "packages/agent/src", "packages/mcp/src"]
 
 # Baseline parity with the mypy override above: the same SQLModel noise surfaces in ty under
-# different rule names (arg-type→invalid-argument-type, union-attr/attr-defined→unresolved-attribute,
+# different rule names (arg-type→invalid-argument-type, union-attr/attr-defined→missing-attribute,
 # call-overload→no-matching-overload, operator→unsupported-operator, index/misc→invalid-assignment,
 # incl. using not-yet-flushed `Model.id` (int | None) as a dict key). Disabled for the router package
-# only: agent/mcp stay fully strict, and every other ty rule (invalid-return-type,
+# only: agent/mcp stay fully strict, and every other ty rule (invalid-explicit-return,
 # possibly-missing-self, unresolved-import, ...) stays enabled across all three packages.
 # First-run baseline 2026-10-24: 267 diagnostics, 260 in these five families (#187).
+# `unresolved-attribute` and `invalid-return-type` were renamed by ty (0.0.91 → 0.0.109 range): the
+# names above are what the newer checker recognises, and an ignore naming a retired rule does nothing
+# (ty 0.0.109 says so explicitly rather than failing silently).
 [[tool.ty.overrides]]
 include = ["packages/router/src/llm_router/**"]
 
 [tool.ty.overrides.rules]
 invalid-argument-type = "ignore"
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
+# The rule that reported `x.attr` on `T | None` was `unresolved-attribute` at 0.0.91. Newer ty splits
+# it: plain missing attributes are `missing-attribute`, and the union case is `missing-union-attribute`
+# — so a config naming only the old one silently loses the SQLModel `Model.id: int | None` suppression
+# it was written for (#187's baseline). Both names are listed so the pin and the upgrade agree.
+missing-union-attribute = "ignore"
 no-matching-overload = "ignore"
 unsupported-operator = "ignore"
 invalid-assignment = "ignore"

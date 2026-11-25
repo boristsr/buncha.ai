@@ -87,11 +87,36 @@ are green across all three packages; keep them green before committing.
   not checkable without a per-line ignore. Genuine issues still surface under the codes kept enabled.
 - **ty** runs the same file surface as mypy (`[tool.ty.src] include`) as a second, much faster signal.
   Its baseline mirrors the mypy override: the equivalent SQLModel-noise rule families
-  (`invalid-argument-type`, `unresolved-attribute`, `no-matching-overload`, `unsupported-operator`,
-  `invalid-assignment`) are ignored *only* under `packages/router/src/llm_router/**`; the agent/mcp
-  packages and every other ty rule stay enabled. A single inline `# ty: ignore[invalid-return-type]`
-  (the SQLModel `Model.id: int | None` dict-key idiom in `admin/model_capacity.py`) keeps that rule
-  live everywhere else instead of weakening it package-wide.
+  (`invalid-argument-type`, `missing-attribute`, `missing-union-attribute`, `no-matching-overload`,
+  `unsupported-operator`, `invalid-assignment`) are ignored *only* under `packages/router/src/llm_router/**`;
+  the agent/mcp packages and every other ty rule stay enabled. A single inline
+  `# ty: ignore[invalid-explicit-return]` (the SQLModel `Model.id: int | None` dict-key idiom in
+  `admin/model_capacity.py`) keeps that rule live everywhere else instead of weakening it package-wide.
+  Two of those names are recent, and the difference is silent: ty renamed `unresolved-attribute` to
+  `missing-attribute` — splitting the `T | None` case out as `missing-union-attribute` — and
+  `invalid-return-type` to `invalid-explicit-return` between 0.0.91 and 0.109. An ignore naming a retired
+  rule suppresses nothing, which measured as the whole SQLModel baseline reappearing (267 diagnostics
+  suppressed, then 0). So the `ty` pin and these names move in one commit: either spelling is wrong for
+  exactly one of the two versions (#453).
+
+### Dependency refreshes
+
+`uv.lock` is what ships: both `Dockerfile.router` and `Dockerfile.agent` build with
+`uv sync --frozen --no-dev --no-editable`, so the lock, not the constraint ranges in the `pyproject.toml`
+files, is the dependency set inside the image. Three rules that came out of measuring a full refresh:
+
+- **Scan the lock for advisories before and after**, against OSV's `querybatch` endpoint keyed on
+  `package.name` + `package.version`. Its response array is under `results` — a script that reads `data`
+  reports a clean bill of health for a lock that has advisories in it, which happened once (#453).
+- **One known ceiling.** `packages/router/pyproject.toml` caps `sqlalchemy` below 2.1.5: 2.1.5's pool
+  reordering turns an aborted SQLite session teardown into a hang, through a bug in aiosqlite (#403, open),
+  and 0.22.1 — the newest aiosqlite — contains it. #456 owns lifting the ceiling when upstream releases.
+  Read #453 before touching that line: the trace of why is there, and the ordering that avoids the hang on
+  2.1.4 is luck rather than design.
+- **A dependency commit does not share an image with a measurement.** The router's routing behaviour is read
+  from the live ledger, and a refresh that moves 36 packages makes a before/after ledger comparison
+  meaningless. Land the refresh on its own, and keep anything that has to be attributable on a pinned
+  `dev-<sha>` tag.
 
 ### The migration gotcha (read this before any schema change)
 

@@ -7,7 +7,9 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "sqlmodel>=0.0.22",
-    "sqlalchemy[asyncio]>=2.0.36",
+    # Ceiling measured on #453: sqlalchemy 2.1.5 + aiosqlite 0.22.1 makes an aborted SQLite session
+    # teardown hang forever (aiosqlite#403, open). Lift only when aiosqlite ships that fix.
+    "sqlalchemy[asyncio]>=2.0.36,<2.1.5",
     "aiosqlite>=0.20",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
