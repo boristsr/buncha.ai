@@ -444,8 +444,11 @@ The shortest path, using **cached vs uncached input tokens (#66)** as the worked
    `docs/admin-api.md` or `docs/api.md`, a new setting joins the catalogue (and therefore
    `docs/settings.md`), a new MCP tool joins `docs/mcp.md`, and a change to how a request is
    eligible, ordered, admitted, warmed or abandoned rewrites [`docs/routing.md`](routing.md) (the
-   routing current state) and appends a dated log entry to #309, the decision history. See the next
-   subsection — the guards notice it when you forget.
+   routing current state) and appends a dated log entry to #309, the decision history. A change that
+   *implements or contradicts a ruled queueing behaviour* also moves its entry — status, `Today`, and
+   what proves it — in [`docs/routing-spec.md`](docs/routing-spec.md), whose `SPEC-*` ids are the same
+   ids `tests/test_design_*.py` and `scripts/queue_guard.py` carry. See the next subsection — the
+   guards notice it when you forget.
 
 For a UI-only feature, the loop is usually: template (`templates/*.html`) → `static/style.css` or a
 `static/*.js` enhancement → a `TestClient` test asserting the rendered markup. Keep the no-JS path
@@ -488,7 +491,10 @@ pass on today's docs proves nothing until it is shown to fail on a stale one.
 **The practice, per change** — after the tests pass:
 
 1. Run the guards (`uv run pytest tests/test_docs_currency.py tests/test_settings_reference.py
-   tests/test_settings_catalog.py -q`, or the whole suite, which includes them).
+   tests/test_settings_catalog.py tests/test_routing_spec_currency.py -q`, or the whole suite, which
+   includes them). `test_routing_spec_currency.py` does not read the running app: it checks that
+   `docs/routing-spec.md`, the design corpus and `scripts/queue_guard.py` still agree on which
+   `SPEC-*` ids exist, and that every entry states a status and names a proof.
 2. Run `scripts/docwriter` on the interface prose the change touched (§ *Rewriting interface prose and
    docs copy*) rather than retyping it: it refuses a rewrite that renames or invents an identifier.
    The documents it works on are `docs/api.md`, `docs/admin-api.md`, `docs/deployment.md`,

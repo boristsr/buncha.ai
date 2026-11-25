@@ -22,25 +22,32 @@ development guide: [`docs/development.md`](docs/development.md).
    history behind those rules. A change that contradicts a logged decision is a reversal and needs the
    maintainer (the triage rule below); when behaviour moves, this file is rewritten in the same commit
    and #309 gets a log entry.
-5. **MCP (agent-native) surface:** [`docs/mcp.md`](docs/mcp.md) — an MCP server that wraps
+5. **Routing design intent:** [`docs/routing-spec.md`](docs/routing-spec.md) — what the queue was
+   *asked* to do, rule by rule, each with its status (`implemented` / `partial` / `not built` /
+   `contradicted` / `decision pending`) and the two proofs that check it: a simulated-fleet test in
+   `tests/test_design_*.py` and a live-fleet check in `scripts/queue_guard.py`. They share ids
+   (`SPEC-Q1`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`, `SPEC-R1`, `SPEC-S1`), so a red test, a
+   guard verdict and a ticket all name the same rule. Not the current state: where the two disagree
+   about what happens, `docs/routing.md` wins.
+6. **MCP (agent-native) surface:** [`docs/mcp.md`](docs/mcp.md) — an MCP server that wraps
    the admin API as agent tools, so an agent can configure a live server using only MCP
    tools and one admin token.
-6. **Contributing to the code:** [`docs/development.md`](docs/development.md) — how to run
+7. **Contributing to the code:** [`docs/development.md`](docs/development.md) — how to run
    the router and tests, the repo layout, the conventions the code enforces, and the
    model → migration → handler → template → test loop for adding a feature.
-7. **Configure-a-server runbook (bundled skill):** [`.opencode/skills/llm-router-configure`](.opencode/skills/llm-router-configure/SKILL.md)
+8. **Configure-a-server runbook (bundled skill):** [`.opencode/skills/llm-router-configure`](.opencode/skills/llm-router-configure/SKILL.md)
    — an OpenCode skill that walks an agent from a base URL + one admin token to a live,
    routable inference server. OpenCode auto-discovers it from `.opencode/skills/` for any
    agent working in this repo; load it explicitly with the `skill` tool (id
    `llm-router-configure`) or `@llm-router-configure`.
-8. **UI screenshots and page-driving (bundled skill):** [`.opencode/skills/ui-screenshot`](.opencode/skills/ui-screenshot/SKILL.md)
+9. **UI screenshots and page-driving (bundled skill):** [`.opencode/skills/ui-screenshot`](.opencode/skills/ui-screenshot/SKILL.md)
    — Chromium from `mcr.microsoft.com/playwright:v1.52.0-noble` in an ephemeral container, so an agent
    can answer "what does this page look like" with a picture instead of prose: one card of the Settings
    page, a collapsed register form, the flash a Save produced, and the counts that prove a control is
    missing. Nothing is installed on the host and nothing survives the run; sign-in, the per-card
    locator, and the kill-by-PID pattern are in the skill. Load it with the `skill` tool (id
    `ui-screenshot`) or `@ui-screenshot`.
-9. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
+10. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
    `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` / `secprobe` against a
    live router, plus `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
    without a real backend) and `sim_engine` (#370: its fork, which loads and swaps resident models, scales
@@ -49,7 +56,7 @@ development guide: [`docs/development.md`](docs/development.md).
    the reports and reconcile them with the requestlog, safe kill patterns, and a worked queue-stress
    example. Which mode to pick, and the rules that keep a run from damaging someone's fleet or this machine,
    are summarised in **Load testing a live fleet** below.
-10. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
+11. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
    [`docs/development.md` § Releasing a version](docs/development.md) — agents are the majority authors of
    the docs in this repo, so this is your step, not a reviewer's. The derivable half is guarded
    (`tests/test_docs_currency.py`: routes, `/v1` surface, settings, MCP tools, entry points, the version
