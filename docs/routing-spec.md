@@ -1,517 +1,454 @@
-# Routing, queueing and prioritisation — the design intent
+# Routing spec — status and evidence
 
-This file states **what the queue was asked to do**, and whether the code does it. It is not the
-current-state contract: that is [`routing.md`](routing.md), which describes the router as it is, in
-the order a request travels it, and is pinned to the code by `tests/test_docs_currency.py`.
-[#309](https://github.com/boristsr/buncha.ai/issues/309) is the decision log. This file
-sits above both: it says what "correct" means, so that a green suite is not mistaken for the system
-being right.
+What each ruled principle is worth today: its status, where the mechanism lives, what proves it, and what
+a running fleet measured against it. The **rules themselves** — the wording that settles an argument — are
+in [`routing-principles.md`](routing-principles.md), and every entry here shares its id with one entry
+there. Nothing in this file is a rule.
 
-The gap this closes is the one #467's body names: 2,653 tests, several of which photograph today's
-behaviour, so a passing run is not evidence the design is met. #409's ladder is the example — guarded
-by tests, never stated as a rule.
+[`routing.md`](routing.md) is the current-state contract, pinned to the code by
+`tests/test_docs_currency.py`. [#309](https://github.com/boristsr/buncha.ai/issues/309) is the
+decision log. This file sits between them: it says whether the code matches what was ruled.
+
+The gap #467 named is why this file exists: 2,653 tests, several of them photographs of today's behaviour,
+so a green run is not evidence the design is met. #409's ladder is the example — guarded by tests, never
+stated as a rule.
 
 ## What this is not
 
-- **Not a second current-state document.** Where a `SPEC-*` entry says what happens today, it is
-  because a reader needs to know the distance between intent and code. If those two disagree about
-  what happens, `routing.md` wins, and this file's *status* line is the thing that is stale.
-- **Not the decision log.** Rulings are quoted here with their source, but why a ruling was made, and
-  every reversal, lives on #309. A reversal still needs the maintainer, per `AGENTS.md`'s triage rule.
-- **Not the tuning guide.** Defaults and knobs are `routing.md` §13 and the Settings page.
+- **Not the rules.** A rule read here that is missing from `routing-principles.md` is a drafting mistake;
+  a ruling quoted here belongs in the principles file.
+- **Not a second current-state document.** Where an entry says what happens today, it is because a reader
+  needs the distance between intent and code. If the two disagree about what happens, `routing.md` wins,
+  and this file's status line is the thing that is stale.
+- **Not the decision log.** Why a ruling was made, and every reversal, lives on #309. A reversal still
+  needs the maintainer, per AGENTS.md's triage rule.
+- **Not the tuning guide.** Defaults and knobs are `routing.md` §13 and the Settings page; a knob appears
+  here only to say what was ruled about it.
 
 ## Reading an entry
 
 | Field | Meaning |
 |---|---|
-| **id** | `SPEC-<facet><n>`, stable. The simulated-fleet test, the live guard's check, this entry and any ticket about the behaviour all carry the same id. A failure reads as "the router does not do what was ruled", not "a test broke". |
-| **ruled** | The maintainer's words, quoted, with where they were recorded. |
-| **status** | `implemented` · `partial` · `not built` · `contradicted` · `decision pending`. |
-| **today** | Where the behaviour actually lives — file, setting, or *nowhere*. |
-| **proves it** | The simulated-fleet test (asserts the design on traffic built to make the rule bite) and the live guard check (measures the real fleet's ledger). Both are on-demand; neither runs in the suite's normal loop beyond the design corpus itself. |
+| **Rule** | Link to the principle's wording, under the same id. |
+| **Status** | `implemented` · `partial` · `not built` · `contradicted` · `decision pending`. |
+| **Today** | Where the behaviour actually lives — file, setting, or *nowhere*. |
+| **Proves it** | A simulated-fleet test in `tests/test_design_*.py`, a live check in `scripts/queue_guard.py`, or a **witness**: an existing test that guards the behaviour but does not test the design. A witness is the weakest of the three and is labelled as one. |
+| **Measured** | What the live guard read on a named instance over a named window. |
 
-`contradicted` is the strongest word here and gets used deliberately: the code does something the
-maintainer has ruled against, and the corpus test for it is **red by design**, marked
-`xfail(strict=False)` naming the spec id. Red is the point. Nothing is deleted or weakened to make a
-ruled expectation pass.
+`contradicted` is used deliberately: the code does something the maintainer has ruled against, and the
+corpus test for it is **red by design**, marked `xfail(strict=False)` naming the id. Nothing is deleted or
+weakened to make a ruled expectation pass.
 
 ### Facets
 
-`Q` queue shape · `P` priority and ownership · `M` model thrash · `C` conversation/prefix thrash ·
-`R` refusal posture · `S` state across time (restarts) · `F` fairness.
+`Q` queue shape and admission · `P` priority and ownership · `M` model thrash · `C` conversation and
+prefix thrash · `H` residency holds · `F` fairness over one warm machine · `R` refusal posture and the
+caller · `S` state across time · `E` what a machine may be believed to be
 
 ---
 
 ## SPEC-Q1 — one global queue feeding machines as their slots free up
 
-> "Yes, I think I want a global queue that just feeds machines as slots free up. I'm not sure where
-> the queue per machine came from." — #386 comment 14113, ruling 1
-
+**Rule.** [SPEC-Q1](routing-principles.md).
 **Status:** contradicted.
+**Today.** Each machine holds its own wait queue (`WaitQueue`, `routing/scheduler.py`) and selection is
+per-machine; `fleet_wide_queue_enabled` is `false` (`config.py`), and even when on it changes the comparing
+key, not the candidate set (`ServerScheduler._pop_next` selects with `where=_is_here`). A request parked
+for machine A stays there while machine B's slot sits empty. #393 is the implementation ticket, #397 its
+prerequisite.
+**Proves it.** Simulated: `tests/test_design_queue_shape.py::test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers` — **xfail (SPEC-Q1)**. Live: `scripts/queue_guard.py` SPEC-Q1, counting the router's own counterfactual (#315's shared-backlog shadow: `cross_server`, `idle_fill`).
+**Measured** (24 h to 2026-11-25 12:24 UTC, https://router.example): **gap** — 76 of 1,286
+evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. Every row carries
+`backlog_alt_startable=unknown`, so the number means "a waiter was missed", not "missed avoidably": the
+startability column is unpopulated on this path, which is #470.
 
-**Today.** Each machine holds its own wait queue (`WaitQueue`, `routing/scheduler.py`) and selection
-is per-machine. `fleet_wide_queue_enabled` is `false` (`config.py:365`), and even when on it changes
-the *comparing key*, not the candidate set: `ServerScheduler._pop_next` selects with `where=_is_here`.
-So a request parked for machine A stays parked for machine A while machine B's slot sits empty. #393
-("One fleet-wide dispatch queue") is the open implementation ticket, with #397 as its prerequisite;
-#386 ruling 1 confirms the direction #393 was already arguing.
+## SPEC-Q2 — never park a request another candidate could start now
 
-Comment 13300 states the reason for the ruling, and it is worth keeping attached to it: *"I have a
-feeling this is just prematurely assigning a request that could quite easily go to another box under
-the right conditions. By assigning it early to a per machine queue, I feel like it would miss those
-opportunities."* The per-machine queue is therefore not a scheduling optimisation to be tuned, but an
-assignment decision made too early. Comment 13300's general questions add the shape: per-server
-queues *"should be soft references, not hard queues"*, and if a machine goes offline *"those requests
-just silently go back to the main queue"*.
+**Rule.** [SPEC-Q2](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** The candidate walk puts startable candidates first, each group keeping its ranked order, and a
+busy candidate stays the fallback; `queue_full` falls through instead of answering (#314, landed
+2026-11-02). `routing/startability.py`, `proxy/router.py`.
+**Proves it.** Witness: `tests/test_start_now_admission.py::test_startable_candidates_go_first_and_each_group_keeps_its_order`, `tests/test_shared_backlog_shadow.py::test_a_busy_engines_batch_order_is_counted_apart_from_its_gate`. No design-corpus test yet: the rule is currently green enough that a corpus test would photograph it rather than challenge it.
 
-**Proves it.**
-- Simulated: `tests/test_design_queue_shape.py::test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers`
-  — scheduler-level, real `WaitQueue` and real award path. **xfail (SPEC-Q1).** Measured: the waiter
-  stayed parked while a second machine's slot sat empty.
-- Live: `scripts/queue_guard.py` SPEC-Q1, which counts the router's *own* counterfactual — #315's
-  shared-backlog shadow writes a verdict on the row whenever one fleet-wide queue would have handed
-  the freed slot to someone else. `cross_server` names a better-ranked waiter in another machine's
-  queue; `idle_fill` names a slot that went unused while a waiter elsewhere was entitled to it.
+## SPEC-Q3 — a queue timeout is terminal
 
-**Measured on the real fleet (24 h to 2026-11-25 12:24 UTC, https://router.example): gap.**
-76 of 1286 evaluated awards (5.9 %) were `idle_fill`: mean wait 84.2 s, median 47.4 s, max 300.2 s. Read
-row by row (`--json`, then the `idle_fill` rows) every one of them carries
-`backlog_alt_rank=5` and `backlog_alt_startable=unknown`, every one wants
-`qwen3.8-flash-next-iq3_xxs`, and they land almost entirely on `box-anon`, which advertises one
-model; several are `499 client_cancelled` after a 300 s wait.
+**Rule.** [SPEC-Q3](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `504 queue_timeout` ends the request; no retry onto another server (§6 of `routing.md`). In one
+fleet-wide queue the waiter already contested every machine it was allowed on, which is what makes
+terminality the right shape rather than a leftover.
+**Proves it.** Witness: `tests/test_refusal_log.py::test_queue_timeout_refusal_row_and_queue_drains`. Design proof belongs with SPEC-Q1: terminality changes meaning when the award becomes cross-machine.
 
-That `unknown` is the finding, not a footnote. It means *not recorded*, not *could not start*: the
-shadow never learned whether the machine that went idle could have **begun** the missed waiter's
-model. #397 added `backlog_alt_startable` precisely to separate "a waiter was reachable here by rule"
-from "this slot went unused while a request that could have run here sat elsewhere" — and on every
-one of these rows the router cannot answer which it was. Two separate facts follow, and they are not
-the same ticket: the award is machine-local (this entry), and the startability column that would let
-the miss be interpreted is not populated on this path — **every row says `unknown`**, which
-is #470, logged from this measurement and not yet investigated. Until it is answered, SPEC-Q1's live
-number means "a waiter was missed", not "a waiter was missed *avoidably*".
+## SPEC-Q4 — a message in flight is never cut off
 
----
+**Rule.** [SPEC-Q4](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** There is no engine-level cancellation to cut a turn with, so every yield happens at a boundary:
+`proxy/router.py` awaits a residency hold **before** `acquire_slot`, and a residency window stops
+defending a conversation without interrupting the turn already running. `routing/residency.py`.
+**Proves it.** Witness: `tests/test_residency_enforcement.py::test_an_owner_past_its_window_is_not_defended_while_it_generates`, `tests/test_residency_enforcement.py::test_the_hold_cap_is_the_starvation_floor`. This is the rule every slice ruling in `SPEC-F` collides with, and it is why a wall-clock slice shorter than a turn is not a slice.
 
 ## SPEC-P1 — ownership lifts a request one tier and no further
 
-> "Largely the server owner never gets punished for sharing their system, only their low priority
-> stuff should get outranked by high and medium priority requests from others. So that means: Owner
-> High, Owner Medium, Other High, Other Medium, Owner Low, Other Low." — #386 comment 14113, ruling 2
-
+**Rule.** [SPEC-P1](routing-principles.md).
 **Status:** contradicted — ruled, not implemented as stated.
-
-The ladder is now the rule, which **supersedes #393** (rank dominates, ownership only breaks ties
-within a rank) and **reverses `routing.md` §11** as shipped (the owner is served first *on their own
-machine*, outranking rank itself). #386 comment 14113 records the maintainer's approval of both
-reversals; #309 gets the log entry when the code moves, per §11's own rule. Until then three
-statements exist in the record and the ladder is the one to code against.
-
-Note what the ladder is *not*: it is not "owner first". It is "owner moves up exactly one rung, and
-loses only to a higher rung, never to a stranger on their own machine's rung". A stranger's High beats
-an owner's Low; an owner's Medium beats a stranger's Medium.
-
-**Today.** §11's per-machine owner pass (`_pick_reason` → `REASON_OWNER`, `routing/scheduler.py:727`)
-— ownership outranks rank on the owner's own box. Nothing implements the six-rung ordering.
-
-**Proves it.**
-- Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further`.
-  **xfail (SPEC-P1).** The failure text prints both orders: what was awarded, and the ruled ladder.
-- Live: `scripts/queue_guard.py` SPEC-P1. Two halves. #315's `owner_pass` verdict is the ledger's own
-  instrument for this exact rule — it is recorded only when §6.2's owner pass beat what a global queue
-  ranked or timed first. The observable half (median wait for owners against strangers, and across
-  tiers) needs `key_priority` and the machine's owner, and neither `GET /admin/api/v1/analytics/requests`
-  (which carries the caller's `username` but not their tier) nor `GET /admin/api/v1/servers` (which
-  carries `share_scope` but no owner) supplies them, so on the API path this half reports `nodata` with
-  that reason rather than guessing. Read it with `--data-dir` on the router's own box and both halves
-  run. The gap is logged as **#471**: a ruled reversal with no remote instrument cannot be told apart
-  from a bug.
-
-  Live 24 h: no `owner_pass` verdicts at all, across 1,286 awards the shared-backlog shadow did
-  evaluate — so the instrument was running and no award in that window was decided by the owner pass.
-  Read that as "the rule never had a chance to bite in this window", not as compliance.
-
----
+**Today.** §6.2's per-machine owner pass (`_pick_reason` → `REASON_OWNER`, `routing/scheduler.py`) puts the
+owner first on their own box, outranking rank itself. Nothing implements the six-rung ladder. The ladder
+supersedes #393's tie-break shape and reverses that §11 line as shipped; #386 comment 14113 records the
+approval of both reversals, and #309 gets the log entry when the code moves.
+**Proves it.** Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further` — **xfail (SPEC-P1)**, printing both orders. Live: `scripts/queue_guard.py` SPEC-P1, two halves: #315's `owner_pass` verdict, and median wait for owners against strangers per tier.
+**Measured:** no `owner_pass` verdicts at all across the 1,286 awards the shadow evaluated — the instrument
+ran and the rule never had a chance to bite. The tier-and-owner half reports `nodata` on the admin-API path:
+the requests read carries `username` but no tier, and `/servers` carries `share_scope` but no owner, which is
+**#471** — a ruled reversal with no remote instrument cannot be told apart from a bug. `--data-dir` runs both
+halves.
 
 ## SPEC-P2 — the key's tier bounds the ladder; the asked priority orders within a tier
 
-> "The request is clamped by the key tier, and the header orders within that tier." — comment 13300,
-> step 1, correcting the framing in #402
+**Rule.** [SPEC-P2](routing-principles.md).
+**Status:** implemented.
+**Today.** `key_priority` clamps and `x-priority` orders inside the clamped tier (#402). A key whose tier
+and header disagree, with the tier winning, is the clamp working.
+**Proves it.** `tests/test_design_priority.py::test_the_key_tier_and_the_priority_asked_for_decide_order_within_one_account` — **green control**, kept green so a red design run still shows the mechanism that works.
 
-**Status:** implemented. This is the half of the priority story that is built, and it is guarded
-regardless of where SPEC-P1 lands.
+## SPEC-P3 — a keyless caller queues below every tier
 
-**Today.** `key_priority` clamps; the `x-priority` header orders within the clamped tier (#402). The
-one standing oddity comment 13300 flagged — that a key's tier and the header can disagree and the tier
-wins — is the clamp working as ruled, not a bug.
-
-**Proves it.** `tests/test_design_priority.py::test_the_key_tier_and_the_priority_asked_for_decide_order_within_one_account`
-— **green control**, deliberately kept green so a red design run still shows the mechanism that works.
-
----
+**Rule.** [SPEC-P3](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** An anonymous principal has no key tier and is ordered below every keyed caller; the same rule
+removes its pins (`routing/pins.py`) and its conversation identity (`routing/conversation.py`) — #208.
+`routing/priority.py`.
+**Proves it.** Witness: `tests/test_anonymous_access.py::test_the_door_gives_a_keyless_request_no_priority_of_its_own`, `tests/test_anonymous_access.py::test_no_key_can_be_minted_with_the_keyless_tier`.
 
 ## SPEC-M1 — model time-slices: run a model long enough for its load to pay
 
-> "2–3 minute slices, load different model, another 2–3 minute slice if queue still has request. 10s
-> quiet grace period of no requests for that model before yielding model early. What rate cap? I think
-> this serves the function of the rate cap so we don't need a rate cap, as one kind of effectively
-> falls out of this mechanism." — #386 comment 14113, ruling 4
+**Rule.** [SPEC-M1](routing-principles.md).
+**Status:** not built (the slices), with a rate axis ruled for retirement.
+**Today.** No slices. What exists is #400's rate axis: `model_swap_cooldown_max_swaps = 12` per
+`model_swap_cooldown_window_s = 300`, `model_swap_cooldown_s = 60.0`, `model_swap_quiet_period_s = 10.0` —
+the ruled 10 s grace is already the shipped number, so the missing piece is the slice, not the grace.
+**The sequencing, because getting it backwards is a regression:** a cap of 12 swaps per 300 s permits a swap
+every 25 s, so today's cap is **looser** than a 2–3 minute slice. It retires when the slice lands, not
+first; #407 (no off value) is a symptom of the same shape.
+**Two slices, one undecided unit.** This entry slices a machine by **model**, SPEC-F1 by **conversation** —
+the same ruling's two faces, which must be bounded in the same unit, and #472 has not settled it (SPEC-F3).
+The 2–3 minutes are the maintainer's figure, not an implementation's.
+**Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **xfail (residence half)**; `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **xfail (fairness half)**. Live: `scripts/queue_guard.py` SPEC-M1 prices service order between resident-model changes with `warm_gate_ms`.
+**Measured:** **nodata** — every machine carrying traffic has `single_model_mode` off (`discovery_single_model_verdict`, #255), so the ruled shape does not occur on this fleet. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur.
 
-The same mechanism in the earlier feedback, in more words: *"if requests are queuing for a model, and
-this server could serve it, but it's serving another model at the moment, at some point, after say 2-3
-minutes, we swap models and drain the queue for that model for 2-3 minutes, then swap back to keep
-serving the first model. In this case both models get served, but we don't pay a model load request
-every single message... 10 seconds grace period to get another request in before an empty queue allows
-a model swap"* — comment 13300, step 13.
+## SPEC-M2 — a load is paid because a waiter is standing there
 
-**Status:** not built (the slices), with a rate axis ruled for retirement. Sequencing note below.
+**Rule.** [SPEC-M2](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `routing/prewarm.py`: idle-time warming only, off by default (`prewarm_enabled`), targeting the
+pair the fleet used most, priced from that pair's own history. A machine with a request in flight is not
+idle.
+**Proves it.** Witness: `tests/test_prewarm.py::test_the_switch_is_off_in_the_shipped_default`, `tests/test_prewarm.py::test_a_machine_with_a_request_in_flight_is_not_idle`.
 
-**Two slices, one shape, one undecided unit.** This entry slices a machine by **model**;
-SPEC-F1 slices it by **conversation**. They are the same ruling's two faces — bound how long one thing
-keeps the machine, so that whatever is waiting next does not wait indefinitely — and they must be bounded
-in the same unit, because a machine switches models *and* conversations with the same kind of cost: a
-model load, or a re-prefill, paid between turns rather than during one. #472 has not settled that unit
-yet (see SPEC-F3), so neither slice has one, and the numbers quoted here (2–3 minutes) are the
-maintainer's, not an implementation's.
+## SPEC-M3 — an unworthy swap is declined before the slot, and never starves a waiter
 
-**Today.** No slices exist. What exists is #400's rate axis: `model_swap_cooldown_max_swaps = 12`
-router-caused swaps per machine per `model_swap_cooldown_window_s = 300`, `model_swap_cooldown_s = 60.0`,
-and `model_swap_quiet_period_s = 10.0` — the 10 s grace from the ruling is already the shipped number,
-so the missing piece is the slice, not the grace.
+**Rule.** [SPEC-M3](routing-principles.md).
+**Status:** partial — the rule is built, its boundary is an open decision (#403).
+**Today.** `routing/warmth.py` declines a swap in the candidate walk: the ping-pong hold releases to a
+waiter that has already waited as long as the hold has left, the rate cap releases when the machine has
+served nothing for a whole window, and `pin_table.holds` keeps a pinned resident model from counting as
+unused (#344). It does **not** reach a request already parked on that machine — the guard is consulted in
+the walk only, so a parked waiter is granted the swap the walk would have refused (#403).
+**Proves it.** Witness: `tests/test_warm_guard.py::test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for`, `tests/test_eviction_shadow.py::test_a_resident_still_in_flight_is_not_unused`. Live: `scripts/queue_guard.py` SPEC-C1 and SPEC-H1 read the holds these guards produce.
 
-**The sequencing, because getting it backwards is a regression.** A cap of 12 swaps per 300 s permits a
-swap every 25 s: today's cap is **looser** than a 2–3 minute slice, so retiring it before the slice
-mechanism exists removes the only thing standing between a fleet and swap-storming. The cap goes when
-the slice lands, not first. #407 (no off value for the cap) is a symptom of the same shape.
+## SPEC-M4 — a rotation is recorded as a rotation
 
-**Proves it.** Three tests, because "slices" is one rule with three observable faces:
-- `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading`
-  — **xfail (SPEC-M1, residence half).** Turns per model load on a one-model box. Measured: the agent
-  turns needed one load per turn.
-- `tests/test_design_thrash.py::test_a_one_model_machine_gives_every_waiting_model_its_turn` —
-  **green control** (coverage half): every model with waiting traffic is served, no model starves. A
-  slice must not become a starvation machine, and this is the test that says so.
-- `tests/test_design_thrash.py::test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants`
-  — **xfail (SPEC-M1, fairness half):** the agent-visible cost. Measured against the fleet's own ledger:
-  `scripts/queue_guard.py` SPEC-M1 reads the ledger's service order — served turns between changes of
-  resident model per single-model machine — and prices the changes with `warm_gate_ms`, the load window
-  the router watched itself sit in (#211), which is a measured figure rather than an estimate.
-
-  Live 24 h: **`nodata`.** Every machine carrying traffic has `single_model_mode` off — the ruled shape
-  (one resident model while several are wanted) does not occur on this fleet, so no live traffic can
-  show a slice. `discovery_single_model_verdict` (#255) is what keeps `single_model_mode` off on
-  one-model boxes. This entry cannot go green on the live guard until a machine is put in that shape;
-  meanwhile `scripts/thrash_report.py` prices the warm-gate loads that *do* occur.
-
----
+**Rule.** [SPEC-M4](routing-principles.md).
+**Status:** partial (Phase 1 records it; no ceiling ships).
+**Today.** `routing/lease.py`: a machine asked straight back to the model its last swap dropped is recorded
+as `rotation` ahead of the guard's own reason, with `shadow_lease_age_ms` carrying the interval between the
+two swaps. The precedence exists so `cooldown` does not swallow every interval a ceiling would be chosen
+from. No ceiling, because a hand-over is priced as swap time **plus** the prefix cache it discards, and the
+second term is what #413 measures and #414 asks whether a measured figure may set a default.
+**Proves it.** Witness: `tests/test_lease_shadow.py::test_being_asked_back_to_what_the_last_swap_dropped_is_rotation`, `tests/test_lease_shadow.py::test_rotation_outranks_the_guards_own_reason`.
 
 ## SPEC-C1 — prefill thrash, and chains that outlive the machine that built them
 
-> "Hint for pinning to prevent prefill thrashing, could last longer than minutes, might resume days
-> later on systems that have long running disk backed caches." — #386 comment 14113, ruling 3
-
-Two rulings joined by one mechanism, and both halves of comment 13300 say the same thing:
-*"the previous_response_id isn't an error state for the client to handle, it's an optimisation hint,
-that shouldn't stop the request being handled"* (step 2).
-
+**Rule.** [SPEC-C1](routing-principles.md).
 **Status:** contradicted on the hint half, not built on the long-lived half.
-
-**Today.** `previous_response_id` is a hard route: `routing/displacement.py:43` says outright
-*"the `previous_response_id` chain is out of scope and stays a hard constraint"* — one candidate
-machine, `503 sticky_target_unavailable` when that server is offline or disabled
-(`proxy/router.py:3094`), and never a flip candidate. Chain resumability is bounded by `conv_ttl_s`
-(1800 s), not by what the engine's cache can still answer.
-
-This ruling **answers #355** ("should the previous_response_id chain ever yield when its pinned server
-starves?") — yes, because it is a preference, not a route. The chain may be re-homed. What it must not
-do is fail.
-
-**Proves it.** Two tests, one per half, and the green one matters as much as the red one:
-- `tests/test_design_thrash.py::test_a_chain_returns_to_the_machine_that_holds_its_prefix` —
-  **green control**: while the pin's machine is healthy the chain goes back to it. That is the whole
-  purpose of the hint and it must not regress while the hard route is relaxed.
-- `tests/test_design_thrash.py::test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone` —
-  **xfail (SPEC-C1).** The holder is down, and the follow-up turn gets a refusal instead of an answer.
-- Live: `scripts/queue_guard.py` SPEC-C1 — residency holds against what they saved
-  (`residency_saved_ms`), chain-death refusals (`sticky_target_unavailable` is precisely what ruling 3
-  forbids), and each conversation's own turn gaps against the `warm_gate_ms` a resumption paid. A turn
-  that returns after minutes and still pays a load window is a prefix that did not survive the gap.
-
-  Live 24 h: **info** — 101 holds, median 63.8 s waited, max 300.0 s, 4,527,397 ms of re-prefill bought
-  back on 516 conversations (187 of them a run of two or more turns); **0 `sticky_target_unavailable`
-  refusals**, so the hard route has not yet cost anyone an answer in that window; and 646 turns that came
-  back after more than a minute, of which 1 paid a cold load window. The pins themselves are holding:
-  4,277 turns served by their pinned server (`hit`) against 69 that moved (`renewed`, §6.4). #446 (holds
-  reaching the 300 s cap) and #465/#466 (the shadow's attribution and price gate) are open against the
-  same residency mechanism, and measure as SPEC-H1–H3 below.
-
----
-
-## SPEC-S1 — what a machine is good at should survive a restart
-
-> "Sure, why shouldn't they?" — #386 comment 14113, ruling 5, on whether ranking scores should persist
-
-**Status:** not built.
-
-**Today.** `routing/metrics.py` is, in its own words, "In-memory per-server metrics with EWMA"
-(`ewma_ttfb_ms`, `ewma_latency_ms`, `ewma_tps`). It snapshots to `ServerMetrics` every 60 s for the
-dashboard, and **nothing loads it back**. A restart starts scoring from scratch, and the first request
-after a boot is decided without a measurement the process had already paid for. Related unbuilt asks in
-the same thread (benchmark at registration, a benchmark button) are #413.
-
-**Proves it.**
-- Simulated: `tests/test_design_state.py::test_the_router_still_avoids_the_slow_box_after_a_restart` —
-  **xfail (SPEC-S1).** Measured: scores in hand, traffic settled on the fast box; one simulated restart
-  later the next turn went back to the slow one.
-- `tests/test_design_state.py::test_a_box_measured_slower_is_not_the_one_the_next_request_is_sent_to` —
-  **green control** (seeded): the avoidance works while the scores are alive, so the red test above is
-  about persistence and nothing else.
-- Live: `scripts/queue_guard.py` SPEC-S1 prices cold start rather than asserting the mechanism. Boot
-  boundaries come from gaps in the `ServerMetrics` snapshot loop, which runs whether or not traffic
-  does — that is what makes it a restart detector and not an idleness detector. The admin-API path
-  cannot see that table, so it falls back to stretches of ledger silence and says which it used. A
-  router that kept its scores shows no difference; the delta is the price of the gap.
-
----
-
-## SPEC-R1 — refuse only at the fleet bound
-
-> "I think currently you have a 256 global queue depth, and it's adjustable by the server admin,
-> sounds right. There's some weird per server queue cap though, which doesn't make sense in the
-> context of 1)." — #386 comment 14113, ruling 6
-
-and, from the pipeline feedback, the posture behind it: *"refusals should be somewhat rare... If a
-model isn't loaded and can't be right now, it might be in 2 minutes, so we could queue"* (comment 13300,
-step 16), and *"we shouldn't really refuse beyond some max request cap. Connections should be able to
-wait quite some time for requests to begin being served"* (step 12).
-
-**Status:** partial.
-
-**Today.** `queue_global_depth = 256` (`config.py:346`), admin-adjustable — the knob as described, and
-`queue_wait_timeout_s = 600.0` (#409) is the patience bound, which the ruling does not object to. The
-per-machine cap is `queue_per_server_factor = 10` × that machine's `max_concurrent`
-(`scheduler.py:278`) → `503 queue_full`, and `acquire_slot` refuses on whichever cap is hit first. So a
-single one-slot machine turns callers away at 10 waiting while the fleet bound is nowhere near it.
-
-In a global-queue world a waiter is no longer "this machine's waiter", which is what makes the
-per-machine cap an artifact. But it currently bounds two real things, and a redesign has to **replace
-both rather than delete the line**: it keeps one saturated machine's backlog from eating the whole 256,
-and it bounds the fleet-wide queue scans (`parked(server_id)`, §5 of `routing.md`).
-
-**Proves it.**
-- Simulated: `tests/test_design_queue_shape.py::test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached`
-  — **xfail (SPEC-R1).** Refused at a fleet-wide depth far below `queue_global_depth`.
-- Live: `scripts/queue_guard.py` SPEC-R1 — refusals by `error_class`, where `queue_full` is the
-  per-machine cap answering and `queue_timeout` is the patience bound answering. #341's
-  `admission_note` is counted too, since it names which hosts admission ruled out and under which rule,
-  so a refusal steered away from a capped host is visible even when the refusal was answered for another
-  reason.
-
-  Live 24 h: **match** — 137 refusals, none `queue_full`, 81 of them `queue_timeout`. That is a
-  statement about this window's offered load, not about the code: the cap never fired here because no
-  machine's own queue got near its factor. The simulated test shows what happens when it does.
-
----
+**Today.** `previous_response_id` is a hard route: `routing/displacement.py` states the chain is "out of
+scope and stays a hard constraint" — one candidate machine, `503 sticky_target_unavailable` when that server
+is offline or disabled (`proxy/router.py`), never a flip candidate. Resumability is bounded by `conv_ttl_s`
+(1800 s), not by what the engine's cache can still answer. The ruling answers #355: a chain may re-home, it
+must not fail.
+**Proves it.** `tests/test_design_thrash.py::test_a_chain_returns_to_the_machine_that_holds_its_prefix` —
+**green control** (the pin's purpose must not regress while the hard route is relaxed);
+`test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone` — **xfail (SPEC-C1)**. Live:
+`scripts/queue_guard.py` SPEC-C1 — holds against what they saved, chain-death refusals, and turn gaps
+against the `warm_gate_ms` a resumption paid.
+**Measured:** **info** — 101 holds, median 63.8 s, max 300.0 s, 4,527 s of re-prefill bought back on 516
+conversations; **0 `sticky_target_unavailable` refusals** in that window; 646 turns returned after more than
+a minute, of which 1 paid a cold load window. Pins are holding: 4,277 turns served by their pinned server
+against 69 that moved.
 
 ## The residency rules
 
-The maintainer's residency rule, from the same conversation, covers a mechanism the six numbered
-rulings do not: a machine holding a model should stay with it, serving the requests that want it, for a
-reasonable time, until other factors make switching worth it — and a caller should never be made to
-wait for a model to load on a machine when another machine could take it now.
-
-It is recorded here rather than quoted, because no verbatim record of *this* rule exists. The fairness
-half of the same mechanism now has one — #472 quotes the maintainer directly, and `SPEC-F1`–`F4` carry
-it — which makes the gap here conspicuous rather than permanent: the rotation is ruled in the
-maintainer's own words, while "a reasonable time" for a hold is still this file's summary of a
-conversation. A verbatim record is needed here before any residency change is scheduled against the
-rule. What follows is therefore **decision pending** — not on the rule, which is clear, but on whether
-these three findings are what "a reasonable time" means in practice, and in which order they are fixed.
+**The residency rule is a paraphrase, and it says so** where it is stated — see `routing-principles.md`.
+The fairness rulings below have a verbatim record (#472 quotes the maintainer directly); this half does not,
+which makes the gap conspicuous rather than permanent. So the three entries here are **decision pending**:
+not on the rule, which is clear, but on whether these findings are what "a reasonable time" means, and in
+which order they are fixed. A verbatim record is needed before a residency change is scheduled against it.
 
 ### SPEC-H1 — a hold should end when the machine stops changing hands
 
-**Status:** contradicted, by measurement. #446 is open: on a saturated machine a residency hold still
-runs to the `conv_residency_hold_cap_s = 300` ceiling, because grace (`conv_residency_grace_s = 10`) and
-window release (`conv_residency_window_s = 60`) cannot fire while the same pair of conversations keeps
-changing hands. The hold's whole purpose is to be a short intervention; the ceiling is what it hits
-instead. `routing/residency.py`.
-
-**Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against
-`conv_residency_hold_cap_s` taken from the router being measured, and the endings the router recorded
-(`grace-elapsed`, `window-elapsed`, `cap-spent`). `tests/sim_fleet.py` charges an agent for holding a
-machine (`cold_chain_ms` per new conversation), so "held too long" is a number rather than an impression.
-
-Live 24 h: **gap** — 101 holds, median 63.8 s, and **22 of them ran to the 300 s cap** while `grace-elapsed`
-fired 22 times and `window-elapsed` 30. The cap is the ending that is firing most often, which is the
-shape #446 describes.
-
-Read together with #472: a hold that runs to the cap is not just an expensive wait for one caller, it is
-the window in which other conversations are served on the machine the caller is being held for. Live 48 h
-(`SPEC-F1`): the loneliest held caller watched **19 other turns from 14 different conversations** go by
-inside its own hold. "The machine stops changing hands" is therefore not a property of the pair alone —
-it is a property of who else is asking.
+**Rule.** [SPEC-H1](routing-principles.md).
+**Status:** contradicted, by measurement.
+**Today.** On a saturated machine the two intended endings — `conv_residency_grace_s = 10`,
+`conv_residency_window_s = 60` — cannot fire while the same pair of conversations keeps changing hands, so
+the hold runs to `conv_residency_hold_cap_s = 300`. `routing/residency.py`; #446 is open.
+**Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
+router being measured, and the endings recorded on the rows. `tests/sim_fleet.py` charges an agent for
+holding a machine (`cold_chain_ms` per new conversation), so "held too long" is a number.
+**Measured:** **gap** — 101 holds, median 63.8 s, **22 ran to the 300 s cap**, against 22 `grace-elapsed`
+and 30 `window-elapsed`. Read with SPEC-F1: the loneliest held caller watched 19 other turns from 14
+conversations inside its own hold — "the machine stops changing hands" is a property of who else is asking.
 
 ### SPEC-H2 — the reason a hold was declined must describe the arrival
 
-**Status:** contradicted. #465 is open: `residency_declined_by: below-floor` records the *resident*
-conversation's size, while the column reads, to anyone answering "why was this caller not held", as
-though the arrival were below the `conv_residency_floor_chars = 32_768` floor. A ledger column that
-mis-describes its own subject is worse than a missing one, because the reader draws a conclusion from it.
-
-**Proves it.** `scripts/queue_guard.py` SPEC-H2 counts `residency_declined_by` across the window and
-reports `gap` for every `below-floor` row, because each one is a written verdict about a request the
-router never measured. Live 24 h: **gap** — 51 `below-floor` rows out of 1,387 rows that consulted
-residency (with `window-elapsed` 30, `grace-elapsed` 22, `over-capacity` 6). #465 measured 10 of 16 rows
-on a 1-slot machine; on the live fleet the ratio is smaller but the volume is not marginal.
+**Rule.** [SPEC-H2](routing-principles.md).
+**Status:** contradicted.
+**Today.** `residency_declined_by: below-floor` records the **resident** conversation's size, while the
+column reads as though the arrival were below `conv_residency_floor_chars = 32_768`. A ledger column that
+mis-describes its own subject is worse than a missing one. #465 is open.
+**Proves it.** `scripts/queue_guard.py` SPEC-H2 counts `residency_declined_by` across the window and reports
+`gap` for every `below-floor` row, each one a written verdict about a request the router never measured.
+**Measured:** **gap** — 51 `below-floor` rows of 1,387 rows that consulted residency (`window-elapsed` 30,
+`grace-elapsed` 22, `over-capacity` 6). #465 measured 10 of 16 rows on a 1-slot machine.
 
 ### SPEC-H3 — the price gate must be consulted for the class of hold it exists to stop
 
-**Status:** contradicted. #466 is open: the price gate is never consulted for the most expensive class
-of hold — exactly the holds the gate was added to price. #438 is the companion finding: the residency
-shadow charges a hold for three turns and credits it with one re-prefill, so its enforce ratio
-(`conv_residency_enforce_ratio`) is unreachable on any decode-dominated fleet, which means a gate
-calibrated against the shadow can never open. Both live in `routing/residency.py`.
-
-**Proves it.** `scripts/queue_guard.py` SPEC-H3 compares the wait the window's holds actually cost
-against the number of `price` declines the router recorded, and prints `conv_residency_enforce_ratio`
-beside the verdict so a gate that never fires is not read as a gate that is working.
-
-Live 24 h: **gap** — 101 holds cost **12,584 s of caller wait** and were credited with **4,527 s** of
-re-prefill avoided (the same 101 rows carry both numbers, so the comparison is direct), against **0**
-`price` declines, with `conv_residency_enabled` true and `conv_residency_enforce_ratio` **0.0** on the
-running instance. The mechanism spent 2.8 s of someone's wait for every 1 s of prefix it saved, under a
-gate configured never to refuse anything.
-
----
+**Rule.** [SPEC-H3](routing-principles.md).
+**Status:** contradicted.
+**Today.** The gate is never consulted for the most expensive class of hold. #438 is the companion: the
+shadow charges a hold for three turns and credits one re-prefill, so `conv_residency_enforce_ratio` is
+unreachable on a decode-dominated fleet and a gate calibrated against the shadow can never open.
+`routing/residency.py`; #466, #438 open.
+**Proves it.** `scripts/queue_guard.py` SPEC-H3 compares the wait the window's holds cost against the
+`price` declines recorded, printing `conv_residency_enforce_ratio` beside the verdict so a gate that never
+fires is not read as one that works.
+**Measured:** **gap** — 101 holds cost **12,584 s** of caller wait and were credited with **4,527 s** of
+re-prefill avoided (the same rows carry both), against **0** `price` declines, with
+`conv_residency_enabled` true and `conv_residency_enforce_ratio` **0.0**: 2.8 s of someone's wait per 1 s of
+prefix saved, under a gate configured never to refuse anything.
 
 ## Fairness over one warm machine
 
-Four entries from one ruling, given in the conversation of 2026-11-25 and recorded on
-[#472](https://github.com/boristsr/buncha.ai/issues/472). The mechanism is the residency
-hold, so these sit with the residency rules above rather than with the queue shape: what they add is the
-maintainer's own words about *who the machine is being held for*.
+Four entries from the rulings of 2026-11-25, recorded on
+[#472](https://github.com/boristsr/buncha.ai/issues/472). The mechanism is the residency hold,
+so they sit with the residency rules. The maintainer's own words about *who the machine is being held for*
+are quoted there; what these entries add is what the code does about them.
 
 ### SPEC-F1 — a warm machine shares itself in slices, one conversation at a time
 
-> "I would want conversations to be served in order if there's multiple conversations being held for a
-> warm conversation slot, so we're not just bouncing between conversation A and conversation B. We need
-> to ensure that conversation C gets a turn — so what I would like to see is conversation A gets a time
-> slice, then conversation B, then conversation C, then it would go back to conversation A." — #472
-
+**Rule.** [SPEC-F1](routing-principles.md).
 **Status:** partial — the order exists, the bound does not.
-
-**Today.** Nothing bounds a conversation's run of service. The queue's own key (rank, then the owner
-flag, then arrival, then sequence — `ServerScheduler._ruled_order`) rotates conversations whose demand
-is continuous, and with three conversations asking at the same rate it produces exactly the ruled order:
-`A B C A B C`, measured and green in the corpus. What nothing does is *end* one conversation's turn,
-because "its turn is over" has no definition anywhere in the code. `conv_residency_window_s = 60` bounds
-how long a **hold** may protect a resident from being displaced; it says nothing about how long a
-resident may keep serving once it has the machine. So a caller with a backlog already in flight — or one
-that simply keeps asking — defines its own slice, and the rotation the ruling asks for becomes a function
-of how many requests each client happens to have outstanding.
-
-**Proves it.**
-
-- `tests/test_design_fairness.py::test_conversations_with_equal_demand_are_served_one_at_a_time` —
-  **green control**. The rotation the ruling asks for is what the router does when every conversation
-  asks at the same rate, which keeps this entry about the **bound** rather than about whether the order
-  can appear at all.
-- `scripts/queue_guard.py` SPEC-F1 — **the live read, and the red one**: the longest unbroken run of one
-  conversation per (machine, model), the engine time it held, and whether any other conversation was
-  refused or waiting inside that run.
-
-No red simulated test is written, deliberately, and the reason belongs here rather than in a commit
-message: the monopoly does not reproduce in a rig, and making one appear would require a rule the ruling
-does not state. Under one queue ordered by rank then arrival (#386 ruling 2), a request that queued
-behind twelve others *should* wait for them. A simulated monopolist can therefore only be built by
-rigging the harness, and a test that fails for the harness's reasons teaches nobody anything. This entry
-is measured where the monopoly actually happens — the same division of labour as SPEC-H1–H3, which are
-likewise live-only proofs.
-
-Live 48 h: **gap** — 2 of 8 pairs held one conversation for two turns or more past the 60 s bound
-**while another conversation was refused or waiting**: 112 turns / 1,230 s of the machine on
-`box-anon` x qwen3.8-flash-next-unsloth-ud-iq2_xs, and the loneliest held caller watched **19
-other turns from 14 different conversations** before its own was served. Runs of five turns or more held
-**52–57 %** of the machine time on the two strata boxes. Two counts are kept apart on purpose: a run of
-**one** turn past the bound is not a monopoly — a message is never preempted — and on
-`box-anon` x Qwen3.5-4B-MLX-8bit, where a turn's p50 is 75 s, 58 of 443 turns exceed 60 s by themselves.
-That number is why the slice's *unit* is a decision and not a tuning value: see SPEC-F3.
+**Today.** Nothing bounds a conversation's run of service. The queue's own key (rank, then the owner flag,
+then arrival, then sequence — `ServerScheduler._ruled_order`) rotates conversations whose demand is
+continuous, and with three conversations asking at the same rate it produces exactly the ruled order. What
+nothing does is *end* a conversation's turn, because "its turn is over" has no definition in the code.
+`conv_residency_window_s = 60` bounds how long a **hold** may protect a resident; it says nothing about how
+long a resident may keep serving.
+**Proves it.** `tests/test_design_fairness.py::test_conversations_with_equal_demand_are_served_one_at_a_time`
+— **green control**, keeping this entry about the bound rather than about whether the order can appear at
+all. `scripts/queue_guard.py` SPEC-F1 — **the live read, and the red one**: the longest unbroken run of one
+conversation per (machine, model), the engine time it held, and whether another conversation was refused or
+waiting inside it. No red simulated test is written deliberately: under rank-then-arrival, a request queued
+behind twelve others *should* wait, so a simulated monopolist could only be built by rigging the harness —
+the same division of labour as SPEC-H1–H3.
+**Measured** (48 h to 2026-11-25 13:46 UTC, same instance, 6,125 rows, 8 machines with traffic): **gap** —
+2 of 8 pairs held one conversation two turns or more past the 60 s bound **while another conversation was
+refused or waiting**: 112 turns / 1,230 s on `box-anon` x qwen3.8-flash-next-unsloth-ud-iq2_xs, and
+the loneliest held caller watched 19 other turns from 14 conversations. Runs of five turns or more held
+**52–57 %** of machine time on the two strata boxes. A run of **one** turn past the bound is kept apart: a
+message is never preempted (SPEC-Q4), and on `box-anon` x Qwen3.5-4B-MLX-8bit, where a turn's p50 is 75 s, 58
+of 443 turns exceed 60 s by themselves. That is why the slice's unit is a decision: SPEC-F3.
 
 ### SPEC-F2 — priority outranks the machine's turn order
 
-> "Priority decides … [my A/B/C example] was assumed that those were all equal priority, so if
-> conversation D came in at a higher priority, it would win." — #472
-
+**Rule.** [SPEC-F2](routing-principles.md).
 **Status:** contradicted, by the residency path. #473's first item is the fix.
-
-**Today.** Rank decides **inside** the queue — `_ruled_order` puts rank ahead of arrival — and a held
-High request never reaches the queue holding that rank. `proxy/router.py` awaits the residency hold
-*before* `acquire_slot` (#439 moved it there deliberately, so a hold is not paid for by a slot), which
-means a High caller held for a warm machine re-enters the queue by its new arrival time, behind the
-medium traffic it should outrank. Measured on a 1-slot machine with a medium backlog queued and one High
-request arriving behind it: **served fifth of seven**, against **second of seven** on the same fleet with
-residency off. `conv_residency_hold_cap_s = 300` bounds the damage but does not restore the standing —
-the cap is a starvation floor, not the ladder. The ladder itself is #386 ruling 2's:
-Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low.
-
-**Proves it.**
-
-- `tests/test_design_fairness.py::test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_in_play`
-  — **xfail (SPEC-F2)**, with the measured position in the failure text.
-- `tests/test_design_fairness.py::test_rank_orders_the_queue_when_no_hold_is_in_play` — **green
-  control**: the queue's own order is rank-first, so the red test above cannot be read as "priority is
-  ignored"; it is about what happens *before* the queue.
-- `scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by the key's tier and
-  counts holds at the cap per tier. Live: **`nodata`** on the API path — the request window carries no
-  tier column (#471); `--data-dir` sees it.
+**Today.** Rank decides **inside** the queue, and a held High request never reaches the queue holding that
+rank: `proxy/router.py` awaits the residency hold before `acquire_slot` (#439 put it there so a hold is not
+paid for by a slot), so a held High caller re-enters by its new arrival time, behind the medium traffic it
+should outrank. `conv_residency_hold_cap_s = 300` bounds the damage without restoring the standing.
+**Proves it.** `tests/test_design_fairness.py::test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_in_play`
+— **xfail (SPEC-F2)**, with the measured position in the failure text;
+`test_rank_orders_the_queue_when_no_hold_is_in_play` — **green control**, so the red test cannot be read as
+"priority is ignored". `scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by tier.
+**Measured:** simulated, 1-slot machine, medium backlog queued, one High arrival behind it: **served fifth
+of seven**, against **second of seven** on the same fleet with residency off. Live: **nodata** on the
+admin-API path — no tier column (#471); `--data-dir` sees it.
 
 ### SPEC-F3 — the slice boundary beats the connection pin, and the re-prefill it costs is intended
 
-**Status:** decision pending — #472's open half. No test, because no rule is settled yet.
+**Rule.** [SPEC-F3](routing-principles.md).
+**Status:** decision pending — #472's open half. No test, because no rule is settled.
+**Today.** No slice exists to beat anything, so today the pin and the residency window both outrank a
+boundary that has not been drawn. Two things must be ruled before this entry can carry a test:
+1. **What a slice is made of** — turns, wall-clock seconds, engine seconds, or the smaller of two. The live
+   numbers make it a real choice: a 5-turn slice is 41 s of machine time at the median on the strata boxes
+   and 375 s on `box-anon`'s slow pair, while a 60-second slice cannot bind there at all — 95 % of that pair's
+   turns are already longer than 60 s, and nothing preempts a message in flight (SPEC-Q4).
+2. **What a boundary costs** — #438 and #466: the shadow charges a hold three turns and credits one
+   re-prefill, and `conv_residency_enforce_ratio` is **0.0** live, so the router cannot currently say what
+   cutting a run short is worth. A rotation with no price is a rotation that cannot be tuned, only argued
+   about.
 
-The ruling's own arithmetic is about paying a prefill less often, not never: ending a conversation's turn
-mid-run costs the next visit a cold prefix, and the point of slicing is to pay that **"1/10th or 1/100th
-of the time"** instead of on every message. That only works if the boundary is *allowed* to break the
-pin — SPEC-C1's pin exists precisely to keep a conversation on the machine holding its prefix, and a
-rotation hands the machine to somebody else. So the cost is intended, bounded, and paid by design.
-
-Two things must be ruled before this entry can carry a test:
-
-1. **What a slice is made of** — turns, wall-clock seconds, engine seconds, or the smaller of two. The
-   live numbers make this a real choice rather than a naming one: a 5-turn slice is 41 s of machine time
-   at the median on the strata boxes and 375 s on `box-anon`'s slow pair, while a 60-second slice cannot
-   bind there at all — 95 % of that pair's turns are already longer than 60 s, and nothing preempts a
-   message in flight, so a time slice becomes "one message, whatever it costs". The options and their
-   measured consequences are laid out on #472.
-2. **What a boundary costs** — #438 and #466: the residency shadow charges a hold three turns and
-   credits it one re-prefill, and `conv_residency_enforce_ratio` is **0.0** on the live instance, so the
-   router cannot currently say what cutting a run short is worth. A rotation with no price attached is a
-   rotation that cannot be tuned, only argued about.
-
-When the unit is ruled, SPEC-F1's live threshold becomes that unit and a corpus test joins this entry.
-Meanwhile SPEC-F1 measures runs in turns *and* engine seconds, which is unit-independent.
+**Proves it.** Nothing yet. When the unit is ruled, SPEC-F1's live threshold becomes that unit and a corpus
+test joins this entry; meanwhile SPEC-F1 measures runs in turns *and* engine seconds, which is
+unit-independent.
 
 ### SPEC-F4 — a newcomer gets no carve-out: under load it is refused
 
-> "26 conversations seems like a weird edge case where essentially that server is now overloaded, so I
-> would expect new conversations to either be refused or timed out. I would lean towards time out at the
-> moment. We can implement caps later." — #472
-
+**Rule.** [SPEC-F4](routing-principles.md).
 **Status:** contradicted — in the direction. A refusal happens; the wrong request gets it.
+**Today.** `queue_wait_timeout_s = 600` evicts the waiters queued **longest**, so a deep backlog clears room
+for the most recent arrival and refuses the ones that asked first — the reverse of "new conversations …
+refused or timed out". No admission carve-out exists for a conversation that has never been served, which is
+as ruled; what is wrong is that patience acts as a jump-the-queue. #342 is the argument for fixing it at
+admission rather than by tuning eviction.
+**Proves it.** `tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
+— **xfail (SPEC-F4)**. No live check is invented: the refusal posture of a running fleet is SPEC-R1's
+measurement, and a second check over the same rows would give one number two names.
+**Measured:** simulated, 1-slot machine, 28 turns queued from two conversations, patience cut to 1 s: 21 of
+the 28 refused, and the request issued **last of all** was served.
 
-**Today.** `queue_wait_timeout_s = 600` evicts the waiters that have been queued **longest**, so a deep
-backlog clears room for the most recent arrival and refuses the ones that asked first — the reverse of
-"new conversations … refused or timed out". Measured on a 1-slot machine with 28 turns queued from two
-conversations and patience cut to 1 s: 21 of those 28 were refused, and the request issued **last of
-all** was served. There is no admission carve-out for a conversation that has never been served, which
-is as ruled; what is wrong is that patience acts as a jump-the-queue mechanism. #342 (bound how many
-requests one key may have waiting at once) is the argument for fixing this at admission rather than by
-tuning eviction.
+## SPEC-R1 — refuse only at the fleet bound
 
-**Proves it.**
-`tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
-— **xfail (SPEC-F4)**; the refusal counts and which request was served are in the failure text. No live
-check is invented for this entry: the refusal posture of a running fleet is SPEC-R1's measurement, and a
-second guard check over the same rows would only give one number two names.
+**Rule.** [SPEC-R1](routing-principles.md).
+**Status:** partial.
+**Today.** `queue_global_depth = 256`, admin-adjustable — the knob as described — and
+`queue_wait_timeout_s = 600.0` (#409) is the patience bound, which the ruling does not object to. The
+per-machine cap is `queue_per_server_factor = 10` × that machine's `max_concurrent` (`routing/scheduler.py`)
+→ `503 queue_full`, and `acquire_slot` refuses on whichever cap is hit first: a one-slot machine turns
+callers away at 10 waiting while the fleet bound is nowhere near it. In a global-queue world a waiter is no
+longer "this machine's waiter", which is what makes the cap an artifact — but it currently bounds two real
+things, and a redesign must **replace both rather than delete the line**: one saturated machine's backlog
+eating the whole 256, and the fleet-wide `parked(server_id)` scans.
+**Proves it.** `tests/test_design_queue_shape.py::test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached`
+— **xfail (SPEC-R1)**. Live: `scripts/queue_guard.py` SPEC-R1 — refusals by `error_class`, plus #341's
+`admission_note`, which names which hosts admission ruled out and under which rule.
+**Measured:** **match** — 137 refusals, none `queue_full`, 81 `queue_timeout`. That is a statement about this
+window's offered load, not about the code: the cap never fired because no machine's queue got near its
+factor. The simulated test shows what happens when it does.
+
+## SPEC-R2 — a cold load is waited out, and a doomed load is paid once
+
+**Rule.** [SPEC-R2](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `routing/warmth.py`: a load the engine reports as loading is waited out for
+`warm_wait_timeout_s = 120`, and while it is loading the caller is answered `503 model_warming` with a
+`Retry-After` rather than stepped over. A wait that runs out records a load failure, and the refusal that
+follows it is its own class, `model_load_failed`; `warmth.load_failed` remembers the pair for
+`warm_cooldown_s`, so later waiters do not pay the same doomed load. The memory ends on evidence, not on the
+guard switch.
+**Proves it.** Witness: `tests/test_warm_guard.py::test_a_failed_load_is_remembered_so_no_waiter_pays_the_wait_twice`,
+`tests/test_admission_note.py::test_a_load_the_engine_failed_is_named_on_the_refusal_that_never_asks_again`.
+Design proof would need a fleet where a load genuinely fails: `scripts/loadtest` `fake_engine` is the
+nearest tool.
+
+## SPEC-R3 — a caller who hangs up stops the router's work
+
+**Rule.** [SPEC-R3](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `proxy/router.py`: a client socket close cancels the waiter out of the queue, and #322 extended
+it mid-attempt — the abandoned dispatch returns its slot, names the caller, and records `499
+client_cancelled` rather than a transport failure, with no failover and no health penalty.
+**Proves it.** Witness: `tests/test_client_cancel.py::test_client_socket_close_cancels_queued_waiter`,
+`tests/test_client_cancel.py::test_abandoned_dispatch_returns_its_slot_and_names_the_caller`. Note the
+record-keeping half is deliberately kept: `499` rows retain `server_id` and real `warm_gate_ms`, so a
+departed caller's admission cost is visible.
+
+## SPEC-R4 — a refusal never exposes another tenant's machine
+
+**Rule.** [SPEC-R4](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** Refusal bodies are message ids resolved per language (#353) and name no shared server's load
+state; the machines ride the log line. A note may name a machine only where it is the one this caller should
+wait on (#341).
+**Proves it.** Witness: `tests/test_admission_note.py::test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt`,
+`tests/test_admission_note.py::test_a_capacity_refusal_names_the_offline_machine_the_caller_is_not_told_about`.
+
+## SPEC-S1 — what a machine is good at should survive a restart
+
+**Rule.** [SPEC-S1](routing-principles.md).
+**Status:** not built.
+**Today.** `routing/metrics.py` is "in-memory per-server metrics with EWMA" and snapshots to `ServerMetrics`
+every 60 s for the dashboard — **nothing loads it back**. A restart starts scoring from scratch, so the
+first request after a boot is decided without a measurement the process had already paid for. The related
+unbuilt asks (benchmark at registration, a benchmark button) are #413.
+**Proves it.** `tests/test_design_state.py::test_the_router_still_avoids_the_slow_box_after_a_restart` —
+**xfail (SPEC-S1)**; `test_a_box_measured_slower_is_not_the_one_the_next_request_is_sent_to` — **green
+control**, so the red test is about persistence and nothing else. Live: `scripts/queue_guard.py` SPEC-S1
+prices cold start; boot boundaries come from gaps in the snapshot loop, which runs whether or not traffic
+does — a restart detector, not an idleness detector.
+**Measured:** **match** — 3 boots priced, +2,544 ms mean wait after a boot against the hour before
+(ledger-silence boundaries on the API path).
+
+## What a machine may be believed to be
+
+`SPEC-E*` entries have no queue behaviour to slice: they decide what the router is allowed to conclude, and
+every other entry depends on those conclusions. They are the most heavily tested rules in the repo and the
+least tested as *design*.
+
+### SPEC-E1 — warm beats score
+
+**Rule.** [SPEC-E1](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `routing/scoring.py` ranks a warm candidate above an eligible cold one regardless of EWMA
+latency; the capability tier outranks warmth, and a proven-absent route outranks both.
+**Proves it.** Witness: `tests/test_routing_units.py::test_scoring_warm_beats_cold_even_if_cold_is_faster`,
+`tests/test_capability_routing.py::test_the_capability_tier_outranks_the_warm_preference`.
+
+### SPEC-E2 — absence of evidence is not evidence of absence
+
+**Rule.** [SPEC-E2](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** A capability answering `false` excludes; no answer keeps the machine and ranks it last (§4 of
+`routing.md`); `unmeasured` is its own state and never folds into `unsupported` (#64, #239).
+`proxy/eligibility.py`, `proxy/route_matrix.py`.
+**Proves it.** Witness: `tests/test_route_matrix.py::test_a_door_that_was_not_probed_leaves_its_routes_unmeasured`,
+`tests/test_thrash_analytics.py::test_a_server_neither_path_can_read_is_unmeasured`.
+
+### SPEC-E3 — an answer's source decides its authority
+
+**Rule.** [SPEC-E3](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `proxy/route_matrix.py` and `proxy/eligibility.py`: `origin-answer` and `known-by-version` may
+exclude and may skip a load; a `native-read` inference may cancel a probe and rank, never exclude; a
+declared word outranks a probe, a live answer outranks a stored verdict, and proven-absent removes the
+machine from candidacy (#305, #317, #327, #330).
+**Proves it.** Witness: `tests/test_route_knowledge.py::test_a_version_is_matched_only_where_the_table_was_measured_at_that_version`,
+`tests/test_route_gap_memory.py::test_answering_the_route_otherwise_is_positive_knowledge`. The 2026-11-04
+amendments that widened this are themselves reversals of #305's narrower boundary, logged on #309.
+
+### SPEC-E4 — resident is what three current facts agree on
+
+**Rule.** [SPEC-E4](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `routing/startability.py`: residency is the union of this process's warm flags, the engine's
+load-state answer, and models in flight on the scheduler, projected one-way into the scheduler with the
+deadline of the claim each mirrors. `unknown` is never `loadable`, and an engine calling a model absent does
+not lift a router's hold (#366, #397).
+**Proves it.** Witness: `tests/test_startability.py::test_no_fact_is_unknown_and_never_loadable`,
+`tests/test_startability.py::test_the_projection_expires_when_the_warm_proof_does`,
+`tests/test_startability.py::test_a_model_in_flight_here_is_resident_whatever_the_mirror_says`.
+
+### SPEC-E5 — inference about a one-model machine only ever turns the flag on
+
+**Rule.** [SPEC-E5](routing-principles.md).
+**Status:** implemented, guarded as behaviour.
+**Today.** `proxy/single_model.py`: discovery may set `single_model_mode` true and never false, and every
+surface where naming the value is a decision stamps `single_model_human_set_at`, after which inference
+refuses to run.
+**Proves it.** Witness: `tests/test_single_model_inference.py::test_a_human_stamped_flag_is_never_touched_by_the_first_fingerprint`,
+`tests/test_single_model_inference.py::test_lmstudio_that_cannot_answer_is_a_stated_absence`.
 
 ---
 
@@ -522,25 +459,27 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 
 | Ticket | Asks | Where it touches |
 |---|---|---|
-| #472 | What is a conversation's slice made of — turns, wall-clock seconds, engine seconds, or the smaller of two — and where a bounded slice sits against the connection pin | SPEC-F1's bound, all of SPEC-F3, and by extension SPEC-M1's model slice and SPEC-H1's window. The rotation, the priority ruling and the no-carve-out ruling are **answered** (SPEC-F1, F2, F4); only the unit is open |
-| #375 | Is a single-model engine's last-served model a residency fact, or only a hint? | SPEC-M1, SPEC-H1 |
-| #342 | Bound how many requests one key may have waiting at once | SPEC-Q1's replacement for the per-machine cap: it bounds a backlog that is no longer a machine's, so it belongs with the global queue's shape |
+| #472 | What a conversation's slice is made of — turns, wall-clock seconds, engine seconds, or the smaller of two — and where a bounded slice sits against the connection pin | SPEC-F1's bound, all of SPEC-F3, and by extension SPEC-M1's model slice and SPEC-H1's window. The rotation, the priority ruling and the no-carve-out ruling are **answered** (SPEC-F1, F2, F4); only the unit is open |
+| #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — making it bind turns a refusal the caller could have had into a queue wait |
+| #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
+| #375 | Is a single-model engine's last-served model a residency fact, or only a hint? | SPEC-M1, SPEC-H1, SPEC-E4 |
+| #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |
 | #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered by ruling 3** (yes); needs the answer posted before the ticket closes |
-| #413 | Benchmark at registration; a benchmark button | SPEC-S1: a persistent score and a measured score are two answers to the same question |
-| #431, #432, #435, #410, #414 | Queue and admission shaping from earlier runs | `routing.md` §6 |
+| #413 | Benchmark at registration; a benchmark button | SPEC-S1, SPEC-M4: a persistent score and a measured score are two answers to the same question |
+| #431, #432, #435, #410 | Queue and admission shaping from earlier runs | SPEC-Q3, SPEC-R1, `routing.md` §6 |
 
 ---
 
 ## The corpus and the guards
 
-Two forms per ruled behaviour, sharing this file's ids.
+Two forms per ruled behaviour, sharing these ids.
 
-**Simulated fleet.** `tests/sim_fleet.py` boots the real router against N fake engines and gives them a
-cost model — a fake engine charges itself `swap_ms` per model change and `cold_chain_ms` per new
-conversation, so "thrashing costs X" is an assertion rather than an adjective. Two measurement levels:
-scheduler-level (`bare_server`, `park_waiter`, `granted_in_order` — the real `acquire_slot` and
-`WaitQueue`, no HTTP) for award order and refusals; request-level (real router and fake engines under
-uvicorn) for pinning, residency and scores.
+**Simulated fleet.** `tests/sim_fleet.py` boots the real router against N fake engines with a cost model —
+`swap_ms` per model change, `cold_chain_ms` per new conversation — so "thrashing costs X" is an assertion
+rather than an adjective. Two measurement levels: scheduler-level (`bare_server`, `park_waiter`,
+`granted_in_order` — the real `acquire_slot` and `WaitQueue`, no HTTP) for award order and refusals;
+request-level (real router and fake engines under uvicorn) for pinning, residency and scores. A conversation
+must send its growing history (`chat(..., history=True)`), because that is what a prefix is.
 
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-R1
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2
@@ -548,15 +487,13 @@ uvicorn) for pinning, residency and scores.
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F4
 - `tests/test_design_state.py` — SPEC-S1
 
-Green controls are part of the corpus on purpose. A run of only red tests cannot tell you which part of
-a mechanism still works.
+Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a
+mechanism still works.
 
 **Live guards.** `scripts/queue_guard.py` answers the same questions from a running router's ledger, on
-demand — not on a schedule, because the point is "has the pattern changed in practice" and that is asked
-less often than a test is run.
-
-Eleven checks, sharing their ids with this file: `SPEC-Q1`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`,
-`SPEC-H1`–`H3`, `SPEC-F1`, `SPEC-F2`, `SPEC-R1`, `SPEC-S1`.
+demand — not on a schedule, because "has the pattern changed in practice" is asked less often than a test is
+run. Eleven checks, sharing their ids: `SPEC-Q1`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`,
+`SPEC-F1`, `SPEC-F2`, `SPEC-R1`, `SPEC-S1`.
 
 ```bash
 python -m scripts.queue_guard --data-dir ~/router-data                    # last 24 h, text
@@ -567,12 +504,19 @@ python -m scripts.queue_guard --strict                                    # exit
 ```
 
 Verdicts are `match` · `gap` · `info` · `nodata`, and `nodata` with a reason is preferred to a generous
-`match` on evidence that is not there — a quiet fleet must not read as a compliant one. The two data
-paths see different amounts: `--data-dir` reads every ledger column, while the admin API exposes no
-priority tier and no machine-owner column, so SPEC-P1's and SPEC-F2's tier comparisons report `nodata`
-there and say so. The ruling thresholds come from the router being measured (`GET /admin/api/v1/settings` on the API
-path, the persisted `Setting` rows on the ledger path), and a number the reader could not read live is
+`match` on evidence that is not there — a quiet fleet must not read as a compliant one. The two data paths
+see different amounts: `--data-dir` reads every ledger column, while the admin API exposes no priority tier
+and no machine-owner column, so SPEC-P1's and SPEC-F2's tier comparisons report `nodata` there and say so
+(#471). Thresholds come from the router being measured, and a number the reader could not read live is
 labelled as an assumed default. Read-only: ledger reads and three admin GETs.
+
+**Coverage of the 29 rules.** Ten ids have a design-corpus test; eleven have a live guard check; the
+remaining ids — the `E` facet, and the admitted-then-ratified `Q2–Q4`, `P3`, `M2–M4`, `R2–R4`, `E5` — are
+guarded as **behaviour** by the witness tests named in their entries, which keep the behaviour from
+breaking but cannot say the design is met. SPEC-F3 has no proof of any kind until #472 answers.
+`tests/test_routing_spec_currency.py` enforces that the ids in the principles file, this file, the corpus
+and the guard agree, that every entry states a status from the declared vocabulary, names a proof or says
+what is missing, and that each principle stays short enough to quote.
 
 **First live read** (24 h to 2026-11-25 12:24 UTC, https://router.example, 4,537 rows over 6
 machines; kept as a baseline file so `--baseline` can answer "what moved since"):
@@ -589,13 +533,13 @@ machines; kept as a baseline file so `--baseline` can answer "what moved since")
 | SPEC-R1 | match | 137 refusals, 0 `queue_full`, 81 `queue_timeout` |
 | SPEC-S1 | match | 3 boots priced, +2,544 ms mean wait after a boot against the hour before (ledger-silence boundaries) |
 
-The two fairness checks joined after that run and were first read over **48 h to 2026-11-25 13:46 UTC**
-on the same instance (6,125 rows, 8 machines with traffic):
+The two fairness checks joined after that run and were first read over **48 h to 2026-11-25 13:46 UTC** on
+the same instance (6,125 rows, 8 machines with traffic):
 
 | Check | Verdict | Measured |
 |---|---|---|
 | SPEC-F1 | gap | 2 of 8 pairs held one conversation two turns or more past the 60 s bound while another was refused or waiting; worst 112 turns / 1,230 s (#472) |
 | SPEC-F2 | nodata | the admin API carries no key tier (#471); the simulated corpus is red on the rule |
 
-`docs/routing.md` §13 stays the place knob defaults are stated; this file names a knob only to say what
-was ruled about it.
+`docs/routing.md` §13 stays the place knob defaults are stated; this file names a knob only to say what was
+ruled about it.

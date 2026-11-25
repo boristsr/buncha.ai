@@ -9,13 +9,14 @@ cost, and which measurement showed the effect. Read this file to know what the r
 #309's comments to know why it came to do that, and to see a rule that has been reversed. Changing
 routing without reading §11 first is how a change silently undoes a decision the maintainer made.
 
-Two other documents own surfaces this one touches, and neither is restated here:
+Other documents own surfaces this one touches, and none of them is restated here:
 
 | | |
 | --- | --- |
 | [`docs/api.md`](api.md) | The **caller-visible** surface: endpoints, request bodies, the refusal table, `Retry-After` shapes, realtime protocol. What a client codes against. |
 | [`docs/settings.md`](settings.md) | Every settings key, its environment variable, and its full meaning. §13 lists only the knobs this path reads and their defaults. |
 | [`docs/admin-api.md`](admin-api.md) §4.4e | The route matrix as an operator reads it: the server card, REST, MCP. |
+| [`docs/routing-principles.md`](routing-principles.md) + [`docs/routing-spec.md`](routing-spec.md) | The **design contract**: what was ruled, in the maintainer's words, and whether the code matches it. §11's bullets carry those `SPEC-*` ids; this file stays what happens today. |
 
 ## 1. What this file is, and what it is not
 
@@ -841,85 +842,99 @@ A rule below is a decision. Changing one is a **reversal**, which needs the main
 triage rule, #295): it goes on #309 as a new log entry, and #309's `decision` label is where a
 maintainer looks for what waits on them.
 
-* Warm tier beats score — a warm node always beats an eligible cold one.
-* A capability that answers `false` excludes; an unknown capability is kept (#64).
-* `unmeasured` must never read as unsupported (#239, #66).
-* A verdict's source decides its authority: `origin-answer` and `known-by-version` may exclude and may
-  skip a load (#330, 2026-11-04); a `native-read` inference may cancel a probe and rank, never
-  exclude (#317); an operator's declared word outranks a probe (#305); a live answer outranks a stored
-  verdict (#305/#233). **Two amendments on 2026-11-04 widened this**: a proven-absent route removes the
-  machine from candidacy rather than being stepped around (#327, reversing #305's narrower boundary),
-  and the shipped table carries the same authority as an origin's answer (#330).
-* A route verdict is one of three inputs — route, capability, load state (#305).
-* Sticky `previous_response_id` is a hard constraint; a pin is a preference (§5).
-* No preemption of an in-flight request.
-* A queue-timeout waiter is not retried on another server (§6) — and stays terminal **until #315**,
-  because the caller has already paid that wait.
-* **The queue's shape (#393, ruled 2026-11-09).** One `WaitQueue` for the fleet, each waiter carrying the
-  machine it was admitted against; **the award order is the policy, and it is behind
-  `fleet_wide_queue_enabled` (off)**: today the server's owner is served first on their own machine, an
-  account privilege that outranks priority itself, and under the ruled key rank decides everywhere and
-  the owner's account only breaks ties inside an equal rank. Selection stays per-machine whichever way the
-  flag is set, so the ruled order is the half that is built and the cross-machine search is the half that
-  is not.
-* A request is never parked in a queue when another candidate can **start it now** (#314, landed
-  2026-11-02); `queue_full` falls through to the next candidate (#314).
-* A keyless caller queues below all nine priority levels (#208).
-* **A key's tier bounds the rank it can be given (#402, landed 2026-11-13):** `x-priority` may order
-  within a tier, never above it, so a low-priority key cannot promote itself to a high-priority slot by
-  setting a header.
-* `single_model_mode` inference only ever turns the flag **on**, and a human-set value wins forever
-  (#255).
-* A cold load the engine reports as loading is waited out for **120 s**, then answered with a
-  `Retry-After` rather than a silent skip (#312, landed 2026-11-04; the refusal after an expired wait
-  is its own class, `model_load_failed`).
-* A failed load is remembered per server-and-model, so a queue pays one doomed load (#312).
-* **What counts as resident** is the union of three current facts — this process's warm flags, the
-  engine's own load-state answer, and the models in flight on the scheduler (#366) — and the scheduler is
-  told about it through **one-way projection, never by reaching into `warmth`** (#397). Every mirrored
-  claim carries the deadline of the claim it mirrors, so a copy cannot outlive the fact; `unknown` is
-  never folded into `loadable`, and an engine saying a model is absent does not lift a router's hold.
-* A swap the router can show is not worth it is declined before the slot, and never starves a real
-  waiter (#333). Both axes say nothing when the load evicts nothing; the ping-pong hold releases to a
-  waiter that has already waited as long as the hold has left, the rate cap releases when the machine has
-  served nothing for a whole window. **This rule does not currently reach a request already queued on
-  that machine** — the guard is consulted in the candidate walk only, so a parked waiter is granted the
-  swap the walk would have refused (#403, open as a decision: making it bind means turning a refusal the
-  caller could have had into a queue wait).
-* **A model this machine has just served gets a quiet period before it is pushed out (#400, ruled by the
-  maintainer and landed 2026-11-13):** `model_swap_quiet_period_s` (`10`). Unlike every other swap rule
-  this one **defers rather than declines** — *"eviction waits out a quiet period, it is not a refusal"* —
-  so the caller that wanted the other model is admitted to that machine's queue, pays `queue_wait_ms`,
-  and is answered `504 queue_timeout` only past the router's own patience. Its clock restarts on every
-  serve, it releases early on the same starvation floor, it is consulted last, and because the eviction
-  happens at the dispatch it is mirrored into the dispatch predicate as the `quiet` state. The
-  swap-rate cap moved from `4` to `12` in the same change and is now the backstop for pathological churn,
-  since the quiet period is what protects a resident model's cache.
-* **A machine being asked straight back to the model its last swap dropped is recorded as the rotation it
-  is, ahead of whatever else refused it (#381 Phase 1, 2026-11-18).** #333's own reason still rides the log
-  line, but the request-log verdict is `rotation` and its `shadow_lease_age_ms` is the interval between the
-  two swaps. The precedence is the whole point of filing it that way: the default fleet refuses a swap back
-  inside `model_swap_cooldown_s`, so `cooldown` would have swallowed every interval a rotation ceiling is
-  chosen from, and the shadow would have measured nothing while producing rows. **And no ceiling ships
-  until the hand-over is priced.** The ruling is that a hand-over costs swap time *plus the prefill cache it
-  discards*; the second term is what #413 measures, and #414 asks whether a measured figure may set the
-  ceiling by default or stay advisory. Until that is answered the phase has no number, and a shadow with an
-  invented default is a routing change nobody approved.
-* A load is paid **because a waiter is standing there**. A load paid for a model with no waiters is
-  allowed only on a machine doing nothing else, targets the model the fleet actually used most, is
-  priced from that pair's own history, and is **off until an operator asks** (#334, from the
-  maintainer's #313 answer of 2026-11-04: *"pre-warming should never be needed under active queue
-  conditions, but yes you can pre warm a server based on most used model when the queue is empty"*).
-* A caller that hangs up ends the router's work **mid-attempt**, not only while queued (#322,
-  reversing #169's waiting-phase-only boundary, 2026-11-04): no failover, no health penalty, and a
-  `499 client_cancelled` row rather than a transport failure.
+Each rule carries the `SPEC-*` id it shares with
+[`routing-principles.md`](routing-principles.md) (the ruled wording) and
+[`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
+guard verdict and a ticket all name the same rule (#474). Two rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file; the five
+objectives at the end of this section are the tie-breakers those rules trade between.
+
+* **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
+* **SPEC-E2.** A capability that answers `false` excludes; an unknown capability is kept (#64).
+* **SPEC-E2.** `unmeasured` must never read as unsupported (#239, #66).
+* **SPEC-E3.** A verdict's source decides its authority: `origin-answer` and `known-by-version`
+  may exclude and may skip a load (#330, 2026-11-04); a `native-read` inference may cancel a probe
+  and rank, never exclude (#317); an operator's declared word outranks a probe (#305); a live
+  answer outranks a stored verdict (#305/#233). **Two amendments on 2026-11-04 widened this**: a
+  proven-absent route removes the machine from candidacy rather than being stepped around (#327,
+  reversing #305's narrower boundary), and the shipped table carries the same authority as an
+  origin's answer (#330).
+* **SPEC-E3.** A route verdict is one of three inputs — route, capability, load state (#305).
+* **SPEC-C1.** Sticky `previous_response_id` is a hard constraint; a pin is a preference (§5).
+* **SPEC-Q4.** No preemption of an in-flight request.
+* **SPEC-Q3.** A queue-timeout waiter is not retried on another server (§6) — and stays terminal
+  **until #315**, because the caller has already paid that wait.
+* **SPEC-Q1 — the queue's shape (#393, ruled 2026-11-09).** One `WaitQueue` for the fleet, each
+  waiter carrying the machine it was admitted against; **the award order is the policy, and it is
+  behind `fleet_wide_queue_enabled` (off)**: today the server's owner is served first on their own
+  machine, an account privilege that outranks priority itself, and under the ruled key rank
+  decides everywhere and the owner's account only breaks ties inside an equal rank. Selection
+  stays per-machine whichever way the flag is set, so the ruled order is the half that is built
+  and the cross-machine search is the half that is not.
+* **SPEC-Q2.** A request is never parked in a queue when another candidate can **start it now**
+  (#314, landed 2026-11-02); `queue_full` falls through to the next candidate (#314).
+* **SPEC-P3.** A keyless caller queues below all nine priority levels (#208).
+* **SPEC-P2 — a key's tier bounds the rank it can be given (#402, landed 2026-11-13):**
+  `x-priority` may order within a tier, never above it, so a low-priority key cannot promote
+  itself to a high-priority slot by setting a header.
+* **SPEC-E5.** `single_model_mode` inference only ever turns the flag **on**, and a human-set
+  value wins forever (#255).
+* **SPEC-R2.** A cold load the engine reports as loading is waited out for **120 s**, then
+  answered with a `Retry-After` rather than a silent skip (#312, landed 2026-11-04; the refusal
+  after an expired wait is its own class, `model_load_failed`).
+* **SPEC-R2.** A failed load is remembered per server-and-model, so a queue pays one doomed load
+  (#312).
+* **SPEC-E4 — what counts as resident** is the union of three current facts — this process's warm
+  flags, the engine's own load-state answer, and the models in flight on the scheduler (#366) —
+  and the scheduler is told about it through **one-way projection, never by reaching into
+  `warmth`** (#397). Every mirrored claim carries the deadline of the claim it mirrors, so a copy
+  cannot outlive the fact; `unknown` is never folded into `loadable`, and an engine saying a model
+  is absent does not lift a router's hold.
+* **SPEC-M3.** A swap the router can show is not worth it is declined before the slot, and never
+  starves a real waiter (#333). Both axes say nothing when the load evicts nothing; the ping-pong
+  hold releases to a waiter that has already waited as long as the hold has left, the rate cap
+  releases when the machine has served nothing for a whole window. **This rule does not currently
+  reach a request already queued on that machine** — the guard is consulted in the candidate walk
+  only, so a parked waiter is granted the swap the walk would have refused (#403, open as a
+  decision: making it bind means turning a refusal the caller could have had into a queue wait).
+* **SPEC-M1 — a model this machine has just served gets a quiet period before it is pushed out
+  (#400, ruled by the maintainer and landed 2026-11-13):** `model_swap_quiet_period_s` (`10`).
+  Unlike every other swap rule this one **defers rather than declines** — *"eviction waits out a
+  quiet period, it is not a refusal"* — so the caller that wanted the other model is admitted to
+  that machine's queue, pays `queue_wait_ms`, and is answered `504 queue_timeout` only past the
+  router's own patience. Its clock restarts on every serve, it releases early on the same
+  starvation floor, it is consulted last, and because the eviction happens at the dispatch it is
+  mirrored into the dispatch predicate as the `quiet` state. The swap-rate cap moved from `4` to
+  `12` in the same change and is now the backstop for pathological churn, since the quiet period
+  is what protects a resident model's cache.
+* **SPEC-M4 — a machine being asked straight back to the model its last swap dropped is recorded
+  as the rotation it is, ahead of whatever else refused it (#381 Phase 1, 2026-11-18).** #333's
+  own reason still rides the log line, but the request-log verdict is `rotation` and its
+  `shadow_lease_age_ms` is the interval between the two swaps. The precedence is the whole point
+  of filing it that way: the default fleet refuses a swap back inside `model_swap_cooldown_s`, so
+  `cooldown` would have swallowed every interval a rotation ceiling is chosen from, and the shadow
+  would have measured nothing while producing rows. **And no ceiling ships until the hand-over is
+  priced.** The ruling is that a hand-over costs swap time *plus the prefill cache it discards*;
+  the second term is what #413 measures, and #414 asks whether a measured figure may set the
+  ceiling by default or stay advisory. Until that is answered the phase has no number, and a
+  shadow with an invented default is a routing change nobody approved.
+* **SPEC-M2.** A load is paid **because a waiter is standing there**. A load paid for a model with
+  no waiters is allowed only on a machine doing nothing else, targets the model the fleet actually
+  used most, is priced from that pair's own history, and is **off until an operator asks** (#334,
+  from the maintainer's #313 answer of 2026-11-04: *"pre-warming should never be needed under
+  active queue conditions, but yes you can pre warm a server based on most used model when the
+  queue is empty"*).
+* **SPEC-R3.** A caller that hangs up ends the router's work **mid-attempt**, not only while
+  queued (#322, reversing #169's waiting-phase-only boundary, 2026-11-04): no failover, no health
+  penalty, and a `499 client_cancelled` row rather than a transport failure.
 * The engine-address guard is a **standing check on the health cadence**, not a save-time-only one
   (#289, 2026-11-04): a stored hostname that resolves somewhere policy forbidden disables the server
   under its own guard cause until a person re-enables it; a lookup failure is an outage, not a
   violation. The boundary it leaves in place: the switch governs what may be saved, a hard address
   guarantee means storing a literal IP, and a tunnel server's agent dials its own `ENGINE_URL` with no
   guard at all (#331, parked by that answer).
-* A refusal never names a shared server's load state (#206); the machines ride the log line.
+* **SPEC-R4.** A refusal never names a shared server's load state (#206); the machines ride the
+  log line.
 * A router-authored row is excluded from traffic aggregates and shown as the router's work (#334).
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
@@ -1159,4 +1174,6 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 cooldowns, pre-warm, disconnect) · `docs/admin-api.md` §4.4b (single-model mode), §4.4e (the route
 matrix), §4.6 (health marking), Analytics (§`queue`, §`flips`) · `docs/settings.md` ·
 `docs/security.md` (the posture keys) · `docs/development.md` (§ *Where each concern lives*, §
-Documentation currency) · **#309** — the decision history for everything above.
+Documentation currency) · [`docs/routing-principles.md`](routing-principles.md) (the ruled wording, one
+entry per decision) and [`docs/routing-spec.md`](routing-spec.md) (its status, proof and what a live fleet
+measured against it) · **#309** — the decision history for everything above.

@@ -446,9 +446,10 @@ The shortest path, using **cached vs uncached input tokens (#66)** as the worked
    eligible, ordered, admitted, warmed or abandoned rewrites [`docs/routing.md`](routing.md) (the
    routing current state) and appends a dated log entry to #309, the decision history. A change that
    *implements or contradicts a ruled queueing behaviour* also moves its entry — status, `Today`, and
-   what proves it — in [`docs/routing-spec.md`](docs/routing-spec.md), whose `SPEC-*` ids are the same
-   ids `tests/test_design_*.py` and `scripts/queue_guard.py` carry. See the next subsection — the
-   guards notice it when you forget.
+   what proves it — in [`docs/routing-spec.md`](docs/routing-spec.md), and, if the ruling itself changed,
+   the wording in [`docs/routing-principles.md`](docs/routing-principles.md). Both entries carry the same
+   `SPEC-*` id as `tests/test_design_*.py`, `scripts/queue_guard.py` and the policy bullet in
+   `docs/routing.md` §11. See the next subsection — the guards notice it when you forget.
 
 For a UI-only feature, the loop is usually: template (`templates/*.html`) → `static/style.css` or a
 `static/*.js` enhancement → a `TestClient` test asserting the rendered markup. Keep the no-JS path
@@ -493,8 +494,9 @@ pass on today's docs proves nothing until it is shown to fail on a stale one.
 1. Run the guards (`uv run pytest tests/test_docs_currency.py tests/test_settings_reference.py
    tests/test_settings_catalog.py tests/test_routing_spec_currency.py -q`, or the whole suite, which
    includes them). `test_routing_spec_currency.py` does not read the running app: it checks that
-   `docs/routing-spec.md`, the design corpus and `scripts/queue_guard.py` still agree on which
-   `SPEC-*` ids exist, and that every entry states a status and names a proof.
+   the rules file, the status file, the design corpus, `scripts/queue_guard.py` and `docs/routing.md` §11
+   still agree on which `SPEC-*` ids exist, that every status entry names a proof or says what is missing,
+   and that every principle is short enough to quote and names the case it settles.
 2. Run `scripts/docwriter` on the interface prose the change touched (§ *Rewriting interface prose and
    docs copy*) rather than retyping it: it refuses a rewrite that renames or invents an identifier.
    The documents it works on are `docs/api.md`, `docs/admin-api.md`, `docs/deployment.md`,

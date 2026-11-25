@@ -1,0 +1,266 @@
+# Routing principles — the guiding lights
+
+Twenty-nine rules, one to three sentences each. This is the short form: what was ruled, in words that
+settle an argument. It carries no status, no measurements and no code paths — those live in
+[`routing-spec.md`](routing-spec.md), which uses the same ids. What the router does *today* is
+[`routing.md`](routing.md); why a rule changed, and every reversal, is
+[#309](https://github.com/boristsr/buncha.ai/issues/309). Where this file and `routing.md`
+disagree about what happens, `routing.md` wins: this file is the intent.
+
+Every entry ends with **Decides:** — the edge case the rule answers. Changing a rule here is a
+**reversal**: it goes on #309 as a new log entry and needs the maintainer (AGENTS.md's triage rule,
+#295).
+
+## The five objectives
+
+Ranked by *what is being minimised*, not as a priority order (maintainer, 2026-11-02). Every rule below
+is a trade between these.
+
+1. **Re-prefill from conversation pinning** — the cost of keeping a conversation on its machine.
+2. **Prefill thrash between conversations** — the cost of not keeping it.
+3. **Model-load thrash** — a load dwarfs a generation, so a machine that swaps constantly is not fast.
+4. **Tokens per second while generating.**
+5. **Time spent in queue.**
+
+Churn is expected and bounded by cooldowns and metrics, never banned. "A large queue" has no fixed
+definition: it is tuned by measurement, not declared.
+
+## Facets
+
+`Q` queue shape and admission · `P` priority and ownership · `M` model thrash · `C` conversation and
+prefix thrash · `H` residency holds · `F` fairness over one warm machine · `R` refusal posture and the
+caller · `S` state across time · `E` what a machine may be believed to be
+
+---
+
+## Queue shape and admission
+
+### SPEC-Q1 — One queue feeds many machines
+The fleet has one queue of waiters, each carrying the machines it may run on, and a slot freed anywhere
+is awarded by the fleet-wide order — not to whoever parked on that machine.
+**Decides:** a request waiting behind a busy box may be served by an idle one; a per-machine queue is an
+assignment made too early, and if a machine goes offline its waiters return silently to the fleet queue.
+— #386 ruling 1, #393
+
+### SPEC-Q2 — Never park a request that can start now
+A request is queued only where no eligible candidate can begin it this instant; a full queue at one
+candidate falls through to the next rather than becoming the answer.
+**Decides:** fullness at the first-choice machine is not a refusal, and a busy candidate stays a
+fallback — the walk reorders, it never drops a machine a flaky peer would have cost the caller. — #314
+
+### SPEC-Q3 — A queue timeout is terminal
+When the wait runs out the answer is "nothing in the fleet could start this in time". The waiter is not
+retried onto another machine, because in one queue it has already contested every machine it was allowed
+on — and the caller has already paid that wait.
+**Decides:** a `504 queue_timeout` is a fleet verdict, not a hint to resend somewhere else. — #315
+
+### SPEC-Q4 — A message in flight is never cut off
+The router decides where a request goes and when it may begin. Once an engine is generating, nothing in
+the router interrupts it: a machine is yielded at a boundary — before a slot is taken, or between turns.
+**Decides:** a slice, a swap or a residency window may end a conversation's *run*, never its current
+*turn*; a bound shorter than one turn means "one message, whatever it costs". — #441
+
+## Priority and ownership
+
+### SPEC-P1 — Ownership lifts a request one tier and no further
+Owner High, Owner Medium, Other High, Other Medium, Owner Low, Other Low. Owning a server moves a
+request exactly one rung up, and it loses only to a higher rung — never to a stranger on its own rung.
+**Decides:** on a busy owned machine a stranger's High takes the freed slot ahead of the owner's Low,
+while the owner's Medium still beats a stranger's Medium. Ownership is not "owner first" and it is not a
+privilege on the owner's own box. — #386 ruling 2
+
+### SPEC-P2 — The key's tier bounds the rank; the asked priority orders within it
+A key's tier clamps the rank a request may be given. `x-priority` orders within that tier, never above
+it.
+**Decides:** a low-priority key cannot buy a high-priority slot with a header, and a key whose tier
+disagrees with its header is the clamp working, not a bug. — #402, comment 13300 step 1
+
+### SPEC-P3 — A keyless caller queues below every tier
+An anonymous request has no priority of its own and waits behind every keyed caller.
+**Decides:** keyless traffic is served, never favoured — and it holds no pin and is not counted as a
+conversation, because a shared anonymous lineage would describe nobody's actual chat. — #208
+
+## Model thrash
+
+### SPEC-M1 — A model earns its load
+Run a resident model long enough for its load to pay: 2–3 minute slices, then swap and drain the other
+model's queue for the same length, with a 10 s quiet grace before a model is yielded early. The rotation
+is what replaces a rate cap.
+**Decides:** paying a model load per message is a defect; a resident model is not pushed out the moment
+another model is wanted; and the swap-rate cap retires only when the slices exist, never before them.
+— #386 ruling 4
+
+### SPEC-M2 — A load is paid because a waiter is standing there
+Loads are paid to serve a request that is queued now. Warming ahead of demand is allowed only on a
+machine doing nothing else, targets the model the fleet actually used most, is priced from that pair's own
+history, and stays off until an operator asks.
+**Decides:** idle-time warming is legitimate; speculative loading under queue pressure is not. — #313,
+#334
+
+### SPEC-M3 — An unworthy swap is declined before the slot, and never starves a waiter
+A swap the router can show is not worth it is refused before a slot is taken. Both swap guards release to
+a waiter that has already waited as long as the hold has left, and a model somebody is pinned to is not
+"unused".
+**Decides:** starvation outranks cache-saving, and a refusal the caller could have been told about must
+not be turned into a silent queue wait — that half is #403's decision. — #333, #344
+
+### SPEC-M4 — A rotation is recorded as a rotation
+When a machine is asked straight back to the model its last swap dropped, the record names it
+`rotation` ahead of whatever else refused it, and carries the interval between the two swaps. No ceiling
+ships until a hand-over is priced: swap time plus the prefix cache it discards.
+**Decides:** rotation is a measurable event of its own, not a symptom of cooldown — and an unpriced
+ceiling would be a routing change nobody approved. — #381, #414
+
+## Conversation and prefix thrash
+
+### SPEC-C1 — A prefix hint, not a route
+`previous_response_id` keeps a conversation on the machine holding its prefix, and it may last longer
+than minutes — resuming days later on a system with a long-running disk-backed cache. When that machine
+is gone the chain is re-homed, never refused, and how long it can resume is bounded by what the engine's
+cache can still answer.
+**Decides:** a follow-up turn gets an answer on another machine instead of `503 sticky_target_unavailable`,
+while a healthy holder still gets the chain back. It also answers #355: a chain may yield when its
+pinned server starves. — #386 ruling 3
+
+## Residency holds
+
+A machine holding a model should stay with it, serving the requests that want it, for a reasonable time,
+until other factors make switching worth it — and a caller should never wait for a load on a machine when
+another machine could take it now.
+
+Those three rules are the repo's summary of that conversation. The residency ruling has **no verbatim
+record**, unlike the fairness rulings below, which quote the maintainer directly from #472; a verbatim
+record is needed before a residency change is scheduled against them.
+
+### SPEC-H1 — A hold ends when the machine stops changing hands
+A residency hold is a short intervention: it protects the warm prefix of a conversation that is actually
+coming back, and it ends as soon as that stops being true. Reaching the hold ceiling is the mechanism
+failing, not working.
+**Decides:** a conversation that has gone quiet does not defend its cache, and a hold that runs to the cap
+while other conversations wait is a gap to fix, not a bound to tune. — #165, #441, #446
+
+### SPEC-H2 — The reason a hold was declined describes the arrival
+Every declined hold records which rule declined it, in terms of the request that asked for it. A reason
+about some other request is a wrong record, not a neutral one.
+**Decides:** a column answering "why was this caller not held?" must be about this caller: `below-floor`
+may only be written when the arrival was below the floor. — #465
+
+### SPEC-H3 — The price gate is consulted for the holds it exists to stop
+A hold is worth what the prefix it protects is worth: charge the wait, credit the re-prefill, and let the
+gate refuse when the trade inverts.
+**Decides:** expensive holds are refused by price rather than absorbed, and a window that spent hours of
+wait under a gate that never fired is a broken gate, not a quiet fleet. — #165, #438, #466
+
+## Fairness over one warm machine
+
+### SPEC-F1 — A warm machine is shared in slices
+*"Conversation A gets a time slice, then conversation B, then conversation C, then it would go back to
+conversation A."* A hold is a bounded slice, so a conversation that keeps asking does not define its own
+turn.
+**Decides:** rotation must not be a function of how many requests a client happens to have outstanding,
+and a conversation deep into a run yields to whoever queued next. — #472
+
+### SPEC-F2 — Priority outranks the machine's turn order
+*"Priority decides"*: the A/B/C rotation assumed equal priority, and a conversation arriving at a higher
+priority wins the turn. Rank orders the fleet; the rotation only orders equal-rank traffic, and a held
+caller keeps its rank while it waits.
+**Decides:** waiting for a warm machine must not cost a High caller its rank — being held is not being
+queued afresh. — #472
+
+### SPEC-F3 — A slice boundary is allowed to beat the pin
+Ending a conversation's turn costs the next visit a cold prefix, and paying that occasionally is the
+point of slicing: 1/10th or 1/100th of the time, not on every message.
+**Decides:** not yet ruled — whether a boundary may break affinity at all, and what a slice is made of:
+turns, wall-clock seconds, engine seconds, or the smaller of two. This entry has no test until #472
+answers. — #472
+
+### SPEC-F4 — A newcomer gets no carve-out
+*"I would expect new conversations to either be refused or timed out. I would lean towards time out at the
+moment. We can implement caps later."* A newcomer contends like any other: no admission reservation for a
+conversation that has never been served, and the cap question stays a later decision.
+**Decides:** overload is answered at the fleet bound, not by protecting the incumbent — and evicting the
+longest-waiting must not act as a jump-the-queue for whoever arrived last. — #472
+
+## Refusal posture and the caller
+
+### SPEC-R1 — Refuse only at the fleet bound
+Refusals are rare, and they happen at one global depth the admin can adjust. Connections may wait a long
+time to begin being served: a model that cannot be served now may be served in two minutes, so queue it.
+The depth ceiling is a backstop, not a statement of patience.
+**Decides:** one saturated machine's own queue depth is not a fleet-wide refusal rule, and a per-machine
+cap must be replaced — by bounding how much one key may have waiting — before the line is removed.
+— #386 ruling 6, #409, #342
+
+### SPEC-R2 — A cold load is waited out, and a doomed load is paid once
+A load the engine reports as loading is waited out, then answered with a `Retry-After` rather than a
+silent skip. A failed load is remembered for that server-and-model, so the queue pays it once.
+**Decides:** an engine that cannot answer is not a machine to step over, and a line of waiters does not
+each trigger the same doomed load. — #312
+
+### SPEC-R3 — A caller who hangs up stops the router's work
+A client that disconnects ends the router's work mid-attempt, not only while queued: no failover, no
+health penalty, and a `499` row rather than a transport failure.
+**Decides:** a departed caller costs queue capacity and engine time to nobody, and a flaky client cannot
+damage a server's standing. — #169, reversed by #322
+
+### SPEC-R4 — A refusal never exposes another tenant's machine
+A refusal explains the caller's own options — wait, retry, try later — and never names a shared server's
+load state or blames a machine. The machines ride the log line.
+**Decides:** `queue_full` is explained without revealing which host is full; a note may name a machine
+only when it is the one this caller should wait on. — #206
+
+## State across time
+
+### SPEC-S1 — What a machine is good at survives a restart
+Scores the router paid for by measurement are its knowledge, and a restart must not discard them.
+**Decides:** the first request after a boot is not decided blind — and a benchmark at registration and a
+measured score are two answers to the same question, which is #413's decision. — #386 ruling 5
+
+## What a machine may be believed to be
+
+### SPEC-E1 — Warm beats score
+A machine known to hold a model beats an eligible machine that would have to load it, whatever its
+latency scores say.
+**Decides:** a cold box measured faster does not take traffic from a warm one — but a capability the warm
+box lacks outranks warmth, and an engine that proved it cannot serve a route outranks both.
+
+### SPEC-E2 — Absence of evidence is not evidence of absence
+A capability that answers `false` excludes a machine; a capability nobody answered keeps it. `unmeasured`
+never reads as unsupported.
+**Decides:** a silent engine is the last choice, never a disqualified one, and dropping a row nobody could
+read must not end up refusing every model on an engine that reports nothing. — #64, #239
+
+### SPEC-E3 — An answer's source decides its authority
+An origin's own answer, or a shipped table measured at that version, may exclude a machine and skip a
+load. An inference read from an engine may cancel a probe and order, never exclude. An operator's declared
+word outranks a probe, and a live answer outranks a stored verdict.
+**Decides:** proven-absent removes the machine from candidacy; a guess only reorders it. A route verdict
+is one of three inputs — route, capability, load state. — #305, #317, #327, #330
+
+### SPEC-E4 — Resident is what three current facts agree on
+A model is resident where this process's warm flags, the engine's own load-state answer, or a request in
+flight on the scheduler say so. Those facts reach the scheduler by one-way projection, and every mirrored
+claim carries the deadline of the claim it mirrors. `unknown` is never folded into `loadable`, and an
+engine calling a model absent does not lift a router's hold.
+**Decides:** a copy cannot outlive the fact it copies, and a machine nobody routed to recently is not
+"empty". — #366, #397
+
+### SPEC-E5 — Inference about a one-model machine only ever turns the flag on
+What the router infers about a single-model engine may set `single_model_mode` true and never false; a
+value a person set wins forever.
+**Decides:** an engine that stops reporting does not make a one-model box look multi-model, and a human's
+override is permanent. — #255
+
+---
+
+## Also binding, catalogued in `routing.md` §11
+
+Two decisions that shape what the router records and stores rather than what it dispatches. They get no
+`SPEC-*` id because an id carries a queue-behaviour proof, and these have none: they are guarded by their
+own implementation tests.
+
+- **A router-authored ledger row is never counted as traffic** — it is shown as the router's own work, not
+  a request someone made. — #334
+- **The engine-address guard is a standing check on the health cadence**, not a save-time-only one: a
+  stored hostname that resolves somewhere the policy forbids disables the server under its own guard
+  cause until a person re-enables it, and a lookup failure is an outage, not a violation. — #289, #331
