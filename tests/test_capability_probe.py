@@ -75,7 +75,7 @@ def _embeddings_variant(kind: str, model: str = "m1") -> FastAPI:
     """An origin whose `/v1/embeddings` **and** the probe's control path answer like each engine
     observed live. Answering both is the point: the pair, not one status code, is what decides
     whether a 404 means "this origin routes nothing at that path"."""
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def models():

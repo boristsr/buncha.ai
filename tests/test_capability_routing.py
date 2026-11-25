@@ -148,7 +148,7 @@ def _make_engine(tag: str, models: dict[str, Any], served: list[str]) -> FastAPI
     body to each of them: a real engine's validation layer refuses that before it resolves a model,
     and `served` is what a test proves the router *asked* an engine to serve.
     """
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():

@@ -278,7 +278,7 @@ def _engine() -> FastAPI:
     form it SENT on every outcome, including the ones built inside the request paths (SSE success,
     upstream error, transport error, feature bodies, the embeddings stream guard).
     """
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.post("/v1/chat/completions")
     async def _chat(request: Request):

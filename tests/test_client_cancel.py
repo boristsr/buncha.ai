@@ -207,7 +207,7 @@ def _make_engine(model: str, slow_s: float,
     """Mock engine advertising one model; every completion takes `slow_s` so slots stay
     held while other clients queue. `hits` counts the completions it was actually asked to
     answer, which is how #322 sees that an abandoned attempt is not repeated elsewhere."""
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():
@@ -240,7 +240,7 @@ def _make_never_engine(model: str, hits: dict[str, int]) -> FastAPI:
     probe genuinely times out) and short enough that `_shutdown`'s 5 s bound still drains the
     engine cleanly. `hits` counts what the engine was asked, so a test can say the gate probed once.
     """
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():

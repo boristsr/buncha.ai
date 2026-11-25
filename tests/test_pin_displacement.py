@@ -213,7 +213,7 @@ def _make_engine(model: str, served_by: str) -> FastAPI:
     it needs to — the shape #352 measures is a pinned machine mid-request, and that has to be real
     admission state, not a slowed engine that also slows every other candidate.
     """
-    app_obj = FastAPI(openapi_version=None)
+    app_obj = FastAPI(openapi_url=None)
 
     @app_obj.get("/v1/models")
     async def _models():

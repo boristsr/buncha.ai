@@ -124,7 +124,7 @@ async def _create_key(user_id: int, name: str) -> str:
 
 
 def _engine(model: str, served_by: str, slow_s: float) -> FastAPI:
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():

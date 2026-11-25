@@ -158,7 +158,7 @@ def _make_engine(
     slow_s: float = 0.0,
     stream_ok: bool = False,   # stream requests answered with a normal SSE flow
 ) -> FastAPI:
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():

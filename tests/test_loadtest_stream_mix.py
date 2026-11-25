@@ -104,7 +104,7 @@ def _free_port() -> int:
 def _sse_engine() -> FastAPI:
     """Mock engine with an SSE chat route and a JSON embeddings route — the surfaces the real
     RouterClient's transport stamping is tested against."""
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():
@@ -296,7 +296,7 @@ def _stalling_sse_engine() -> FastAPI:
     delivers one delta and then falls silent (a wedged engine after dispatch — the guard must cut
     it far inside the request timeout and free the worker slot).
     """
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.post("/v1/chat/completions")
     async def _chat(request: Request):

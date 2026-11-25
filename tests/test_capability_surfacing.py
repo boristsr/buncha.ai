@@ -114,7 +114,7 @@ def _engine(tag: str, models: dict[str, Any], *, messages: bool) -> FastAPI:
     anything resolves a model, which is what keeps #64's capability probe from reading an absence
     this mock does not mean.
     """
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():

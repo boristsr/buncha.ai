@@ -200,7 +200,7 @@ async def test_list_models_reads_the_created_zero_profile_sentinel():
     `created: 0` sentinel. Pinned against a mock engine on both sides: a concrete model's epoch
     timestamp and an entry with no `created` key at all must not be mistaken for a profile.
     """
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():

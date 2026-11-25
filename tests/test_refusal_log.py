@@ -183,7 +183,7 @@ def _make_engine(model: str, *, slow_s: float = 0.0, always_500: bool = False,
 
     `stream_sse` makes a `stream: true` request answer as an SSE body whose first chunk arrives
     after `slow_s` — enough for a second request to find the server's slot still held (#215)."""
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():

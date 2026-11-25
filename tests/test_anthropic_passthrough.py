@@ -290,7 +290,7 @@ class _Engine:
         return self.hits.get(f"{method} {path}", 0)
 
     def _build(self) -> FastAPI:
-        app = FastAPI(openapi_version=None)
+        app = FastAPI(openapi_url=None)
 
         @app.middleware("http")
         async def _count(request: Request, call_next):  # type: ignore[no-untyped-def]

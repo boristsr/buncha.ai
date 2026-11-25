@@ -318,7 +318,7 @@ def _make_jit_engine(
             elif states[m] == LOADING and external_until[m] <= now:
                 _load(m)
 
-    app = FastAPI(openapi_version=None)
+    app = FastAPI(openapi_url=None)
 
     @app.get("/v1/models")
     async def _models():  # OpenAI listing: no state fields (like real LM Studio)
