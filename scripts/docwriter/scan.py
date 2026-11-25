@@ -29,8 +29,8 @@ from .state import Marker, classify, marker_above, normalise, state_counts
 # `docs/` and `README.md` are here because they are read by other people and go stale; the catalog module
 # is here because it is the largest corpus and the one nobody could previously reach.
 _TEMPLATES = "packages/router/src/llm_router/templates"
-_CATALOG = "packages/router/src/llm_router/settings_catalog.py"
-_SOURCES = (_TEMPLATES, "docs", "README.md", _CATALOG)
+CATALOG_PATH = "packages/router/src/llm_router/settings_catalog.py"
+_SOURCES = (_TEMPLATES, "docs", "README.md", CATALOG_PATH)
 
 # `--kind` accepts both vocabularies. A template kind and a catalog kind never name the same thing, which
 # is why the catalog ones are not called `title`: a card's title and a `title="…"` tooltip would otherwise
@@ -38,7 +38,7 @@ _SOURCES = (_TEMPLATES, "docs", "README.md", _CATALOG)
 ALL_KINDS = KINDS + CATALOG_KINDS
 
 # A test string counts as a quote of interface text in two shapes. A sentence of six words or more is a
-# quote: a test does not write a paragraph unless it is pinning one. Below that, 2–5 words count only if
+# quote: a test does not write a paragraph unless it is pinning one. Below that, 2-5 words count only if
 # phrase-shaped, because the shortest things a page test pins are labels and button captions — a word-count
 # floor alone would miss every one of them. A bare `not found`, an assertion message, or a code snippet is
 # not a quote of anything, and a flag that fires on those is a flag an agent learns to ignore.
@@ -143,7 +143,7 @@ def quote_index(repo_root: Path) -> list[tuple[str, str]]:
     return quotes
 
 
-def _quoted_by(text: str, quotes: list[tuple[str, str]]) -> tuple[str, ...]:
+def quoted_by(text: str, quotes: list[tuple[str, str]]) -> tuple[str, ...]:
     """The test files quoting this string, in either direction.
 
     A page test quotes the phrase as it stands (`assert "Roll a different generated name." in page`), and
@@ -163,7 +163,7 @@ def _row(path: str, line: int, kind: str, text: str, key: str, constant: str, so
     marker = marker_above(source_lines, line)
     return Row(path=path, line=line, kind=kind, text=text,
                state=classify(text, marker, all_markup), words=words, spans=spans, key=key,
-               constant=constant, marker=marker, quoted_by=_quoted_by(text, quotes))
+               constant=constant, marker=marker, quoted_by=quoted_by(text, quotes))
 
 
 def rows_for(target: Path, repo_root: Path, kinds: tuple[str, ...] = ALL_KINDS,
@@ -216,6 +216,10 @@ def render_row(row: Row, width: int = 96) -> str:
 
 def summarise(rows: list[Row], by_file: bool = False) -> str:
     """The progress metric: counts per state — the file lines are what makes a page's worth visible."""
+    if not rows:
+        # The sentence an agent running a pass actually wants: this page has nothing left in it. A report
+        # that prints no rows and no counts is indistinguishable from a report that found nothing to look at.
+        return "0 strings · nothing to do"
     if not by_file:
         parts = " · ".join(f"{count} {state}" for state, count in state_counts(rows).items())
         return f"{len(rows)} strings · {parts}"

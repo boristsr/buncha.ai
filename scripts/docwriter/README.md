@@ -21,9 +21,11 @@ The four steps, and where each one happens:
 | 1. copy | the tool | reads the block and works on a copy; the file is untouched |
 | 2. rewrite with context | the model | one `/v1/chat/completions` call with the copy plus a note about the text |
 | 3. verify | the agent | reads the rewrite against the code; the tool prints the deterministic checks and refuses on any failure |
-| 4. replace | the tool, only with `--apply` | prints a unified diff, writes the file when told |
+| 4. replace | the tool, only with `--apply` | prints a unified diff, writes the file when told, and leaves a `copy ok` marker beside the string it changed (#457) |
 
-Nothing is ever written silently, and a rewrite that fails a check is never presented as usable.
+Nothing is ever written silently, and a rewrite that fails a check is never presented as usable. The marker in
+step 4 is what makes the fourth step last: a string somebody reviewed is not offered to a model again on the
+next pass over the same page.
 
 ## Run it
 
@@ -36,7 +38,10 @@ python -m scripts.docwriter scan --state todo            # every string, reviewe
 python -m scripts.docwriter rewrite \
   --path packages/router/src/llm_router/templates/servers.html --line 151 --kind title \
   --context "Status badge on the servers table. Says why a degraded server is excluded from routing." \
-  --max-words 30
+  --max-words 30 --ticket 458
+python -m scripts.docwriter rewrite \
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
+  --keep --ticket 458                                    # read, checked, left exactly as it stands
 python -m scripts.docwriter rewrite --text "One sentence of docs prose about queueing." \
   --context "deployment.md §2, read by an operator tuning queue_wait_timeout_s."
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "agent image" \
@@ -48,11 +53,13 @@ echo 'A sentence you only want rewritten.' | python -m scripts.docwriter rewrite
   --context "Changelog line for operators."                          # stdout is the text alone
 ```
 
-Targets are what `list` reports: `--line` is the line `list` prints, and `--heading` matches any heading
+Targets are what `list` and `scan` report: `--line` is the line they print, and `--heading` matches any heading
 *containing* that text (case-insensitive) — `deployment.md` has no heading called "Tunnel agent", so
-"agent image" is what selects §5. A `--context-file` that does not exist stops the run and names the file:
-sending the text with half the facts it was supposed to be checked against is the failure mode this tool
-exists to prevent.
+"agent image" is what selects §5. A settings-catalog string can also be named by `--key`, which survives what
+a marker write does to the file: inserting the `copy ok` comment moves every line number below it, so a work
+list taken before an apply would otherwise point at a neighbour of the string it named. A `--context-file`
+that does not exist stops the run and names the file: sending the text with half the facts it was supposed to
+be checked against is the failure mode this tool exists to prevent.
 
 The model is a Gemma, reached over the OpenAI-compatible `/v1` surface an inference client uses, with a
 client key. The default endpoint is `https://router.example` — the maintainer's Gemma 4 router —
@@ -140,7 +147,8 @@ help dicts it shares with them (reporting a string twice would make every count 
 
 | flag | meaning |
 |---|---|
-| `--path`, `--line`, `--kind` | select a node as `list` reports it (`--kind` when several share a line) |
+| `--path`, `--line`, `--kind` | select a node as `list` or `scan` reports it (`--kind` when several share a line) |
+| `--key` | within `settings_catalog.py`, the settings key whose string this is — the name that survives a marker write moving the lines below it. Needs `--kind` when the key has both a label and a tooltip |
 | `--text` | rewrite this string instead of a node from a file, or read it from stdin with `-` |
 | `--document` | rewrite this markdown file, or one section of it with `--heading` |
 | `--heading` | within `--document`, the section whose heading contains this text; the section keeps its own heading line and the rest of the file is untouched |
@@ -153,7 +161,10 @@ help dicts it shares with them (reporting a string twice would make every count 
 | `--max-tokens` | answer budget; defaults to 4000 for a block and 800 for a node |
 | `--feedback` | why the last attempt was rejected, sent to the model on the next try |
 | `--candidate` | verify the text in this file instead of asking the model — no key, no call |
-| `--apply` | write the file. Without it the tool only prints |
+| `--ticket` | **required for one string in one file.** The ticket the review belongs to; it is what the written marker names (#457) |
+| `--apply` | write the file, with the marker. Without it the tool only prints |
+| `--keep` | record "read, and left as it stands" beside a string: writes the marker, changes no text, makes no model call and needs no key |
+| `--force` | take up a string whose marker says it is already reviewed |
 | `--raw` | print **only** the rewritten text on stdout; the report moves to stderr and nothing is written |
 | `--model`, `--base-url`, `--api-key`, `--key-file`, `--timeout` | the model call |
 
@@ -176,6 +187,47 @@ the block/layout/guard/model report to stderr, where a pipe discards it and a te
 checks are the same either way and are not relaxable — on a failure stdout stays empty, the reasons go to
 stderr and the exit is 1 — and `--raw` with `--apply` is refused, because a write is gated on reading the
 diff, which is exactly what `--raw` hides. Persistent text keeps its path, its diff and `--apply`.
+
+## The review marker: what a write leaves behind (#457)
+
+An applied rewrite writes one comment line, directly above the string it changed, in the comment syntax that
+file already uses:
+
+```
+{# copy ok f3a91 #456 #}      templates     (Jinja comment: invisible on the page)
+# copy ok 7c2de #456          python
+<!-- copy ok 21fe9 #456 -->   markdown
+```
+
+Three fields, each answering a different question. `ok` means rewritten and reviewed, `keep` means read and
+deliberately left alone — both mean *a reader has been here*, which is the whole reason the marker exists.
+The fingerprint is a short hash of the reviewed prose, and it is what makes the claim fail safe: text edited
+by hand since then hashes differently, so `scan` reports it as `drift` and the string is open again. The
+ticket is where the argument for that wording lives, so a reader can check the decision without asking anyone.
+
+What the tool then refuses to do is the point of the whole mechanism:
+
+- **a string whose marker matches its text is not offered to a model again.** `rewrite` stops with the verdict
+  and the ticket it found. `--force` is the way to take it up again, and the next write *replaces* the claim in
+  place rather than stacking a second comment above it — one string carries one current claim.
+- **`--ticket` is required when the selection is one string in one file**, including on a preview: the marker is
+  part of the diff being shown, so what is read and approved is what would be written. A whole document or
+  section is exempt because there is no single string beside which to mark it.
+- **`--keep`** is the verdict that would otherwise leave no trace: an agent that reads a tooltip, checks it
+  against the code, and decides the wording is already right has done work the next pass would pay for twice.
+  It writes the marker, changes no character, and needs no model and no key.
+- **a line shared with a real comment keeps that comment.** `# #333: the model-thrash axis` above an entry
+  explains why the entry exists; only the `copy …` claim inside the line is rewritten.
+- **a generated block is refused.** Lines between a `<!-- generated by … -->` marker and its end marker are
+  output another file produces; editing them is a divergence that shows up as a failing generator test, so the
+  tool says where the string actually lives (`scan --path packages/router/src/llm_router/settings_catalog.py`).
+- **writing into the catalog has to survive being parsed.** A replaced value is re-read with `ast` and compared
+  against every other entry in that constant: if the module does not parse, or a neighbour moved, the write is
+  refused. A value too long for one line is wrapped as adjacent literals with the trailing space kept inside
+  each quote — the way the file already wraps one — so Python reads back exactly the sentence that was reviewed.
+
+A fingerprint is taken over whitespace-collapsed text, which is deliberate: re-wrapping a tooltip across lines
+is not a review reopening, while changing a word is.
 
 ## The guards
 

@@ -207,7 +207,11 @@ def extract_markdown(path: Path, repo_root: Path, kinds: tuple[str, ...]) -> lis
             heading = heading_match.group(1).strip()
             offset += len(raw)
             continue
-        if stripped.startswith("```"):
+        if stripped.startswith("```") or stripped.startswith("<!--") or stripped.startswith("{#"):
+            # A comment line is not prose, and it ends the paragraph above it. This matters as soon as the
+            # tool writes a review marker (`<!-- copy ok … -->`) directly above a paragraph: without the
+            # break, the comment and the paragraph join into one block, that block starts with `<!--`, and
+            # the reviewed paragraph vanishes from the very report that is supposed to count it (#458).
             _reset(offset + len(raw))
             offset += len(raw)
             continue

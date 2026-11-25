@@ -19,6 +19,12 @@ prose comes back unchanged, names and numbers survive, the layout holds, and not
 is read. Which *markup* rules apply is what ``--guard`` is for, and ``auto`` reads the text: markdown
 structure first, then template markup, then no markup contract at all.
 
+A write leaves a claim behind. ``--apply`` needs ``--ticket`` and writes ``copy ok <fp> #<ticket>`` above
+the string it changed, in that file's comment syntax; ``--keep`` writes the same claim for a string that
+was read and judged already right, with no model call and no text change. ``rewrite`` then refuses a
+string whose fingerprint still matches the marker beside it, which is what stops a second pass from
+re-rewriting prose somebody already reviewed (#457, #458).
+
 Auth and connection settings follow the same convention as ``scripts.loadtest``: ``--base-url``,
 ``--api-key``, ``--key-file``, or ``DOCWRITER_BASE_URL`` / ``DOCWRITER_API_KEY`` / ``DOCWRITER_MODEL``
 (``LLM_ROUTER_*`` equivalents are read too). The default endpoint is the maintainer's Gemma 4 router, not
@@ -30,11 +36,13 @@ import argparse
 import difflib
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .catalog import catalog_strings
 from .documents import (
     check_document,
     check_document_plain,
@@ -54,9 +62,10 @@ from .gemma import (
     resolve_model,
 )
 from .nodes import KINDS, Node, extract, find, rel_path
-from .scan import ALL_KINDS, all_rows, render as render_rows
+from .scan import ALL_KINDS, CATALOG_PATH, all_rows, quote_index, quoted_by
+from .scan import render as render_rows
 from .spans import MARKUP_CHARS, check, check_plain, guard, word_count
-from .state import STATES
+from .state import STATES, Marker, fingerprint, insert_marker, marker_above, reviewed
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UI_TARGET = Path("packages/router/src/llm_router/templates")
@@ -129,7 +138,8 @@ class Target:
 
     def described(self) -> str:
         if self.node is not None:
-            return (f"{self.node.ref}  {self.node.kind}  {self.node.prose_words} words  "
+            note = f" {self.node.note}" if self.node.note else ""
+            return (f"{self.node.ref}  {self.node.kind}{note}  {self.node.prose_words} words  "
                     f"{self.node.protected_spans} protected spans")
         where = f"  {self.path}" if self.path else ""
         if self.section is not None:
@@ -225,13 +235,35 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     if sources and not sources[0].exists():
         print(f"no such path: {args.path}", file=sys.stderr)
         return 2
-    rows = all_rows(REPO_ROOT, sources=sources, kinds=kinds)
+    # The quote index is this repo's tests, so it is only worth building for a path inside the repo: a
+    # file elsewhere cannot be quoted by them, and a scan of a scratch file should not spend a second
+    # parsing the suite for flags that cannot mean anything.
+    wants_quotes = True if args.path is None else _in_repo(args.path)
+    rows = all_rows(REPO_ROOT, sources=sources, kinds=kinds, use_quotes=wants_quotes)
     if args.state:
         rows = [row for row in rows if row.state == args.state]
     if args.limit:
         rows = rows[:args.limit]
     print(render_rows(rows, as_json=args.json))
     return 0
+
+
+def _in_repo(path: str) -> bool:
+    """Whether this path is inside the repo whose tests and generated docs the tool knows about.
+
+    `rel_path` prints repo-relative paths for files inside the repo and absolute paths for anything else
+    (a scratch fixture lives elsewhere), so a relative name is read as repo-relative here too.
+    """
+    if not path:
+        return False
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = REPO_ROOT / candidate
+    try:
+        candidate.resolve().relative_to(REPO_ROOT)
+    except ValueError:
+        return False
+    return True
 
 
 def _diff(path: str, before: str, after: str) -> str:
@@ -292,8 +324,9 @@ def _load_target(args: argparse.Namespace) -> Target | None:
         return Target(original=args.text, mode="text", guard=_pick_guard(args.text, args.guard),
                       out=args.out)
 
-    if not args.path or args.line is None:
-        print("pass --document, --text-file, --text, or --path and --line (from `list`)", file=sys.stderr)
+    if not args.path or (args.line is None and args.key is None):
+        print("pass --document, --text-file, --text, or --path and --line / --key (from `scan`)",
+              file=sys.stderr)
         return None
     target = Path(args.path)
     if not target.is_file():
@@ -301,11 +334,43 @@ def _load_target(args: argparse.Namespace) -> Target | None:
         return None
     source = target.read_text(encoding="utf-8")
     path = rel_path(target, REPO_ROOT)
-    node = find(extract(target, REPO_ROOT), path, args.line, args.kind)
-    if node is None:
-        print(f"no rewriteable node at {path}:{args.line}"
-              f"{'' if args.kind is None else f' of kind {args.kind}'} — run `list` for the nodes",
-              file=sys.stderr)
+
+    if target.suffix == ".py":
+        # The settings catalog is a Python file, and its copy is dict *values*: `scan` reports them, and
+        # the same line or key selects one here. A key matters because it survives what #457's marker
+        # write does to the file — inserting a marker line moves every line number below it, so a work
+        # list taken before an apply can point at a neighbour of the string it named.
+        candidates = catalog_strings(target, REPO_ROOT)
+        if args.line is not None:
+            node = find(candidates, path, args.line, args.kind)
+        else:
+            named = [item for item in candidates if item.key == args.key]
+            if args.kind is None and len(named) > 1:
+                # A key is not a unique name in this catalog: `queue_per_server_factor` has a label on one
+                # line and its tooltip on another, and both are copy. Guessing which one the caller meant
+                # is how a rewrite replaces a field's name when someone wanted its sentence.
+                print(f"--key {args.key} names {len(named)} strings in {path}. Say which one with "
+                      f"--kind:", file=sys.stderr)
+                for item in named:
+                    print(f"  {item.line}  {item.kind}  {item.constant}", file=sys.stderr)
+                return None
+            node = next((item for item in named if args.kind is None or item.kind == args.kind), None)
+        if node is None:
+            print(f"no rewriteable string in {path} at "
+                  f"{args.line if args.line is not None else f'key {args.key}'}"
+                  f"{'' if args.kind is None else f' of kind {args.kind}'} — run `scan --path {args.path}` "
+                  f"for the strings, their lines and their keys", file=sys.stderr)
+            return None
+    else:
+        node = find(extract(target, REPO_ROOT), path, args.line, args.kind)
+        if node is None:
+            print(f"no rewriteable string at {path}:{args.line}"
+                  f"{'' if args.kind is None else f' of kind {args.kind}'} — run `scan --path {args.path}` "
+                  f"for the strings and their lines", file=sys.stderr)
+            return None
+    if not getattr(node, "rewritable", True):
+        print(f"{node.ref}: could not locate this string in the file to rewrite it safely. Edit it by "
+              f"hand, or report it on #458.", file=sys.stderr)
         return None
     return Target(original=node.text, mode="node", guard="ui", source=source, path=path, node=node)
 
@@ -317,7 +382,7 @@ def _context_of(args: argparse.Namespace) -> tuple[str, str | None]:
     document used to come back as an empty string, which surfaced as "--context is required" — an error
     message pointing at the one flag the caller had definitely passed.
     """
-    context = args.context.strip()
+    context = (args.context or "").strip()
     if args.context_file:
         document = Path(args.context_file)
         if not document.is_file():
@@ -335,16 +400,48 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
               "file that has to be read as a diff first", file=sys.stderr)
         return 2
 
+    target = _load_target(args)
+    if target is None:
+        return 2
+
+    span = _generated_span(target.source) if target.source else None
+    if span and _inside_generated(target, span[0], span[1]):
+        _refuse_generated(target, span)
+        return 2
+
+    if target.node is not None and args.ticket is None:
+        # #457's whole point is that a review names the ticket it belongs to, and the marker is asked for
+        # on a *preview* too so the diff being read is the diff that gets written: a caller who approves
+        # seven changed lines and then finds an eighth, a comment line they were never shown, has not
+        # reviewed the change. A whole document or section is exempt because there is no one string to
+        # mark, and a flag that asks for a ticket the tool would not record is how a flag starts looking
+        # like ceremony.
+        print("one string in one file is reviewed against a ticket: pass --ticket <n>. The marker it "
+              "writes is part of the diff below, so what is shown is what would be written (#457). A "
+              "whole document needs no ticket: there is no one string beside which to mark it.",
+              file=sys.stderr)
+        return 2
+
+    if target.node is not None and target.source is not None and not args.force:
+        # The rule that makes #458's `scan` state mean anything: reviewed prose is not offered to a model
+        # again. Without it, every pass over a page rewrites text somebody already read and judged, and
+        # the fingerprint is what proves the marker is about *this* text and not its neighbour's.
+        marker = marker_above(target.source.splitlines(), target.node.line)
+        if reviewed(target.node.text, marker):
+            print(f"{target.node.ref} was already reviewed: {marker.verdict}, in "
+                  f"#{marker.ticket if marker.ticket else 'a marker with no ticket number'}. `scan` "
+                  f"reports it as {marker.verdict}; pass --force to take it up again.", file=sys.stderr)
+            return 2
+
+    if args.keep:
+        return _cmd_keep(target, args)
+
     context, problem = _context_of(args)
     if problem:
         print(problem, file=sys.stderr)
         return 2
     if not context:
         print("--context is required: say what the text is for and who reads it", file=sys.stderr)
-        return 2
-
-    target = _load_target(args)
-    if target is None:
         return 2
 
     def say(*line: object) -> None:
@@ -466,16 +563,157 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
               "then put it in.")
         return 0
 
-    updated = target.splice(restored)
+    try:
+        updated = target.splice(restored)
+    except ValueError as exc:
+        # A catalog entry that does not read back as written is a refusal, not a warning: `ast` chose both
+        # the text and the offsets, so a disagreement means the tool misunderstood the file.
+        print(f"refused, not written: {exc}", file=sys.stderr)
+        return 1
+
+    marked, marker_note = _review_marker(target, args, updated, verdict="ok", text=restored)
     print()
-    print(_diff(target.path or target.original[:12], target.source, updated))
+    print(_diff(target.path or target.original[:12], target.source, marked))
+    return _write(target, args, marked, marker_note)
+
+
+def _cmd_keep(target: Target, args: argparse.Namespace) -> int:
+    """Record "read, and deliberately left alone" beside one string, with no model call (#457).
+
+    The verdict that otherwise leaves no trace at all. An agent that reads a tooltip, checks it against the
+    code, and decides the wording is already right has done the work — and the next pass over that page
+    would pay for it again, because nothing in the file says anybody looked. `--keep` writes the marker and
+    changes no text, which is what turns that reading into the `keep` state `scan` counts.
+    """
+    if target.node is None or target.source is None:
+        print("--keep marks one string in a file: select it with --path and --line, or --key",
+              file=sys.stderr)
+        return 2
+    marked, marker_note = _review_marker(target, args, target.source, verdict="keep", text=target.node.text)
+    print(f"keep    {target.described()}")
+    print(f"text    {' '.join(target.node.text.split())[:400]}")
+    if _diff(target.path, target.source, marked) == "":
+        print("nothing to write: the marker is already there")
+        return 0
+    print()
+    print(_diff(target.path, target.source, marked))
+    return _write(target, args, marked, marker_note)
+
+
+def _review_marker(target: Target, args: argparse.Namespace, updated: str, verdict: str,
+                   text: str) -> tuple[str, str]:
+    """``updated`` with the review marker above the string, plus one line saying what happened.
+
+    The marker is written into the content the diff prints, so nobody reads and approves a text change and
+    then finds a comment line they were never shown. It goes *above* the string because that is where
+    :func:`scripts.docwriter.state.marker_above` reads it back, and a line copied from the string's own
+    indent is what keeps it inside the dict entry, tag or paragraph it belongs to.
+
+    The fingerprint is of the text about to be stored, not of the text that was there: the claim is about
+    what a reader reviewed, and #457 makes a later hand edit reopen the string by comparing against it.
+    """
+    node = target.node
+    if node is None:
+        return updated, ("no marker: this wrote a whole file or section, so there is no one string to "
+                         "mark. Select one with --path and --line to record a review (#457)")
+    if args.ticket is None:
+        return updated, "no marker yet: pass --ticket <n> and it is written with the change"
+    try:
+        marked = insert_marker(updated, node.line,
+                               Marker(verdict=verdict, fingerprint=fingerprint(text), ticket=args.ticket),
+                               Path(args.path).suffix)
+    except ValueError as exc:
+        return updated, f"no marker written: {exc}"
+    return marked, f"marked {verdict} in #{args.ticket}"
+
+
+def _write(target: Target, args: argparse.Namespace, content: str, marker_note: str) -> int:
+    """Write when told to, and say either way what the marker did."""
+    _warn_quoted(target, args)
+    _warn_generated(target, args)
     if args.apply:
         destination = Path(args.document) if args.document else Path(args.path)
-        destination.write_text(updated, encoding="utf-8")
-        print(f"applied to {target.path}")
-    else:
-        print("not written: re-run with --apply once you have read this against the code")
+        destination.write_text(content, encoding="utf-8")
+        print(f"applied to {target.path} · {marker_note}")
+        return 0
+    print(f"not written: re-run with --apply once you have read this against the code ({marker_note})")
     return 0
+
+
+def _warn_quoted(target: Target, args: argparse.Namespace) -> None:
+    """Warn when the wording being replaced is load-bearing in a test (#458).
+
+    Page tests assert on exact phrases, so the better sentence can pass every check and still break the
+    suite on the same commit. `scan` prints this on the row; the point of printing it here is that the
+    moment it matters is the write, not the reading, and the index is only built for a write — a preview
+    stays fast.
+    """
+    if target.node is None or not args.apply or not _in_repo(target.path):
+        return
+    flagged = quoted_by(target.node.text, quote_index(REPO_ROOT))
+    if flagged:
+        print(f"warning: {', '.join(flagged)} asserts on this wording. Update that test in the same "
+              f"commit, or the suite fails on a sentence that is merely better written.", file=sys.stderr)
+
+
+# Files whose wording another file is generated from. A copy tool that rewrites one of these without
+# saying so leaves a document that no longer matches the surface it describes, and the test for that
+# mismatch reads as a mystery until someone realises which side moved.
+_GENERATED_FROM = {"packages/router/src/llm_router/settings_catalog.py":
+                   ("docs/settings.md", "test_settings_reference.py")}
+
+# The block markers a generator writes around its own output, so the tool can find the generated half of a
+# file without importing the generator. `docs/settings.md` carries one, and `test_settings_reference.py`
+# compares the file against what `settings_catalog.render_reference()` produces right now — so a sentence
+# improved on the page side is a failing test on the same commit, and a divergence rather than a fix.
+_GENERATED_START_RE = re.compile(r"<!--\s*generated by (?P<source>[^\n]+?):")
+_GENERATED_END_RE = re.compile(r"<!--\s*end of the generated")
+
+
+def _generated_span(source: str) -> tuple[int, int, str] | None:
+    """``(start_line, end_line, generator)`` of a generated block, 1-based and inclusive."""
+    lines = source.splitlines()
+    start = source_name = None
+    for index, line in enumerate(lines, 1):
+        found = _GENERATED_START_RE.search(line)
+        if found:
+            start, source_name = index, found.group("source").strip()
+            break
+    if start is None:
+        return None
+    for index in range(start, len(lines) + 1):
+        if _GENERATED_END_RE.search(lines[index - 1]):
+            return start, index, source_name
+    return start, len(lines), source_name
+
+
+def _inside_generated(target: Target, start: int, end: int) -> bool:
+    """Whether the selection the tool is about to write overlaps the file's generated block."""
+    if target.section is not None:
+        sel_start, sel_end = target.section[0] + 1, target.section[1]
+    elif target.node is not None:
+        sel_start = sel_end = target.node.line
+    else:
+        sel_start, sel_end = 1, len(target.source.splitlines()) if target.source else 0
+    return sel_start <= end and sel_end >= start
+
+
+def _refuse_generated(target: Target, span: tuple[int, int, str]) -> None:
+    start, end, generator = span
+    print(f"refused: lines {start}-{end} of {target.path} are generated by {generator}. Rewrite the "
+          f"string in the source the generator reads instead — `scan --path {CATALOG_PATH}` lists them "
+          f"with their lines and keys.", file=sys.stderr)
+
+
+def _warn_generated(target: Target, args: argparse.Namespace) -> None:
+    if not args.apply:
+        return
+    generated = _GENERATED_FROM.get(target.path)
+    if generated:
+        document, guard = generated
+        print(f"reminder: {document}'s tables are generated from {target.path}. Re-render them in the "
+              f"same commit — {guard} compares the file against what the generator produces.",
+              file=sys.stderr)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -511,22 +749,36 @@ def build_parser() -> argparse.ArgumentParser:
     rewrite.add_argument("--text-file", help="rewrite the block in this file, or on stdin with -; "
                                              "write the answer with --out")
     rewrite.add_argument("--out", help="where the rewrite goes, for --text and --text-file")
-    rewrite.add_argument("--path", help="template file containing the node")
-    rewrite.add_argument("--line", type=int, help="the node's line, as reported by `list`")
-    rewrite.add_argument("--kind", choices=KINDS, help="when several nodes share a line")
+    rewrite.add_argument("--path", help="file holding the string: a template, a markdown document, or "
+                                        "the settings catalog module")
+    rewrite.add_argument("--line", type=int, help="the string's line, as reported by `list` or `scan`")
+    rewrite.add_argument("--key", help="in a settings catalog constant, the settings key the string "
+                                       "belongs to: it survives a marker being written, a line number "
+                                       "does not")
+    rewrite.add_argument("--kind", choices=ALL_KINDS, help="when several strings share a line")
     rewrite.add_argument("--text", help="rewrite this string instead of a block from a file, or on stdin "
                                         "with -")
     rewrite.add_argument("--guard", choices=GUARDS, default="auto",
                          help="protection to use: markdown (fences, tables, links, headings), ui (Jinja "
                               "expressions and markup, no markup characters added) or plain (arbitrary "
                               "text: names and numbers only); auto picks by what the text contains")
-    rewrite.add_argument("--context", required=True,
-                         help="what the text is for: page or feature, who reads it, what must not change")
+    rewrite.add_argument("--context", help="what the text is for: page or feature, who reads it, what "
+                                           "must not change. Required for every rewrite except --keep")
     rewrite.add_argument("--context-file", help="a file of context to send with the text, not instead of it")
     rewrite.add_argument("--max-words", type=int, help="length limit enforced before the rewrite is shown")
     rewrite.add_argument("--feedback", help="why the last attempt was rejected, sent to the model")
     rewrite.add_argument("--candidate", help="verify this file's text instead of asking the model")
-    rewrite.add_argument("--apply", action="store_true", help="write the file; without it nothing changes")
+    rewrite.add_argument("--apply", action="store_true", help="write the file, with the review marker "
+                                                               "beside the string; needs --ticket")
+    rewrite.add_argument("--ticket", type=int, help="the ticket this change belongs to, written into the "
+                                                    "marker (#457). At most one ticket per commit, so the "
+                                                    "one you are working is the one to name")
+    rewrite.add_argument("--keep", action="store_true", help="record that this string was read and left "
+                                                             "as it stands: writes the marker, changes no "
+                                                             "text, makes no model call")
+    rewrite.add_argument("--force", action="store_true", help="rewrite a string `scan` already reports as "
+                                                              "reviewed (ok, keep or drift-with-the-same-"
+                                                              "fingerprint)")
     rewrite.add_argument("--raw", action="store_true",
                          help="print only the rewritten text on stdout; the report goes to stderr, and "
                               "nothing is written to the file the text came from")
@@ -557,8 +809,10 @@ def main(argv: list[str] | None = None, completer: Completer | None = None) -> i
         # Reading is not a model call: `scan` needs no key, so it can be the first step of a pass inside a
         # test run or on a machine with no credential in it.
         return _cmd_scan(args)
-    if args.candidate:
-        # A hand-written candidate is checked without a model, so it needs no key.
+    if args.candidate or args.keep:
+        # A hand-written candidate is checked without a model, and `--keep` asks for no rewrite at all:
+        # neither needs a key, and a verdict that records "read, left alone" must work on a machine that
+        # has no credential in it.
         return _cmd_rewrite(args, completer or complete)
     args.api_key = _resolve_api_key(args)
     if args.api_key is None:

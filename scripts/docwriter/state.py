@@ -46,6 +46,13 @@ _MARKER_RE = re.compile(r"\bcopy\s+(ok|keep)\s+([0-9a-f]{5})(?:\s+#(\d+))?")
 # inherited by entry B sitting two lines below it.
 _COMMENT_STARTS = ("#", "{#", "<!--", "/*", "//")
 
+# The comment syntax each file kind already uses, for writing a marker as well as reading one. A marker is
+# always a comment, which is what makes it safe to write into a live file: nothing a reader sees on the
+# page, and nothing a template renders, changes because a string was reviewed. The template form is doubled
+# in the source because `str.format` is what substitutes the payload — it renders as the Jinja comment
+# `{# … #}`, and `{{# … #}}` in the file would be a syntax error in the template instead.
+_COMMENT_FORMS = {".py": "# {payload}", ".html": "{{# {payload} #}}", ".md": "<!-- {payload} -->"}
+
 
 @dataclass(frozen=True)
 class Marker:
@@ -56,7 +63,8 @@ class Marker:
     ticket: int | None = None
 
     def __str__(self) -> str:
-        return f"{self.verdict} {self.fingerprint}" + (f" #{self.ticket}" if self.ticket else "")
+        """The claim in the grammar :data:`_MARKER_RE` reads back: `copy ok 7c2de #456`."""
+        return "copy " + self.verdict + " " + self.fingerprint + (f" #{self.ticket}" if self.ticket else "")
 
 
 def normalise(text: str) -> str:
@@ -82,8 +90,8 @@ def marker_in(comment: str) -> Marker | None:
                   ticket=int(ticket) if ticket else None)
 
 
-def marker_above(lines: list[str], line: int, lookback: int = 4) -> Marker | None:
-    """The marker that reviews the string starting at 1-based ``line``.
+def marker_line(lines: list[str], line: int, lookback: int = 4) -> int | None:
+    """The 0-based index of the line carrying the marker that reviews ``line``, if any does.
 
     Searched on the string's own line (a trailing comment) and the few lines above it, stopping at the
     first line that is neither blank nor a comment: markers are positional, and reading past a neighbour's
@@ -94,13 +102,31 @@ def marker_above(lines: list[str], line: int, lookback: int = 4) -> Marker | Non
         if index < 0:
             return None
         raw = lines[index]
-        marker = marker_in(raw)
-        if marker is not None:
-            return marker
+        if _MARKER_RE.search(raw) is not None:
+            return index
         stripped = raw.strip()
         if offset and stripped and not stripped.startswith(_COMMENT_STARTS):
             return None
     return None
+
+
+def marker_above(lines: list[str], line: int, lookback: int = 4) -> Marker | None:
+    """The marker that reviews the string starting at 1-based ``line``."""
+    index = marker_line(lines, line, lookback)
+    return marker_in(lines[index]) if index is not None else None
+
+
+def replace_marker(comment: str, marker: Marker) -> str:
+    """``comment`` with the marker it carries swapped for ``marker``, keeping the rest of the line.
+
+    A marker often shares its line with a real comment — `# #333: the model-thrash axis` above an entry —
+    and replacing the whole line would delete somebody's explanation of why the entry exists. Only the
+    claim is rewritten.
+    """
+    found = _MARKER_RE.search(comment)
+    if found is None:
+        return comment
+    return comment[: found.start()] + str(marker) + comment[found.end():]
 
 
 def classify(text: str, marker: Marker | None, markup: bool = False) -> str:
@@ -117,9 +143,52 @@ def classify(text: str, marker: Marker | None, markup: bool = False) -> str:
     return marker.verdict if marker.fingerprint == fingerprint(text) else "drift"
 
 
+def reviewed(text: str, marker: Marker | None) -> bool:
+    """Whether this exact text is what the marker beside it reviewed.
+
+    The predicate behind #458's refusal to re-rewrite reviewed prose: it is true only for the text the
+    marker is about, so a string edited since then is not "already reviewed" and a marker belonging to a
+    neighbour never counts.
+    """
+    return marker is not None and marker.fingerprint == fingerprint(text)
+
+
+def render_marker(marker: Marker, suffix: str) -> str:
+    """The marker as one comment line, in the syntax the file already uses."""
+    form = _COMMENT_FORMS.get(suffix)
+    if form is None:
+        raise ValueError(f"no comment syntax known for a file ending {suffix or '(no extension)'}")
+    return form.format(payload=marker)
+
+
+def insert_marker(source: str, line: int, marker: Marker, suffix: str) -> str:
+    """``source`` carrying the marker for the string at 1-based ``line``: one claim, updated in place.
+
+    Directly above is the only position :func:`marker_above` reads back, and copying the reviewed line's
+    indent is what keeps the marker inside the dict entry, tag or paragraph the string sits in. Writing
+    it *after* the string would land inside a multi-line value or after a sentence a reader is still
+    finishing.
+
+    When a marker already sits there — a `drift` string being reviewed again, or a `--force` pass — the
+    existing claim is updated instead of a second one being stacked above it. A corpus that accumulates one
+    comment per rewrite is a corpus where nobody can tell which claim is current.
+    """
+    lines = source.splitlines(keepends=True)
+    if not 1 <= line <= len(lines):
+        raise ValueError(f"no line {line} to mark")
+    existing = marker_line(lines, line)
+    if existing is not None:
+        lines[existing] = replace_marker(lines[existing], marker)
+        return "".join(lines)
+    target = lines[line - 1]
+    indent = target[: len(target) - len(target.lstrip())]
+    comment = f"{indent}{render_marker(marker, suffix)}\n"
+    return "".join(lines[:line - 1]) + comment + "".join(lines[line - 1:])
+
+
 def state_counts(rows) -> dict[str, int]:
     """``{state: count}`` over scan rows, in :data:`STATES` order — the progress metric (#458)."""
-    counts = {state: 0 for state in STATES}
+    counts = dict.fromkeys(STATES, 0)
     for row in rows:
         counts[row.state] = counts.get(row.state, 0) + 1
     return {state: count for state, count in counts.items() if count}

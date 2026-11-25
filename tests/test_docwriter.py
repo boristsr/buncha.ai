@@ -220,7 +220,7 @@ def test_a_candidate_written_by_the_agent_is_verified_without_a_model(tmp_path, 
                        "Probe the engine again: re-detect its engine family and re-read context and "
                        "capabilities for every advertised model.")
     assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title",
-                 "--context", "Admin tooltip.", "--candidate", str(candidate)],
+                 "--context", "Admin tooltip.", "--candidate", str(candidate), "--ticket", "109"],
                 completer=_fake_completer("must not be called")) == 0
     assert path.read_text(encoding="utf-8") == TEMPLATE, "--candidate still does not write without --apply"
     out = capsys.readouterr().out
@@ -233,7 +233,7 @@ def test_a_rejected_candidate_is_not_written(tmp_path, capsys):
     candidate = _write(tmp_path, "candidate.txt",
                        "Probe the engine again, per #99, and re-read its advertised models list now.")
     assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title", "--context", "Tip.",
-                 "--candidate", str(candidate), "--apply"]) == 1
+                 "--candidate", str(candidate), "--apply", "--ticket", "109"]) == 1
     assert path.read_text(encoding="utf-8") == TEMPLATE
     assert "identifiers added" in capsys.readouterr().err
 
@@ -243,14 +243,14 @@ def test_a_candidate_needs_no_client_key(tmp_path):
     candidate = _write(tmp_path, "candidate.txt",
                        "Probe the engine again and re-read its advertised model list.")
     assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title", "--context", "Tip.",
-                 "--candidate", str(candidate), "--apply"]) == 0
+                 "--candidate", str(candidate), "--apply", "--ticket", "109"]) == 0
     assert "Probe the engine again" in path.read_text(encoding="utf-8")
 
 
 def test_a_missing_candidate_file_is_reported(tmp_path, capsys):
     path = _write(tmp_path, "servers.html", TEMPLATE)
     assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title", "--context", "Tip.",
-                 "--candidate", str(tmp_path / "absent.txt")]) == 2
+                 "--candidate", str(tmp_path / "absent.txt"), "--ticket", "109"]) == 2
     assert "no such --candidate file" in capsys.readouterr().err
 
 
@@ -343,13 +343,15 @@ def _rewrite_args(path: Path, line: int, extra: list[str] | None = None) -> list
 def test_rewrite_prints_a_diff_and_writes_nothing_without_apply(tmp_path, capsys):
     path = _write(tmp_path, "servers.html", TEMPLATE)
     completer = _fake_completer("Probe the engine again and re-read its advertised models.")
-    assert main([*_rewrite_args(path, 8), "--kind", "title"], completer=completer) == 0
+    assert main([*_rewrite_args(path, 8), "--kind", "title", "--ticket", "109"], completer=completer) == 0
     written = path.read_text(encoding="utf-8")
     assert written == TEMPLATE, "without --apply the file is untouched"
     out = capsys.readouterr().out
     assert "not written" in out
     assert "--- a/" in out and "+++ b/" in out
     assert "Probe the engine again" in out
+    # The marker is in the preview, not only in the write: what is shown is what would land in the file.
+    assert "{# copy ok " in out, "the diff a caller reads already carries the claim it would write (#457)"
     # The model saw the prose with placeholders, never the markup.
     assert "<code>" not in completer.calls[0]["prose"]
     assert completer.calls[0]["context"] == "Admin tooltip."
@@ -357,7 +359,7 @@ def test_rewrite_prints_a_diff_and_writes_nothing_without_apply(tmp_path, capsys
 
 def test_rewrite_writes_only_when_asked(tmp_path):
     path = _write(tmp_path, "servers.html", TEMPLATE)
-    assert main(_rewrite_args(path, 8, ["--apply"]),
+    assert main(_rewrite_args(path, 8, ["--apply", "--ticket", "109"]),
                 completer=_fake_completer("Probe the engine again and re-read its advertised models.")) == 0
     assert "Probe the engine again" in path.read_text(encoding="utf-8")
     assert "Re-probe the engine now" not in path.read_text(encoding="utf-8")
@@ -372,7 +374,7 @@ def test_a_node_apply_rewrites_that_string_and_not_the_file(tmp_path):
     caught it as "template does not export stats_table"; the tool must never be able to do this.
     """
     path = _write(tmp_path, "servers.html", TEMPLATE)
-    assert main(_rewrite_args(path, 8, ["--kind", "title", "--apply"]),
+    assert main(_rewrite_args(path, 8, ["--kind", "title", "--apply", "--ticket", "109"]),
                 completer=_fake_completer("Probe the engine again and re-read its advertised models.")) == 0
     written = path.read_text(encoding="utf-8")
     assert "Probe the engine again" in written
@@ -388,9 +390,17 @@ def test_a_multiline_node_is_spliced_back_inside_its_tags(tmp_path):
                        "Servers the router routes to. A <code>degraded</code> server is excluded from "
                        "routing and retried automatically; see the health section (#143) for the "
                        "threshold.\n")
-    assert main(_rewrite_args(path, 2, ["--kind", "intro", "--candidate", str(candidate), "--apply"])) == 0
+    assert main(_rewrite_args(path, 2, ["--kind", "intro", "--candidate", str(candidate), "--apply",
+                                        "--ticket", "109"])) == 0
     written = path.read_text(encoding="utf-8")
-    assert written.startswith('<h1>Servers</h1>\n<p class="muted">\n'), "the opening tag is still there"
+    before_tag, tag, rest = written.partition('<p class="muted">')
+    assert before_tag.startswith("<h1>Servers</h1>\n"), "the file's own markup is still first"
+    claim = before_tag.rstrip().splitlines()[-1]
+    assert claim.startswith("{# copy ok ") and claim.endswith("#109 #}"), (
+        "the line directly above the reviewed string is the review marker, in Jinja's comment syntax "
+        "(#457)")
+    assert tag == '<p class="muted">' and rest.startswith("\n  Servers the router routes to."), \
+        "the opening tag still opens the paragraph it opened"
     assert "Servers the router routes to" in written
     assert "</p>\n{% for s in servers %}" in written, "the closing tag and the loop after it survive"
     assert "Re-probe the engine now" in written and "<code>degraded</code>" in written
@@ -398,7 +408,7 @@ def test_a_multiline_node_is_spliced_back_inside_its_tags(tmp_path):
 
 def test_a_failed_check_means_no_diff_and_no_write(tmp_path, capsys):
     path = _write(tmp_path, "servers.html", TEMPLATE)
-    assert main(_rewrite_args(path, 8, ["--apply", "--max-words", "5"]),
+    assert main(_rewrite_args(path, 8, ["--apply", "--ticket", "109", "--max-words", "5"]),
                 completer=_fake_completer("Probe again and re-read the advertised models list now.")) == 1
     assert path.read_text(encoding="utf-8") == TEMPLATE
     assert "rejected" in capsys.readouterr().err
@@ -410,7 +420,7 @@ def test_a_model_failure_is_reported_rather_than_falling_back_to_the_original(tm
     def _broken(prose, **kwargs):
         raise gemma.RewriteError("gemma answered 503")
 
-    assert main(_rewrite_args(path, 8), completer=_broken) == 1
+    assert main(_rewrite_args(path, 8, ["--ticket", "109"]), completer=_broken) == 1
     assert path.read_text(encoding="utf-8") == TEMPLATE
     assert "503" in capsys.readouterr().err
 
@@ -594,7 +604,7 @@ def test_the_key_can_come_from_a_file_named_by_the_environment(tmp_path, monkeyp
 def test_an_unknown_node_line_is_not_guessed_at(tmp_path, capsys):
     path = _write(tmp_path, "servers.html", TEMPLATE)
     assert main(_rewrite_args(path, 999), completer=_fake_completer("whatever")) == 2
-    assert "no rewriteable node" in capsys.readouterr().err
+    assert "no rewriteable string" in capsys.readouterr().err
 
 
 def test_context_is_required_because_it_is_what_stops_invention(tmp_path, capsys):
@@ -783,6 +793,271 @@ def test_scan_reports_a_template_marker_in_the_template_comment_syntax(tmp_path,
     assert main(["scan", "--path", str(path), "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
     assert [row["state"] for row in rows] == ["ok"] and rows[0]["ticket"] == 458
+
+
+# --- the claim written beside the string it reviewed (#457, #458) ------------------------------
+
+TOOLTIPS = """\
+SETTING_LABELS: dict[str, str] = {
+    "queue_depth": "Global queue depth",
+    "log_level": "Log level",
+}
+ROUTING_HELP: dict[str, str] = {
+    "queue_depth": "How many requests the router holds in its queue at once, past which it refuses.",
+}
+"""
+
+QUEUED = "How many requests the router holds in its queue at once. Past that many, a new request is refused."
+
+
+def _forbidden(*args, **kwargs):
+    raise AssertionError("this command must not call a model")
+
+
+def _catalog(root: Path, body: str = TOOLTIPS) -> Path:
+    return _write(root, "settings_catalog.py", body)
+
+
+def _catalog_values(path: Path) -> dict[str, dict[str, str]]:
+    """The constants of a catalog module, read back through Python's own parser.
+
+    A rewritten value may be spread over several adjacent literals, so the only fair way to ask "is that
+    the sentence that was reviewed?" is to let Python say what the module holds.
+    """
+    import ast
+
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename="settings_catalog.py")
+    return {node.target.id: ast.literal_eval(node.value) for node in tree.body
+            if isinstance(node, (ast.Assign, ast.AnnAssign))}
+
+
+def _catalog_args(path: Path, extra: list[str]) -> list[str]:
+    return ["rewrite", "--path", str(path), "--context", "Settings tooltip for an operator.",
+            *(["--api-key", "sk-lr-test"] if "--candidate" not in extra else []), *extra]
+
+
+def test_apply_writes_the_review_claim_above_the_string_it_changed(tmp_path, capsys):
+    """A write is now a claim: `copy ok <fp> #<ticket>`, beside the string, and `scan` reads it back."""
+    from scripts.docwriter.state import fingerprint
+
+    module = _catalog(tmp_path)
+    candidate = _write(tmp_path, "cand.txt", QUEUED)
+    assert main(_catalog_args(module, ["--line", "6", "--kind", "help", "--candidate", str(candidate),
+                                       "--apply", "--ticket", "458"]), completer=_forbidden) == 0
+    lines = module.read_text(encoding="utf-8").splitlines()
+    assert lines[5] == f"    # copy ok {fingerprint(QUEUED)} #458", "the claim sits directly above"
+    assert _catalog_values(module)["ROUTING_HELP"]["queue_depth"] == QUEUED
+    assert _catalog_values(module)["SETTING_LABELS"] == {"queue_depth": "Global queue depth",
+                                                         "log_level": "Log level"}, \
+        "no other entry moved or changed"
+
+    capsys.readouterr()  # the apply report is not part of the scan's JSON
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    reviewed = [row for row in json.loads(capsys.readouterr().out) if row["kind"] == "help"]
+    assert reviewed[0]["state"] == "ok" and reviewed[0]["ticket"] == 458
+
+
+def test_a_long_catalog_value_is_written_as_python_that_reads_back_as_the_same_string(tmp_path):
+    """The catalog is a module, so a rewrite has to survive being parsed again (#458)."""
+    module = _catalog(tmp_path, 'ROUTING_HELP: dict[str, str] = {\n'
+                                '    "queue_depth": "Placeholder tooltip text."\n}\n')
+    longer = " ".join(["Requests that may wait on one server: this many times the server's own slot"
+                       " count."] * 4)
+    candidate = _write(tmp_path, "cand.txt", longer)
+    assert main(_catalog_args(module, ["--line", "2", "--kind", "help", "--candidate", str(candidate),
+                                       "--apply", "--ticket", "458"]), completer=_forbidden) == 0
+    written = module.read_text(encoding="utf-8")
+    assert _catalog_values(module)["ROUTING_HELP"]["queue_depth"] == " ".join(longer.split()), \
+        "the wrapped adjacent literals concatenate back to exactly the reviewed sentence"
+    lines = written.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith('    "queue_depth":'))
+    entry = lines[start:-1]
+    assert len(entry) > 1, "a value too long for one line is wrapped as the file already wraps one"
+    assert max(len(line) for line in entry) <= 120, "wrapping stays inside the width the repo lints at"
+    assert all(line.startswith('    "') for line in entry), "the continuation lines carry the entry's indent"
+
+
+def test_a_string_the_marker_says_is_reviewed_is_not_offered_to_the_model_again(tmp_path, capsys):
+    """The refusal that makes `scan`'s state mean something: reviewed prose is not rewritten again."""
+    from scripts.docwriter.state import fingerprint
+
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # copy ok {fingerprint(QUEUED)} #456\n'
+            f'    "queue_depth": "{QUEUED}",\n}}\n')
+    module = _catalog(tmp_path, body)
+    assert main(_catalog_args(module, ["--line", "3", "--kind", "help", "--ticket", "458"]),
+                completer=_forbidden) == 2
+    err = capsys.readouterr().err
+    assert "already reviewed: ok" in err and "#456" in err and "--force" in err
+    assert module.read_text(encoding="utf-8") == body, "a refusal touches nothing"
+
+
+def test_force_reopens_a_reviewed_string_and_updates_the_claim_instead_of_stacking_another(tmp_path):
+    """`--force` is the way to take a reviewed string up again, and one string carries one claim."""
+    from scripts.docwriter.state import fingerprint
+
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # copy ok {fingerprint(QUEUED)} #456\n'
+            f'    "queue_depth": "{QUEUED}",\n}}\n')
+    module = _catalog(tmp_path, body)
+    candidate = _write(tmp_path, "cand.txt",
+                       "How many requests the router holds in its queue at once, across all servers.")
+    assert main(_catalog_args(module, ["--line", "3", "--kind", "help", "--candidate", str(candidate),
+                                       "--apply", "--ticket", "462", "--force"]), completer=_forbidden) == 0
+    written = module.read_text(encoding="utf-8")
+    short = "How many requests the router holds in its queue at once, across all servers."
+    claims = [line for line in written.splitlines() if "copy ok" in line]
+    assert claims == [f"    # copy ok {fingerprint(short)} #462"], \
+        "the claim was replaced in place, not piled on top of the old one"
+
+
+def test_a_string_edited_by_hand_since_its_review_is_rewritten_and_its_stale_claim_replaced(tmp_path,
+                                                                                           capsys):
+    """`drift` is not a refusal: the text moved, so the review is open again and the claim follows."""
+    from scripts.docwriter.state import fingerprint
+
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # copy ok {fingerprint(QUEUED)} #456\n'
+            '    "queue_depth": "Queue depth, fleet wide, across every server at once."\n}\n')
+    module = _catalog(tmp_path, body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "drift"
+
+    candidate = _write(tmp_path, "cand.txt", QUEUED)
+    assert main(_catalog_args(module, ["--line", "3", "--kind", "help", "--candidate", str(candidate),
+                                       "--apply", "--ticket", "462"]), completer=_forbidden) == 0
+    lines = module.read_text(encoding="utf-8").splitlines()
+    assert lines[1] == f"    # copy ok {fingerprint(QUEUED)} #462"
+    assert sum(1 for line in lines if "copy ok" in line) == 1
+
+
+def test_a_claim_sharing_its_line_with_a_real_comment_keeps_that_comment(tmp_path):
+    """`# #333: the model-thrash axis` explains why an entry exists; a rewrite must not eat it."""
+    from scripts.docwriter.state import fingerprint
+
+    body = ('ROUTING_HELP: dict[str, str] = {\n'
+            f'    # #333: the model-thrash axis — copy ok {fingerprint(QUEUED)} #456\n'
+            f'    "queue_depth": "{QUEUED}",\n}}\n')
+    module = _catalog(tmp_path, body)
+    candidate = _write(tmp_path, "cand.txt",
+                       "How many requests the router holds in its queue at once, per server.")
+    assert main(_catalog_args(module, ["--line", "3", "--kind", "help", "--candidate", str(candidate),
+                                       "--apply", "--ticket", "462", "--force"]), completer=_forbidden) == 0
+    line = next(entry for entry in module.read_text(encoding="utf-8").splitlines() if "copy ok" in entry)
+    assert line.startswith("    # #333: the model-thrash axis — copy ok ") and line.endswith("#462")
+
+
+def test_keep_records_a_string_as_read_without_changing_a_single_character(tmp_path, capsys):
+    """`--keep` is the verdict that would otherwise leave no trace: read, checked, left alone."""
+    from scripts.docwriter.state import fingerprint
+
+    module = _catalog(tmp_path)
+    assert main(["rewrite", "--path", str(module), "--key", "log_level", "--kind", "label", "--keep",
+                 "--apply", "--ticket", "458"], completer=_forbidden) == 0
+    lines = module.read_text(encoding="utf-8").splitlines()
+    assert lines[3] == '    "log_level": "Log level",', "the text is byte-for-byte the same"
+    assert lines[2] == f"    # copy keep {fingerprint('Log level')} #458"
+    assert "applied to" in capsys.readouterr().out
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[1]["state"] == "keep", "keep is a state scan counts"
+
+
+def test_keep_without_apply_previews_the_claim_and_writes_nothing(tmp_path, capsys):
+    module = _catalog(tmp_path)
+    assert main(["rewrite", "--path", str(module), "--key", "log_level", "--kind", "label", "--keep",
+                 "--ticket", "458"], completer=_forbidden) == 0
+    assert module.read_text(encoding="utf-8") == TOOLTIPS, "reading the preview is not a write"
+    out = capsys.readouterr().out
+    assert "copy keep" in out and "not written" in out
+
+
+def test_a_key_names_the_string_after_a_marker_has_moved_every_line_below_it(tmp_path):
+    """Line numbers are what `scan` prints and what a marker moves; a settings key is the stable name."""
+    module = _catalog(tmp_path)
+    assert main(_catalog_args(module, ["--key", "queue_depth", "--kind", "label", "--keep", "--apply",
+                                       "--ticket", "458"]), completer=_forbidden) == 0
+    candidate = _write(tmp_path, "cand.txt", QUEUED)
+    assert main(_catalog_args(module, ["--key", "queue_depth", "--kind", "help", "--candidate",
+                                       str(candidate), "--apply", "--ticket", "458"]),
+                completer=_forbidden) == 0
+    written = module.read_text(encoding="utf-8")
+    values = _catalog_values(module)
+    assert values["ROUTING_HELP"]["queue_depth"] == QUEUED, "the tooltip, not the label, was rewritten"
+    assert values["SETTING_LABELS"]["queue_depth"] == "Global queue depth", "the label kept its wording"
+    assert written.count("copy keep") == 1 and written.count("copy ok") == 1
+
+
+def test_a_key_that_names_both_a_label_and_a_tooltip_is_not_guessed_at(tmp_path, capsys):
+    """`queue_depth` is a field's name on one line and its tooltip on another: asking which is cheap."""
+    module = _catalog(tmp_path)
+    candidate = _write(tmp_path, "cand.txt", QUEUED)
+    assert main(_catalog_args(module, ["--key", "queue_depth", "--candidate", str(candidate),
+                                       "--apply", "--ticket", "458"]), completer=_forbidden) == 2
+    err = capsys.readouterr().err
+    assert "names 2 strings" in err and "label" in err and "help" in err
+
+
+def test_a_string_the_tool_cannot_locate_in_the_source_is_refused_rather_than_spliced():
+    """A catalog entry whose literal span could not be proved is never guessed at (#458)."""
+    from scripts.docwriter.catalog import CatalogString
+
+    unreachable = CatalogString(kind="help", path="settings_catalog.py", line=4, text="Copy a reader sees",
+                                start=-1, end=-1, constant="ROUTING_HELP", key="queue_depth")
+    assert unreachable.rewritable is False
+    with pytest.raises(ValueError, match="could not locate"):
+        unreachable.replace('ROUTING_HELP = {"queue_depth": "Copy a reader sees"}\n', "Rewritten copy.")
+
+
+GENERATED_DOC = """\
+# Settings reference
+
+Intro paragraph, long enough to be worth rewriting on its own for the review here.
+
+<!-- generated by settings_catalog.render_reference() (#303): edit the catalogue, not these tables -->
+
+## Runtime-editable settings
+
+A paragraph the generator wrote, long enough that the tool would rewrite it if it were allowed to.
+
+<!-- end of the generated reference -->
+
+## Tuning
+
+Tuning paragraph, long enough to be worth rewriting on its own for the review here.
+"""
+
+
+def test_a_generated_block_is_refused_because_another_file_generates_it(tmp_path, capsys):
+    """Editing the generated half of a document is a divergence, not a fix: the generator's test fails."""
+    path = _write(tmp_path, "settings.md", GENERATED_DOC)
+    assert main(_document_args(path, ["--apply"])) == 2
+    assert "generated by settings_catalog.render_reference()" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == GENERATED_DOC, "a refusal touches nothing"
+
+
+def test_a_section_outside_the_generated_block_is_still_rewritten(tmp_path, capsys):
+    """The guard is about the block, not about the whole file: the authored sections stay open."""
+    path = _write(tmp_path, "settings.md", GENERATED_DOC)
+    completer = _reword({"Tuning paragraph, long enough": "Tuning notes, long enough"})
+    assert main(_document_args(path, ["--heading", "Tuning", "--apply"]), completer=completer) == 0
+    written = path.read_text(encoding="utf-8")
+    assert "Tuning notes, long enough" in written
+    assert "Intro paragraph, long enough" in written, "the sections outside the selection are untouched"
+    assert "generated by settings_catalog" in written, "the generated block itself survived the write"
+
+
+def test_a_reviewed_corpus_reports_nothing_to_do(tmp_path, capsys):
+    """The progress answer #458 was filed for: a page somebody has read reads back as finished."""
+    from scripts.docwriter.state import fingerprint
+
+    body = ('SETTING_LABELS: dict[str, str] = {\n'
+            f'    # copy ok {fingerprint("Global queue depth")} #456\n'
+            '    "queue_depth": "Global queue depth",\n'
+            f'    # copy keep {fingerprint("Log level")} #457\n'
+            '    "log_level": "Log level",\n}\n')
+    module = _catalog(tmp_path, body)
+    assert main(["scan", "--path", str(module), "--state", "todo"]) == 0
+    assert "nothing to do" in capsys.readouterr().out
 
 
 # --- the model call ----------------------------------------------------------------------------
@@ -1056,7 +1331,7 @@ def test_a_named_section_is_rewritten_and_the_rest_of_the_file_is_untouched(tmp_
     head, _, _ = before.partition("## Tuning")
     assert head.endswith("\n\n")
     completer = _reword({"Lower": "Set", "fail sooner": "give up sooner", "raise": "increase"})
-    assert main(_document_args(path, ["--heading", "Tuning", "--apply"]), completer=completer) == 0
+    assert main(_document_args(path, ["--heading", "Tuning", "--apply", "--ticket", "109"]), completer=completer) == 0
     updated = path.read_text(encoding="utf-8")
     assert updated[:len(head)] == head, "everything above the section is byte-for-byte the same"
     assert "Set `queue_wait_timeout_s` to 30 to give up sooner, and increase `queue_max`" in updated
@@ -1065,14 +1340,14 @@ def test_a_named_section_is_rewritten_and_the_rest_of_the_file_is_untouched(tmp_
 
 def test_a_rewrite_that_drops_a_code_block_is_rejected(tmp_path, capsys):
     path = _write(tmp_path, "queue.md", ARTICLE)
-    assert main(_document_args(path, ["--apply"]), completer=_reword({"[[P0]]": ""})) == 1
+    assert main(_document_args(path, ["--apply", "--ticket", "109"]), completer=_reword({"[[P0]]": ""})) == 1
     assert "protected blocks" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == ARTICLE, "a rejected layout is not written"
 
 
 def test_a_rewrite_that_adds_a_heading_is_rejected(tmp_path, capsys):
     path = _write(tmp_path, "queue.md", ARTICLE)
-    assert main(_document_args(path, ["--apply"]),
+    assert main(_document_args(path, ["--apply", "--ticket", "109"]),
                 completer=_reword({"## Tuning": "## Tuning\n\n## Extra"})) == 1
     assert "heading spine" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == ARTICLE
@@ -1086,13 +1361,13 @@ def test_a_reworded_heading_passes_and_a_re_leveled_one_does_not(tmp_path, capsy
     rewrite came back as a layout fault and the block was never offered for use.
     """
     path = _write(tmp_path, "queue.md", ARTICLE)
-    assert main(_document_args(path, ["--apply"]),
+    assert main(_document_args(path, ["--apply", "--ticket", "109"]),
                 completer=_reword({"## Tuning": "## Tuning the queue"})) == 0
     updated = path.read_text(encoding="utf-8")
     assert "## Tuning the queue" in updated and "# Queue behaviour" in updated
 
     path = _write(tmp_path, "relevel.md", ARTICLE)
-    assert main(_document_args(path, ["--apply"]),
+    assert main(_document_args(path, ["--apply", "--ticket", "109"]),
                 completer=_reword({"## Tuning": "### Tuning"})) == 1
     assert "heading spine" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == ARTICLE, "a re-leveled heading is not written"

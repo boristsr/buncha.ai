@@ -359,7 +359,9 @@ python -m scripts.docwriter list --kind title,intro,hint --json      # the #223 
 python -m scripts.docwriter scan                                     # every string, its review state, and which test quotes it (#458)
 python -m scripts.docwriter scan --path packages/router/src/llm_router/settings_catalog.py --state todo
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
-  --context "what this text is for, and what must not change" --max-words 30
+  --context "what this text is for, and what must not change" --max-words 30 --ticket <n>
+python -m scripts.docwriter rewrite --path packages/router/src/llm_router/settings_catalog.py \
+  --key queue_per_server_factor --kind help --keep --ticket <n>       # read, left as it stands
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
   --context "how an operator starts the tunnel container" --context-file facts.md
 echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text - \
@@ -367,7 +369,7 @@ echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text
 echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text - --raw \
   --context "…"                                                     # stdout holds the text alone
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
-  --context "…" --candidate my-text.txt --apply                      # your own wording, no model call
+  --context "…" --candidate my-text.txt --ticket <n> --apply          # your own wording, no model call
 ```
 
 Two read commands and one write command. `list` prints the candidates it can extract from templates and
@@ -376,6 +378,18 @@ literals in `settings_catalog.py` — with each string's review state from the `
 beside it (#457), and the test files quoting it verbatim, because a page test asserts on exact phrases and a
 nicer sentence can otherwise apply cleanly and break the suite. `scan` makes no model call, so it needs no
 key and runs anywhere the tests do.
+
+A write is a claim, and the claim is the reason the tool can be run twice on the same page. `--apply` on one
+string writes `copy ok <fingerprint> #<ticket>` directly above it, in that file's own comment syntax, which is
+why `--ticket` is required for a single-string selection: the marker is part of the diff you read before you
+apply it. `scan` then reports `todo` / `ok` / `keep` / `drift` / `markup`, and a string whose text still
+matches its marker is refused by `rewrite` unless you pass `--force` — reviewed prose is not put in front of a
+model again. `--keep` records the verdict that would otherwise leave no trace (read, checked, left exactly as
+it stands) without changing a character or calling a model. A hand edit since the review changes the
+fingerprint, so the string reopens as `drift` and the next write replaces the stale claim instead of stacking
+a second one beside it. Lines another file generates are refused outright: `docs/settings.md`'s tables come
+from `settings_catalog.py`, and editing the generated half of them is a divergence the generator's own test
+catches.
 
 The checks are what make a template safe to hand to a model: a `{{ … }}` or `<code>` span must come
 back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain numbers must survive, a
