@@ -356,6 +356,8 @@ itself lives in `secure_content/`, which git ignores.
 
 ```bash
 python -m scripts.docwriter list --kind title,intro,hint --json      # the #223 work list
+python -m scripts.docwriter scan                                     # every string, its review state, and which test quotes it (#458)
+python -m scripts.docwriter scan --path packages/router/src/llm_router/settings_catalog.py --state todo
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "what this text is for, and what must not change" --max-words 30
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
@@ -367,6 +369,13 @@ echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "…" --candidate my-text.txt --apply                      # your own wording, no model call
 ```
+
+Two read commands and one write command. `list` prints the candidates it can extract from templates and
+markdown; `scan` (#458) reports the whole corpus — those, plus the 278 operator-facing strings written as
+literals in `settings_catalog.py` — with each string's review state from the `copy ok` / `copy keep` marker
+beside it (#457), and the test files quoting it verbatim, because a page test asserts on exact phrases and a
+nicer sentence can otherwise apply cleanly and break the suite. `scan` makes no model call, so it needs no
+key and runs anywhere the tests do.
 
 The checks are what make a template safe to hand to a model: a `{{ … }}` or `<code>` span must come
 back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain numbers must survive, a

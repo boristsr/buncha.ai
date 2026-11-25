@@ -1,9 +1,12 @@
 """The command line for #109: list what can be rewritten, rewrite a block, apply nothing by default.
 
-Two commands:
+Three commands:
 
 ``list``    every rewriteable node under a path, with its location, length and how much of it is
             markup rather than prose. ``--json`` is for scripted passes (#223 works off this list).
+``scan``    every interface string in the repo — templates, docs and the settings catalog — with its
+            review state from the marker beside it (#457) and whether a test quotes it verbatim (#458).
+            No model call, so no key.
 ``rewrite`` one piece of text through the model — a template node, a bare string, text on stdin, a
             block lifted into a file, a section of a document, or a whole document — with the surrounding
             context attached. It prints the rewrite, the deterministic checks, and a unified diff. It
@@ -51,7 +54,9 @@ from .gemma import (
     resolve_model,
 )
 from .nodes import KINDS, Node, extract, find, rel_path
+from .scan import ALL_KINDS, all_rows, render as render_rows
 from .spans import MARKUP_CHARS, check, check_plain, guard, word_count
+from .state import STATES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UI_TARGET = Path("packages/router/src/llm_router/templates")
@@ -173,15 +178,23 @@ def _pick_guard(text: str, requested: str) -> str:
     return "ui" if carries_markup else "plain"
 
 
+def _kinds(raw: str, allowed: tuple[str, ...]) -> tuple[str, ...] | None:
+    """`--kind` parsed, with a message that names the choices when a word is not one of them."""
+    kinds = tuple(part.strip() for part in raw.split(",") if part.strip())
+    unknown = [kind for kind in kinds if kind not in allowed]
+    if unknown:
+        print(f"unknown --kind: {', '.join(unknown)} (choose from {', '.join(allowed)})", file=sys.stderr)
+        return None
+    return kinds
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
     target = Path(args.path)
     if not target.exists():
         print(f"no such path: {args.path}", file=sys.stderr)
         return 2
-    kinds = tuple(k.strip() for k in args.kind.split(",") if k.strip())
-    unknown = [k for k in kinds if k not in KINDS]
-    if unknown:
-        print(f"unknown --kind: {', '.join(unknown)} (choose from {', '.join(KINDS)})", file=sys.stderr)
+    kinds = _kinds(args.kind, KINDS)
+    if kinds is None:
         return 2
     nodes = extract(target, REPO_ROOT, kinds)
     if args.limit:
@@ -200,6 +213,24 @@ def _cmd_list(args: argparse.Namespace) -> int:
         note = f" [{node.note}]" if node.note else ""
         print(f"{node.ref}  {node.kind:<5} words={node.prose_words:<3} spans={node.protected_spans}"
               f"{note}  {node.display()}")
+    return 0
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    """Report every interface string with its review state. No model call, so it needs no key (#458)."""
+    kinds = _kinds(args.kind, ALL_KINDS)
+    if kinds is None:
+        return 2
+    sources = [Path(args.path)] if args.path else None
+    if sources and not sources[0].exists():
+        print(f"no such path: {args.path}", file=sys.stderr)
+        return 2
+    rows = all_rows(REPO_ROOT, sources=sources, kinds=kinds)
+    if args.state:
+        rows = [row for row in rows if row.state == args.state]
+    if args.limit:
+        rows = rows[:args.limit]
+    print(render_rows(rows, as_json=args.json))
     return 0
 
 
@@ -461,6 +492,18 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--json", action="store_true", help="machine-readable output")
     listing.add_argument("--limit", type=int, help="show at most this many nodes")
 
+    scanning = sub.add_parser("scan", help="every interface string, with the state of its review and "
+                                           "whether a test quotes it (no model call, no key)")
+    scanning.add_argument("--path", help="file or directory (default: the admin templates, docs/, "
+                                         "README.md and settings_catalog.py)")
+    scanning.add_argument("--kind", default=",".join(ALL_KINDS),
+                         help=f"comma-separated subset of {', '.join(ALL_KINDS)} — label, help and group "
+                              "are the settings catalog; title, intro and hint are the templates")
+    scanning.add_argument("--state", choices=STATES, help="report only this state (todo, ok, keep, "
+                                                          "drift, markup)")
+    scanning.add_argument("--json", action="store_true", help="machine-readable output")
+    scanning.add_argument("--limit", type=int, help="show at most this many strings")
+
     rewrite = sub.add_parser("rewrite", help="rewrite one block of text: a node, a string, a file, "
                                             "a section, or a whole document")
     rewrite.add_argument("--document", help="rewrite this markdown file (or one section with --heading)")
@@ -510,6 +553,10 @@ def main(argv: list[str] | None = None, completer: Completer | None = None) -> i
     args = parser.parse_args(argv)
     if args.command == "list":
         return _cmd_list(args)
+    if args.command == "scan":
+        # Reading is not a model call: `scan` needs no key, so it can be the first step of a pass inside a
+        # test run or on a machine with no credential in it.
+        return _cmd_scan(args)
     if args.candidate:
         # A hand-written candidate is checked without a model, so it needs no key.
         return _cmd_rewrite(args, completer or complete)

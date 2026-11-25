@@ -151,8 +151,18 @@ def numbers(text: str) -> set[str]:
 
 
 def word_count(text: str) -> int:
-    """Words in the prose, with protected spans counted as one token each."""
-    return len(guard(text).prose.split())
+    """Words in the prose, with protected spans counted as one token each.
+
+    Text that already carries a `[[Pn]]` marker cannot be guarded — that placeholder scheme belongs to the
+    guard itself — but a caller asking *how long is this* still deserves an answer. `scan` meets this
+    reading docs prose about the marker, and a report command crashing on the thing it is describing is
+    worse than a count off by the few tokens of a placeholder.
+    """
+    try:
+        prose = guard(text).prose
+    except ValueError:
+        prose = text
+    return len(prose.split())
 
 
 def check(

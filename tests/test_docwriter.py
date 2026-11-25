@@ -16,8 +16,10 @@ from pathlib import Path
 import httpx
 import pytest
 from scripts.docwriter import gemma, nodes
-from scripts.docwriter.cli import build_parser, main
+from scripts.docwriter.catalog import CATALOG_KINDS
+from scripts.docwriter.cli import REPO_ROOT, build_parser, main
 from scripts.docwriter.documents import guard_document
+from scripts.docwriter.scan import quote_index, rows_for
 from scripts.docwriter.spans import check, check_plain, guard, identifiers, word_count
 
 TEMPLATE = """<h1>Servers</h1>
@@ -55,6 +57,7 @@ request waits for a free slot before the router answers 504.
 
 def _write(root: Path, name: str, content: str) -> Path:
     path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return path
 
@@ -612,6 +615,174 @@ def test_list_is_script_ready(tmp_path, capsys):
 def test_list_rejects_an_unknown_kind(tmp_path, capsys):
     assert main(["list", "--path", str(tmp_path), "--kind", "tooltip"]) == 2
     assert "unknown --kind" in capsys.readouterr().err
+
+
+# --- scan: every string, with its review state and its test quotes (#458) ---------------------
+
+CATALOG_SAMPLE = """\
+SETTING_LABELS: dict[str, str] = {
+    "log_level": "Log level",
+    "queue_depth": "Global queue depth",
+}
+ROUTING_HELP: dict[str, str] = {
+    "queue_depth": "How many requests the router holds in its queue at once, past which it refuses.",
+    "log_level": "Python logging level, applied to log lines written after the change.",
+}
+# `**ROUTING_HELP` is how the real catalog composes its help dicts, so the same text is reachable from
+# two constants. Reporting it twice would make every count wrong.
+SETTING_MEANINGS: dict[str, str] = {**ROUTING_HELP, "extra": "One more explanation, written here."}
+"""
+
+
+def test_scan_reports_the_settings_catalog_that_list_cannot_see(tmp_path, capsys):
+    """The tooltips, labels and card descriptions live in a `.py` file — 278 of them, measured (#458)."""
+    module = _write(tmp_path, "settings_catalog.py", CATALOG_SAMPLE)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    texts = {row["text"] for row in rows}
+    assert "Log level" in texts and "Python logging level, applied to log lines written after the change." in texts
+    by_text = {row["text"]: row for row in rows}
+    assert by_text["Log level"]["kind"] == "label" and by_text["Log level"]["key"] == "log_level"
+    assert by_text["One more explanation, written here."]["kind"] == "help"
+    assert len([row for row in rows if row["text"].startswith("How many requests")]) == 1, \
+        "a string unpacked into another constant is reported once, from where it is written"
+
+
+def test_a_marker_comment_beside_a_string_reports_it_reviewed(tmp_path, capsys):
+    """`ok` and `keep` both mean a reader has been here (#457) — which is the point of the marker."""
+    from scripts.docwriter.state import fingerprint
+
+    ok_text, keep_text = "Global queue depth", "Log level"
+    body = (
+        'SETTING_LABELS: dict[str, str] = {\n'
+        f'    # copy ok {fingerprint(ok_text)} #456\n'
+        f'    "queue_depth": "{ok_text}",\n'
+        f'    # copy keep {fingerprint(keep_text)} #457\n'
+        f'    "log_level": "{keep_text}",\n'
+        '}\n'
+    )
+    module = _write(tmp_path, "settings_catalog.py", body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = {row["key"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["queue_depth"]["state"] == "ok" and rows["queue_depth"]["ticket"] == 456
+    assert rows["log_level"]["state"] == "keep"
+
+
+def test_a_string_edited_by_hand_since_its_review_reopens(tmp_path, capsys):
+    """A review claim that no longer matches the text is a finding, not a green tick (#457)."""
+    from scripts.docwriter.state import fingerprint
+
+    reviewed = "Global queue depth across all servers"
+    body = (
+        'SETTING_LABELS: dict[str, str] = {\n'
+        f'    # copy ok {fingerprint(reviewed)} #456\n'
+        '    "queue_depth": "Global queue depth, fleet wide",\n'
+        '}\n'
+    )
+    module = _write(tmp_path, "settings_catalog.py", body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "drift"
+
+
+def test_a_marker_does_not_review_the_string_below_it(tmp_path, capsys):
+    """Markers are positional, so a marker must not travel past another string's own line.
+
+    Without this, the marker above the first entry of a dict would mark every entry reviewed: the exact
+    failure that would make the whole state system quietly lie.
+    """
+    from scripts.docwriter.state import fingerprint
+
+    first = "Global queue depth"
+    body = (
+        'SETTING_LABELS: dict[str, str] = {\n'
+        f'    # copy ok {fingerprint(first)} #456\n'
+        f'    "queue_depth": "{first}",\n'
+        '    "queue_wait": "Queue wait timeout",\n'
+        '}\n'
+    )
+    module = _write(tmp_path, "settings_catalog.py", body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    rows = {row["key"]: row for row in json.loads(capsys.readouterr().out)}
+    assert rows["queue_depth"]["state"] == "ok"
+    assert rows["queue_wait"]["state"] == "todo"
+
+
+def test_scan_flags_a_string_a_test_quotes_verbatim(tmp_path):
+    """Page tests assert on exact phrases, so a nicer sentence can apply cleanly and break the suite."""
+    module = _write(tmp_path, "settings_catalog.py", CATALOG_SAMPLE)
+    _write(tmp_path / "tests", "test_settings_page_labels.py",
+           'def test_the_page_shows_the_label():\n'
+           '    assert "Global queue depth" in page\n')
+    quotes = quote_index(tmp_path)
+    rows = rows_for(module, tmp_path, kinds=("label",), quotes=quotes)
+    flagged = {row.text: row.quoted_by for row in rows if row.quoted_by}
+    assert flagged["Global queue depth"] == ("tests/test_settings_page_labels.py",)
+    assert flagged.get("Log level", ()) == (), "a label no test names is not flagged"
+
+
+def test_an_assertion_message_is_not_mistaken_for_a_quote_of_the_ui(tmp_path):
+    """The flag has to stay worth trusting: tests are full of text that merely resembles a label."""
+    module = _write(tmp_path, "settings_catalog.py", 'SETTING_LABELS: dict[str, str] = {"log_level": '
+                                                     '"Log level"}\n')
+    _write(tmp_path / "tests", "test_noise.py",
+           'def test_the_message():\n'
+           '    raise ValueError("no such file: log level, please check the path")\n')
+    rows = rows_for(module, tmp_path, kinds=("label",), quotes=quote_index(tmp_path))
+    assert rows[0].quoted_by == ()
+
+
+def test_every_documented_setting_text_is_visible_to_scan(tmp_path):
+    """The runtime catalog is the source of truth; `scan` must see every one of its strings.
+
+    Checked against the imported module rather than against the scanner's own rules, so this fails if a
+    constant is added, a dict is composed differently, or an extraction rule starts skipping a shape it
+    used to report.
+    """
+    from llm_router import settings_catalog
+
+    module = REPO_ROOT / "packages/router/src/llm_router/settings_catalog.py"
+    seen = {row.text for row in rows_for(module, REPO_ROOT, kinds=CATALOG_KINDS, quotes=[])}
+    missing = [
+        text for constant in (settings_catalog.SETTING_LABELS, settings_catalog.SETTING_MEANINGS)
+        for text in constant.values() if text.strip() not in seen
+    ]
+    assert missing == [], f"{len(missing)} catalog strings are invisible to scan, e.g. {missing[:2]}"
+
+
+def test_a_string_that_is_only_a_placeholder_is_markup_not_a_rewrite_candidate(tmp_path, capsys):
+    """`markup` is not a verdict about the English: there is nothing left to read once spans are lifted."""
+    body = 'CARD_TITLES: dict[str, str] = {"thing": "{{ THING_TITLE }}"}\n'
+    module = _write(tmp_path, "settings_catalog.py", body)
+    assert main(["scan", "--path", str(module), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["state"] == "markup"
+
+
+def test_scan_needs_no_key_and_makes_no_model_call(tmp_path, capsys):
+    """Reading the corpus has to work where there is no credential and no endpoint — including in CI."""
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("scan must not call a model")
+
+    module = _write(tmp_path, "settings_catalog.py", CATALOG_SAMPLE)
+    assert main(["scan", "--path", str(module), "--state", "todo"], completer=_forbidden) == 0
+    out = capsys.readouterr().out
+    assert "Global queue depth" in out and "strings ·" in out
+
+
+def test_scan_reports_a_template_marker_in_the_template_comment_syntax(tmp_path, capsys):
+    """The marker lives in the comment syntax the file already uses: `{# … #}` in a template."""
+    from scripts.docwriter.state import fingerprint
+
+    tip = "Re-probe the engine now: re-detect its engine family and re-read context and capabilities for every advertised model."
+    template = (
+        '<h1>Servers</h1>\n'
+        f'{{# copy ok {fingerprint(tip)} #458 #}}\n'
+        f'<button title="{tip}">Refresh</button>\n'
+    )
+    path = _write(tmp_path, "servers.html", template)
+    assert main(["scan", "--path", str(path), "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["state"] for row in rows] == ["ok"] and rows[0]["ticket"] == 458
 
 
 # --- the model call ----------------------------------------------------------------------------

@@ -22,14 +22,18 @@ and nothing more:
 Run it as a module from the repo root::
 
     python -m scripts.docwriter list --kind title
+    python -m scripts.docwriter scan --state todo
     python -m scripts.docwriter rewrite --path packages/router/src/llm_router/templates/servers.html \\
         --line 150 --context "Status badge on the servers table. Says why a degraded server is excluded." \\
         --max-words 30 --apply
     echo 'Some prose from anywhere' | python -m scripts.docwriter rewrite --text - \\
         --context "Release note for operators."
 
-``README.md`` in this package documents every flag. The call is one ``/v1`` request, the same surface an
-inference client uses, so the tool dogfoods the proxy wherever the key points.
+``scan`` (#458) is step 1 for a page you have not worked before: it reports every interface string in the
+repo — templates, docs and the settings catalog — with the review state recorded beside it (#457) and the
+tests that quote it verbatim. ``list`` is the same reading with less. ``README.md`` in this package documents
+every flag. The call is one ``/v1`` request, the same surface an inference client uses, so the tool dogfoods
+the proxy wherever the key points.
 """
 from __future__ import annotations
 

@@ -32,6 +32,7 @@ From the repo root, with the venv active (`uv sync`):
 ```bash
 python -m scripts.docwriter list --kind title,intro,hint
 python -m scripts.docwriter list --path docs --kind md --json
+python -m scripts.docwriter scan --state todo            # every string, reviewed or not, from every source
 python -m scripts.docwriter rewrite \
   --path packages/router/src/llm_router/templates/servers.html --line 151 --kind title \
   --context "Status badge on the servers table. Says why a degraded server is excluded from routing." \
@@ -97,6 +98,43 @@ Extraction is regex-based, so a node the patterns cannot match cleanly is skippe
 Nodes whose prose is too short once the markup is lifted out — a tooltip that is only `{{ SLUG_HINT }}` —
 are not offered: there is nothing there to rewrite. `list` is a starting point, not a limit: anything it
 cannot report can still be rewritten as a block.
+
+## `scan` — every string, with its review state
+
+`list` prints candidates. `scan` answers the question an agent actually asks when it lands on a page: *what
+is there, and has anyone read it already*. It reads the templates, `docs/`, `README.md` and
+`settings_catalog.py`, and never calls a model — no key, and safe to run inside a test suite.
+
+| flag | meaning |
+|---|---|
+| `--path` | file or directory. Default: the admin templates, `docs/`, `README.md` and `settings_catalog.py` |
+| `--kind` | `title`, `intro`, `hint` (templates), `md` (docs prose), `label`, `help`, `group` (the settings catalog). Any comma-separated subset |
+| `--state` | report only one of `todo`, `ok`, `keep`, `drift`, `markup` (#457) |
+| `--json` | machine-readable rows, for scripted passes |
+| `--limit` | cap the rows |
+
+```
+…/settings_catalog.py:235  help  queue_global_depth      words=40  spans=0  state=todo  Maximum requests the router holds in its queue …
+…/settings_catalog.py:49   label queue_per_server_factor  words=3   spans=0  state=ok    quoted_by=test_settings_page_labels.py  Per-server queue factor
+```
+
+Two columns a candidate list cannot have:
+
+* **state**, from the `copy ok` / `copy keep` marker beside the string (#457). `todo` has never been
+  through the pass. `ok` was rewritten and reviewed; `keep` was read and judged already right — the verdict
+  that otherwise leaves no trace at all. `drift` was reviewed and then edited by hand, so its claim no
+  longer matches the text and it reopens for one re-read. `markup` means nothing is left once the protected
+  spans are lifted, so nobody is asked to rewrite a `{{ SLUG_HINT }}`.
+* **quoted_by**, the test files asserting on this exact phrase. Page tests quote labels and tooltips
+  verbatim, so a rewrite that reads better can apply cleanly and break the suite: a flagged string changes
+  in the same commit as the test that names it. The rule is two tiers on purpose — six words or more is a
+  quote, shorter only if the string is phrase-shaped — because a flag that fires on assertion messages is a
+  flag an agent learns to ignore. Measured on this repo it marks 18 % of rows.
+
+The settings catalog was half the corpus and previously invisible: 278 operator-facing strings — 132 field
+tooltips, 133 labels and captions, 13 card descriptions — read with `ast` rather than a regex, because a
+regex cannot tell a dict *key* from its label, and cannot see that `SETTING_MEANINGS` unpacks the eight
+help dicts it shares with them (reporting a string twice would make every count in the summary wrong).
 
 ## `rewrite` — a node, a string, or a whole block
 

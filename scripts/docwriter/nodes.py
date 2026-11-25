@@ -68,7 +68,7 @@ class Node:
     @property
     def protected_spans(self) -> int:
         """How much of the node is markup or template expression rather than prose."""
-        return len(guard(self.text).spans)
+        return prose_counts(self.text)[1]
 
     def display(self, width: int = 110) -> str:
         flat = " ".join(self.text.split())
@@ -100,6 +100,33 @@ class Node:
             )
             replacement = lead + "\n".join(wrapped) + trailing
         return source[:self.start] + replacement + source[self.end:]
+
+
+_PLACEHOLDER_TOKEN = re.compile(r"^\[\[P\d+\]\]$")
+
+
+def prose_counts(text: str) -> tuple[int, int, bool]:
+    """(prose words, protected spans, all markup) for any string.
+
+    Shared so that `scan`'s catalog rows and its node rows read prose the same way: two implementations of
+    "how much of this is worth rewriting" would disagree about the same strings, and the report is the only
+    thing an agent trusts.
+
+    `words` keeps the same meaning `list` prints — a protected span counts as one token, so a tooltip with
+    a `<code>` in it counts the code as a word. `all_markup` answers the different question of whether
+    *anything* is left to read once every span is lifted: a `title="{{ SLUG_HINT }}"` leaves one placeholder
+    token and no prose, which is `markup` in #457's states rather than a very short string to rewrite.
+
+    Text already carrying a `[[Pn]]` marker cannot be guarded — see :func:`spans.word_count` — so the span
+    count reads zero for it and the word count falls back to counting the text.
+    """
+    try:
+        guarded = guard(text)
+    except ValueError:
+        return word_count(text), 0, False
+    tokens = guarded.prose.split()
+    return (len(tokens), len(guarded.spans),
+            bool(guarded.spans) and all(_PLACEHOLDER_TOKEN.match(token) for token in tokens))
 
 
 def rel_path(path: Path, repo_root: Path) -> str:
