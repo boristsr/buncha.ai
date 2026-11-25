@@ -344,10 +344,15 @@ requestlog reconciliation, and a worked queue-stress example live in
 ### Rewriting interface prose and docs copy (`scripts/docwriter`)
 
 The wording half of the work has its own tool (#109): it takes a block of writing — a UI string, a
-markdown paragraph, a section, a whole article — sends it to a Gemma served by the router with a note
-about what the text is for, runs deterministic checks on the answer, and replaces the original only when
-you pass `--apply`. Choose the block yourself, the way you would hand a paragraph to a sub-agent; `list`
-is a starting point, not a limit.
+markdown paragraph, a section, a whole article, or any text you type or pipe in — sends it to a Gemma with
+a note about what the text is for, runs deterministic checks on the answer, and replaces the original only
+when you pass `--apply`. Choose the block yourself, the way you would hand a paragraph to a sub-agent;
+`list` is a starting point, not a limit. The default endpoint is `https://router.example` and the
+default model is `auto` — the maintainer's `gemma-4-26B-A4B-it-MLX-8bit`, then `gemma-4-31B-it-MLX-8bit`,
+then any chat-capable Gemma that endpoint serves (never an embedding model, which the name alone cannot
+tell apart) — so the copy pass does not depend on the instance this checkout builds.
+`DOCWRITER_BASE_URL` / `DOCWRITER_API_KEY` / `DOCWRITER_MODEL` / `DOCWRITER_KEY_FILE` move it; the key
+itself lives in `secure_content/`, which git ignores.
 
 ```bash
 python -m scripts.docwriter list --kind title,intro,hint --json      # the #223 work list
@@ -355,20 +360,24 @@ python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "what this text is for, and what must not change" --max-words 30
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
   --context "how an operator starts the tunnel container" --context-file facts.md
+echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text - \
+  --context "who reads this, and what it must stay true to"          # text from anywhere
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "…" --candidate my-text.txt --apply                      # your own wording, no model call
 ```
 
 The checks are what make a template safe to hand to a model: a `{{ … }}` or `<code>` span must come
 back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain numbers must survive, a
-`title="…"` rewrite may not add markup, and CJK is refused because translations are produced *from* the
-English source, never in place of it. A document adds layout: every fenced example comes back
-byte-for-byte in the same place and the heading spine keeps its count and levels, so a rewrite cannot
-drop a section or invent a code block. `--context` is required — it is the only thing that separates
-"make this clearer" from a rewrite that invents behaviour — and `--context-file` is where the verified
-code facts go. `--candidate` runs the same checks on text you wrote yourself, which is the honest path
-when a node carries too many placeholders for a model to hold (a 198-word legend with 14 spans) or when
-the change is to a word the model is told to keep.
+`title="…"` rewrite may not add markup the original did not have, and CJK is refused because translations
+are produced *from* the English source, never in place of it. A document adds layout: every fenced example
+comes back byte-for-byte in the same place and the heading spine keeps its count and levels, so a rewrite
+cannot drop a section or invent a code block. Text with no markup contract runs under `--guard plain`
+(names, numbers and length only) — that is what makes arbitrary prose usable rather than rejected for
+quoting a term — and `--guard ui` forces the template rules on text auto cannot tell the difference about.
+`--context` is required — it is the only thing that separates "make this clearer" from a rewrite that
+invents behaviour — and `--context-file` is where the verified code facts go. `--candidate` runs the same
+checks on text you wrote yourself, which is the honest path when a node carries too many placeholders for a
+model to hold (a 198-word legend with 14 spans) or when the change is to a word the model is told to keep.
 
 Step 3 is still your judgment: read the printed diff against the code the text describes before
 `--apply`, and put the before/after wording in the ticket comment. Page tests quote exact phrases from

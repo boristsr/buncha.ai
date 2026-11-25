@@ -1,12 +1,13 @@
-"""The model call: ask a Gemma served by the router to rewrite the copy (#109).
+"""The model call: ask a Gemma to rewrite the copy (#109).
 
 One POST to ``/v1/chat/completions`` with a client key, the guarded prose, and a note about what the
 text is for. Nothing else: no chat session, no streaming, no tool loop. The point of the context note is
 that the model is rewriting *this* string for *this* reader, which is what stops it inventing behaviour
 the feature does not have.
 
-Speaking through the router rather than to an engine directly is deliberate — the same ``/v1`` surface an
-inference client uses, so the rewrite path exercises the proxy the project is built on.
+Any OpenAI-compatible endpoint works, and the default is the maintainer's own Gemma 4 router rather than
+a router built from this checkout: the copy pass runs while the instance under test is being restarted,
+so it must not depend on one. The endpoint is still the same ``/v1`` surface an inference client uses.
 """
 from __future__ import annotations
 
@@ -16,15 +17,48 @@ import httpx
 
 from .spans import PLACEHOLDER
 
-# The maintainer's model for this pass: Gemma 4 26B on box-anon, added to that server's allowlist so
-# the router advertises it (#223 comment 5516). Any Gemma the router serves works — pass --model.
-DEFAULT_MODEL = "box-anon/gemma-4-26B-A4B-it-MLX-8bit"
+# Where the copy pass goes by default. The path is appended by this module, never by the caller, so both
+# ``https://host`` and ``https://host/v1`` name the same endpoint — see :func:`api_origin`.
+DEFAULT_BASE_URL = "https://router.example"
+CHAT_PATH = "/v1/chat/completions"
+MODELS_PATH = "/v1/models"
+# The model, when the caller did not name one: resolved from the endpoint's own model list. Hard-coding a
+# full id was wrong twice over — it went stale the moment the fleet changed, and it named a model on one
+# server rather than a model, so a second endpoint could not be used at all.
+DEFAULT_MODEL = "auto"
+# The maintainer's models for this pass, in preference order. Matched on the model *name* rather than the
+# whole id, because the router prefixes ids with the serving server's name and which machine holds a given
+# weight is fleet state: `box-anon/gemma-4-26B-A4B-it-MLX-8bit` today, the same model elsewhere tomorrow.
+PREFERRED_MODEL_NAMES: tuple[str, ...] = (
+    "gemma-4-26B-A4B-it-MLX-8bit",
+    "gemma-4-31B-it-MLX-8bit",
+)
+# If none of those is on offer, take any model with this in its id.
+MODEL_HINT = "gemma"
+# Models that advertise themselves but cannot rewrite anything. The hint alone is not enough to tell a
+# chat model from an embedding model — `box-anon/embeddinggemma-2-bf16` contains "gemma" and answers
+# /v1/models, and a chat completion against it is a call that cannot succeed.
+_NON_CHAT_MARKERS: tuple[str, ...] = ("embedding", "embed", "rerank", "bge-", "mxbai", "nomic")
 DEFAULT_TIMEOUT_S = 180.0
 DEFAULT_MAX_TOKENS = 800
 # A whole article needs room to answer in full: a truncated document is not a failed call, it is a
 # silently shortened one, so the document path asks for a much larger answer and refuses anything that
 # looks cut off rather than applying half a rewrite.
 DOCUMENT_MAX_TOKENS = 4000
+
+
+def api_origin(base_url: str) -> str:
+    """The scheme+host of ``base_url``: no trailing slash, and no ``/v1``.
+
+    Callers copy an endpoint from wherever — a README (``https://host``) or an inference client's config
+    (``https://host/v1``) — and this module owns the paths, so it strips the version prefix rather than
+    asking for ``/v1/v1/chat/completions``.
+    """
+    origin = base_url.strip().rstrip("/")
+    if origin.endswith("/v1"):
+        origin = origin[: -len("/v1")]
+    return origin
+
 
 SYSTEM_PROMPT = (
     "You rewrite documentation and interface text for the LLM Router project.\n"
@@ -65,6 +99,78 @@ DOCUMENT_SYSTEM_PROMPT = (
 
 class RewriteError(RuntimeError):
     """The model call or its answer was unusable — never a silent fallback to the original."""
+
+
+def list_models(base_url: str, api_key: str, timeout: float, client: httpx.Client | None = None) -> list[str]:
+    """Every model id the endpoint advertises — for ``--model auto``, and for a useful error message."""
+    http = client or httpx.Client(base_url=api_origin(base_url), timeout=timeout)
+    own = client is None
+    try:
+        response = http.get(
+            MODELS_PATH,
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+    except httpx.HTTPError as exc:
+        raise RewriteError(f"could not reach {api_origin(base_url)}{MODELS_PATH}: {exc}") from exc
+    finally:
+        if own:
+            http.close()
+    if response.status_code >= 400:
+        raise RewriteError(
+            f"{api_origin(base_url)}{MODELS_PATH} answered {response.status_code}: "
+            f"{response.text[:300]}"
+        )
+    try:
+        data = response.json()["data"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RewriteError(f"{MODELS_PATH} did not return a model list: {exc}") from exc
+    return [str(item["id"]) for item in data if isinstance(item, dict) and item.get("id")]
+
+
+def _is_chat_model(model_id: str) -> bool:
+    """False for the models that advertise themselves but answer no completion."""
+    lowered = model_id.lower()
+    return not any(marker in lowered for marker in _NON_CHAT_MARKERS)
+
+
+def resolve_model(
+    base_url: str,
+    api_key: str,
+    model: str,
+    timeout: float,
+    client: httpx.Client | None = None,
+) -> str:
+    """``auto`` becomes this endpoint's copy-writing Gemma; any other value is used exactly as written.
+
+    The id used to be hard-coded to one model on one server, which made every other endpoint a manual
+    ``--model`` and broke the moment that server's allowlist changed. Resolution is therefore ordered:
+    the maintainer's models by name, then any chat-capable model carrying the hint, then a refusal. The
+    last step matters — "first id containing `gemma`" picks `embeddinggemma` off a real fleet, and an
+    embedding model is a call that cannot succeed.
+
+    A key that is allowed to complete but not to list, or a gateway that does not advertise models, gets a
+    refusal that says to name the model — never a guess at an id that may not exist here.
+    """
+    if model != DEFAULT_MODEL:
+        return model
+    try:
+        models = list_models(base_url, api_key, timeout, client=client)
+    except RewriteError as exc:
+        raise RewriteError(
+            f"--model auto needs {MODELS_PATH} to name the model, and that call failed: {exc}. "
+            "Pass an explicit --model id instead."
+        ) from None
+    for wanted in PREFERRED_MODEL_NAMES:
+        matches = [m for m in models if m.lower().endswith(wanted.lower()) or wanted.lower() in m.lower()]
+        if matches:
+            return matches[0]
+    chat = [m for m in models if MODEL_HINT in m.lower() and _is_chat_model(m)]
+    if chat:
+        return chat[0]
+    raise RewriteError(
+        f"{api_origin(base_url)} advertises no chat model containing '{MODEL_HINT}'. Name one with --model. "
+        f"It advertises: {', '.join(models) if models else 'nothing'}"
+    )
 
 
 def build_user_prompt(prose: str, context: str, max_words: int | None, feedback: str | None) -> str:
@@ -127,24 +233,28 @@ def complete(
     ``client`` is injected by the tests so no run of the suite touches a network or an engine.
     ``block=True`` sends the block-level brief — one whole section or article instead of one UI node —
     with the roomier answer budget that implies.
+
+    ``model="auto"`` is resolved against the endpoint's own ``/v1/models`` here rather than in the CLI, so
+    the value a caller passes always names this endpoint.
     """
     prompt = build_block_prompt if block else build_user_prompt
     if max_tokens is None:
         max_tokens = DOCUMENT_MAX_TOKENS if block else DEFAULT_MAX_TOKENS
-    body: dict[str, Any] = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system or (DOCUMENT_SYSTEM_PROMPT if block else SYSTEM_PROMPT)},
-            {"role": "user", "content": prompt(prose, context, max_words, feedback)},
-        ],
-        "temperature": 0.3,
-        "max_tokens": max_tokens,
-    }
     own = client is None
-    http = client or httpx.Client(base_url=base_url, timeout=timeout)
+    http = client or httpx.Client(base_url=api_origin(base_url), timeout=timeout)
     try:
+        model = resolve_model(base_url, api_key, model, timeout, client=http)
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system or (DOCUMENT_SYSTEM_PROMPT if block else SYSTEM_PROMPT)},
+                {"role": "user", "content": prompt(prose, context, max_words, feedback)},
+            ],
+            "temperature": 0.3,
+            "max_tokens": max_tokens,
+        }
         response = http.post(
-            "/v1/chat/completions",
+            CHAT_PATH,
             headers={"Authorization": f"Bearer {api_key}"},
             json=body,
         )
@@ -152,7 +262,10 @@ def complete(
         if own:
             http.close()
     if response.status_code != 200:
-        raise RewriteError(f"{model} answered {response.status_code}: {response.text[:300]}")
+        raise RewriteError(
+            f"{api_origin(base_url)}{CHAT_PATH} answered {response.status_code} for model '{model}': "
+            f"{response.text[:300]}"
+        )
     try:
         choice = response.json()["choices"][0]
         content = choice["message"]["content"]

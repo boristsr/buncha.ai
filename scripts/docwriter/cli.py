@@ -4,19 +4,22 @@ Two commands:
 
 ``list``    every rewriteable node under a path, with its location, length and how much of it is
             markup rather than prose. ``--json`` is for scripted passes (#223 works off this list).
-``rewrite`` one piece of text through the model — a template node, a bare string, a block lifted into a
-            file, a section of a document, or a whole document — with the surrounding context attached.
-            It prints the rewrite, the deterministic checks, and a unified diff. It writes a file only
-            when ``--apply`` (or ``--out``) is passed.
+``rewrite`` one piece of text through the model — a template node, a bare string, text on stdin, a
+            block lifted into a file, a section of a document, or a whole document — with the surrounding
+            context attached. It prints the rewrite, the deterministic checks, and a unified diff. It
+            writes a file only when ``--apply`` (or ``--out``) is passed.
 
 The unit of work is whatever block the agent judged worth rewriting, not whatever a regex can isolate.
 A tooltip is one call; a settings-page field description is one call; a section of `docs/api.md` is one
-call; a whole article is one call. The checks are the same in every mode: markup that is not prose comes
-back unchanged, names and numbers survive, the layout holds, and nothing is written before it is read.
+call; a release note from anywhere is one call. The checks are the same in every mode: markup that is not
+prose comes back unchanged, names and numbers survive, the layout holds, and nothing is written before it
+is read. Which *markup* rules apply is what ``--guard`` is for, and ``auto`` reads the text: markdown
+structure first, then template markup, then no markup contract at all.
 
 Auth and connection settings follow the same convention as ``scripts.loadtest``: ``--base-url``,
-``--api-key``, ``--key-file``, or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment
-variables.
+``--api-key``, ``--key-file``, or ``DOCWRITER_BASE_URL`` / ``DOCWRITER_API_KEY`` / ``DOCWRITER_MODEL``
+(``LLM_ROUTER_*`` equivalents are read too). The default endpoint is the maintainer's Gemma 4 router, not
+this checkout's: the copy pass runs while the instance under test is being restarted.
 """
 from __future__ import annotations
 
@@ -37,9 +40,18 @@ from .documents import (
     headings,
     looks_like_markdown,
 )
-from .gemma import DEFAULT_MODEL, DEFAULT_TIMEOUT_S, DOCUMENT_MAX_TOKENS, RewriteError, complete
+from .gemma import (
+    DEFAULT_BASE_URL,
+    DEFAULT_MODEL,
+    DEFAULT_TIMEOUT_S,
+    DOCUMENT_MAX_TOKENS,
+    RewriteError,
+    api_origin,
+    complete,
+    resolve_model,
+)
 from .nodes import KINDS, Node, extract, find, rel_path
-from .spans import check, check_plain, guard, word_count
+from .spans import MARKUP_CHARS, check, check_plain, guard, word_count
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UI_TARGET = Path("packages/router/src/llm_router/templates")
@@ -47,15 +59,36 @@ DEFAULT_UI_TARGET = Path("packages/router/src/llm_router/templates")
 Completer = Callable[..., str]
 
 
+def _setting(*names: str) -> str | None:
+    """The first of these environment variables that is set — ``DOCWRITER_*`` ahead of ``LLM_ROUTER_*``.
+
+    The tool talks to whatever router the caller names, which is usually not the instance this checkout
+    builds, so ``DOCWRITER_*`` is the name that describes the tool and comes first; ``LLM_ROUTER_*`` is
+    still read so an existing shell setup keeps working unchanged.
+    """
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return value
+    return None
+
+
 def _resolve_api_key(args: argparse.Namespace) -> str | None:
-    if args.key_file:
-        return Path(args.key_file).read_text(encoding="utf-8").strip()
+    """The client key, from the flag, the key file, or the environment — in that order.
+
+    `--key-file` and `DOCWRITER_KEY_FILE` exist so a real key stays out of shell history and out of a
+    command line that other users can read with `pgrep -fa`; the tool's own key for the maintainer's
+    router belongs in `secure_content/`, which git ignores.
+    """
+    key_file = args.key_file or _setting("DOCWRITER_KEY_FILE")
+    if key_file:
+        return Path(key_file).read_text(encoding="utf-8").strip()
     if args.api_key:
         return args.api_key.strip()
     return None
 
 
-GUARDS = ("auto", "ui", "markdown")
+GUARDS = ("auto", "ui", "markdown", "plain")
 
 
 @dataclass
@@ -64,9 +97,11 @@ class Target:
 
     ``guard`` selects the protection and the checks: ``markdown`` lifts fences, tables, links and inline
     code and verifies the heading spine; ``ui`` lifts Jinja expressions and markup and refuses any
-    character that would break an attribute. ``mode`` is ``node`` for one template string — the only case
-    that uses the short prompt — and ``block`` for everything the agent hands over as a whole piece.
-    ``section`` is the line range of a selected section inside ``source``; ``None`` means the whole file.
+    character that would break an attribute; ``plain`` lifts what markup it finds but refuses no markup
+    character, because arbitrary text is not going back into a template. ``mode`` is ``node`` for one
+    template string — the only case that uses the short prompt — and ``block`` for everything the agent
+    hands over as a whole piece. ``section`` is the line range of a selected section inside ``source``;
+    ``None`` means the whole file.
     """
 
     original: str
@@ -81,6 +116,11 @@ class Target:
     @property
     def block(self) -> bool:
         return self.mode != "node"
+
+    @property
+    def allow_markup(self) -> bool:
+        """Whether the rewrite may use markup characters the original did not."""
+        return self.guard == "plain"
 
     def described(self) -> str:
         if self.node is not None:
@@ -111,12 +151,26 @@ class Target:
 
 
 def _pick_guard(text: str, requested: str) -> str:
-    """Which protection applies — markdown structure or template markup — unless the caller said."""
+    """Which protection applies — unless the caller said.
+
+    Three contracts, from tightest to loosest: a markdown block protects its fences, tables, links and
+    heading spine; a template string protects its Jinja and markup and refuses any character that would
+    break an attribute; **plain** text — a release note, a changelog line, a paragraph of notes — has no
+    markup contract at all, so it is held to names, numbers and length only. Auto-detection reads the text:
+    markdown structure wins, then any markup character, then plain. ``--guard`` overrides it, which is also
+    how a caller says "this string is going back into a ``title="…"`` attribute" about text that looks like
+    plain prose.
+    """
     if requested != "auto":
         return requested
     if looks_like_markdown(text):
         return "markdown"
-    return "ui"
+    try:
+        carries_markup = bool(guard(text).spans) or any(char in text for char in MARKUP_CHARS)
+    except ValueError:
+        # A text holding its own [[Pn]] marker is the guard's problem to report, not a reason to guess.
+        carries_markup = True
+    return "ui" if carries_markup else "plain"
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
@@ -186,6 +240,10 @@ def _load_target(args: argparse.Namespace) -> Target | None:
         return None
 
     if args.text_file:
+        if args.text_file == "-":
+            original = sys.stdin.read()
+            return Target(original=original, mode="block", guard=_pick_guard(original, args.guard),
+                          path="<stdin>", out=args.out)
         target = Path(args.text_file)
         if not target.is_file():
             print(f"no such --text-file: {args.text_file}", file=sys.stderr)
@@ -194,8 +252,14 @@ def _load_target(args: argparse.Namespace) -> Target | None:
         return Target(original=original, mode="block", guard=_pick_guard(original, args.guard),
                       path=str(target), out=args.out)
 
+    if args.text == "-":
+        original = sys.stdin.read()
+        return Target(original=original, mode="text", guard=_pick_guard(original, args.guard),
+                      out=args.out)
+
     if args.text:
-        return Target(original=args.text, mode="text", guard=_pick_guard(args.text, args.guard))
+        return Target(original=args.text, mode="text", guard=_pick_guard(args.text, args.guard),
+                      out=args.out)
 
     if not args.path or args.line is None:
         print("pass --document, --text-file, --text, or --path and --line (from `list`)", file=sys.stderr)
@@ -215,19 +279,27 @@ def _load_target(args: argparse.Namespace) -> Target | None:
     return Target(original=node.text, mode="node", guard="ui", source=source, path=path, node=node)
 
 
-def _context_of(args: argparse.Namespace) -> str:
-    """The caller's note, plus any context document: the model is told what the text is *for*."""
+def _context_of(args: argparse.Namespace) -> tuple[str, str | None]:
+    """The caller's note, plus any context document: the model is told what the text is *for*.
+
+    Returns the context and, when the selection was unusable, the reason to print. A missing context
+    document used to come back as an empty string, which surfaced as "--context is required" — an error
+    message pointing at the one flag the caller had definitely passed.
+    """
     context = args.context.strip()
     if args.context_file:
         document = Path(args.context_file)
         if not document.is_file():
-            return ""
+            return "", f"no such --context-file: {args.context_file}"
         context += f"\n\nContext document ({document}):\n" + document.read_text(encoding="utf-8").strip()
-    return context
+    return context, None
 
 
 def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
-    context = _context_of(args)
+    context, problem = _context_of(args)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     if not context:
         print("--context is required: say what the text is for and who reads it", file=sys.stderr)
         return 2
@@ -249,10 +321,12 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
 
     print(f"block   {target.described()}")
     if target.guard == "markdown":
-        lifted = len(guard_document(target.original).spans)
-        prose_words = len(guard_document(target.original).prose.split())
-        print(f"layout  {lifted} protected blocks · {prose_words} words of prose reach the model "
-              f"(code, tables, links and inline code are held aside)")
+        print(f"layout  {len(guarded.spans)} protected blocks · "
+              f"{len(guarded.prose.split())} words of prose reach the model "
+              "(code, tables, links and inline code are held aside)")
+    elif target.guard == "plain":
+        print("layout  no markup contract: names, numbers and length are checked, markup characters are "
+              "not. Pass --guard ui if this text goes back into a template attribute")
     print(f"text    {' '.join(target.original.split())[:400]}")
     print(f"context {' '.join(context.split())[:200]}")
 
@@ -266,13 +340,26 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
             return 2
         restored = candidate_file.read_text(encoding="utf-8")
         print(f"candidate {args.candidate}")
-        plain = check_document_plain if target.guard == "markdown" else check_plain
-        failures = plain(target.original, restored, max_words=args.max_words)
+        if target.guard == "markdown":
+            failures = check_document_plain(target.original, restored, max_words=args.max_words)
+        else:
+            failures = check_plain(target.original, restored, max_words=args.max_words,
+                                   allow_markup=target.allow_markup)
     else:
-        print(f"model   {args.model}")
+        model = args.model
+        if model == DEFAULT_MODEL and completer is complete:
+            # `auto` is the endpoint's choice, so ask it *before* the completion and print what it said:
+            # the 26B and the 31B are different rewrites, and the reviewer and the ticket comment need to
+            # know which one wrote the text. `complete` sees an explicit id now and does not ask twice.
+            try:
+                model = resolve_model(args.base_url, args.api_key, model, args.timeout)
+            except RewriteError as exc:
+                print(f"model call failed: {exc}", file=sys.stderr)
+                return 1
+        print(f"model   {model} at {api_origin(args.base_url)}")
         try:
             rewrite = completer(
-                guarded.prose, base_url=args.base_url, api_key=args.api_key, model=args.model,
+                guarded.prose, base_url=args.base_url, api_key=args.api_key, model=model,
                 context=context, max_words=args.max_words, feedback=args.feedback, timeout=args.timeout,
                 max_tokens=args.max_tokens, block=target.block,
             )
@@ -280,8 +367,11 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
             print(f"model call failed: {exc}", file=sys.stderr)
             return 1
 
-        checker = check_document if target.guard == "markdown" else check
-        failures = checker(target.original, rewrite, max_words=args.max_words)
+        if target.guard == "markdown":
+            failures = check_document(target.original, rewrite, max_words=args.max_words)
+        else:
+            failures = check(target.original, rewrite, max_words=args.max_words,
+                             allow_markup=target.allow_markup)
         if failures:
             print("\nrejected, not offered for use:", file=sys.stderr)
             for failure in failures:
@@ -348,15 +438,18 @@ def build_parser() -> argparse.ArgumentParser:
                                             "a section, or a whole document")
     rewrite.add_argument("--document", help="rewrite this markdown file (or one section with --heading)")
     rewrite.add_argument("--heading", help="within --document, the section whose heading contains this text")
-    rewrite.add_argument("--text-file", help="rewrite the block in this file; write the answer with --out")
-    rewrite.add_argument("--out", help="where a --text-file rewrite goes")
+    rewrite.add_argument("--text-file", help="rewrite the block in this file, or on stdin with -; "
+                                             "write the answer with --out")
+    rewrite.add_argument("--out", help="where the rewrite goes, for --text and --text-file")
     rewrite.add_argument("--path", help="template file containing the node")
     rewrite.add_argument("--line", type=int, help="the node's line, as reported by `list`")
     rewrite.add_argument("--kind", choices=KINDS, help="when several nodes share a line")
-    rewrite.add_argument("--text", help="rewrite this string instead of a block from a file")
+    rewrite.add_argument("--text", help="rewrite this string instead of a block from a file, or on stdin "
+                                        "with -")
     rewrite.add_argument("--guard", choices=GUARDS, default="auto",
-                         help="protection to use: markdown (fences, tables, links, headings) or "
-                              "ui (Jinja expressions and markup); auto picks by what the text contains")
+                         help="protection to use: markdown (fences, tables, links, headings), ui (Jinja "
+                              "expressions and markup, no markup characters added) or plain (arbitrary "
+                              "text: names and numbers only); auto picks by what the text contains")
     rewrite.add_argument("--context", required=True,
                          help="what the text is for: page or feature, who reads it, what must not change")
     rewrite.add_argument("--context-file", help="a file of context to send with the text, not instead of it")
@@ -364,10 +457,17 @@ def build_parser() -> argparse.ArgumentParser:
     rewrite.add_argument("--feedback", help="why the last attempt was rejected, sent to the model")
     rewrite.add_argument("--candidate", help="verify this file's text instead of asking the model")
     rewrite.add_argument("--apply", action="store_true", help="write the file; without it nothing changes")
-    rewrite.add_argument("--model", default=os.environ.get("LLM_ROUTER_DOCWRITER_MODEL", DEFAULT_MODEL))
-    rewrite.add_argument("--base-url", default=os.environ.get("LLM_ROUTER_BASE_URL", "http://127.0.0.1:8000"))
-    rewrite.add_argument("--api-key", default=os.environ.get("LLM_ROUTER_API_KEY"))
-    rewrite.add_argument("--key-file", help="read the client key from this file (avoids shell history)")
+    rewrite.add_argument("--model",
+                         default=_setting("DOCWRITER_MODEL", "LLM_ROUTER_DOCWRITER_MODEL") or DEFAULT_MODEL,
+                         help=f"model id, or {DEFAULT_MODEL} to take the endpoint's first Gemma")
+    rewrite.add_argument("--base-url", default=_setting("DOCWRITER_BASE_URL", "LLM_ROUTER_BASE_URL")
+                         or DEFAULT_BASE_URL,
+                         help=f"the OpenAI-compatible endpoint to call (default: {DEFAULT_BASE_URL}; "
+                              "the /v1 suffix is optional)")
+    rewrite.add_argument("--api-key", default=_setting("DOCWRITER_API_KEY", "LLM_ROUTER_API_KEY"),
+                         help="client key for that endpoint")
+    rewrite.add_argument("--key-file", help="read the client key from this file (avoids shell history); "
+                                           "also read from DOCWRITER_KEY_FILE")
     rewrite.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
     rewrite.add_argument("--max-tokens", type=int, default=None,
                          help=f"answer budget (default {DOCUMENT_MAX_TOKENS} for a document, "
@@ -385,5 +485,6 @@ def main(argv: list[str] | None = None, completer: Completer | None = None) -> i
         return _cmd_rewrite(args, completer or complete)
     args.api_key = _resolve_api_key(args)
     if args.api_key is None:
-        parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY")
+        parser.error("no client key: pass --api-key or --key-file (or DOCWRITER_KEY_FILE), "
+                     "or set DOCWRITER_API_KEY")
     return _cmd_rewrite(args, completer or complete)

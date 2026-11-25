@@ -8,13 +8,15 @@ until ``--apply`` says so.
 """
 from __future__ import annotations
 
+import io
 import json
 import tomllib
 from pathlib import Path
 
+import httpx
 import pytest
 from scripts.docwriter import gemma, nodes
-from scripts.docwriter.cli import main
+from scripts.docwriter.cli import build_parser, main
 from scripts.docwriter.documents import guard_document
 from scripts.docwriter.spans import check, check_plain, guard, identifiers, word_count
 
@@ -113,6 +115,19 @@ def test_ordinary_abbreviations_are_not_identifiers():
     assert check("The engine, e.g. vLLM, streams SSE.", "For example an engine such as vLLM streams SSE.") == []
 
 
+def test_a_dotted_initialism_is_prose_rather_than_a_name():
+    """Arbitrary text is full of dotted initialisms; spelling one out is a clarity edit, not a lost fact.
+
+    `U.S.` matched the dotted-module-path pattern, so "United States" was refused as a dropped identifier.
+    The exception is shaped like the failure: a token whose *every* part is one or two letters. A real
+    dotted name has a longer part, so this cannot let `admin.web` or `settings_catalog.py` slip through.
+    """
+    assert identifiers("Offices in the U.S., U.K. and D.C.") == set()
+    assert check("Released in the U.S. and Canada.", "Released in the United States and Canada.") == []
+    assert check("Read it in Ph.D. style per queue_wait_timeout_s.", "Read it in Ph.D. style, "
+                                                                     "after queue_wait_timeout_s.") == []
+
+
 def test_prose_that_happens_to_use_a_slash_is_not_a_path():
     assert identifiers("and/or a token") == set()
 
@@ -127,6 +142,39 @@ def test_markup_characters_and_cjk_are_both_refused():
     original = "The router reads LLM_ROUTER_PORT."
     assert any("markup characters" in f for f in check(original, 'The router reads LLM_ROUTER_PORT as <b>text</b>.'))
     assert any("non-English" in f for f in check(original, "路由器读取 LLM_ROUTER_PORT."))
+
+
+def test_markup_the_source_already_had_is_not_reported_as_added():
+    """The rule is "do not *introduce* markup", so a comparison the original already wrote is allowed.
+
+    The check asked whether the rewrite contained a `<`, whatever the original said, so "n < m" in a
+    sentence could only survive by being reworded out of existence.
+    """
+    original = "A request with n < m is queued ahead."
+    assert check(original, "Requests where n < m go to the front of the queue.") == []
+
+
+def test_text_without_a_markup_contract_may_quote_a_term():
+    """`allow_markup` is the plain guard: names, numbers and length are still checked, quotes are not.
+
+    A tooltip may not gain a `"`, because it lives inside `title="…"`. A release note may, because that is
+    how a piece of prose introduces a term, and refusing it made the tool unusable for text that was not
+    lifted out of a template.
+    """
+    original = "The router holds a request until a slot frees, or until 60 seconds pass."
+    rewrite = 'The router holds a request until a slot frees, or gives up after 60 seconds — the "queue wait".'
+    assert check(original, rewrite) != [], "the strict rules still refuse an added quote"
+    assert check(original, rewrite, allow_markup=True) == []
+    assert any("markup characters" in f
+               for f in check_plain(original, rewrite.replace(" — the", ". The"), allow_markup=False))
+    assert check_plain(original, rewrite, allow_markup=True) == []
+    # The plain guard is not a free pass: a renamed setting key or a dropped number is still a refusal.
+    assert any("identifiers dropped" in f
+               for f in check("Set queue_wait_timeout_s to 60.", "Set the queue timeout to 60.",
+                              allow_markup=True))
+    assert any("numbers dropped" in f
+               for f in check("Retried after 3 failures.", "Retried after a few more failures.",
+                              allow_markup=True))
 
 
 def test_a_dropped_number_is_a_finding():
@@ -373,6 +421,110 @@ def test_a_bare_string_is_rewritten_without_a_file(tmp_path, capsys):
     assert "no file behind this text" in out and "queue_wait_timeout_s" in out
 
 
+def test_arbitrary_text_is_rewritten_rather_than_refused_as_a_template(capsys):
+    """The tool takes text from anywhere, so a rewrite that quotes a term is not "invented markup".
+
+    Auto-detection picks the guard from the text: a markdown block keeps its fences, a string carrying
+    Jinja or markup keeps the attribute rules, and prose with neither has no markup contract to break.
+    """
+    original = ('The router holds a request in the queue until a server has a free slot, '
+                'or until 60 seconds pass.')
+    rewrite = ('A request waits in the queue for a free slot, or gives up after 60 seconds. '
+               'The router calls this "queue wait".')
+    reply = _fake_completer(rewrite)
+    assert main(["rewrite", "--text", original, "--context", "Docs sentence about queueing.",
+                 "--api-key", "sk-lr-test"], completer=reply) == 0
+    out = capsys.readouterr().out
+    assert "plain guard" in out and "queue wait" in out
+    assert reply.calls[0]["prose"].startswith("The router holds a request")
+
+
+def test_the_guard_the_caller_asked_for_overrides_what_the_text_looks_like(tmp_path, capsys):
+    """`--guard ui` on plain prose is the caller saying "this string goes back into a title=\"…\""."""
+    original = "Excludes a server that is degraded from routing."
+    candidate = _write(tmp_path, "cand.txt", 'Marks a server "degraded" and skips it when routing.')
+    assert main(["rewrite", "--text", original, "--guard", "plain", "--context", "Tip.",
+                 "--candidate", str(candidate)], completer=_fake_completer("x")) == 0
+    assert main(["rewrite", "--text", original, "--guard", "ui", "--context", "Tip.",
+                 "--candidate", str(candidate)], completer=_fake_completer("x")) == 1
+    assert "markup characters" in capsys.readouterr().err
+
+
+def test_text_carrying_template_markup_is_still_guarded_as_a_template(tmp_path, capsys):
+    assert main(["rewrite", "--text", "The badge shows {{ s.status }} on the servers table.",
+                 "--context", "Admin tooltip.", "--api-key", "sk-lr-test"],
+                completer=_fake_completer('The badge shows [[P0]] on the servers page, named "status".')) == 1
+    assert "markup characters" in capsys.readouterr().err
+
+
+def test_out_writes_a_bare_string_rewrite(tmp_path, capsys):
+    """`--out` is how a rewrite that has no file behind it still reaches a file without a shell redirect."""
+    destination = tmp_path / "rewritten.txt"
+    candidate = _write(tmp_path, "cand.txt", "A request that waits too long gets 504.\n")
+    assert main(["rewrite", "--text", "The router answers 504 when the queue times out.",
+                 "--context", "Docs sentence.", "--candidate", str(candidate),
+                 "--out", str(destination)]) == 0
+    assert destination.read_text(encoding="utf-8").strip() == "A request that waits too long gets 504."
+    assert "written to" in capsys.readouterr().out
+
+
+def test_the_text_can_come_from_stdin(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("The router answers 504 when the queue times out.\n"))
+    assert main(["rewrite", "--text", "-", "--context", "Docs sentence.", "--api-key", "sk-lr-test"],
+                completer=_fake_completer("A request that waits too long gets 504.")) == 0
+    assert "504" in capsys.readouterr().out
+
+
+def test_a_missing_context_file_names_itself_rather_than_the_context_flag(tmp_path, capsys):
+    """It used to fail as "--context is required", pointing at the one flag the caller had passed."""
+    assert main(["rewrite", "--text", "Some text.", "--context", "Real context.",
+                 "--context-file", str(tmp_path / "absent.md"), "--api-key", "sk-lr-test"],
+                completer=_fake_completer("x")) == 2
+    err = capsys.readouterr().err
+    assert "no such --context-file" in err and "absent.md" in err
+
+
+def test_the_default_endpoint_is_the_named_router_and_the_env_can_move_it(monkeypatch):
+    """The copy pass must not depend on the instance this checkout builds: it is a client of an endpoint.
+
+    A hard-coded model id named one model on one server, so `auto` asks that endpoint which Gemma it
+    serves instead.
+    """
+    for name in ("DOCWRITER_BASE_URL", "DOCWRITER_API_KEY", "DOCWRITER_MODEL",
+                 "LLM_ROUTER_BASE_URL", "LLM_ROUTER_API_KEY", "LLM_ROUTER_DOCWRITER_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    args = build_parser().parse_args(["rewrite", "--text", "x", "--context", "c"])
+    assert args.base_url == gemma.DEFAULT_BASE_URL
+    assert args.model == gemma.DEFAULT_MODEL == "auto"
+    assert gemma.api_origin(args.base_url) == gemma.DEFAULT_BASE_URL
+
+    monkeypatch.setenv("LLM_ROUTER_BASE_URL", "http://localhost:8000")
+    monkeypatch.setenv("DOCWRITER_BASE_URL", "http://elsewhere:8000")
+    monkeypatch.setenv("DOCWRITER_API_KEY", "sk-lr-docwriter")
+    monkeypatch.setenv("DOCWRITER_MODEL", "my-gemma")
+    moved = build_parser().parse_args(["rewrite", "--text", "x", "--context", "c"])
+    assert moved.base_url == "http://elsewhere:8000", "DOCWRITER_* wins over LLM_ROUTER_*"
+    assert moved.api_key == "sk-lr-docwriter"
+    assert moved.model == "my-gemma"
+
+
+def test_the_key_can_come_from_a_file_named_by_the_environment(tmp_path, monkeypatch):
+    """The tool's own key for the maintainer's router sits in `secure_content/`, named once in the env.
+
+    A real key on a command line is visible to every user on the machine through `pgrep -fa` and stays in
+    shell history; a file the environment points at is neither.
+    """
+    for name in ("DOCWRITER_API_KEY", "LLM_ROUTER_API_KEY", "DOCWRITER_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    key_file = tmp_path / "router.example-docwriter-key"
+    key_file.write_text("sk-lr-from-the-file\n", encoding="utf-8")
+    monkeypatch.setenv("DOCWRITER_KEY_FILE", str(key_file))
+    reply = _fake_completer("A request that waits too long gets 504.")
+    assert main(["rewrite", "--text", "The router answers 504 when the queue times out.",
+                 "--context", "Docs sentence."], completer=reply) == 0
+    assert reply.calls[0]["api_key"] == "sk-lr-from-the-file"
+
+
 def test_an_unknown_node_line_is_not_guessed_at(tmp_path, capsys):
     path = _write(tmp_path, "servers.html", TEMPLATE)
     assert main(_rewrite_args(path, 999), completer=_fake_completer("whatever")) == 2
@@ -422,14 +574,22 @@ class _Response:
 
 
 class _Client:
-    def __init__(self, response: _Response) -> None:
+    def __init__(self, response: _Response, models: _Response | None = None) -> None:
         self.response = response
+        self.models = models
         self.request: dict = {}
+        self.gets: list[str] = []
         self.closed = False
 
     def post(self, url, headers=None, json=None):
         self.request = {"url": url, "headers": headers, "json": json}
         return self.response
+
+    def get(self, url, headers=None):
+        self.gets.append(url)
+        if self.models is None:
+            raise AssertionError("this call was not expected to ask for the model list")
+        return self.models
 
     def close(self) -> None:
         self.closed = True
@@ -445,6 +605,99 @@ def test_the_call_is_one_completion_request_through_the_proxy():
     assert client.request["headers"]["Authorization"] == "Bearer sk-lr-x"
     assert client.request["json"]["model"] == "box-anon/gemma-4-26B-A4B-it-MLX-8bit"
     assert client.closed is False, "an injected client is the caller's; the tool closes only its own"
+
+
+def test_an_endpoint_copied_with_a_v1_suffix_is_not_asked_twice():
+    """`https://host` and `https://host/v1` name the same endpoint; a caller copies it either way.
+
+    The path belongs to the tool, so the version prefix is stripped from what the caller wrote rather than
+    appended to it: `https://host/v1` was asked for `/v1/v1/chat/completions`, which is a 404 that reads
+    like a missing model.
+    """
+    for written in ("https://router.example.example", "https://router.example.example/", "https://router.example.example/v1",
+                    "https://router.example.example/v1/"):
+        with httpx.Client(base_url=gemma.api_origin(written)) as client:
+            request = client.build_request("POST", gemma.CHAT_PATH)
+            assert request.url.path == "/v1/chat/completions"
+            assert request.url.host == "router.example.example"
+    assert gemma.api_origin("http://127.0.0.1:8000") == "http://127.0.0.1:8000"
+
+
+def test_auto_takes_the_first_model_the_endpoint_advertises_as_a_gemma():
+    """The default used to name one model on one server, so no other endpoint could be used at all."""
+    client = _Client(
+        _Response(200, {"choices": [{"message": {"content": "The new text."}}]}),
+        models=_Response(200, {"data": [{"id": "some-embedding"}, {"id": "gpu1/gemma-4-26B-A4B-it"}]}),
+    )
+    text = gemma.complete("Old text", base_url="https://router.example.example/v1", api_key="sk-lr-x",
+                          model="auto", context="A hint.", client=client)
+    assert text == "The new text."
+    assert client.gets == [gemma.MODELS_PATH]
+    assert client.request["json"]["model"] == "gpu1/gemma-4-26B-A4B-it"
+
+
+def test_auto_prefers_the_maintainer_models_by_name_whatever_server_hosts_them():
+    """The maintainer named two models for the copy pass; the prefix is fleet state, not the choice.
+
+    The router serves ids as `<server>/<model>`, so the preference matches the name: today
+    `box-anon/gemma-4-26B-A4B-it-MLX-8bit`, tomorrow the same weights on another host.
+    """
+    models = [{"id": "box-anon/gemma-4-12B-it-MLX-8bit"}, {"id": "w10/google/gemma-4-e4b"},
+              {"id": "gpu2/gemma-4-31B-it-MLX-8bit"}, {"id": "box-anon/gemma-4-26B-A4B-it-MLX-8bit"}]
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
+                     models=_Response(200, {"data": models}))
+    gemma.complete("x", base_url="https://router.example.example", api_key="k", model="auto", context="c",
+                   client=client)
+    assert client.request["json"]["model"] == "box-anon/gemma-4-26B-A4B-it-MLX-8bit"
+
+    # And the second preference when the first is not on offer.
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
+                     models=_Response(200, {"data": [{"id": "box-anon/gemma-4-12B-it-MLX-8bit"},
+                                                      {"id": "gpu2/gemma-4-31B-it-MLX-8bit"}]}))
+    gemma.complete("x", base_url="https://router.example.example", api_key="k", model="auto", context="c",
+                   client=client)
+    assert client.request["json"]["model"] == "gpu2/gemma-4-31B-it-MLX-8bit"
+
+
+def test_auto_never_picks_an_embedding_model():
+    """A real fleet advertises `embeddinggemma` beside the chat Gemmas, and the hint matches both.
+
+    "First id containing gemma" chose the embedding model, whose chat completion cannot answer.
+    """
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
+                     models=_Response(200, {"data": [{"id": "box-anon/embeddinggemma-2-bf16"},
+                                                      {"id": "box-anon/embeddinggemma-300m-bf16"},
+                                                      {"id": "box-anon/gemma-4-e4b-qat"}]}))
+    gemma.complete("x", base_url="https://router.example.example", api_key="k", model="auto", context="c",
+                   client=client)
+    assert client.request["json"]["model"] == "box-anon/gemma-4-e4b-qat"
+
+
+def test_auto_says_what_the_endpoint_does_serve_when_it_has_no_gemma():
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
+                     models=_Response(200, {"data": [{"id": "llama-3.3-70b"}, {"id": "qwen3-32b"}]}))
+    with pytest.raises(gemma.RewriteError) as raised:
+        gemma.complete("x", base_url="https://other.example", api_key="k", model="auto", context="c",
+                       client=client)
+    assert "no chat model containing" in str(raised.value)
+    assert "llama-3.3-70b" in str(raised.value), "the refusal names what is actually there"
+
+
+def test_auto_says_to_pass_a_model_id_when_the_model_list_is_not_available():
+    """A key may be allowed to complete but not to list, and some gateways hide the list entirely."""
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
+                     models=_Response(403, text="keys may not list models"))
+    with pytest.raises(gemma.RewriteError) as raised:
+        gemma.complete("x", base_url="https://other.example", api_key="k", model="auto", context="c",
+                       client=client)
+    assert "--model" in str(raised.value) and "403" in str(raised.value)
+
+
+def test_a_named_model_is_sent_as_it_was_written_without_asking():
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}))
+    gemma.complete("x", base_url="https://other.example", api_key="k", model="gpu1/gemma-4", context="c",
+                   client=client)
+    assert client.gets == [] and client.request["json"]["model"] == "gpu1/gemma-4"
 
 
 def test_a_fenced_or_quoted_answer_is_stripped_to_the_text():

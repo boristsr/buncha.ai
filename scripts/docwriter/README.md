@@ -1,16 +1,18 @@
-# docwriter — rewrite documentation and UI text with a local Gemma (#109)
+# docwriter — rewrite documentation and UI text with a Gemma (#109)
 
 A model writes the words, the code keeps them honest.
 
 The tool is the machinery behind ticket **#109**'s ask: take text as it stands, send it to a Gemma model
-served by the router with a note about what it is for, check the answer, and only then let it replace what
-it came from. It works on **documentation prose and UI text alike**, because #223 needs the same tool for
-tooltips, page intros and hints.
+with a note about what it is for, check the answer, and only then let it replace what it came from. It works
+on **documentation prose, UI text and text from anywhere else** — a release note, a changelog line, a
+paragraph of notes — because #223 needs the same tool for tooltips, page intros and hints, and the copy
+worth fixing is not all sitting in a template.
 
 Think of a call as handing a piece of writing to a sub-agent: you choose the block, you say what it is for
 and what must stay true, it comes back rewritten, and you read it against the code before substituting it.
 The block is whatever you judge worth rewriting — one tooltip, one settings-page field description, one
-section of a doc, one whole article — not whatever a regex happens to isolate.
+section of a doc, one whole article, one sentence typed at the prompt — not whatever a regex happens to
+isolate.
 
 The four steps, and where each one happens:
 
@@ -39,21 +41,39 @@ python -m scripts.docwriter rewrite --text "One sentence of docs prose about que
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "agent image" \
   --context "How an operator starts the tunnel container." --context-file docs/api.md
 python -m scripts.docwriter rewrite --document docs/api.md --context "Proxy reference for client authors."
+echo 'A release note from anywhere.' | python -m scripts.docwriter rewrite --text - \
+  --context "Changelog line for operators."
 ```
 
 Targets are what `list` reports: `--line` is the line `list` prints, and `--heading` matches any heading
 *containing* that text (case-insensitive) — `deployment.md` has no heading called "Tunnel agent", so
-"agent image" is what selects §5. A `--context-file` that does not exist discards the whole context,
-including the `--context` you passed alongside it, so the command stops with `--context is required`
-rather than rewriting on half a note.
+"agent image" is what selects §5. A `--context-file` that does not exist stops the run and names the file:
+sending the text with half the facts it was supposed to be checked against is the failure mode this tool
+exists to prevent.
 
-The model is a Gemma the router serves, reached through the proxy with a client key — so the rewrite path
-exercises the same `/v1` surface an inference client uses. Default model
-`box-anon/gemma-4-26B-A4B-it-MLX-8bit` (maintainer's choice for the #223 pass, comment 5516); override
-with `--model`, or `LLM_ROUTER_DOCWRITER_MODEL`.
+The model is a Gemma, reached over the OpenAI-compatible `/v1` surface an inference client uses, with a
+client key. The default endpoint is `https://router.example` — the maintainer's Gemma 4 router —
+rather than the instance this checkout builds, because the copy pass runs while that instance is being
+restarted. Both `https://host` and `https://host/v1` are accepted; the tool owns the path.
 
-Auth and connection settings follow `scripts.loadtest`: `--base-url` / `LLM_ROUTER_BASE_URL`, `--api-key` /
-`LLM_ROUTER_API_KEY`, or `--key-file` so a key stays out of shell history.
+The default model is `auto`, which resolves against that endpoint's `/v1/models` in this order: the
+maintainer's two models by name — `gemma-4-26B-A4B-it-MLX-8bit` then `gemma-4-31B-it-MLX-8bit`, matched on
+the model name so a different server hosting the same weights still resolves — then any chat-capable model
+whose id contains `gemma`, then a refusal that lists what is actually advertised. Matching only on
+`gemma` would pick `box-anon/embeddinggemma-2-bf16` off the real fleet, and an embedding model is a call that
+cannot succeed. The model that answered is printed before the rewrite, because the 26B and the 31B produce
+different prose and the ticket comment should say which one did.
+
+Naming one id used to pin the tool to one model on one server: the id went stale the moment the allowlist
+changed, and no other endpoint could be used without passing `--model`. Override with `--model` whenever
+you want a specific one.
+
+Auth and connection settings follow `scripts.loadtest`: `--base-url`, `--api-key`, `--key-file` (so a key
+stays out of shell history), or `DOCWRITER_BASE_URL` / `DOCWRITER_API_KEY` / `DOCWRITER_MODEL` /
+`DOCWRITER_KEY_FILE`. The equivalent `LLM_ROUTER_BASE_URL` / `LLM_ROUTER_API_KEY` /
+`LLM_ROUTER_DOCWRITER_MODEL` are read too, with `DOCWRITER_*` winning, so an existing shell setup keeps
+working and a copy pass can point elsewhere. The tool's own key for the maintainer's router lives in
+`secure_content/` (git-ignored, mode 600) and is passed as `--key-file secure_content/<name>`.
 
 ## `list` — what can be rewritten
 
@@ -81,12 +101,12 @@ cannot report can still be rewritten as a block.
 | flag | meaning |
 |---|---|
 | `--path`, `--line`, `--kind` | select a node as `list` reports it (`--kind` when several share a line) |
-| `--text` | rewrite this string instead of a node from a file |
+| `--text` | rewrite this string instead of a node from a file, or read it from stdin with `-` |
 | `--document` | rewrite this markdown file, or one section of it with `--heading` |
 | `--heading` | within `--document`, the section whose heading contains this text; the section keeps its own heading line and the rest of the file is untouched |
-| `--text-file` | rewrite the block in this file and write the answer to `--out` — the way to feed in text you lifted out of a template yourself |
-| `--out` | where a `--text-file` rewrite goes |
-| `--guard` | `markdown` or `ui`; `auto` (default) picks by what the text contains |
+| `--text-file` | rewrite the block in this file, or on stdin with `-` — the way to feed in text you lifted out of a template yourself |
+| `--out` | where the rewrite goes, for `--text` and `--text-file` |
+| `--guard` | `markdown`, `ui` or `plain`; `auto` (default) picks by what the text contains |
 | `--context` | **required.** What the text is for: which page or feature, who reads it, what must not change |
 | `--context-file` | a file of facts to send *with* the text — the code references, the rules the text must not contradict |
 | `--max-words` | length limit, enforced before the rewrite is shown |
@@ -107,7 +127,7 @@ text alone. If it cannot improve the text, it returns it unchanged. A block gets
 whole pieces of writing; a truncated answer is refused rather than half-applied, because a document that
 comes back shorter is not a document that was improved.
 
-## The two guards
+## The guards
 
 **`ui`** (a node, or any text with template markup): Jinja expressions, `<code>`, `<a>`, entities and every
 other tag are lifted out as `[[Pn]]` markers and put back, so a rewrite cannot re-punctuate a `{{ … }}`,
@@ -124,7 +144,16 @@ worse than not having the check. An inline code span may wrap across one line br
 blank line: an unmatched backtick in scratch prose would otherwise pair with the next span and lift whole
 paragraphs out of the model's view while every check still passed.
 
-`auto` chooses between them, and `--guard` overrides it. A documentation sentence containing
+**`plain`** (text with no markup contract): markup that happens to be in the text is still lifted and put
+back, but a rewrite is not refused for *using* a quote, a brace or a backtick — a paragraph of notes is
+allowed to write `"queue wait"` to introduce a term, which the template rules rejected as invented markup.
+Names, numbers and length are still checked, and so is the English rule. `--guard plain` is also how a
+caller says "hold this text to names only"; `--guard ui` is the opposite, and the right answer for a string
+that is going back into a `title="…"` attribute even though it looks like plain prose — auto cannot know
+where the text is going, so the line it prints says which guard it chose and why that is worth a look.
+
+`auto` picks between them by reading the text — markdown structure first, then any markup or template
+expression, then plain — and `--guard` overrides it. A documentation sentence containing
 `` `queue_wait_timeout_s` `` is markdown: under the template guard its backtick would be refused as invented
 markup.
 
@@ -134,11 +163,16 @@ With no model involved, on every answer and on every `--candidate`:
 
 - every placeholder restored exactly once — a lost, duplicated or invented one is a rejection;
 - no technical identifier lost or added: ticket numbers, route paths, repo file paths, `LLM_ROUTER_*` names,
-  `snake_case` keys, dotted module paths, CamelCase names;
+  `snake_case` keys, dotted module paths, CamelCase names. Latin abbreviations and dotted initialisms
+  (`e.g.`, `U.S.`) are prose, not names: spelling "United States" out is a clarity edit, and every part of
+  such a token has to be one or two letters for that to apply, so `admin.web` and `settings_catalog.py` are
+  still names;
 - no number dropped ("retried after 3 failures" must not become "after a few failures");
 - the `--max-words` limit respected;
-- no markup added — for a UI node that means no `<`, `>`, `"`, `{`, `}` or backtick; for a document it means
-  no backtick and no new protected block, so a rewrite cannot smuggle in a code span or a table;
+- no markup added — for a UI node that means no `<`, `>`, `"`, `{`, `}` or backtick **that the original did
+  not already have** (a sentence comparing `n < m` may keep comparing them), and for a document it means no
+  backtick and no new protected block, so a rewrite cannot smuggle in a code span or a table. Under
+  `--guard plain` the rule is off entirely;
 - no CJK text: English is the source of truth and a translation is produced from the rewritten English,
   never in place of it.
 

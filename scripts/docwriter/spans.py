@@ -59,12 +59,14 @@ _DOTTED_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*\b)
 _CAMEL_RE = re.compile(r"\b[A-Z][a-z]+(?:[A-Z][A-Za-z0-9]*)+\b")
 _NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 # Latin abbreviations read as dotted module paths to the regex above; they are prose, and replacing
-# `e.g.` with `for example` is exactly the kind of clarity the tool is for.
+# `e.g.` with `for example` is exactly the kind of clarity the tool is for. The general case is handled by
+# :func:`_is_abbreviation` rather than by growing this list, because arbitrary text is full of them.
 _ABBREVIATIONS = frozenset({"e.g", "i.e", "e.g.", "i.e."})
 
 # Characters a rewritten prose node must never introduce: they would break a title="…" attribute or
 # add markup to a text node. Apostrophes are allowed (valid in an attribute, and prose needs them).
-_FORBIDDEN_CHARS = ('<', ">", '"', "{", "}", "`")
+# Exported because the CLI needs to know what "this text carries markup" means when it picks a guard.
+MARKUP_CHARS: tuple[str, ...] = ('<', ">", '"', "{", "}", "`")
 _CJK_RE = re.compile(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 
 
@@ -121,11 +123,25 @@ def contains_cjk(text: str) -> bool:
     return bool(_CJK_RE.search(text))
 
 
+def _is_abbreviation(token: str) -> bool:
+    """True for a dotted initialism — `U.S.`, `U.K.`, `a.m.` — which is prose, not a name.
+
+    The dotted-module pattern in :data:`_DOTTED_RE` reads `U.S.` as a module path, so a rewrite that spells
+    it out ("United States") was refused for dropping an identifier that was never a name. Requiring every
+    part to be one or two letters keeps that from letting a real name through: `admin.web`,
+    `settings_catalog.py` and `queue_wait_timeout_s` all have a longer part.
+    """
+    if "/" in token:
+        return False
+    parts = [part for part in token.split(".") if part]
+    return len(parts) >= 2 and all(part.isalpha() and len(part) <= 2 for part in parts)
+
+
 def identifiers(text: str) -> set[str]:
     """Every name-shaped token in ``text`` — the things a rewrite may not rename or invent."""
     found: set[str] = set()
     for pattern in (_TICKET_RE, _PATH_RE, _REL_FILE_RE, _ENV_RE, _SNAKE_RE, _DOTTED_RE, _CAMEL_RE):
-        found.update(pattern.findall(text))
+        found.update(token for token in pattern.findall(text) if not _is_abbreviation(token))
     return found - _ABBREVIATIONS
 
 
@@ -139,11 +155,22 @@ def word_count(text: str) -> int:
     return len(guard(text).prose.split())
 
 
-def check(original: str, rewrite: str, *, max_words: int | None = None) -> list[str]:
+def check(
+    original: str,
+    rewrite: str,
+    *,
+    max_words: int | None = None,
+    allow_markup: bool = False,
+) -> list[str]:
     """Deterministic verdict on a rewrite: an empty list means every check passed.
 
     The restore happens here too, so a caller that only wants the failures does not have to know how
     the placeholders work.
+
+    ``allow_markup`` is for text with no markup contract to keep — arbitrary prose rather than a string
+    that will be pasted into a template attribute. A UI node may not gain a ``"`` or a ``<``; a paragraph
+    of notes may gain a quotation, and refusing it there is only a false alarm. The rule is also
+    original-aware in the strict mode: a source that already compares ``x < y`` may keep doing so.
     """
     failures: list[str] = []
     guarded = guard(original)
@@ -167,8 +194,9 @@ def check(original: str, rewrite: str, *, max_words: int | None = None) -> list[
     if max_words is not None and word_count(restored) > max_words:
         failures.append(f"too long: {word_count(restored)} words, limit {max_words}")
 
-    added_markup = [char for char in _FORBIDDEN_CHARS if char in rewrite]
-    if added_markup:
+    already = set(guarded.prose)
+    added_markup = [char for char in MARKUP_CHARS if char in rewrite and char not in already]
+    if added_markup and not allow_markup:
         failures.append(f"markup characters added: {' '.join(added_markup)}")
 
     if contains_cjk(restored):
@@ -177,7 +205,13 @@ def check(original: str, rewrite: str, *, max_words: int | None = None) -> list[
     return failures
 
 
-def check_plain(original: str, candidate: str, *, max_words: int | None = None) -> list[str]:
+def check_plain(
+    original: str,
+    candidate: str,
+    *,
+    max_words: int | None = None,
+    allow_markup: bool = False,
+) -> list[str]:
     """Same verdict on a candidate that is complete text, with markup already in place.
 
     :func:`check` is for a model's answer, which carries ``[[Pn]]`` markers where the markup was lifted
@@ -185,6 +219,8 @@ def check_plain(original: str, candidate: str, *, max_words: int | None = None) 
     texts are compared as they stand. The protected spans are compared as a multiset rather than in
     order, because moving ``<strong>cold</strong>`` into a shorter sentence is a legitimate edit while
     losing a ``{{ … }}`` never is.
+
+    ``allow_markup`` means the same as in :func:`check`: no markup contract to keep.
     """
     failures: list[str] = []
     before, after = guard(original), guard(candidate)
@@ -210,8 +246,8 @@ def check_plain(original: str, candidate: str, *, max_words: int | None = None) 
     if max_words is not None and word_count(candidate) > max_words:
         failures.append(f"too long: {word_count(candidate)} words, limit {max_words}")
 
-    added_markup = [char for char in _FORBIDDEN_CHARS if char in after.prose]
-    if added_markup:
+    added_markup = [char for char in MARKUP_CHARS if char in after.prose and char not in before.prose]
+    if added_markup and not allow_markup:
         failures.append(f"markup characters added outside a protected span: {' '.join(added_markup)}")
 
     if contains_cjk(candidate):
