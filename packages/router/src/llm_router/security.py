@@ -15,7 +15,7 @@ import secrets
 
 from cryptography.fernet import Fernet, InvalidToken
 from pwdlib import PasswordHash
-from pwdlib.exceptions import UnknownHashError
+from pwdlib.exceptions import PwdlibError
 from pwdlib.hashers.argon2 import Argon2Hasher
 
 # Minimum password length (#237). It lives here rather than in the admin web module so every path
@@ -52,11 +52,19 @@ _DECOY_HASH = hash_password(secrets.token_urlsafe(32))
 
 def verify_password(password_hash: str, password: str) -> bool:
     # pwdlib.verify takes (password, hash) — the reverse of the argon2-cffi order this helper has
-    # always exposed to callers. It returns False on a mismatch and raises UnknownHashError for an
-    # unrecognized hash, which we treat as "does not match".
+    # always exposed to callers. It returns False on a mismatch and raises for a hash it cannot use,
+    # which we treat as "does not match".
+    #
+    # Which exception depends on the pwdlib version, and the breadth here is deliberate (#261).
+    # 0.3.x swallowed argon2's own `VerificationError`/`InvalidHashError` and answered False; from
+    # 0.4.1 those surface as `HashVerificationError`, while a hash that matches no hasher stays
+    # `UnknownHashError`. Catching only the latter — the 0.3.x surface — would let an argon2-shaped
+    # but damaged stored hash raise out of the sign-in path, and more than a 500: it would answer
+    # without spending the decoy verify below, which is the exact timing difference this function
+    # exists to erase. `PwdlibError` is their shared base.
     try:
         return _hasher.verify(password, password_hash)
-    except UnknownHashError:
+    except PwdlibError:
         # A hash this hasher cannot read can never match, so the honest answer is False — but
         # answering it without spending the argon2 work would make a row with a damaged hash
         # answer faster than a row with a real one, which is the same oracle #261 is about (#219's
