@@ -555,8 +555,8 @@ a mechanism still works.
 demand — not on a schedule, because the point is "has the pattern changed in practice" and that is asked
 less often than a test is run.
 
-Nine checks, sharing their ids with this file: `SPEC-Q1`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`,
-`SPEC-H1`–`H3`, `SPEC-R1`, `SPEC-S1`.
+Eleven checks, sharing their ids with this file: `SPEC-Q1`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`,
+`SPEC-H1`–`H3`, `SPEC-F1`, `SPEC-F2`, `SPEC-R1`, `SPEC-S1`.
 
 ```bash
 python -m scripts.queue_guard --data-dir ~/router-data                    # last 24 h, text
@@ -569,8 +569,8 @@ python -m scripts.queue_guard --strict                                    # exit
 Verdicts are `match` · `gap` · `info` · `nodata`, and `nodata` with a reason is preferred to a generous
 `match` on evidence that is not there — a quiet fleet must not read as a compliant one. The two data
 paths see different amounts: `--data-dir` reads every ledger column, while the admin API exposes no
-priority tier and no machine-owner column, so SPEC-P1's tier comparison reports `nodata` there and says
-so. The ruling thresholds come from the router being measured (`GET /admin/api/v1/settings` on the API
+priority tier and no machine-owner column, so SPEC-P1's and SPEC-F2's tier comparisons report `nodata`
+there and say so. The ruling thresholds come from the router being measured (`GET /admin/api/v1/settings` on the API
 path, the persisted `Setting` rows on the ledger path), and a number the reader could not read live is
 labelled as an assumed default. Read-only: ledger reads and three admin GETs.
 
@@ -588,6 +588,14 @@ machines; kept as a baseline file so `--baseline` can answer "what moved since")
 | SPEC-H3 | gap | 12,584 s of hold wait, 0 `price` declines, `conv_residency_enforce_ratio` 0.0 (#466, #438) |
 | SPEC-R1 | match | 137 refusals, 0 `queue_full`, 81 `queue_timeout` |
 | SPEC-S1 | match | 3 boots priced, +2,544 ms mean wait after a boot against the hour before (ledger-silence boundaries) |
+
+The two fairness checks joined after that run and were first read over **48 h to 2026-11-25 13:46 UTC**
+on the same instance (6,125 rows, 8 machines with traffic):
+
+| Check | Verdict | Measured |
+|---|---|---|
+| SPEC-F1 | gap | 2 of 8 pairs held one conversation two turns or more past the 60 s bound while another was refused or waiting; worst 112 turns / 1,230 s (#472) |
+| SPEC-F2 | nodata | the admin API carries no key tier (#471); the simulated corpus is red on the rule |
 
 `docs/routing.md` §13 stays the place knob defaults are stated; this file names a knob only to say what
 was ruled about it.

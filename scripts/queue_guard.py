@@ -15,7 +15,7 @@ Run it when you want a number, not on a schedule:
     python -m scripts.queue_guard --baseline out.json                       # what moved since then
     python -m scripts.queue_guard --strict                                  # exit 1 on any gap
 
-Nine checks, one per ruled behaviour, sharing their ids with the corpus and with
+Eleven checks, one per ruled behaviour, sharing their ids with the corpus and with
 `docs/routing-spec.md` so a ticket, a test and a live number all name the same thing:
 
   SPEC-Q1  one global queue feeding the machines as slots free up
@@ -25,12 +25,15 @@ Nine checks, one per ruled behaviour, sharing their ids with the corpus and with
   SPEC-H1  a residency hold ends when the machine stops changing hands
   SPEC-H2  a declined hold names the arrival's own reason
   SPEC-H3  the price gate sees the holds it exists to price
+  SPEC-F1  fairness: conversations wanting one warm machine take it in bounded slices
+  SPEC-F2  priority decides, and a residency hold does not cancel it
   SPEC-R1  refusal posture: only the fleet bound turns a caller away
   SPEC-S1  the routing scores survive a restart
 
 `SPEC-H1`–`H3` are the residency rule's three measured defects (#446, #465, #466). The ruling they are
 measured against has no verbatim record yet — see the residency section of `docs/routing-spec.md` — so
-they report what the mechanism did, and the tickets carry what to do about it.
+they report what the mechanism did, and the tickets carry what to do about it. `SPEC-F1`–`F2` do have a
+verbatim ruling, quoted from #472; what remains open there is the *unit* of a slice, not the rotation.
 
 Each check states the ruling, the measurement, and a verdict:
 
@@ -59,6 +62,7 @@ import itertools
 import json
 import os
 import statistics
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -86,6 +90,7 @@ DEFAULT_MIN_TURNS_PER_SWAP = 2.0     # the corpus floor: a slice is a run of tur
 DEFAULT_MAX_SWAPS_PER_HOUR = 30.0    # 2-3 minute slices, back to back, cannot exceed this
 DEFAULT_COLD_RESUME_MS = 1500.0      # a prefix a chain lost re-prefills; this says "it cost"
 DEFAULT_HOLD_CAP_S = 300.0           # conv_residency_hold_cap_s, when the reader cannot see the router's
+DEFAULT_WINDOW_S = 60.0              # conv_residency_window_s: the bound on one conversation's turn
 
 MATCH, GAP, INFO, NODATA = "match", "gap", "info", "nodata"
 
@@ -928,6 +933,288 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     return [h1, h2, h3]
 
 
+# --------------------------------------------------------------------------- SPEC-F1 / SPEC-F2
+def _pair_turns(rows: list[Row]) -> dict[tuple[int, str | None], list[Row]]:
+    """Served turns grouped by the thing a slice is about: one machine, one model."""
+    out: dict[tuple[int, str | None], list[Row]] = {}
+    for r in rows:
+        if r.served and r.conversation_id and r.server_id:
+            out.setdefault((r.server_id, r.model_resolved), []).append(r)
+    return {key: sorted(value, key=lambda r: r.start_s) for key, value in out.items()
+            if len(value) >= 2}
+
+
+def _runs(turns: list[Row]) -> list[dict[str, Any]]:
+    """Unbroken runs of one conversation on a pair, and the machine time each one occupied.
+
+    `engine_ms` sums served latency, so it is the part of the machine the run actually held; `span_s`
+    is wall clock from the run's first turn starting to its last ending, which includes whatever the
+    caller spent between turns. A slice ruling is a claim about the first, and #472's open question is
+    about which of the two (or neither) the bound should be written in.
+    """
+    runs: list[dict[str, Any]] = []
+    for r in turns:
+        conv = str(r.conversation_id)
+        end_s = r.start_s + (r.latency_ms or 0) / 1000.0
+        if runs and runs[-1]["conv"] == conv:
+            run = runs[-1]
+            run["turns"] += 1
+            run["engine_ms"] += r.latency_ms or 0
+            run["span_s"] = end_s - run["from_s"]
+        else:
+            runs.append({"conv": conv, "turns": 1, "engine_ms": r.latency_ms or 0,
+                         "from_s": r.start_s, "span_s": (r.latency_ms or 0) / 1000.0})
+    return runs
+
+
+def _sat_out(turns: list[Row]) -> dict[str, int]:
+    """What a held caller watched get served while it waited: the leapfrogging read #472 opened with.
+
+    Only turns inside the caller's *own hold window* count. The tempting equivalent — other
+    conversations' turns between two consecutive turns of one conversation — is not equivalent: it
+    counts a caller that went away for an hour and came back as having been leapfrogged 700 times,
+    which is a statement about that client's typing speed, not about the scheduler. The hold window is
+    the wait the router itself declared, so it is also the window a fix can be judged against.
+    """
+    starts = [r.start_s for r in turns]
+    worst_turns = worst_convs = held_rows = 0
+    for r in turns:
+        if (r.residency_wait_ms or 0) <= 0:
+            continue
+        held_rows += 1
+        frm = r.start_s - r.residency_wait_ms / 1000.0
+        during = [x for x in turns[bisect_left(starts, frm):bisect_left(starts, r.start_s)]
+                  if str(x.conversation_id) != str(r.conversation_id)]
+        worst_turns = max(worst_turns, len(during))
+        worst_convs = max(worst_convs, len({str(x.conversation_id) for x in during}))
+    return {"held_rows": held_rows, "worst_sat_out_turns": worst_turns,
+            "worst_sat_out_conversations": worst_convs}
+
+
+def _demand_by_model(rows: list[Row]) -> dict[str | None, list[Row]]:
+    """Requests that wanted a model and were refused or made to wait, by model.
+
+    This is the evidence that decides whether a long run of one conversation is the monopoly #472 was
+    opened about or just a machine with one busy caller: fairness is only broken when somebody else was
+    asking. A run of forty turns while nobody else queued anything is inefficient at worst, and
+    reporting it as a gap would send someone to fix a machine that has nothing to fix.
+    """
+    out: dict[str | None, list[Row]] = {}
+    for r in rows:
+        if r.router_work or r.conversation_id is None:
+            continue
+        if r.status >= 400 or r.waited_ms > 0:
+            out.setdefault(r.model_resolved, []).append(r)
+    return out
+
+
+def _contended(runs: list[dict[str, Any]], demand: list[Row], sid: int,
+               window_s: float) -> dict[str, Any]:
+    """The runs past the bound that a boundary could have stopped, and the waiting demand on each.
+
+    Only runs of **two or more turns** count. A single turn longer than the bound is not a monopoly: a
+    message is never preempted (shipped rule, and #446's measurement of why), so on a pair whose p50
+    turn is 75 s — `box-anon` x Qwen3.5-4B-MLX-8bit measures exactly that — every turn on that machine is
+    "over the bound" and none of them is anything a slice could have shortened. Counting those would
+    report a slow machine as an unfair one, which is the opposite of what #472 is about. They are
+    reported separately as `single_turn_over_window`, because that number is what makes a wall-clock
+    slice unenforceable and belongs in the open half of the ruling (SPEC-F3).
+
+    Two kinds of waiting evidence, because the ledger sees them differently. A refusal for the same model
+    anywhere in the fleet is the strongest signal: a conversation asked for this model and was turned
+    away while this pair was owned. Weaker, and only counted when it is on *this* machine, is a request
+    that queued here — the fleet's own `queue_wait_ms`, which says the caller wanted this box and waited
+    for it. Anything else (a caller that waited and was then placed elsewhere) is this window's offered
+    load, not a slice violation, so it is not counted.
+    """
+    over = [r for r in runs if r["turns"] >= 2 and r["engine_ms"] > window_s * 1000.0]
+    for run in over:
+        until = run["from_s"] + run["span_s"]
+        span = [r for r in demand if run["from_s"] <= r.start_s < until
+                and str(r.conversation_id) != run["conv"]]
+        refused = sum(1 for r in span if r.status >= 400)
+        here = sum(1 for r in span if r.served and r.server_id == sid)
+        run["refused_rows"] = refused
+        run["waited_here_rows"] = here
+        run["waiting_rows"] = refused + here
+    contended = sum(1 for r in over if r["waiting_rows"])
+    worst = max(over, key=lambda r: r["waiting_rows"], default=None)
+    return {"runs_over": len(over), "runs_over_contended": contended, "worst_over": worst,
+            "single_turn_over_window": sum(1 for r in runs
+                                           if r["turns"] == 1 and r["engine_ms"] > window_s * 1000.0)}
+
+
+def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]],
+                   knobs: dict[str, Any]) -> Check:
+    """SPEC-F1: conversations that want the same warm machine take it in turns, in bounded slices.
+
+    The ruling (#472) is a rotation — A has a slice, then B, then C, then back to A — and what it
+    settles is that a conversation may not keep a machine while others wait. What it does not settle is
+    the *unit* of a slice, so this measures run length against the only bound already on the books,
+    `conv_residency_window_s` (#439): the longest unbroken stretch of ownership a residency hold may
+    protect. A run past it is reported as a gap only where other conversations were waiting during it;
+    the run-length numbers are printed either way, because the day the unit is ruled, this check changes
+    its threshold and nothing else.
+    """
+    window_s = float(knobs.get("conv_residency_window_s") or DEFAULT_WINDOW_S)
+    source = ("the router's own setting" if knobs.get("conv_residency_window_s")
+              else f"assumed default {DEFAULT_WINDOW_S:.0f} s; this reader cannot see the router")
+    pairs = {key: value for key, value in _pair_turns(rows).items()
+             if len({str(r.conversation_id) for r in value}) >= 2}
+    if not pairs:
+        return Check(
+            spec="SPEC-F1", title="a warm machine takes its conversations in turns",
+            ruling="A gets a time slice, then B, then C, then back to A; nobody holds the machine while "
+                   "others wait (#472).",
+            how="the served-turn order per (machine, model): the longest unbroken run of one "
+                "conversation, the engine time it held, and whether anything else was asking",
+            verdict=NODATA, summary="no (machine, model) pair in the window carried two conversations",
+            hints=["widen the window", "conversation identity needs conversation telemetry on"],
+        )
+
+    demand = _demand_by_model(rows)
+    per_pair: list[dict[str, Any]] = []
+    gaps = 0
+    for (sid, model), turns in pairs.items():
+        runs = _runs(turns)
+        contention = _contended(runs, demand.get(model, []), sid, window_s)
+        held = _sat_out(turns)
+        if contention["runs_over_contended"]:
+            gaps += 1
+        engine = sum(r["engine_ms"] for r in runs)
+        monopolised = sum(r["engine_ms"] for r in runs if r["turns"] >= 5)
+        sliceable = [r for r in runs if r["turns"] >= 2]
+        longest = max(sliceable, key=lambda r: r["engine_ms"], default={"turns": 0, "engine_ms": 0,
+                                                                        "span_s": 0.0})
+        worst_over = contention["worst_over"]
+        per_pair.append({
+            "pair": f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
+            "turns": len(turns),
+            "conversations": len({str(r.conversation_id) for r in turns}),
+            "longest_run_turns": longest["turns"],
+            "longest_run_engine_s": round(longest["engine_ms"] / 1000.0, 1),
+            "longest_run_span_s": round(longest["span_s"], 1),
+            "runs_over_bound": contention["runs_over"],
+            "runs_over_while_others_waited": contention["runs_over_contended"],
+            "worst_over_waiting_rows": (worst_over or {}).get("waiting_rows", 0),
+            "worst_over_refused_rows": (worst_over or {}).get("refused_rows", 0),
+            "single_turn_over_window": contention["single_turn_over_window"],
+            "held_arrivals": held["held_rows"],
+            "held_worst_sat_out_turns": held["worst_sat_out_turns"],
+            "held_worst_sat_out_conversations": held["worst_sat_out_conversations"],
+            "engine_in_runs_of_5plus": round(monopolised / engine, 4) if engine else None,
+        })
+    per_pair.sort(key=lambda p: (-p["runs_over_while_others_waited"], -p["longest_run_engine_s"]))
+    worst = per_pair[0]
+    loneliest = max(per_pair, key=lambda p: p["held_worst_sat_out_turns"])
+    verdict = GAP if gaps else (INFO if any(p["runs_over_bound"] for p in per_pair) else MATCH)
+    summary = (
+        f"{gaps} of {len(pairs)} pair(s) held by one conversation for two turns or more past the "
+        f"{window_s:.0f} s ownership bound *while other conversations were waiting*: worst is "
+        f"{worst['pair']} at {worst['longest_run_turns']} turns / {worst['longest_run_engine_s']} s of "
+        f"the machine, with {worst['worst_over_refused_rows']} refusal(s) and "
+        f"{worst['worst_over_waiting_rows'] - worst['worst_over_refused_rows']} waiter(s) for that model "
+        f"inside the run. A held caller watched up to {loneliest['held_worst_sat_out_turns']} other "
+        f"turns ({loneliest['held_worst_sat_out_conversations']} different conversations') on "
+        f"{loneliest['pair']}"
+        if gaps else
+        f"no pair held the machine for two turns or more past the {window_s:.0f} s bound while others "
+        f"were waiting; worst sliceable run is {worst['longest_run_turns']} turns / "
+        f"{worst['longest_run_engine_s']} s on {worst['pair']}, and a held caller watched up to "
+        f"{loneliest['held_worst_sat_out_turns']} other turns")
+    return Check(
+        spec="SPEC-F1", title="a warm machine takes its conversations in turns",
+        ruling="A gets a time slice, then B, then C, then back to A; nobody holds the machine while "
+               "others wait (#472).",
+        how=f"the served-turn order per (machine, model): unbroken runs of **two turns or more** and "
+            f"the engine time they held, against `conv_residency_window_s = {window_s:.0f} s` "
+            f"({source}), and refusals or waiters for that model inside each run",
+        verdict=verdict,
+        summary=summary,
+        metrics={"window_s": window_s, "window_source": source, "pairs": len(pairs),
+                 "pairs_over_while_waited": gaps, "worst_pairs": per_pair[:5]},
+        hints=["run length is a fairness read, not a throughput one: the monopolist is usually the "
+               "*efficient* caller, which is why #438/#466's missing prefill price is what makes this "
+               "hard to settle in code rather than in the ledger",
+               "runs of one turn are excluded from the bound: a message is never preempted, so a "
+               "single 340 s turn is a slow machine, not an unfair one. single_turn_over_window "
+               "counts them — where that number is large, a slice measured in seconds cannot bind "
+               "at all, which is the open half of #472 (SPEC-F3)",
+               "engine_in_runs_of_5plus is the share of machine time inside runs of five turns or "
+               "more: 52-57 % measured on this fleet's strata boxes over 48 h",
+               "the slice's unit is still open (#472): a wall-clock slice is one turn whatever its "
+               "length on a slow pair — `box-anon` x Qwen3.5-4B-MLX-8bit measures a 75 s p50 turn, so "
+               "95 % of its turns already overshoot a 60 s slice"],
+    )
+
+
+def check_priority_holds(rows: list[Row], knobs: dict[str, Any]) -> Check:
+    """SPEC-F2: priority outranks the machine's turn order, and a hold does not cancel it.
+
+    The ruling is short — "priority decides" (#472) — and the simulated corpus shows where it fails:
+    a residency hold is awaited *before* the queue, so a High request that is held re-enters by the
+    clock and is served behind the medium traffic it should outrank. On the ledger the same thing is
+    visible as priority having no effect on wait, which needs the tier column: the admin API does not
+    carry it (#471), so this reports `nodata` there rather than guessing from usernames.
+    """
+    tiers = {str(getattr(r.key_priority, "value", r.key_priority)) for r in rows if r.key_priority}
+    if not tiers:
+        return Check(
+            spec="SPEC-F2", title="priority decides, hold or no hold",
+            ruling="'Priority decides' — a higher-tier request wins the freed slot ahead of the "
+                   "machine's turn order (#472).",
+            how="wait split by the key's tier (`queue_wait_ms` + `residency_wait_ms`)",
+            verdict=NODATA, summary="the read carried no key tier, so priority cannot be measured",
+            hints=["run with --data-dir to read the tier column, or land #471: "
+                   "GET /admin/api/v1/analytics/requests exposes no priority tier",
+                   "the simulated corpus is red on this rule today: a held High request is served "
+                   "behind the medium traffic it outranks (#473 item 1)"],
+        )
+    cap_s = float(knobs.get("conv_residency_hold_cap_s") or DEFAULT_HOLD_CAP_S)
+    cap_ms = cap_s * 1000.0
+    by_tier: dict[str, dict[str, Any]] = {}
+    for tier in sorted(tiers):
+        cohort = [r for r in rows if str(getattr(r.key_priority, "value", r.key_priority)) == tier]
+        held = [r for r in cohort if (r.residency_wait_ms or 0) > 0]
+        by_tier[tier] = {
+            "rows": len(cohort),
+            "wait_ms": _pct(cohort, lambda r: (r.queue_wait_ms or 0) + (r.residency_wait_ms or 0)),
+            "holds": len(held),
+            "hold_wait_ms": _pct(held, lambda r: r.residency_wait_ms or 0),
+            "holds_at_cap": sum(1 for r in held if (r.residency_wait_ms or 0) >= cap_ms * 0.98),
+        }
+    # The comparison the ruling makes is ordinal: higher tier, shorter wait. Anything else about it is
+    # this window's offered load, which is why both medians are printed rather than one verdict number.
+    top = next((t for t in by_tier if t.lower() == "high"), None)
+    others = [t for t in by_tier if t != top]
+    verdict, summary = INFO, (
+        "wait by tier: " + ", ".join(
+            f"{t} median {_fmt_ms(v['wait_ms']['p50'])} over {v['rows']} row(s), "
+            f"{v['holds']} hold(s) ({v['holds_at_cap']} at the {cap_s:.0f} s cap)"
+            for t, v in by_tier.items())
+    )
+    if top and others:
+        high_wait = by_tier[top]["wait_ms"]["p50"]
+        rival = min((by_tier[o]["wait_ms"]["p50"] for o in others
+                     if by_tier[o]["wait_ms"]["p50"] is not None), default=None)
+        if high_wait is not None and rival is not None and high_wait >= rival and \
+                by_tier[top]["rows"] >= 5:
+            verdict = GAP
+            summary = (f"the top tier waited {_fmt_ms(high_wait)} median against {_fmt_ms(rival)} for "
+                       f"lower tiers — priority is not deciding: {summary.lower()}. The simulated "
+                       f"corpus says where: the residency hold is awaited before the queue")
+    return Check(
+        spec="SPEC-F2", title="priority decides, hold or no hold",
+        ruling="'Priority decides' — a higher-tier request wins the freed slot ahead of the machine's "
+               "turn order (#472).",
+        how="`queue_wait_ms` + `residency_wait_ms` split by the key's tier, and holds at "
+            f"`conv_residency_hold_cap_s = {cap_s:.0f} s` per tier",
+        verdict=verdict, summary=summary, metrics={"by_tier": by_tier, "cap_s": cap_s},
+        hints=["a tier with no holds is not evidence the ladder works — it may mean that tier's "
+               "traffic never reached a residency-enabled machine"],
+    )
+
+
 # --------------------------------------------------------------------------- SPEC-S1
 async def _db_boot_boundaries(gap_s: float) -> list[float]:
     """Boot boundaries from the metrics snapshot loop, which runs whether or not traffic does.
@@ -1064,6 +1351,8 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                            max_swaps_per_hour=args.max_swaps_per_hour),
         check_prefill_thrash(rows, cold_resume_ms=args.cold_resume_ms),
         *check_residency_rules(rows, args.knobs),
+        check_fairness(rows, meta, args.knobs),
+        check_priority_holds(rows, args.knobs),
         check_refusals(rows),
         check_score_persistence(rows, gap_s=args.restart_gap_s, boots=boots),
     ]
