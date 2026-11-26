@@ -83,7 +83,12 @@ OWNER_ONLY_SERVER_FIELDS: tuple[str, ...] = (
     # through a tunnel agent says how someone's machine is wired up; a grantee needs the ids and
     # the health status to route to it, not the topology behind it.
     "connect_mode", "node_type", "max_concurrent", "single_model_mode", "serving_model",
-    "owner_id", "owner", "active", "queued",
+    # #489 reversed #206's clause about the owner's *name*: a grantee reads who shares a machine
+    # with them, because "whose system am I spending capacity on?" is the fact they act on, and the
+    # maintainer's ruling was that an account unwilling to be identified to the people it shares
+    # with need not share. `owner_id` stays: the numeric key is the admin's handle on the fleet,
+    # and no grantee surface has anything to do with it.
+    "owner_id", "active", "queued",
     # #333: the swap counters answer "is the router making this machine churn models?", which is a
     # statement about that machine's load just like `active` and `queued` beside them.
     "swaps_in_window", "swap_refusals", "swap_holds",

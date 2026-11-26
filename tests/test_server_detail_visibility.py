@@ -14,6 +14,11 @@ reaches it (#115) — everything needed to route to it, nothing needed to profil
 its connect mode behind the same rule, and the degraded retry timestamp with it: how the router
 reaches someone's engine, and when their next probe runs, is host-side detail.
 
+#489 reversed one clause of #206: the owner's *username* is shown to a grantee, on the reasoning
+that a grantee spends that machine's capacity and may want to know whose, and an account unwilling
+to be identified to the people it shares with need not share. The name and nothing beside it —
+`owner_id` and every operating figure above stay withheld, which is what most of this suite checks.
+
 Seeded state: `peer-srv` is owned by the non-admin `peer`, shared to `grant` only, with live
 scheduler/metrics state (3 active, 7 queued, batching `peer-secret-model`) and traffic from both
 `peer` and `grant` in the window — so a withheld number has a real value behind it, and a
@@ -59,8 +64,11 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
 OWNER_ONLY = (
+    # #489 took `owner` off this list: a grantee reads the username of the account that shares a
+    # machine with them. `owner_id` stays — the numeric key is an admin's handle, not a fact a
+    # grantee acts on.
     "connect_mode", "node_type", "max_concurrent", "single_model_mode", "serving_model",
-    "owner_id", "owner", "active", "queued",
+    "owner_id", "active", "queued",
     "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
 )
 WINDOWED = (
@@ -220,7 +228,13 @@ def _stats_row(html: str, sid: int) -> list[str]:
 
 
 # --------------------------------------------------------------------------- the read-side rule
-def test_grantee_gets_no_owner_field_and_no_owner_username():
+def test_grantee_gets_no_operating_detail_but_does_read_the_owner_name():
+    """#206's withheld set, plus #489's one reversal of it.
+
+    Everything about how the machine is configured and how loaded it is stays the owner's. The
+    username does not: a grantee is spending that capacity, and the maintainer's ruling was that an
+    account unwilling to be identified to the people it shares with need not share.
+    """
     info = _seed(uuid.uuid4().hex[:8])
     row = _status_rows(info["grant_id"], False, info["sid"])
     assert row["owned"] is False
@@ -230,6 +244,7 @@ def test_grantee_gets_no_owner_field_and_no_owner_username():
     assert row["max_concurrent"] is None and row["active"] is None and row["queued"] is None
     # What a grantee keeps — enough to route to the server, not enough to profile it.
     assert row["name"] == info["name"] and row["status"] == "online"
+    assert row["owner"] == info["peer"], "#489: whose machine, is the grantee's to know"
     # #194: how the router reaches the engine (direct vs a tunnel agent) is the owner's setup.
     assert row["connect_mode"] is None
 
@@ -287,7 +302,7 @@ def test_live_and_dashboard_rest_return_the_trimmed_rows():
 
 
 # --------------------------------------------------------------------------- the pages
-def test_dashboard_page_gives_a_grantee_no_capacity_load_model_or_owner_name():
+def test_dashboard_page_gives_a_grantee_no_capacity_load_or_model():
     info = _seed(uuid.uuid4().hex[:8])
     with TestClient(app) as c:
         _login_viewer(c, info, "grant")
@@ -302,8 +317,9 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_model_or_owner_name():
     assert cells[4:13] == ["*"] * 9
     assert "—" not in "".join(cells)                 # nothing on this row is left reading two ways
     assert SECRET_MODEL not in html
-    assert "shared · " not in html                   # the owner's username is theirs to know
-    assert "Shared with you by another user" in html and "not shown here" in html
+    # #489 reversed #206's clause about the name: a grantee may know whose machine they route to.
+    assert f'shared · {info["peer"]}' in html
+    assert "who shares it with you" in html and "stay its owner's" in html
     assert "not shown to you" in html and "On a server shared with you" in html
     # The legend names both markers, so the page and its prose cannot disagree (#230).
     assert "measured columns read <strong>*</strong>" in html
@@ -332,15 +348,14 @@ def test_the_owner_and_admin_pages_read_the_same_row_in_full():
         _login_as(c, ADMIN_USER, ADMIN_PASS)
         admin_html = c.get("/").text
     admin = _stats_row(admin_html, info["sid"])
-    # Every figure an admin reads about a foreign server is the owner's own view of it; the only
-    # difference is the tag naming the owner, which an admin may know (they run the fleet, and
-    # #141 lets them narrow its sharing) and a grantee may not.
+    # Every figure an admin reads about a foreign server is the owner's own view of it. Since #489
+    # the grantee's tag names the owner too, so the two rows differ only by what `owned` withholds.
     assert admin[1:] == owner[1:]
     assert f'shared · {info["peer"]}' in admin[0]
     assert "shared" not in owner[0]
-    # The tag's tooltip describes the viewer: an admin is told who owns the server, not that
-    # something is hidden from them. Checked in the raw markup — a tooltip is an attribute, and
-    # _stats_row strips tags.
+    # The tag's tooltip describes the viewer: an admin is told they read the row in full, a grantee
+    # that the name is shared and the numbers are not. Checked in the raw markup — a tooltip is an
+    # attribute, and _stats_row strips tags.
     assert "Owned by" in admin_html and "not shown here" not in admin_html
 
 
@@ -438,11 +453,12 @@ def test_a_grantees_servers_page_shows_ids_and_routability_only():
     assert VISIBLE_MODEL in card and HIDDEN_MODEL in card
     assert "routable" in card and "hidden" in card
     assert "Models you can route to" in card
-    assert '<span class="muted">shared</span>' in card   # shared, without saying by whom (#206)
+    assert f'shared · {info["peer"]}' in card           # #489: the name is the grantee's to know
     # #194: not even how the router reaches that engine — direct or a tunnel agent is host-side
     # detail, and routing needs neither.
     assert "direct" not in card and "tunnel" not in card
-    assert info["peer"] not in card
+    # ...and the owner's username now appears on the card (#489), which is why the assertions
+    # around it are about the operating detail — engine URL, wiring, load — rather than identity.
     # Everything that describes how the owner runs and prices the engine.
     for leak in (CTX, "8192", "<td>tools</td>", "$/Mtok", "Load state", "Capabilities",
                  "Tok/s avg", GONE_MODEL, "Recent errors", OWNER_FAIL, "single-model"):

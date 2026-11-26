@@ -281,14 +281,15 @@ def test_dashboard_lists_shared_servers_for_granted_user():
         _login(c)
         _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="dash-shared")
 
-    # The granted viewer sees the shared server on their dashboard, tagged as shared — without the
-    # owner's username (#206: whose machine it is, is the owner's to know).
+    # The granted viewer sees the shared server on their dashboard, tagged `shared · <owner>`:
+    # #489 reversed #206's clause that the owner's name is theirs to know, so a grantee can tell
+    # whose machine they are spending capacity on.
     with TestClient(app) as c:
         _login_as(c, "dashviewer", "dashviewerpw")
         html = c.get("/").text
     assert "dash-shared" in html
-    assert "shared · admin" not in html
-    assert "Shared with you by another user" in html
+    assert "shared · admin" in html
+    assert "who shares it with you" in html
     assert "not shown to you" in html  # its capacity and live load are withheld from the grantee
 
     # The outsider (not granted) does not see it at all.
@@ -320,14 +321,14 @@ def test_servers_page_hides_management_for_shared_servers():
         _login(c)
         _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="gate-srv")
 
-    # The granted viewer sees the server, labelled shared, with no controls or engine URL.
-    # #206: "shared" without naming who shares it.
+    # The granted viewer sees the server, labelled `shared · <owner>`, with no controls and no
+    # engine URL (#489 names the owner; #206's operating picture stays withheld).
     with TestClient(app) as c:
         _login_as(c, "gateviewer", "gateviewerpw")
         html = c.get("/servers").text
     assert "gate-srv" in html
-    assert '<span class="muted">shared</span>' in html
-    assert "shared by" not in html
+    assert "shared · admin" in html
+    assert "how busy it is stays its owner" in html     # the chip says what a grantee may not read
     assert f'action="/servers/{sid}"' not in html       # no settings form
     assert f"/servers/{sid}/delete" not in html          # no delete
     assert f"/servers/{sid}/regenerate" not in html      # no token regeneration

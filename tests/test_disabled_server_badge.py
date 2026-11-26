@@ -412,7 +412,7 @@ def test_a_grantee_sees_the_badge_and_still_not_the_owners_figures():
     assert _badge(body, sid)["label"] == "disabled"
     assert "not shown to you" in body                    # capacity and load stay withheld (#206)
     assert "*" in body                                   # and the windowed cells read `*`, not zero
-    assert peer_name not in body                         # not even who owns it (#206)
+    assert peer_name in body                             # #489: the owner's name is the grantee's
 
 
 def test_the_flag_stays_out_of_both_withheld_field_lists():

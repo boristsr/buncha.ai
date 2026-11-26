@@ -861,7 +861,7 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   already learns from the `shared` card's badge and must not lose on the Dashboard.
 - **Withheld (arrives as `null`, never `0`)**: `connect_mode`, `node_type`, `max_concurrent`,
   `single_model_mode`, `residency_enabled` (#439, same reasoning as #98: it is the owner's
-    statement about how their machine spends its capacity), `serving_model`, `owner_id`, `owner`,
+    statement about how their machine spends its capacity), `serving_model`, `owner_id`,
     `active`, `queued`,
   `swaps_in_window`, `swap_refusals`, `swap_holds` (#333's swap counters — how often the router made
   that engine change models is a statement about its load), `ewma_ttfb_ms`,
@@ -873,17 +873,23 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   through a tunnel agent says how the machine is wired up, and routing does not need it. The
   degraded **retry time** (`backoff_until`, "next probe after …") is withheld on the same rule —
   a grantee sees that the engine is unreachable, not when its owner's next probe runs.
+- **Named to a grantee since #489, though:** the owner's username (`owner`). A grantee spends that
+  machine's capacity, so "whose system am I routing to?" is a fact they act on — the maintainer's
+  ruling was that an account unwilling to be identified to the people it shares with need not share.
+  It is the name and nothing beside it: `owner_id` and every field above stay withheld.
 - **REST:** `/analytics/live` and `/analytics/dashboard` return the trimmed rows, and the
   dashboard's in-flight / queued totals sum only servers the caller owns. `GET
   /admin/api/v1/servers/{foreign_id}` keeps its `404` (`_get_owned`), so a grantee cannot read a
   foreign server's settings, engine URL, key state or model list through the API at all.
 - **Web pages:** the dashboard, Servers and Analytics render a non-owned row's live cells as
   `not shown to you` and its measured columns as `*` (#230 — an em dash is reserved for "nothing in
-  the window to measure", so a withheld figure cannot read as an unmeasured one), tag it `shared`
-  **without the owner's username**, and drop its `single-model` badge. A foreign server's model list
+  the window to measure", so a withheld figure cannot read as an unmeasured one), tag it
+  `shared · <username>` — #489 reversed #206's clause that the owner's name is theirs to know, so a
+  grantee can see whose machine they are routing to — and drop its `single-model` badge. A foreign
+  server's model list
   is reduced to the ids plus `routable` / `hidden` — no load state, context length, capabilities,
   cost or tokens/sec — and its *Recent errors (24h)* table is not rendered. An **admin** sees all of
-  it, including which user owns the server (`shared · <username>`), because admins act on the fleet.
+  it, including which user owns the server, because admins act on the fleet.
 - **Other tenants in a server owner's window:** an owner's analytics scope includes requests other
   accounts made on their servers, because the counts, tokens and timings *are* their load. What is
   theirs is the traffic; what is not is the identity behind it (#206). `/analytics/users` and

@@ -122,7 +122,7 @@
     <table class="data server-stats">
       <thead>
         <tr>
-          <th title="{% trans %}The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip marks a server someone else owns: its owner's capacity, load and windowed figures stay theirs (#206).{% endtrans %}">{% trans %}Server{% endtrans %}</th>
+          <th title="{% trans %}The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip names the account that owns it; its capacity, load and windowed figures stay theirs.{% endtrans %}">{% trans %}Server{% endtrans %}</th>
           <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload (#115, #120, #348). `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch (#277), `address off` the engine-address guard (#289). A status alone is not a promise that this machine takes requests — #245 settled that disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans %}Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.{% endtrans %}">{% trans %}Active / Queued{% endtrans %}</th>
           <th title="{% trans %}The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.{% endtrans %}">{% trans %}Serving{% endtrans %}</th>
@@ -157,11 +157,16 @@
                     did before #207, so an upgraded instance's markup does not change at all. -#}
                 {% if s.display_name %}{{ s.display_name }} <span class="muted">{{ s.name }}</span>{% else %}{{ s.name }}{% endif %} <span class="muted">#{{ s.id }}</span>
                 {% if not detail or (user is defined and s.owner_id is not none and s.owner_id != user.id) %}
-                  {# Which user shares it is the owner's to know; an admin runs the fleet, so an
-                     admin still sees the name — and the title must not tell an admin that
-                     something is hidden from them when nothing is. #}
+                  {# #489: the owner's name goes to everyone the row is visible to. #206 withheld it
+                     ("which user shares it is the owner's to know"); the maintainer's ruling
+                     reverses that — a grantee spends this machine's capacity and may want to stop
+                     doing so, and the answer to "if they aren't comfortable being identified, should
+                     they share?" was "then don't". What stays withheld is the operating picture, so
+                     the tooltip says both halves on the spot rather than leaving a grantee to infer
+                     which is which. An admin's wording differs only because nothing is hidden from
+                     them, and a tooltip must not claim otherwise. #}
                   {% set admin_viewer = user is defined and user.is_admin %}
-                  <span class="tag" title="{% if admin_viewer %}{% trans name=s.owner %}Owned by {{ name }}. You are an admin, so the fleet view reads in full: this server's capacity, load, models and metrics are all shown to you (#206).{% endtrans %}{% else %}{% trans %}Shared with you by another user: its health status is shown, and its owner's capacity, load, models and metrics are not shown here (#206).{% endtrans %}{% endif %}">{% trans %}shared{% endtrans %}{% if admin_viewer %} · {{ s.owner }}{% endif %}</span>
+                  <span class="tag" title="{% if admin_viewer %}{% trans name=s.owner %}Owned by {{ name }}. As an admin you read this server in full: its capacity, load, models and metrics are all shown to you.{% endtrans %}{% else %}{% trans name=s.owner %}Owned by {{ name }}, who shares it with you. You may route to it and see whether the health monitor reaches it; its capacity, load, models and metrics stay its owner's.{% endtrans %}{% endif %}">{% trans %}shared{% endtrans %}{% if s.owner %} · {{ s.owner }}{% endif %}</span>
                 {% endif %}
                 {#- #194: the connect mode is withheld from a viewer who does not own the server
                     (the shared stats rows null it with the rest of the owner-only set), so the
@@ -303,7 +308,9 @@
        prints, so the reader can match them, and `not shown to you` quotes the live cell's own words. #}
     {%+ trans trimmed %}On a server shared with you (#206) its owner's capacity, load and windowed numbers are
     withheld: live cells read <em>not shown to you</em> and measured columns read <strong>*</strong>,
-    which is a figure kept from you and never a zero claiming an idle engine. An em dash means only
+    which is a figure kept from you and never a zero claiming an idle engine. The chip does name the
+    account that shares it — whose machine you are routing to is yours to know, how loaded it is is
+    not. An em dash means only
     the other thing — nothing in the window to measure, or nothing loaded (#230) — so the two
     statements cannot read as one another.{% endtrans %}
     {%+ trans trimmed %}<strong>Errors</strong> counts the attempts that failed and are the engine's or the router's fault

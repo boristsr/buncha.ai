@@ -269,14 +269,15 @@
                (#194), and the exposure is the owner's to fix. #}
             {% if s.insecure_transport %}<span class="tag tag-warn" title="{% if s.engine_api_key_enc %}{% trans %}Direct engine URL over plain HTTP (#284): the prompt, the answer and this server's engine API key travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% else %}{% trans %}Direct engine URL over plain HTTP (#284): the prompt, the answer travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% endif %}">{% trans %}insecure transport{% endtrans %}</span>{% endif %}
           {% else %}
-            {# #206: "shared", not "shared by <username>". This branch is a non-admin's view of a
-               server they do not own, and pairing an identity with a server the viewer has no
-               rights on is exactly what the REST surface refuses. An admin never lands here: the
-               `owned` branch above already shows them the fleet, and admins can act on the owner.
-               #194: it says "shared" and nothing about how the router reaches the engine —
-               direct or tunnel-agent is part of how someone else's machine is wired up, and
-               routing does not need it. #}
-            <span class="muted">{% trans %}shared{% endtrans %}</span>
+            {# #489 reversed #206's clause about the owner's name on this branch as well: a grantee
+               may know whose machine they are routing to, and an account that would rather not be
+               identified to the people it shares with need not share. Nothing else here changed —
+               #194's point stands, that how the router reaches the engine (direct or a tunnel
+               agent) is host-side detail routing does not need, so this line names the account and
+               says nothing about the wiring. An admin never lands here: the `owned` branch above
+               already shows them the fleet, and admins can act on the owner. #}
+            {% set shared_owner = shared_owners.get(s.id) %}
+            <span class="muted"{% if shared_owner %} title="{% trans name=shared_owner %}Owned by {{ name }}, who shares it with you. You may route to it; how busy it is stays its owner's.{% endtrans %}"{% endif %}>{% trans %}shared{% endtrans %}{% if shared_owner %} · {{ shared_owner }}{% endif %}</span>
           {% endif %}
           {% if owned and (mine or s.enabled) %}
             {# #140: the operator gate is now a slider switch — state at a glance (knob right +
