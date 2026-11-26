@@ -119,14 +119,13 @@ async def test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_load
     async with sim_fleet(**_one_box_fleet()) as fleet:
         await _three_agents(fleet)
         engine = fleet.engine("onebox")
-        turns = engine.agent_turn_count()
-        loads = engine.agent_model_swap_count()
-        per_load = turns / max(loads, 1)
+        turns, loads, per_load = (engine.agent_turn_count(), engine.load_count(),
+                                  engine.turns_per_load())
         assert per_load >= 2.0, (
             f"SPEC-M1: {turns} agent turns on one box needed {loads} model loads — {per_load:.2f} "
-            f"turns per load. {engine.avoidable_time_s():.2f}s of the box's "
-            f"{sum(e['cost_s'] for e in engine.timeline if '|' in e['chain']):.2f}s was avoidable "
-            f"model loading. Design: a slice serves a **run** of a model's queued turns "
+            f"turns per load. {engine.avoidable_time_s():.2f}s of the "
+            f"{sum(e['cost_s'] for e in engine.timeline):.2f}s this box spent was model loading it did "
+            f"not have to pay. Design: a slice serves a **run** of a model's queued turns "
             f"(here {TURNS_PER_AGENT} per agent, all continuously queued) before moving on."
         )
 

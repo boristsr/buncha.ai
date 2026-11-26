@@ -145,21 +145,22 @@ async def wait_scheduler(server_id: int, check: Callable[[Any], bool], **kw) -> 
 
 
 # --------------------------------------------------------------------------- fake engine
-def _chain_of(body: dict) -> str:
-    """The conversation the engine is being asked to continue, as the engine can see it.
+def _first_text(body: dict) -> str:
+    """The text an engine is asked to continue, exactly as the engine receives it.
 
     The harness sends each turn's first message as `"<chain>|<turn>"`, which is all an engine has:
     a real box does not know the conversation id either, only the prefix bytes it is prefilling, so
-    a marker the engine can derive from the body is the honest instrument.
+    a marker the engine can derive from the body is the honest instrument. The marker is what tells a
+    turn of traffic apart from the router's own warm-up probe (`proxy/router.py::_warm_probe_body`,
+    content `"warmup"`), which is why `FakeEngine` reads it before anything strips it.
     """
     for key in ("messages", "input"):
         value = body.get(key)
         if isinstance(value, list) and value:
             first = value[0]
-            text = first if isinstance(first, str) else str(first.get("content") or first.get("text") or "")
-            return text.split("|", 1)[0]
+            return first if isinstance(first, str) else str(first.get("content") or first.get("text") or "")
         if isinstance(value, str):
-            return value.split("|", 1)[0]
+            return value
     return str(body.get("previous_response_id") or "")
 
 
@@ -215,7 +216,11 @@ class FakeEngine:
 
     async def _complete(self, body: dict) -> dict:
         model = str(body.get("model") or "")
-        chain = _chain_of(body)
+        text = _first_text(body)
+        # The turn marker is cut off here and only here: turns 1..N of one conversation must share a
+        # chain identity (`_cost_s` charges a re-prefill for a *change* of chain), while the marker has
+        # to survive into the timeline entry for the agent-only counters below to see anything.
+        chain = text.split("|", 1)[0]
         cost, swapped, re_prefilled = self._cost_s(model, chain)
         self._last_model, self._last_chain = model, chain
         self._seq += 1
@@ -223,6 +228,7 @@ class FakeEngine:
             "seq": self._seq, "model": model, "chain": chain,
             "asked_at": time.monotonic(), "cost_s": cost,
             "model_swap": swapped, "re_prefill": re_prefilled, "end": None,
+            "agent_turn": "|" in text,
         }
         self.timeline.append(entry)
         await asyncio.sleep(cost)
@@ -285,35 +291,59 @@ class FakeEngine:
         The harness always sends `"<chain>|<turn>"`; a probe body carries no marker. Counting probes
         as served turns is how a thrash measurement hides itself: a machine that loads its model for
         every probe *and* every request looks like one serving two turns per load.
+
+        The flag is read off the entry, not off `entry["chain"]`: `_complete` cuts the marker off the
+        chain so a conversation's turns share one identity, which left nothing for a `"|" in chain`
+        test to find. That version of this line silently made every agent-only count below read zero —
+        and a `turns / loads` assertion with both sides zero fails for the wrong reason.
         """
-        return "|" in entry["chain"]
+        return entry["agent_turn"]
+
+    def agent_entries(self) -> list[dict[str, Any]]:
+        """The timeline with the router's warm-up probes taken out, in service order."""
+        return [e for e in self.timeline if self._is_agent_turn(e)]
 
     def agent_turn_count(self) -> int:
-        return sum(1 for e in self.timeline if self._is_agent_turn(e))
+        """Traffic turns this box answered, probes excluded."""
+        return len(self.agent_entries())
 
-    def agent_model_swap_count(self) -> int:
-        return sum(1 for e in self.timeline if e["model_swap"] and self._is_agent_turn(e))
+    def load_count(self) -> int:
+        """Every model change this box paid for, whoever triggered it.
+
+        Loads are counted box-wide and turns are counted agent-only, because that is where the router
+        pays them: on a warm-gated single-model engine (#103's gate) the resident model changes through
+        the warm-up probe, so the charge lands on a probe entry and the request that needed the load
+        reads `cost_s == turn_ms` with `model_swap: False`. A load the router ran *for* a caller is that
+        caller's cost — the number `SPEC-M1` exists to bound — and filtering the probes out hides every
+        one of them.
+        """
+        return sum(1 for e in self.timeline if e["model_swap"])
+
+    def turns_per_load(self) -> float:
+        """Traffic turns served per model load: `SPEC-M1`'s amortisation read.
+
+        Infinite when the box never changed model. A slice is what makes this bigger than 1, and 1.0 is
+        the shape the ruling is written against: one load bought per answer.
+        """
+        loads = self.load_count()
+        return len(self.agent_entries()) / loads if loads else float("inf")
 
     def served_models(self) -> list[str]:
         return [e["model"] for e in self.timeline]
 
-    def model_swap_count(self) -> int:
-        return sum(1 for e in self.timeline if e["model_swap"])
-
     def reprefill_count(self) -> int:
         return sum(1 for e in self.timeline if e["re_prefill"])
 
-    def avoidable_time_s(self, *, agent_only: bool = True) -> float:
+    def avoidable_time_s(self) -> float:
         """Time this box spent on cost a different admission order would have avoided.
 
-        The baseline is `turn_ms` per turn: the work the box had to do anyway. Everything above it
-        is model loading and cold re-prefill, which is exactly what SPEC-M1 and SPEC-C1 exist to
-        stop a scheduler from paying. `agent_only` keeps the router's own warm-up loads out of the
-        number: the router caused them, but they are not the traffic shape the ruling is about.
+        The baseline is `turn_ms` per timeline entry: the work the box had to do anyway. Everything above
+        it is model loading and cold re-prefill, which is exactly what `SPEC-M1` and `SPEC-C1` exist to
+        stop a scheduler from paying. Counted over the whole box, because a warm-up probe that changes
+        the resident model is a load, not overhead (see `load_count`).
         """
-        entries = [e for e in self.timeline if not agent_only or self._is_agent_turn(e)]
-        return (sum(e["cost_s"] for e in entries)
-                - len(entries) * self.spec.turn_ms / 1000.0)
+        return (sum(e["cost_s"] for e in self.timeline)
+                - len(self.timeline) * self.spec.turn_ms / 1000.0)
 
     def gaps_by_model(self, model: str) -> list[float]:
         """Seconds between successive services of `model` — the starvation read for SPEC-M1."""
