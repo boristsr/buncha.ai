@@ -3,10 +3,10 @@
 The maintainer's target design, recorded on #315 on 2026-11-02: **one queue of waiting requests,
 dispatched to servers as they become available** — a machine coming online, finishing a request,
 changing model, gaining a slot — and a freed slot goes to the best-ranked waiter that machine can
-actually serve. Today the router has the opposite shape: one heap per server (§6.2), so a waiter is
-bound to the machine it happened to ask first, and the four mechanisms that decide "which waiters may
-take this slot" are all special cases of that binding — the per-server heap, the owner pass (§6.2),
-#98's same-model gate, and #154's same-family preference at the drain point.
+actually serve. Today the router has the opposite shape: a waiter is bound to the machine it happened
+to ask first, and the four mechanisms that decide "which waiters may take this slot" are all special
+cases of that binding — the machine-local candidate set, SPEC-P1's owner rung (#494), #98's same-model
+gate, and #154's same-family preference at the drain point.
 
 This module computes the counterfactual and decides nothing. It runs inside the dispatcher at each
 freed slot, beside the waiter the per-server queue actually chose, and the difference rides the
@@ -30,12 +30,13 @@ reverses:
 
 * **per-server heap locality** — a waiter may be served by any machine its allowed-server rule permits,
   not only the one it queued on;
-* **§6.2's owner pass**, which is absolute on one's own server today and becomes a rank adjustment;
+* **SPEC-P1's owner rung** (#494), which lifts a request one rung on its own server and becomes plain
+  rank in a global queue;
 * **#98's batch order** between the models already in flight on a busy host (`current_model` first);
 * **#154's same-family preference**, a preference rather than a capability.
 
 The order is therefore plain global `(rank, enqueue_time, seq)` (§6.1, with #208's keyless tier below
-it) with no owner pass, no batch order, and no family preference. Every verdict below names *which* of
+it) with no owner rung, no batch order, and no family preference. Every verdict below names *which* of
 those four removals made the two picks differ, so the evidence separates the four policy questions
 instead of blending them into one "the queue disagrees" count.
 
@@ -74,10 +75,12 @@ VERDICT_SAME = "same"
 queue agree. This is the baseline case, and the row that makes "no regression" measurable at all —
 without it a report cannot tell "the shadow ran and found nothing" from "the shadow never ran"."""
 VERDICT_OWNER_PASS = "owner_pass"
-"""Today's winner holds the account that owns this machine, so §6.2's owner pass put it ahead of a
-waiter that a global queue would have ranked or timed first. This is the reversal #315's body records
-as approved — owner priority becomes a rank adjustment — and `backlog_alt_rank` on the row says whether
-the other waiter beat it on rank or only on arrival."""
+"""The ladder's owner rung, seen from the ledger. Today's winner holds the account that owns this
+machine while a global queue would have put another waiter first, and since the counterfactual ranks on
+plain rank with no ownership in it at all, this row is the ladder's one-rung lift visible as a
+difference: the winner sits on the rung above the alternative's, which is what #386's ruling 2 asked
+for, rather than the absolute pass §6.2 used to give the owner. `backlog_alt_rank` on the row says
+whether the other waiter beat it on rank or only on arrival."""
 VERDICT_BATCH = "batch"
 """#98's same-model batch: the host was busy on a model and handed the freed slot to a waiter for that
 model, ahead of a better-ranked waiter for another model it also holds in flight. Removing the batch
@@ -108,9 +111,12 @@ VERDICTS: tuple[str, ...] = (
 # Why today's dispatcher chose the waiter it chose. The dispatcher knows this — it is the branch it
 # took — so the reason is reported rather than guessed from the queue afterwards.
 REASON_ORDER = "order"
-"""Plain queue order: the owner pass had already drained, or this waiter is not the owner's."""
+"""Plain ladder order: the request was not on a rung above the others, or the rung tie had already
+been broken by arrival."""
 REASON_OWNER = "owner"
-"""§6.2's owner pass: the account that owns the server takes its server's drain first."""
+"""SPEC-P1's owner rung (#494): the winner holds the account that owns this machine, and the counterfactual
+that reports the difference ranks with no ownership in it at all, so this reason is the one-rung lift
+being what put the winner first — the rung the account sits on, not an absolute pass."""
 REASON_MODEL_BATCH = "model_batch"
 """#98: a single-model host busy on some model handed the slot to a waiter for the model it is
 batching — `current_model` first among the models in flight. The counterfactual applies the same gate
@@ -178,9 +184,10 @@ def decide(*, actual: BacklogPick | None, alt: BacklogPick | None,
 
     `reason` is the dispatcher's own account of which branch let its pick win (`REASON_*` above), so
     the verdict names the rule that was removed rather than a blended "the queue disagrees". The
-    precedence is the dispatcher's real order of decision — owner pass, then the busy-model batch, then
-    the family preference, then plain order — reported from the branch it took instead of guessed from
-    the queue afterwards. `backlog_alt_rank` still carries the rank difference either way.
+    precedence is the dispatcher's real order of decision — the busy-model batch, then the family
+    preference, then the ladder, whose owner rung reports as `owner` — read from the branch it took
+    instead of guessed from the queue afterwards. `backlog_alt_rank` still carries the rank difference
+    either way.
 
     `alt_startable` (#397) is the dispatcher's read of whether this machine could have **begun** the
     alternative's model — `routing/startability`'s vocabulary, or None when nothing was asked. It is a

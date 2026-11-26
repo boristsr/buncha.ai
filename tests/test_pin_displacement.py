@@ -172,9 +172,9 @@ async def _create_key(user_id: int, name: str) -> tuple[str, int]:
 async def _create_server(owner_id: int, engine_port: int, *, name: str) -> int:
     """A shared machine with one slot: one in-flight request saturates it — the shape #352 names.
 
-    Shared with everyone because the displaced caller must not own it: the queue's owner pass
-    (§6.2) decides which heap a waiter outranks from, and an owner caller would be measured
-    against the wrong heap.
+    Shared with everyone because the displaced caller must not own it: SPEC-P1's owner rung (#494)
+    decides which waiters a request outranks, and an owner caller would be measured against the wrong
+    rung.
     """
     factory = get_session_factory()
     async with factory() as session:
@@ -356,7 +356,7 @@ def test_a_zero_window_turns_the_limit_off_without_turning_the_shadow_off():
 
 
 # --------------------------------------------------------------------------- the queue's own order
-def test_outranking_counts_strictly_better_ranks_and_follows_the_owner_pass():
+def test_outranking_counts_waiters_on_a_higher_rung_of_the_ladder():
     async def _go() -> None:
         loop = asyncio.get_running_loop()
         sched = ServerScheduler(1, owner_id=7, max_concurrent=1)
@@ -373,14 +373,19 @@ def test_outranking_counts_strictly_better_ranks_and_follows_the_owner_pass():
         sched.enqueue(stale)
         sched.cancel_waiter(stale)                       # #169: dropped from the line and the count
         assert sched.queued == 2
-        # Owner pass first (§6.2): an owner's request waits behind owner waiters only, so the
-        # shared-heap rank-4 waiter does not outrank it.
+        # SPEC-P1's ladder (#494): the owner's rank-4 request is on the rung above the stranger's rank-4
+        # waiter, so only the owner's own rank-1 waiter is ahead of it.
         assert sched.outranking_waiters(4, 7) == 1
-        # A shared rank-4 request waits behind both heaps, but only the rank-1 entry beats it:
-        # same-rank waiters are ordered by arrival, which is fair competition, not displacement.
+        # A stranger rank-4 request waits behind the owner's rank-1 waiter, but not behind the
+        # same-rank waiter: inside one rung the ladder orders on arrival, which is fair competition,
+        # not displacement.
         assert sched.outranking_waiters(4, 8) == 1
-        assert sched.outranking_waiters(1, 8) == 0
-        # #208's keyless caller joins the shared heap and never takes the owner's drain priority.
+        # What the ladder changes against both superseded orders: a stranger asking rank 1 *is* behind
+        # the owner's rank-1 waiter — same rank, and the owner flag orders inside a rung. The owner pass
+        # never counted it (wrong pass), and #393's rank-first order never counted it (rank tie).
+        assert sched.outranking_waiters(1, 8) == 1
+        # #208's keyless caller is in the bottom band with no account to carry the owner flag, so both
+        # credentialed waiters are on rungs above it.
         assert sched.outranking_waiters(10, None) == 2
 
     asyncio.run(_go())
@@ -408,9 +413,9 @@ def test_the_ledger_records_why_a_pinned_client_left_its_server_and_routing_is_u
         waiters: list[tuple[ServerScheduler, QueueEntry]] = []
         try:
             admin_id = await _admin_id()
-            # A caller who does *not* own either machine, on a server shared with everyone: the
-            # queue's owner pass (§6.2) is what decides whether a waiter outranks it, so a test
-            # whose key owned the server would be measuring the wrong heap.
+            # A caller who does *not* own either machine, on a server shared with everyone: SPEC-P1's
+            # owner rung (#494) is what decides whether a waiter outranks it, so a test whose key owned
+            # the server would be measuring the wrong rung.
             stranger_id = await _create_client_user(f"flip-client-{model[:8]}")
             key, key_id = await _create_key(stranger_id, "flip-key")
             server_a = await _create_server(admin_id, port_a, name="flipa")

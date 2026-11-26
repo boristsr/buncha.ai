@@ -3,13 +3,16 @@
 Admission is per-server: a request tries a non-blocking slot grab; if the server is at
 `max_concurrent` it enqueues and awaits a slot future. **The waiters live in one fleet-wide queue**
 (`WaitQueue`, #393) rather than two heaps per machine; what is per-machine is the *selection* the
-dispatcher makes from it, which still answers to the machine the waiter was admitted against until
-`fleet_wide_queue_enabled` turns the ruled award order on. Selection is by a key, not by draining and
-re-pushing a heap, so the order a decision compares on is written down once.
+dispatcher makes from it, which still answers to the machine the waiter was admitted against (#494
+replaced the switch that was meant to change that — SPEC-Q1's other half is the open ticket).
+Selection is by a key, not by draining and re-pushing a heap, so the order a decision compares on is
+written down once.
 
-Per-machine the dispatcher still hands a freed slot out in two passes — the server owner's queued
-requests first, then everyone else's (§6.2), with #98's same-model and #154's same-family affinity
-ahead of both. No preemption: an active request is never terminated for a higher-priority arrival.
+That order is **SPEC-P1's ladder** (`_ladder_order`): `Owner High > Owner Medium > Other High > Other
+Medium > Owner Low > Other Low`, so owning a server lifts a request one rung and no further. §6.2's
+two passes — the owner's waiters first, then everyone else's — are what it replaces, together with
+#393's rank-first order between them. #98's same-model and #154's same-family affinity still come ahead
+of the ladder. No preemption: an active request is never terminated for a higher-priority arrival.
 Queued waiters whose client disconnects are cancelled out of the queue immediately (#169): a vanished
 client must not hold queue capacity on a saturated server or draw warm-up effort for a response
 nobody awaits. Cancelling drops the waiter from the accounting only; the entry stays in the queue
@@ -21,9 +24,9 @@ and can kill in-flight requests — when models interleave). While model X is be
 served, requests for X are admitted ahead of queued other-model requests (batch
 affinity: same-model arrivals "skip" the deferred ones); a request for a different
 model is deferred — even when slots are free — until X's in-flight requests have all
-drained. When the server goes fully idle the next admission is normally the best-ranked
-waiter across every model (the router's request-order priority: owner pass, then
-`(rank, enqueue_time, seq)`). #154 adds one exception at the drain point: the server
+drained. When the server goes fully idle the next admission is normally the best-placed
+waiter across every model (the router's request-order priority: SPEC-P1's ladder, so
+`(band, owner, rank, enqueue_time, seq)`). #154 adds one exception at the drain point: the server
 prefers a waiter of the model FAMILY it just served (chat vs embedding etc.), because on
 a JIT engine every family switch is a model reload and alternating families every drain
 turns each switch into churn. The `family_affinity_max_wait_s` bound reverts to plain
@@ -64,6 +67,7 @@ from ..logging_config import get_logger
 from ..models import CLIENT_CANCELLED, Server
 from ..proxy.errors import OpenAIAPIError
 from .metrics import metrics_registry
+from .priority import ladder_band
 from .shared_backlog import (
     REASON_FAMILY,
     REASON_MODEL_BATCH,
@@ -98,9 +102,9 @@ class QueueEntry:
     seq: int
     # Non-ordering payload (compare=False keeps the heap ordering on rank/time/seq).
     future: asyncio.Future[bool] = field(compare=False)
-    # The account whose request gets the owner pass on its own server (§6.1). ``None`` is #208's
-    # keyless caller: no account can match ``owner_id``, so it always queues behind the shared
-    # heap and never takes the owner's drain priority.
+    # The account whose waiter takes SPEC-P1's one-rung lift on a server it owns (§9). ``None`` is #208's
+    # keyless caller: no account can match ``owner_id``, so it has no rung to be lifted onto and waits
+    # below the credentialed traffic of its own band.
     user_id: int | None = field(compare=False, default=None)
     cancelled: bool = field(default=False, compare=False)
     # Engine model id this waiter targets ("" = model-agnostic: capability endpoints,
@@ -123,9 +127,9 @@ class QueueEntry:
     shadow: BacklogShadow | None = field(compare=False, default=None)
     # #393: the machine this waiter was admitted against, written by `ServerScheduler.enqueue` and read
     # by every selection that still honours today's "a waiter waits on the machine it chose" rule. It is
-    # not a restriction on which machines *may* serve the request — `allowed` is that — and under
-    # `fleet_wide_queue_enabled` it stops meaning anything to the award: a waiter parked anywhere is a
-    # candidate for every machine in its allowed set. 0 = never parked (a hand-built test waiter).
+    # not a restriction on which machines *may* serve the request — `allowed` is that — and a waiter
+    # parked anywhere in the fleet's one queue ought to be a candidate for every machine in its allowed
+    # set, which is SPEC-Q1's missing half. 0 = never parked (a hand-built test waiter).
     server_id: int = field(compare=False, default=0)
 
 
@@ -205,8 +209,9 @@ class WaitQueue:
     def fail_parked(self, server_id: int, exc: BaseException) -> int:
         """Fail every waiter parked on `server_id`: the machine went away. Returns how many.
 
-        `fail_all`'s old loop over two heaps, in one place. Under `fleet_wide_queue_enabled` the caller
-        may keep waiting elsewhere, so this is not the only way an entry leaves with an exception.
+        `fail_all`'s old loop over two heaps, in one place. A waiter whose client can be re-routed
+        elsewhere is not failed here at all — that is SPEC-Q1's missing half — so this stays the
+        terminal path for the machine it was admitted against.
         """
         failed = 0
         for entry in list(self._entries):
@@ -413,51 +418,37 @@ class ServerScheduler:
         self._dispatch_next()
 
     def _owner_flag(self, entry: QueueEntry) -> int:
-        """0 for the server owner's waiter, 1 for everyone else. The two orders differ only in where
-        this sits relative to `rank`."""
+        """0 for the server owner's waiter, 1 for everyone else — SPEC-P1's one-rung lift.
+
+        It sits **inside** a rank band, never above it, so ownership orders a request against the
+        strangers on its own rung and cannot move it onto another one.
+        """
         return 0 if entry.user_id == self.owner_id else 1
 
-    def _fleet_order_on(self) -> bool:
-        """#393's switch, read **once per selection** rather than inside the key function.
+    def _ladder_order(self, entry: QueueEntry) -> tuple[int, int, int, float, int]:
+        """The award order, ruled on 2026-11-25 (#386 comment 14113, ruling 2) and the only one (#494):
 
-        `get_settings()` is cached, so this is cheap; the reason to hoist it anyway is that it is read
-        once per award rather than once per waiter scanned, and because an award must compare every
-        waiter on one order. A key function that re-read the switch per entry would let a Save landing
-        mid-scan compare a waiter ranked under one order against one ranked under the other, and hand
-        the slot to whichever happened to sort first under a key nobody chose.
+        Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low
+
+        — ownership lifts a request **one rung and no further**. It falls out of this tuple rather than
+        out of a branch, which is why the ladder is written down in one place: `(band, owner, rank,
+        arrival, seq)`, where `band` (`priority.ladder_band`) splits the ladder at `LOW_TIER_RANK`, so
+        the upper two tiers and the bottom tier are two separate competitions. The owner flag is the
+        second field, so an owner's Medium (0, 0, 5) beats a stranger's High (0, 1, 2) while an owner's
+        Low (1, 0, 8) loses to a stranger's Medium (0, 1, 6) — the two halves of the ruling, one field
+        apart. Arrival and seq keep their place behind the rung: first-come still decides inside a rung,
+        and #208's keyless rank sits in the bottom band where no account can match `owner_id`, so it
+        has no rung to be lifted by.
+
+        Capability gates are *not* in this key and must not be — #98's model gate, #103's probe window
+        and #333's swap guards are enforced by the selection predicate, ahead of any order, so no
+        amount of owner priority can reach a waiter this machine cannot start (#393's invariant: the
+        owner is inside the gate, never above it). #393's own rank-first order, and §6.2's absolute
+        owner pass before it, are both superseded by this one; the switch that chose between them is
+        retired with them.
         """
-        return get_settings().fleet_wide_queue_enabled
-
-    def _owner_order(self, entry: QueueEntry) -> tuple[int, int, float, int]:
-        """§6.2's legacy award order: the owner's pass first, then plain `(rank, arrival, seq)`.
-
-        Two heaps popped in sequence used to *be* that order. With one queue the order is a key a
-        selection compares on, so it can only be written down once. A keyless waiter's `user_id` is
-        None, which matches no `owner_id`, so it lands in the second pass and never takes the owner's
-        drain priority (#208).
-        """
-        return (self._owner_flag(entry), entry.rank, entry.enqueue_time, entry.seq)
-
-    def _ruled_order(self, entry: QueueEntry) -> tuple[int, int, float, int]:
-        """#393's ruled award order: **rank first, ownership as the tie-break inside equal rank.**
-
-        The order the maintainer settled on 2026-11-09 (#393 comment 12470), which supersedes the
-        absolute owner pass: a higher-ranked stranger takes the freed slot ahead of a lower-ranked
-        owner, and the owner's privilege is to win ties. A deliberately low-priority owner request now
-        loses to a high-priority stranger by design — that is the behaviour the ruling names, and it is
-        why the owner's traffic carries a priority choice at all.
-
-        Rank, then the owner flag, then arrival, then seq: so among equal ranks the owner goes first
-        and, inside that, first-come still holds. Capability gates are *not* in this key and must not
-        be — #98's model gate, #103's probe window and #333's swap guards are enforced by the selection
-        predicate, ahead of any order, so no amount of owner priority can reach a waiter this machine
-        cannot start (#393's invariant: the owner is inside the gate, never above it).
-        """
-        return (entry.rank, self._owner_flag(entry), entry.enqueue_time, entry.seq)
-
-    def _award_key(self) -> Callable[[QueueEntry], tuple[int, int, float, int]]:
-        """The award order in force for this selection."""
-        return self._ruled_order if self._fleet_order_on() else self._owner_order
+        return (ladder_band(entry.rank), self._owner_flag(entry), entry.rank,
+                entry.enqueue_time, entry.seq)
 
     def _is_here(self, entry: QueueEntry) -> bool:
         """The legacy binding: is this waiter parked on **this** machine?"""
@@ -467,20 +458,20 @@ class ServerScheduler:
         # Cancelled waiters are skipped. `exclude` (probing models, #103) holds matching waiters back —
         # the stash-and-repush this replaced existed only because a heap cannot be filtered without
         # draining it; a selection over one queue leaves a non-matching waiter exactly where it was, in
-        # the same order. The order itself is `self._award_key()`: §6.2's owner pass, or #393's ruled
-        # rank-first order with the owner as the tie-break inside equal rank.
+        # the same order. The order itself is SPEC-P1's ladder (`_ladder_order`): the rung the waiter
+        # sits on, then ownership inside that rung, then arrival.
         return self.wait_queue.take(
             where=lambda e: self._is_here(e) and not (exclude and e.model in exclude),
-            key=self._award_key(),
+            key=self._ladder_order,
         )
 
     def _pop_for_model(self, model: str) -> QueueEntry | None:
-        """Waiters targeting `model` (#98 affinity), in the award order in force.
+        """Waiters targeting `model` (#98 affinity), in the ladder order.
 
         Same order as `_pop_next`; the rescan-and-stash this replaces preserved that order by hand
         because a heap has no way to ask for a subset, and a key does."""
         return self.wait_queue.take(where=lambda e: self._is_here(e) and e.model == model,
-                                    key=self._award_key())
+                                    key=self._ladder_order)
 
     def wait_facts(self, model: str, *, now: float | None = None) -> tuple[int, float]:
         """How many live waiters on **this server** target `model`, and the wait they have accrued.
@@ -511,42 +502,44 @@ class ServerScheduler:
         return waiting, waited
 
     def outranking_waiters(self, rank: int, user_id: int | None) -> int:
-        """#352: how many live waiters hold a slot ahead of this request **on rank alone**.
+        """#352: how many live waiters hold a slot ahead of this request **on the queue's order**.
 
         Mirrors `_pop_next` rather than approximating it from `queued`, because a queue of ten waiters
         can contain none that outrank this request, and the distinction is the whole question #352 asks
-        ("is this client being outranked here, or merely late?"). What "ahead" means therefore follows
-        whichever award order is in force:
+        ("is this client being outranked here, or merely late?"). What "ahead" means is therefore the
+        ladder's rung comparison SPEC-P1 ruled: entries on a rung strictly above this request's are
+        ahead of it, and a waiter on the *same* rung is not, because inside a rung the ladder orders on
+        arrival, which is fair competition for the next slot rather than the priority displacement the
+        ticket names. Under the two orders this used to mirror, that exclusion was a compromise: the
+        owner pass made a request's real place in line depend on which pass it joined, so an owner's
+        request waited behind owner waiters only, and #393's ruled order put rank first so every
+        better-ranked waiter was ahead whatever the account. The ladder needs no such branch — one rung
+        comparison describes the line the request is really in, and it is the comparison `_pop_next`
+        itself makes.
 
-        * §6.2's owner pass — a request's real place in line depends on the pass it would join, so an
-          owner's request waits behind owner waiters only and everyone else behind both.
-        * #393's ruled order — rank is the **first** field, so every better-ranked waiter is ahead
-          regardless of whose account it belongs to, and the owner's tie-break inside equal rank cannot
-          put anyone ahead of this request on rank alone.
-
-        Equal ranks are deliberately excluded under both orders: same-rank waiters are ordered by
-        arrival (and, under the ruled order, by the owner tie-break), so they are fair competition for
-        the next slot rather than the priority displacement the ticket names. #154's family affinity and
-        #98's single-model gate can defer a waiter past its rank, so this is plain-order ahead of
-        rank-aware drain; it answers "is somebody better-ranked waiting", not "exactly who goes next".
+        #154's family affinity and #98's single-model gate can still defer a waiter past its rung, so
+        this is plain-ladder order ahead of rank-aware drain: it answers "is somebody above me waiting",
+        not "exactly who goes next".
 
         Read-only and bounded: this machine's share of the queue is capped by
         `queue_per_server_factor * max_concurrent` (§5), so this is a scan over a queue the server is
         already holding.
         """
-        entries = self.wait_queue.parked(self.server_id)
-        if not self._fleet_order_on() and user_id == self.owner_id:
-            entries = [e for e in entries if e.user_id == self.owner_id]
-        return sum(1 for entry in entries if entry.rank < rank)
+        mine = (ladder_band(rank), 0 if user_id == self.owner_id else 1, rank)
+        return sum(
+            1 for entry in self.wait_queue.parked(self.server_id)
+            if (ladder_band(entry.rank),
+                0 if entry.user_id == self.owner_id else 1, entry.rank) < mine
+        )
 
     def _peek_head(self) -> QueueEntry | None:
         """The waiter that would win this machine's next slot, without taking it (affinity peek).
 
-        Ranked by the award order in force, because #154's family preference acts on this head and
-        #315's shadow reports *why* a pick won: a peek that used plain rank while the dispatcher used
-        the ruled order would have the affinity branch and the verdict disagree about who is next.
+        Ranked by the ladder, because #154's family preference acts on this head and #315's shadow
+        reports *why* a pick won: a peek that used plain rank while the dispatcher used the ladder
+        would have the affinity branch and the verdict disagree about who is next.
         """
-        key = self._award_key()
+        key = self._ladder_order
         best: QueueEntry | None = None
         for entry in self.wait_queue.waiting(self.server_id):
             if best is None or key(entry) < key(best):
@@ -554,7 +547,7 @@ class ServerScheduler:
         return best
 
     def _pop_for_family(self, family: str, exclude: set[str] | None = None) -> QueueEntry | None:
-        """Waiters of `family` (#154 drain affinity), in the award order in force.
+        """Waiters of `family` (#154 drain affinity), in the ladder order.
 
         Same order and same selection shape as `_pop_for_model`: the rescan that filtered by family
         existed only because a heap has no way to ask for a subset. `exclude` (#400) is the same
@@ -566,7 +559,7 @@ class ServerScheduler:
         return self.wait_queue.take(
             where=lambda e: (self._is_here(e) and e.family == family
                              and not (exclude and e.model in exclude)),
-            key=self._award_key(),
+            key=self._ladder_order,
         )
 
     def _prefers_family(self, head: QueueEntry | None) -> bool:
@@ -718,18 +711,25 @@ class ServerScheduler:
         """Which of today's mechanisms handed the slot to `entry`, reported from the branch it came
         through rather than inferred from the queue afterwards.
 
-        The order is the dispatcher's real order of decision (§6.2's owner pass drains before the
-        shared heap; on a busy single-model host #98 puts the batched model first; then #154's family
-        preference; then plain order). #98's batch is only a *preference* between models already in
-        flight, so a pick for a non-current in-flight model is reported as plain order — the shared
-        backlog applies the same gate there and the only difference left is which machine held it.
+        The order is the dispatcher's real order of decision: on a busy single-model host #98 tries the
+        batched model first, then #154's family preference at the drain point, and only then the ladder,
+        which is what every branch ultimately pops with. #98's batch is only a *preference* between
+        models already in flight, so a pick for a non-current in-flight model is reported as plain order —
+        the shared backlog applies the same gate there and the only difference left is which machine held
+        it.
+
+        `REASON_OWNER` therefore means "neither the batch nor the family branch had a claim, and this
+        waiter holds the account that owns the machine" — SPEC-P1's rung being what filled the slot. It
+        does not assert the rung was decisive: the counterfactual ranks on plain rank with no ownership in
+        it at all, so an owner whose rank alone puts it first still reports this way, and #405 is the open
+        ticket for reading the columns as *which branch won* rather than *which rule was worth removing*.
         """
-        if entry.user_id == self.owner_id:
-            return REASON_OWNER
         if busy and entry.model == self.current_model:
             return REASON_MODEL_BATCH
         if self._prefers_family(head) and entry.family == self.last_family:
             return REASON_FAMILY
+        if entry.user_id == self.owner_id:
+            return REASON_OWNER
         return REASON_ORDER
 
     def _note_backlog_shadow(self, actual: QueueEntry | None, alt: SharedBacklogPick,
@@ -778,10 +778,10 @@ class ServerScheduler:
     def fail_all(self, exc: BaseException) -> None:
         """Server went away: fail every waiter parked on it and stop admitting.
 
-        Today a waiter's only home was this machine's two heaps, so "the server died" and "your wait is
-        over" are the same event. Under #393's fleet rule a waiter may keep waiting for another
-        machine, which is a different act and lives in the registry; this stays the terminal one while
-        the flag is off.
+        Today a waiter's only home is still this machine's share of the queue, so "the server died" and
+        "your wait is over" are the same event. Under #393's fleet rule a waiter may keep waiting for
+        another machine, which is a different act and lives in the registry; this stays the terminal one
+        until SPEC-Q1 makes the re-route real.
         """
         self.closed = True
         self.cancel_wake()  # #400: no re-dispatch for a machine that has stopped existing
@@ -1153,9 +1153,9 @@ async def acquire_slot(
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
-    `user_id` is the caller's account, which earns it the owner pass on a server it owns (§6.1).
-    `None` is #208's keyless caller: no account, so no owner pass, and its `rank` is the keyless
-    tier below every credentialed request anyway.
+    `user_id` is the caller's account, which puts it on the rung above a stranger's of the same tier on
+    a server it owns (§9, SPEC-P1). `None` is #208's keyless caller: no account, so no rung of its own,
+    and its `rank` is the keyless tier below every credentialed request anyway.
     `model` is the engine model id the request targets; on a `single_model_mode` server
     a different-model request queues until the model being served drains (#98).
     `family` is that model's family ("chat"/"embed"/...; "" = unclassified): drained

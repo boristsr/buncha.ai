@@ -155,7 +155,7 @@ replacement and revoke the old row.
   mint it — `POST /admin/api/v1/keys` answers `422`, the admin key form refuses it server-side rather
   than trusting the `<select>`, and a credentialed client sending `x-priority: anonymous` is treated
   like any unrecognised value and gets `medium`, because the tier comes from having no key and never
-  from a header. It also never takes the owner pass, because that pass belongs to an account and this
+  from a header. It also never gets the owner rung, because that rung belongs to an account and this
   caller has none.
 - It holds nothing across requests: no connection pin (`routing/pins.py`), no Responses-API
   chain — it records none, and continuing or reading one is refused exactly as another key's is —

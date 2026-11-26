@@ -60,7 +60,6 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "queue_per_server_factor": (int, 1, 1000),
     "queue_wait_timeout_s": (float, 0.0, 3600.0),
     "family_affinity_max_wait_s": (float, 0.0, 3600.0),  # #154, read per drain
-    "fleet_wide_queue_enabled": (bool, None, None),  # #393 kill switch, read per award
     "cancel_queued_on_disconnect": (bool, None, None),  # #169 kill switch, read per admission
     "cancel_inflight_on_disconnect": (bool, None, None),  # #322 kill switch, read per attempt
     "client_disconnect_poll_s": (float, 0.05, 30.0),  # #169 disconnect-check cadence
@@ -810,7 +809,7 @@ async def _read_rows() -> dict[str, Any]:
         # longer a key a write may name — but a row a previous release stored is still that deployment's
         # chosen window, and dropping it here would boot the instance on the new default instead.
         # `load_runtime_settings` folds it into the live field and logs the rename.
-        if row.key in RUNTIME_SETTINGS or row.key == RETIRED_QUIET_NAME:
+        if row.key in RUNTIME_SETTINGS or row.key in RETIRED_SETTING_NAMES:
             try:
                 out[row.key] = json.loads(row.value_json)
             except json.JSONDecodeError:
@@ -883,12 +882,23 @@ async def _reconcile_engine_guard(
 RETIRED_QUIET_NAME = "model_swap_quiet_period_s"
 QUIET_NAME_LIVE = "model_lease_idle_release_s"
 
+# #494 retired `fleet_wide_queue_enabled` outright. #386's ruling 2 replaced **both** orders the switch
+# chose between — off was §6.2's absolute owner pass and on was #393's rank-first order — with one
+# ladder that neither of them is, so there is no successor field to fold a stored value into and no
+# order to switch back to. The row is still read at startup rather than ignored, because a deployment
+# that once turned the switch on was asking for its strangers to be ranked; that is what the ladder now
+# does for some of them, and the boot line says so instead of letting the change pass silently. The row
+# is then dropped: nothing reads the name, and writing it is refused like any unknown key.
+RETIRED_QUEUE_SWITCH = "fleet_wide_queue_enabled"
+RETIRED_SETTING_NAMES = frozenset({RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH})
+
 
 async def load_runtime_settings() -> dict[str, Any]:
     """Apply every persisted override to the cached Settings instance; returns them."""
     log = get_logger("settings")
     overrides = await _read_rows()
     retired = overrides.pop(RETIRED_QUIET_NAME, None)
+    switch = overrides.pop(RETIRED_QUEUE_SWITCH, None)
     settings = get_settings()
     applied: dict[str, Any] = {}
     for key, value in overrides.items():
@@ -899,6 +909,12 @@ async def load_runtime_settings() -> dict[str, Any]:
             continue
         setattr(settings, key, value)
         applied[key] = value
+    if switch is not None:
+        # No field to fold it into: the ladder the ruling wrote is neither of the two orders this
+        # switch chose between, so the honest act is to say the name is gone and leave the value alone.
+        log.info("setting_retired", key=RETIRED_QUEUE_SWITCH, value=switch, source="stored setting",
+                 note="the queue now awards by SPEC-P1's one-rung ladder (#494); the switch has no "
+                      "successor and its stored row is dropped")
     if retired is not None and QUIET_NAME_LIVE not in applied:
         # Only when the live name has no row of its own: an operator who has already saved the new knob
         # has answered the question, and the retired row must not answer it again underneath them.

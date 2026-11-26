@@ -685,9 +685,10 @@ def test_a_key_row_holding_the_keyless_tier_degrades_rather_than_failing(monkeyp
     assert seen == [(admin, ANONYMOUS_RANK)]
 
 
-async def test_a_keyless_waiter_never_takes_the_owner_pass():
-    """The owner pass is an account's privilege (§6.1): a waiter whose `user_id` is None matches
-    no server owner, so it queues on the shared heap and the owner drains ahead of it."""
+async def test_a_keyless_waiter_never_takes_the_owner_rung():
+    """SPEC-P1's rung is an account's privilege (§9): a waiter whose `user_id` is None matches no server
+    owner, so it has no lift, and #208's keyless rank sits in the bottom band waiting behind the
+    credentialed traffic of that band."""
     sched = ServerScheduler(server_id=1, owner_id=100, max_concurrent=1)
     assert sched.try_acquire()  # one slot, so both waiters queue
 
@@ -702,10 +703,11 @@ async def test_a_keyless_waiter_never_takes_the_owner_pass():
     owner = waiter(9, 100, 2)  # the *bottom* credentialed rank, so rank alone cannot decide it
     sched.enqueue(keyless)
     sched.enqueue(owner)
-    # One queue for the fleet (#393), so the owner pass is no longer two heaps: it is the first field of
-    # the award key. Asserted here because the release below can only show the pass working, not that
-    # the key — not a rank coincidence — is what made it.
-    assert sched._owner_order(owner) < sched._owner_order(keyless)
+    # One queue for the fleet (#393), so the ladder is a key rather than two heaps. Asserted here
+    # because the release below can only show the rung working, not that the key — not a rank
+    # coincidence — is what made it: both waiters are in the bottom band, and only one can carry
+    # the owner flag.
+    assert sched._ladder_order(owner) < sched._ladder_order(keyless)
 
     sched.release()  # the freed slot goes to the owner's waiter, not to the keyless one
     assert owner.future.done()

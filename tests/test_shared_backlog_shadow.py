@@ -1,14 +1,14 @@
 """Shared-backlog shadow (#315): what one fleet-wide queue would have dispatched, acting on nothing.
 
 The maintainer's target design (§12) is **one queue of waiters**, each carrying an allowed-server rule,
-dispatched to machines as they become available. Today every queue is per-server (§6), so a waiter is
-bound to the machine it happened to ask first, and four mechanisms are special cases of that binding:
-the per-server heap, §6.2's owner pass, #98's same-model batch, and #154's family preference. #315's
+dispatched to machines as they become available. Today a waiter is bound to the machine it happened to
+ask first, and four mechanisms are special cases of that binding: the machine-local candidate set,
+SPEC-P1's owner rung (#494), #98's same-model batch, and #154's family preference. #315's
 acceptance bar is *"no rank's wait grows past today's equivalent"* — a claim only live rows can support,
 so this phase computes the counterfactual beside the real one and records the difference.
 
 What the shadow keeps is machine capability (#98's gate, #103's probe window) and what it drops is queue
-shape (heap locality, the owner pass, the batch order, the family preference), which is why each verdict
+shape (heap locality, the owner rung, the batch order, the family preference), which is why each verdict
 names the one removal that made the two picks differ instead of reporting a blended disagreement.
 
 Coverage: the verdict vocabulary and the reason each one names, `same` as the measurable baseline, the
@@ -260,9 +260,10 @@ def test_a_pick_keeps_the_machines_admission_rules():
     asyncio.run(_go())
 
 
-def test_a_pick_drops_queue_shape_including_the_owner_pass():
-    """§6.2's owner pass is absolute on one's own server today and is a queue-shape rule, so a global
-    queue ranks instead: the owner's waiter does not win the counterfactual on ownership."""
+def test_a_pick_drops_queue_shape_including_the_owner_rung():
+    """SPEC-P1's owner rung is a queue-shape rule, so a global queue ranks instead: the owner's waiter
+    does not win the counterfactual on ownership (#494 lifted it one rung, and one rung is still a
+    privilege a plain `rank` order does not carry)."""
     async def _go() -> None:
         with _fleet(_server_row(1)):
             s1 = _peek(1)
@@ -458,7 +459,10 @@ def test_routing_is_identical_with_the_shadow_on_and_off():
             return (granted[0], sched.queued, owner.future.done())
 
     on, off = asyncio.run(_scenario(shadow=True)), asyncio.run(_scenario(shadow=False))
-    assert on == off == (1, 1, True), "the owner pass still wins, and still only one slot at a time"
+    # The ladder, not the owner pass (#494): two slots freed, and both went to the strangers' ranks 1
+    # and 5 — Owner Low is the bottom rung, so the owner's rank-9 waiter is still queued. What the
+    # assertion is really about is that the shadow moved nothing: the two runs agree.
+    assert on == off == (1, 1, False), "the shadow on and off dispatch identically"
 
 
 # --------------------------------------------------------------------------- the verdict reaches the caller

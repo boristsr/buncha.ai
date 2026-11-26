@@ -790,7 +790,7 @@ class RequestLog(SQLModel, table=True):
     # fleet-wide queue would have handed this machine's slot, beside what the machine's own queue
     # actually chose. `backlog_verdict` is the vocabulary `routing/shared_backlog` defines
     # (`same` / `owner_pass` / `batch` / `affinity` / `cross_server` / `idle_fill`) and each name says
-    # which rule's removal made the two picks differ — §6.2's owner pass, #98's same-model batch,
+    # which rule's removal made the two picks differ — SPEC-P1's owner rung (#494), #98's same-model batch,
     # #154's family preference, the per-server heap's locality, or a slot that went unused while a
     # waiter elsewhere was entitled to it. `backlog_alt_rank`, `backlog_alt_wait_ms` and
     # `backlog_alt_model` describe the waiter the shared backlog preferred over this request, which is

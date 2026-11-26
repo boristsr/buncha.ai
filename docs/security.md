@@ -1201,7 +1201,7 @@ ask about: only servers shared with everyone, no virtual profiles (not even one 
 everyone — a profile is a pool its owner chose), queue rank 10 below every credentialed request with
 its `x-priority` header ignored — and that tier cannot be granted to a key, so a client cannot mint
 its way into it or ask for it in a header — no connection pin, no Responses-API chain, no conversation
-identity, and no owner pass. The realtime socket stays credentialed: a keyless session would hold a
+identity, and no owner rung. The realtime socket stays credentialed: a keyless session would hold a
 server slot for minutes. [`authentication.md`](authentication.md) §4 lists each of these with the
 file that enforces it.
 

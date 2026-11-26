@@ -361,7 +361,7 @@ _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency
           # wrong bound, so both names are asked for whenever the router publishes them.
           "conv_residency_slice_replies", "conv_residency_slice_floor_replies",
           "queue_global_depth", "queue_per_server_factor",
-          "queue_wait_timeout_s", "fleet_wide_queue_enabled", "backlog_shadow_enabled",
+          "queue_wait_timeout_s", "backlog_shadow_enabled",
           "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_cooldown_s",
           # #478's lease: the ceiling, and the grace that is now bounded by it. Both are settings, so a
           # router an operator has tuned is measured against what it actually enforces rather than
@@ -551,13 +551,15 @@ def check_refusals(rows: list[Row]) -> Check:
 def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
     """SPEC-P1: ownership should lift a request one tier and no further.
 
-    The ledger's own instrument is #315's `owner_pass` verdict: it is recorded only when §6.2's
-    owner pass put this request ahead of a waiter a global queue ranked or timed first, which is
-    exactly the case the ruled ladder re-decides.
+    The ledger's own instrument is #315's `owner_pass` verdict. Since #494 shipped the ladder it means
+    "the winner holds this machine's account, and a queue that ranked on plain rank would have put
+    somebody else first" — which is the ruling being *visible*, not a violation of it, so the count is
+    reported and never read as a gap on its own. What a gap looks like is the wait comparison below: an
+    owner's low-tier request waiting *longer* than a stranger's high-tier one is the ladder not holding.
 
-    The ladder's *observable* half — whose wait is longer — needs the caller's tier and the machine's
-    owner, and `GET /analytics/requests` carries neither. Those figures are reported when the run
-    reads the ledger directly and named as absent when it does not.
+    That comparison needs the caller's tier and the machine's owner, and `GET /analytics/requests`
+    carries neither (#471 is the open ticket for both). The figures are reported when the run reads the
+    ledger directly and named as absent when it does not.
     """
     owner_pass = [r for r in rows if r.backlog_verdict == "owner_pass"]
     known_owner = [r for r in rows if r.caller_is_owner is not None]
@@ -603,22 +605,25 @@ def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
         hints.append("a stranger's high-tier traffic waits longer than an owner's low-tier traffic "
                      "on this fleet — the ladder says the opposite")
     if not tiered:
-        hints.append("tier columns are not on the API surface, so only the owner-pass half ran")
-    verdict = GAP if (owner_pass or (inversion and inversion["stranger_high_waits_longer"])) else MATCH
+        hints.append("tier columns are not on the API surface, so only the rung-count half ran (#471)")
+    # The rung count is never a gap on its own: since #494 shipped the ladder it is what the ruling
+    # looks like in the ledger. Only an inversion — an owner's low-tier traffic waiting longer than a
+    # stranger's high-tier — says the ladder is not holding, and that comparison needs #471's columns.
+    verdict = GAP if (inversion and inversion["stranger_high_waits_longer"]) else MATCH
     return Check(
         spec="SPEC-P1", title="ownership lifts one tier, no further",
         ruling="Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low "
-               "(#386 ruling 2).",
-        how="#315's `owner_pass` verdicts (the owner pass beating the fleet queue's pick), and "
-            "median wait for owners against strangers, and across tiers, on the ledger path",
+               "(#386 ruling 2, shipped as `ServerScheduler._ladder_order` by #494).",
+        how="#315's `owner_pass` verdicts (awards the ladder's owner rung decided), and median wait "
+            "for owners against strangers, and across tiers, on the ledger path",
         verdict=verdict,
         # The wait comparison is stated only where it was measured. Printing "owners waited None ms
         # against strangers' None ms" reads like a finding of equality, which is the opposite of what
         # a missing owner column means.
         summary=(
-            f"{len(owner_pass)} award(s) went to the owner pass over the fleet queue's pick"
+            f"{len(owner_pass)} award(s) were decided by the ladder's owner rung, as the ruling expects"
             if owner_pass else
-            f"no award in the window was decided by the owner pass ({len(evaluated)} awards were "
+            f"no award in the window was decided by the owner rung ({len(evaluated)} awards were "
             f"evaluated by the shared-backlog shadow, so the instrument was running)"
         ) + ("; " + (
             f"owners waited {waits_owner['p50']} ms median against strangers' {waits_other['p50']} ms"

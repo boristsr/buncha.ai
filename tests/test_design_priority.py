@@ -9,20 +9,17 @@ Ruled on 2026-11-25 (#386 comment 14113, ruling 2), superseding both earlier sta
     **Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low**
 
 i.e. ownership pulls a request up **one tier**, and no further: an owner's Medium request outranks a
-stranger's High one, and an owner's Low request does not outrank a stranger's Medium one. Neither of
-the two orders in the code produces that ladder:
+stranger's High one, and an owner's Low request does not outrank a stranger's Medium one. The ladder is
+`ServerScheduler._ladder_order`, built here on 2026-11-26 (#494) as `(band, owner, rank, arrival, seq)`
+— one key rather than a branch, with the band boundary (`priority.LOW_TIER_RANK`) splitting the upper
+two tiers from the bottom one. The two orders it replaced were wrong in mirror-image ways: §6.2's owner
+pass put **every** owner ahead of **every** stranger, so an owner's Low beat a stranger's High, and
+#393's rank-first order let a stranger's Medium beat an owner's Low **and** a stranger's High beat an
+owner's Medium.
 
-* `ServerScheduler._owner_order` (the shipped default, `fleet_wide_queue_enabled = false`) puts
-  **every** owner ahead of **every** stranger — Owner High, Owner Medium, Owner Low, Other High,
-  Other Medium, Other Low — so an owner's Low request beats a stranger's High one.
-* `ServerScheduler._ruled_order` (behind the switch) is rank-first with ownership as a tie-break
-  inside equal rank, which is the mirror error: a stranger's Medium beats an owner's Low, but a
-  stranger's High also beats an owner's Medium.
-
-**SPEC-P2** is the half that *is* built and worth guarding regardless — the key's tier bounds where
-its traffic sits (#402), and inside that tier the priority the caller asks for orders it. A design
-test that passes is the control that keeps this file about the missing ladder rather than about the
-queue being broken.
+**SPEC-P2** is the other half of the file — the key's tier bounds where its traffic sits (#402), and
+inside that tier the priority the caller asks for orders it. It is built, so it is worth guarding
+regardless: a passing control keeps this file about the ladder rather than about the queue being broken.
 
 Scheduler level, as in `tests/test_design_queue_shape.py`: the ranks handed to `acquire_slot` are the
 ones `routing/priority.py` derives from a key tier with the default `medium` request priority
@@ -87,12 +84,6 @@ async def test_the_key_tier_and_the_priority_asked_for_decide_order_within_one_a
 
 
 # --------------------------------------------------------------------------- SPEC-P1
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-P1 (#386 comment 14113, ruling 2): the ladder is Owner High > Owner Medium > Other High > "
-    "Other Medium > Owner Low > Other Low. The shipped `_owner_order` puts all three owner requests "
-    "ahead of all three strangers (so Other High is served fourth, not third); `_ruled_order` behind "
-    "`fleet_wide_queue_enabled` puts Other High first and leaves Other Medium ahead of Owner Low. "
-    "Measured grant order is in the failure text."))
 async def test_ownership_lifts_a_request_one_tier_and_no_further():
     """An owner's Medium outranks a stranger's High; an owner's Low does not outrank a stranger's Medium.
 
@@ -122,8 +113,8 @@ async def test_ownership_lifts_a_request_one_tier_and_no_further():
         sched.release("m")  # the held turn ends: six awards follow, each one the dispatcher's choice
         order = await granted_in_order(waiters)
         assert order == RULED_LADDER, (
-            f"SPEC-P1: awarded {order}; the ruled ladder is {RULED_LADDER}. "
-            f"Owner pass in force: fleet_wide_queue_enabled read as shipped."
+            f"SPEC-P1: awarded {order}; the ruled ladder is {RULED_LADDER} "
+            f"(`ServerScheduler._ladder_order`, #494)."
         )
     finally:
         await drop_waiters(*waiters)

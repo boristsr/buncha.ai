@@ -29,7 +29,7 @@ import pytest
 
 from llm_router.config import get_settings
 from llm_router.routing.scheduler import scheduler_registry
-from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, patched_settings, wait_scheduler
+from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, wait_scheduler
 
 pytestmark = pytest.mark.slow
 
@@ -51,9 +51,9 @@ def _drop_test_machines():
 @pytest.mark.xfail(strict=False, reason=(
     "SPEC-Q1 (#386 comment 14113, ruling 1): one queue should feed the machines as their slots free "
     "up. The queue is already fleet-wide (#393) but the award is not: `ServerScheduler._pop_next` "
-    "selects with `where=_is_here`, so a freed slot only ever sees waiters parked on its own machine, "
-    "and `fleet_wide_queue_enabled` — the switch the ruling would be read as turning on — changes the "
-    "comparing key only, not the candidate set. Measured: the waiter stayed parked while a second "
+    "selects with `where=_is_here`, so a freed slot only ever sees waiters parked on its own machine. "
+    "#494 built the award *order* this ruling assumes (SPEC-P1's ladder) and retired #393's switch with "
+    "it, so what is left here is the candidate set. Measured: the waiter stayed parked while a second "
     "machine's slot sat empty."))
 async def test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers():
     """A waiter parked behind a busy machine is eligible for another machine's freed slot.
@@ -71,18 +71,17 @@ async def test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_qu
     # longer one, this file's premise would be stale and the test would be lying about something else.
     assert sched_busy.wait_queue is sched_idle.wait_queue, "#393's single queue is gone"
 
-    with patched_settings(fleet_wide_queue_enabled=True):  # the ruled award order, switched on
-        assert sched_busy.try_acquire("m"), "first grab of a free slot must succeed"
-        assert sched_idle.try_acquire("m"), "first grab of a free slot must succeed"
-        waiter = await park_waiter(busy, user_id=admin, rank=2, model="m", tag="front-of-line")
-        await wait_scheduler(busy.id, lambda s: s.queued == 1, message="waiter parked")
+    assert sched_busy.try_acquire("m"), "first grab of a free slot must succeed"
+    assert sched_idle.try_acquire("m"), "first grab of a free slot must succeed"
+    waiter = await park_waiter(busy, user_id=admin, rank=2, model="m", tag="front-of-line")
+    await wait_scheduler(busy.id, lambda s: s.queued == 1, message="waiter parked")
 
-        sched_idle.release("m")  # an engine frees elsewhere in the fleet
-        try:
-            got = await asyncio.wait_for(asyncio.shield(waiter.outcome), timeout=1.0)
-            assert got == "granted", f"expected a grant, got the refusal {got!r}"
-        finally:
-            await drop_waiters(waiter)
+    sched_idle.release("m")  # an engine frees elsewhere in the fleet
+    try:
+        got = await asyncio.wait_for(asyncio.shield(waiter.outcome), timeout=1.0)
+        assert got == "granted", f"expected a grant, got the refusal {got!r}"
+    finally:
+        await drop_waiters(waiter)
 
 
 # --------------------------------------------------------------------------- SPEC-R1

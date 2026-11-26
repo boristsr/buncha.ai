@@ -1048,8 +1048,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #480 added the reply half of the residency slice and its floor, to (136, 112): both
     # runtime-editable, because a slice bounds a behaviour an operator has already switched on rather
     # than adding one.
+    # #494 took it back to (135, 111) by *retiring* a field: `fleet_wide_queue_enabled` (#393) chose
+    # between two award orders, and SPEC-P1's ladder replaced both, so there is no switch left to
+    # offer. The stored row is still read at boot and logged as `setting_retired`, the same way #478
+    # treats the renamed quiet period, but a retired name is not an editable setting.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (136, 112)
+    assert (fields, runtime) == (135, 111)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

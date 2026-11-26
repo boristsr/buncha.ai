@@ -533,9 +533,10 @@ def test_the_documented_rules_match_the_code():
     # and #432's tunneled head-wait knob to (128, 105), and #439's enforcement switch with the two
     # knobs that price a hold to (131, 108), and #441's residency grace to (132, 109), and #478's model
     # lease — the rename plus the ceiling it never had — to (134, 110), and #480's slice replies
-    # with their floor to (136, 112) — which is what
+    # with their floor to (136, 112), and #494 back to (135, 111) by retiring
+    # `fleet_wide_queue_enabled` — which is what
     # `test_docs_currency.py` derives).
-    assert "Of the 136 settings fields, 112 are runtime-editable" in deployment
+    assert "Of the 135 settings fields, 111 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

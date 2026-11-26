@@ -512,7 +512,8 @@ unload one model to load another, which can terminate in-flight requests to the 
   requests for any other model wait, *even when slots are free*.
 - Once X's in-flight requests have all drained, the server is idle and the next admission is
   the best-ranked waiter across every model: the router's normal **request-order priority**
-  (server-owner pass, then key/request rank, then arrival order). Deferral never reorders the
+  (SPEC-P1's ladder — the rank band, then whether the caller owns the server, then key/request rank,
+  then arrival order, #494). Deferral never reorders the
   priority queue and never preempts a running request — a queued lower-rank request can never
   cut ahead of a higher-rank one when the server frees up.
 - Waiting uses the normal queue machinery: the waiter counts against the queue caps
@@ -1733,9 +1734,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 112 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 111 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **112 of the 136 settings fields**, and
+  **111 of the 135 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2281,7 +2282,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   freed slot the router therefore also works out what **one fleet-wide queue** would have handed that
   machine — the best-ranked waiting request, from any machine's queue, whose allowed-server rule permits
   this machine and whose model this machine may take now, in plain `(rank, enqueue_time, seq)` order with
-  no owner pass, no busy-engine batch order and no same-family preference — and records how that differs
+  no owner rung, no busy-engine batch order and no same-family preference — and records how that differs
   from the waiter the machine's own queue chose. Six columns carry the answer: `backlog_verdict`,
   `backlog_alt_rank` / `backlog_alt_wait_ms` / `backlog_alt_model` (who the shared backlog preferred over
   this request, its priority, how long it had already waited, the model it wanted) and

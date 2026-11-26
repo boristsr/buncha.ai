@@ -211,12 +211,11 @@ each `ServerScheduler` used to hold. Waiters now park in a single `WaitQueue` ow
 `scheduler_registry` and injected into every scheduler it builds, and each entry records the machine it
 was admitted against (`QueueEntry.server_id`). What has stayed per-machine is **which waiter a freed
 slot is awarded**, and that locality is **unconditional**: every selection carries
-`ServerScheduler._is_here` in its predicate — the waiter must be parked against this machine —
-whichever way `fleet_wide_queue_enabled` is set. The flag chooses **the award key**, not the scope of
-the search, which is why the flag being on does not yet give the fleet one queue to dispatch from, and
-why `queue_global_depth` (`256`) is still only a fleet-wide refusal cap checked at admission (§12).
-With the flag off, the single queue is a structure and not yet a policy; with it on it is one
-structure, still searched one machine at a time.
+`ServerScheduler._is_here` in its predicate — the waiter must be parked against this machine — so one
+queue is still searched one machine at a time, and `queue_global_depth` (`256`) is still only a
+fleet-wide refusal cap checked at admission (§12). #494 replaced the switch that was meant to change
+this with the ruled award order (§9), so the remaining half — a freed machine taking the best waiter in
+the fleet's queue rather than its own share of it — is SPEC-Q1 and still unbuilt.
 
 Each server has `max_concurrent` slots (a column on the server row, default 1, #145). A request first
 tries a **non-blocking** slot grab; failing that it is enqueued and awaits a slot. A freed slot is
@@ -231,17 +230,20 @@ Queue bounds and drain order:
   saturated, and the next request for it is refused rather than queued.
 * **Fleet-wide**: `scheduler_registry.global_queued()` at `queue_global_depth` (`256`) answers the
   same `503 queue_full`.
-* **Award order, two possible keys** (`ServerScheduler._owner_order` / `_ruled_order`, chosen per
-  selection by `_award_key`): with `fleet_wide_queue_enabled` **off**, `(owner pass, rank, arrival, seq)`
-  — a slot frees to the server **owner's** waiters first, then everyone else, an account privilege that
-  outranks priority itself: the privilege #315 measured against, which #393 was ruled to reverse on
-  2026-11-09. A keyless waiter's `user_id` is null, so it never takes the owner pass (#208). With the
-  flag **on**, `(rank, owner pass, arrival, seq)`: rank wins everywhere, and the owner's account breaks
-  ties only inside an equal rank. Neither key carries a capability: what the selection **predicate**
-  enforces, ahead of any order, is #98's model gate (`_model_gate_closed`), #103's probe window
-  (`model in self.probing`) and #400's quiet period (`_quiet_left`), so no priority and no ownership
-  reaches a machine that cannot start the model (#393's invariant, and why the flag cannot raise
-  router-caused swaps). **#333's swap guard is not in that predicate** — it lives only in
+* **Award order, one key** (`ServerScheduler._ladder_order`, SPEC-P1, #494):
+  `(band, owner, rank, arrival, seq)`. `band` is `routing/priority.ladder_band` — the upper two tiers
+  (ranks 1–6) are band 0 and the low tier (ranks 7–9) is band 1 — and the owner flag follows it, so
+  owning a machine lifts a request **one rung and no further**: Owner High > Owner Medium > Other High >
+  Other Medium > Owner Low > Other Low (#386 comment 14113, ruling 2). That order replaces both keys this
+  file used to describe: §6.2's absolute owner pass, where `(owner pass, rank, …)` let an owner's rank-9
+  wait beat a stranger's rank-1, and #393's rank-first `(rank, owner pass, …)`, where a stranger's
+  rank-2 beat the owner's rank-5. `fleet_wide_queue_enabled`, the switch that chose between them, is
+  retired with them (§13). A keyless waiter's `user_id` is null and its rank is `ANONYMOUS_RANK` in the
+  bottom band, so it has no rung to be lifted onto (#208). The key carries no capability: what the
+  selection **predicate** enforces, ahead of any order, is #98's model gate (`_model_gate_closed`),
+  #103's probe window (`model in self.probing`) and #400's quiet period (`_quiet_left`), so no priority
+  and no ownership reaches a machine that cannot start the model (#393's invariant, and why the ladder
+  cannot raise router-caused swaps). **#333's swap guard is not in that predicate** — it lives only in
   `routing/warmth.swap_guard_holds`, consulted by the candidate walk before a slot is taken, and the
   projection keeps its `held` state for a dispatcher to *ask* about, which nothing on the dispatch path
   does. A waiter already parked on a machine is therefore admitted by rules that never ask whether the
@@ -290,7 +292,7 @@ own queue (`ServerScheduler.oldest_wait_s`), not from the fleet scan.
 **#315's shadow measures the alternative queue and dispatches nothing** (`backlog_shadow_enabled`,
 `true`). At each freed slot `SchedulerRegistry.shared_backlog_pick` reads the fleet's one queue for
 the best-ranked live waiter whose allowed-server rule permits this machine and whose model this machine
-may take now, in plain `(rank, enqueue_time, seq)` order with no owner pass — #315's one shared backlog,
+may take now, in plain `(rank, enqueue_time, seq)` order with no owner rung — #315's one shared backlog,
 computed from the waiters the router already holds rather than from a parallel copy that would measure
 its own bookkeeping. The allowed-server rule is recorded on the waiter at enqueue (`QueueEntry.allowed`,
 the candidate list §4 built for it); a hard route is already inside it, a `<server>/` prefix or a
@@ -305,19 +307,20 @@ as one disagreement:
 
 The reason a verdict is **not** inferred from the two queue positions afterwards: `SchedulerRegistry`
 asks the scheduler which branch handed the slot to its winner (`_pick_reason`) and maps that branch to a
-verdict (`shared_backlog.decide`), in the dispatcher's real order of decision — owner, batch, family,
-then plain order. It decides from the **winner's attributes** (its account, its model, its family), not
-from what changed between the two picks. #405 records the three places that difference matters: the
-`owner_pass` branch asks only "is the winner the owner's waiter", so it says the same thing with
-`fleet_wide_queue_enabled` on, where rank decides and the owner only breaks ties; `cross_server` is what
-is left after the other three match, so a same-machine disagreement with an unlisted cause is booked as
-a cross-machine one; and the family test is re-run after the pop on a fresh clock. Read the columns as
-"which branch won", not as "which rule was worth removing", until #405 lands.
+verdict (`shared_backlog.decide`), in the dispatcher's real order of decision — batch, family, then the
+ladder. It decides from the **winner's attributes** (its account, its model, its family), not from what
+changed between the two picks. #405 records the three places that difference matters: the `owner_pass`
+branch asks only "is the winner the owner's waiter", so it credits the rung whether or not the rung was
+what won — since #494 the ladder's owner field sits *inside* a band, so an owner whose rank alone puts it
+first still reports `owner_pass`; `cross_server` is what is left after the other three match, so a
+same-machine disagreement with an unlisted cause is booked as a cross-machine one; and the family test is
+re-run after the pop on a fresh clock. Read the columns as "which branch won", not as "which rule was
+worth removing", until #405 lands.
 
 | Verdict | What it says |
 | --- | --- |
 | `same` | One global queue would have handed the slot to this very request — the baseline, and the only row that makes "the shadow ran and found nothing" distinguishable from "the shadow never ran". |
-| `owner_pass` | §6.2's owner pass put this machine's owner ahead of a waiter a global queue would rank or time first — the reversal #315's body records as approved. `backlog_alt_rank` says whether the other waiter beat it on rank or only on arrival. |
+| `owner_pass` | The winner holds this machine's account and a global queue would have ranked or timed another waiter first — since #494 that is SPEC-P1's **owner rung** visible in the ledger, the one rung a request is lifted on its own machine, not the absolute pass §6.2 gave. `backlog_alt_rank` says whether the other waiter beat it on rank or only on arrival. |
 | `batch` | #98 handed the freed slot to the model this engine is batching, ahead of a better-ranked waiter for another model already in flight on it. Removing the batch is what lets two models interleave on an engine that churns when they do. |
 | `affinity` | #154's same-family preference deferred the global queue's pick: the churn-versus-starvation trade, priced by nothing here and readable as a rank difference. |
 | `cross_server` | The global queue preferred a waiter sitting in **another machine's** queue, purely on rank or arrival. Today's dispatcher cannot see it because it only ever selects from the waiters parked on its own machine — the locality cost #315 exists to remove, and what #393's cross-machine half and #345 turn into an act. |
@@ -331,8 +334,8 @@ evidence about the **first** slot that disagreed about this request, not about t
 
 What the shadow keeps is what today's dispatcher knows about the **machine** — #98's model gate and
 #103's probe window, so which models are admissible at all never shows up as a difference — and what it
-drops is queue shape: which machine the waiter was admitted against, the owner pass, the batch order,
-and the family preference. What it
+drops is queue shape: which machine the waiter was admitted against, the ladder's owner rung, the batch
+order, and the family preference. What it
 **could not** say, until #397, was whether this machine's engine could have *begun* the preferred
 waiter's model: #305's third axis lived in `routing/warmth` and the scheduler must not reach into it, so
 every verdict above was a reachability claim and an `idle_fill` row could not tell an under-used machine
@@ -783,8 +786,9 @@ time out when a server is saturated. Nothing can mint the keyless tier: the REST
 form and the header parser all refuse `anonymous`, so a client cannot demote itself into it.
 
 Priority does **not** select servers. It affects routing in exactly two places: the queue order above,
-and #6.1's node affinity inside the score (§5). The server owner's pass (§6) is a separate account
-privilege, not a rank — until `fleet_wide_queue_enabled` makes it the tie-break inside an equal one. The
+and #6.1's node affinity inside the score (§5). The server owner's rung (§6, SPEC-P1) is a separate
+account privilege, not a rank: it lifts a request one rung inside its own band and never across a band,
+so it changes the order within a tier without changing which tier a request competes in. The
 ledger records `key_priority` on every row and `request_priority` — null for a keyless request, because
 writing the neutral weight it routed on would put a priority in the row that no client asked for (#66).
 
@@ -889,11 +893,10 @@ objectives at the end of this section are the tie-breakers those rules trade bet
 * **SPEC-Q3.** A queue-timeout waiter is not retried on another server (§6) — and stays terminal
   **until #315**, because the caller has already paid that wait.
 * **SPEC-Q1 — the queue's shape (#393, ruled 2026-11-09).** One `WaitQueue` for the fleet, each
-  waiter carrying the machine it was admitted against; **the award order is the policy, and it is
-  behind `fleet_wide_queue_enabled` (off)**: today the server's owner is served first on their own
-  machine, an account privilege that outranks priority itself, and under the ruled key rank
-  decides everywhere and the owner's account only breaks ties inside an equal rank. Selection
-  stays per-machine whichever way the flag is set, so the ruled order is the half that is built
+  waiter carrying the machine it was admitted against; **the award order is the policy, and it is now
+  built**: SPEC-P1's ladder (#494) decides who a freed slot goes to, and the switch that used to hold it
+  back is retired. Selection
+  stays per-machine, so the ruled order is the half that is built
   and the cross-machine search is the half that is not.
 * **SPEC-Q2.** A request is never parked in a queue when another candidate can **start it now**
   (#314, landed 2026-11-02); `queue_full` falls through to the next candidate (#314).
@@ -1002,16 +1005,18 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   computed for the machine the waiter parked against. `queue_global_depth` remains a fleet-wide refusal
   cap, and §6's terminal queue timeout stays terminal: in one queue the waiter already contested every
   machine it was allowed on, so there is nothing left to retry onto — the verdict means "nothing in the
-  fleet could start this within the wait". Also unbuilt here: §6.2's owner pass stays the live award
-  order, while the ruled replacement (rank first, owner breaking ties) exists only as
-  `fleet_wide_queue_enabled`, default **off** — see below.
-* **#393's ruled award order is built and switched off.** `fleet_wide_queue_enabled` on makes rank
-  dominate and the server owner's account break ties inside an equal rank (§6). It is off because the
-  acceptance bar the ruling set is two measurements on a live fleet — router-caused swaps per window
-  must not rise, and no rank's wait may regress on a machine with no owner traffic — and no fleet has
-  produced those rows yet. A reader who finds the flag on should expect exactly one visible change: on
-  a busy owned server, a stranger's high-priority request takes the freed slot ahead of the owner's
-  low-priority one.
+  fleet could start this within the wait". The award *order* this ruling assumes is built: SPEC-P1's
+  ladder (§6, #494) replaced both orders #393's switch chose between, and the switch was retired with
+  them, so what is left here is the candidate set — a freed slot still only sees the waiters parked on
+  its own machine.
+* **#393's ruled award order is superseded.** Its rank-first-with-owner-tiebreak key, and §6.2's
+  absolute owner pass it was switchable against, were both replaced on 2026-11-26 by #386's ruling 2 —
+  the one-rung ladder (§6, #494). Neither order exists in the code any more, and neither does the
+  switch: the acceptance bar #393 set for its own reversal (router-caused swaps per window must not
+  rise, and no rank's wait may regress on a machine with no owner traffic) is now a bar on the ladder,
+  and `scripts/queue_guard.py`'s SPEC-P1 check is where those two numbers are read. A deployment that
+  still has a stored row on `fleet_wide_queue_enabled` gets it read at boot, logged as `setting_retired`
+  and dropped; writing the name is refused like any unknown key.
 * **#312/#313's replication** — a second resident copy of a model on a second machine when the first is
   saturated. Approved as *react* (pay the load when a compatible server and a queued request exist, no
   predictor while traffic is present); the idle-time half is built as #334 (§7). Two resident copies
@@ -1151,7 +1156,6 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315) |
 | `queue_per_server_factor` | `10` | §6 — one server's waiting limit, × `max_concurrent` |
 | `queue_wait_timeout_s` | `600` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling. Raised from `60` by #409: the caller owns its own patience, so this is the backstop, and queue depth is what protects the router. |
-| `fleet_wide_queue_enabled` | `false` | §6 — #393's ruled award order: rank first, the server owner breaking ties inside an equal rank |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |
 | `cancel_inflight_on_disconnect` | `true` | §8 — #322's watch over the **dispatched engine call**; not the warm gate's wait, whose abandoned row #361 classifies as `client_cancelled` (#360 owns the wait) |

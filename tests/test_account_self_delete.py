@@ -696,8 +696,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # still read, but left the runtime set, which gains the two ruled knobs instead.
     # #480's slice replies and slice floor took it to (136, 112): a bound on the residency behaviour an
     # operator has already switched on, so both halves are tunable without a restart.
+    # #494 took it back to (135, 111) by retiring a field rather than adding one: SPEC-P1's ladder
+    # replaced both award orders `fleet_wide_queue_enabled` (#393) chose between, so the switch has no
+    # successor and no card. A stored row on the old name is still read at boot and logged as
+    # `setting_retired`, the way #478 treats the renamed quiet period, but it is not an editable setting.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (136, 112)
+    assert (fields, runtime) == (135, 111)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

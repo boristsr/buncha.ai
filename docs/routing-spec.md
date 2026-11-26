@@ -51,11 +51,12 @@ the caller · `S` state across time · `E` what a machine may be believed to be
 
 **Rule.** [SPEC-Q1](routing-principles.md).
 **Status:** contradicted.
-**Today.** Each machine holds its own wait queue (`WaitQueue`, `routing/scheduler.py`) and selection is
-per-machine; `fleet_wide_queue_enabled` is `false` (`config.py`), and even when on it changes the comparing
-key, not the candidate set (`ServerScheduler._pop_next` selects with `where=_is_here`). A request parked
-for machine A stays there while machine B's slot sits empty. #393 is the implementation ticket, #397 its
-prerequisite.
+**Today.** There is one fleet-wide `WaitQueue` (`routing/scheduler.py`), and the award *order* the rule
+assumes is built — SPEC-P1's ladder, #494. What is not built is the candidate set: selection is still
+per-machine, because `ServerScheduler._pop_next` selects with `where=_is_here`, so a request parked for
+machine A stays there while machine B's slot sits empty. #494 retired #393's switch along with the two
+orders it chose between, which leaves this ruling with one half missing rather than two. #393 is the
+implementation ticket, #397 its prerequisite.
 **Proves it.** Simulated: `tests/test_design_queue_shape.py::test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers` — **xfail (SPEC-Q1)**. Live: `scripts/queue_guard.py` SPEC-Q1, counting the router's own counterfactual (#315's shared-backlog shadow: `cross_server`, `idle_fill`).
 **Measured** (24 h to 2026-11-25 12:24 UTC, https://router.example): **gap** — 76 of 1,286
 evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. Every row carries
@@ -98,12 +99,17 @@ defending a conversation without interrupting the turn already running. `routing
 ## SPEC-P1 — ownership lifts a request one tier and no further
 
 **Rule.** [SPEC-P1](routing-principles.md).
-**Status:** contradicted — ruled, not implemented as stated.
-**Today.** §6.2's per-machine owner pass (`_pick_reason` → `REASON_OWNER`, `routing/scheduler.py`) puts the
-owner first on their own box, outranking rank itself. Nothing implements the six-rung ladder. The ladder
-supersedes #393's tie-break shape and reverses that §11 line as shipped; #386 comment 14113 records the
-approval of both reversals, and #309 gets the log entry when the code moves.
-**Proves it.** Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further` — **xfail (SPEC-P1)**, printing both orders. Live: `scripts/queue_guard.py` SPEC-P1, two halves: #315's `owner_pass` verdict, and median wait for owners against strangers per tier.
+**Status:** implemented.
+**Today.** `ServerScheduler._ladder_order` (`routing/scheduler.py`) is the one award key:
+`(band, owner, rank, arrival, seq)`, with `priority.ladder_band` splitting the upper two tiers from the
+bottom one at `priority.LOW_TIER_RANK`, so ownership orders inside a band and never across it — the six
+rungs come out of one tuple rather than a branch. Built 2026-11-26 (#494). It replaced both orders that
+were wrong in mirror-image ways: §6.2's absolute owner pass (every owner ahead of every stranger, so an
+owner's Low beat a stranger's High) and #393's rank-first tie-break (a stranger's High beat an owner's
+Medium). `fleet_wide_queue_enabled`, the switch between them, is retired with them — a stored row is read
+at boot, logged as `setting_retired` and dropped, and writing the name is refused. #386 comment 14113
+records the ruling and both reversals; #309 carries the log entry.
+**Proves it.** Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further` — **green**, six waiters parked least favourably on a one-slot owned machine and awarded in the ruled order; `tests/test_routing_units.py::test_scheduler_awards_by_the_ruled_ladder` and `test_ladder_cannot_reach_a_model_this_machine_cannot_start` hold the two invariants (the key decides, and capability gates stay ahead of it). Live: `scripts/queue_guard.py` SPEC-P1, two halves: #315's `owner_pass` verdict — now read as the rung being visible, not as a violation — and median wait for owners against strangers per tier.
 **Measured:** no `owner_pass` verdicts at all across the 1,286 awards the shadow evaluated — the instrument
 ran and the rule never had a chance to bite. The tier-and-owner half reports `nodata` on the admin-API path:
 the requests read carries `username` but no tier, and `/servers` carries `share_scope` but no owner, which is

@@ -16,6 +16,27 @@ from ..models import KeyPriority
 # all of them and is the first traffic to time out when a server is saturated.
 ANONYMOUS_RANK = 10
 
+# The bottom tier of the queue ladder (#494, #386 comment 14113 ruling 2): the first rank that
+# `low`-tier traffic can reach, so the ladder's bands divide at it. The ladder is
+# `Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low`, i.e. the upper two
+# tiers are one band and ownership orders inside it, and the low tier is the next band — which is why
+# an owner's Medium outranks a stranger's High while an owner's Low cannot outrank a stranger's
+# Medium: ownership lifts a request one rung, and a rung is a tier, not a rank. `ANONYMOUS_RANK` is
+# in the bottom band and can never carry the owner flag, so the keyless caller stays last (#208).
+LOW_TIER_RANK = 7
+
+
+def ladder_band(rank: int) -> int:
+    """Which band of the queue ladder a rank sits in: 0 above the bottom tier, 1 in it.
+
+    The award key uses this as its leading field so ownership can order inside a band without ever
+    lifting a request out of one (`routing/scheduler.py::_ladder_order`). Split out here rather than
+    written in the scheduler because the band boundary is a fact about the rank table, and a caller
+    that reads the ladder — #352's displacement counter, the tests, `scripts/queue_guard.py` — must
+    agree with the dispatcher about where the rungs are.
+    """
+    return 0 if rank < LOW_TIER_RANK else 1
+
 # (key_priority, request_priority) -> rank. Lower rank dispatches first (§9 table).
 #
 # #402 makes the key's tier the **leading digit** of the rank and the header the trailing one, so a
