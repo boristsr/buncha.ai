@@ -27,6 +27,8 @@ routing decisions. `slow`: each test boots a router and one or two engines.
 from __future__ import annotations
 
 import asyncio
+import collections
+import itertools
 
 import pytest
 
@@ -151,6 +153,221 @@ async def test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants
             f"{busiest / quietest:.1f}× what the quietest did, so which agent pays is decided by "
             f"which model it asked for. Design: bounded slices rotate, so every agent pays roughly "
             f"the same for a shared machine."
+        )
+
+
+# --------------------------------------------------------------------------- SPEC-M1 / SPEC-M4: the lease
+# The maintainer's ruling of 2026-11-26 (#478), quoted in `docs/routing-principles.md` (`SPEC-M1`):
+#
+#     "When a model is loaded, it is loaded for X minutes. IF no requests come in for that model in Y
+#     seconds, it can be yielded early. A starting value could be 3 minutes, and 60 seconds grace period."
+#
+# X = 180 s and Y = 60 s, both scaled by 1/300 for the corpus the way `tests/test_design_fairness.py`
+# scales the 60 s residency window to 0.30 s: what is being asserted is the shape of a schedule, and
+# `tests/test_docs_currency.py` is what pins the shipped wall clock.
+#
+# The knobs are the **ruled** ones, not today's: the grace is 60 s scaled (0.2 s), not the shipped 10 s
+# (0.033 s at this scale), because the grace is not the missing half and a test that failed on a number the
+# ruling has already replaced would say nothing about #478. #400's cooldown and the swap rate cap are
+# switched off for the reason `SLICE_KNOBS` gives: they are brakes on swapping, and a brake that holds here
+# reports on the brake instead of on the lease. Left at their shipped values at this scale the shape is not
+# a lease at all but a refusal — half of `m1`'s turns come back 503 `model_swap_cooldown`, which is #407's
+# "the rate cap has no off value" showing up as traffic loss.
+LEASE_S = 0.6
+LEASE_GRACE_S = 0.2
+LEASE_TURNS = 20        # each model's own demand outlasts a lease, so a short run is a yield, not a drain
+LEASE_KNOBS = {
+    "model_swap_quiet_period_s": LEASE_GRACE_S,   # `model_lease_idle_release_s` after #478's rename
+    "model_swap_cooldown_s": 0.0,
+    "model_swap_cooldown_window_s": 1.0,
+    "model_swap_cooldown_max_swaps": 100,
+    "queue_wait_timeout_s": 8.0,                  # a lease is a wait, never a refusal (#400 ruled it)
+    "warm_probe_timeout_s": 2.0,
+}
+
+
+def _lease_box() -> dict:
+    """One single-model box, two models wanted, and a load that costs four turns.
+
+    `swap_ms` 150 against `turn_ms` 40 is the ratio the ruling is written against: a hand-over costs
+    more than the answer it serves, so a machine that changes model per request pays a load for every
+    turn it answers — the 2026-11-05 `2080ti` shape #333 names (`warm_gate_ms` p50 7.7 s against
+    `latency_ms` p50 3.7 s).
+    """
+    return {
+        "engines": [EngineSpec(name="leasebox", models=("m1", "m2"), turn_ms=40, swap_ms=150)],
+        "servers": [ServerSpec(name="leasebox", engine="leasebox", max_concurrent=1,
+                               single_model_mode=True)],
+        "keys": [KeySpec(label="caller")],
+        "settings": dict(LEASE_KNOBS),
+    }
+
+
+async def _two_agents(fleet, *, turns: int = LEASE_TURNS) -> tuple[dict[str, list[int]], list]:
+    """Two agents, one model each, each working its own turns sequentially like a real one.
+
+    The demand is deliberately **continuous**: a lease only bounds a model that is still wanted, so the
+    test that measures the lease cannot be the one where the model goes quiet — that shape is legitimate
+    early release, and `test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends` is where it is
+    measured. With both models' streams unbroken, every change of resident model has to be a lease ending.
+    """
+    async def _work(short_model: str) -> list[int]:
+        codes = []
+        for n in range(1, turns + 1):
+            codes.append((await fleet.chat("caller", short_model, chain=f"caller-{short_model}",
+                                           turn=n, history=True)).status_code)
+        return codes
+
+    results = await asyncio.gather(*[_work(m) for m in ("m1", "m2")])
+    per_agent = dict(zip(("m1", "m2"), results, strict=True))
+    rows = await fleet.wait_rows(turns * 2)
+    return per_agent, rows
+
+
+def _agent_runs(engine) -> list[dict]:
+    """Unbroken runs of one model on the box, in the order the box actually served them.
+
+    Read off the engine's own timeline, not the ledger: the ledger's `ts` is a completion stamp, and a
+    residence claim is about when a model *started* holding the box. Warm-up probes are excluded the way
+    `FakeEngine.agent_entries` excludes them — a box that loads its model for a probe and for nothing
+    else is not serving a turn.
+    """
+    runs: list[dict] = []
+    for entry in engine.agent_entries():
+        if runs and runs[-1]["model"] == entry["model"]:
+            run = runs[-1]
+            run["turns"] += 1
+            run["until"] = entry["end"] or entry["asked_at"]
+        else:
+            runs.append({"model": entry["model"], "turns": 1, "from": entry["asked_at"],
+                         "until": entry["end"] or entry["asked_at"]})
+    return runs
+
+
+def _handover_intervals(runs: list[dict]) -> list[float]:
+    """Seconds between one change of resident model on the box and the next.
+
+    The machine's side of the lease: #478's ruling bounds this interval from below (a model is loaded
+    *for* its lease) and from above (the lease ends, and the next wanted model gets its turn). A run
+    list of 20 one-turn visits says the bound is not being honoured in either direction.
+    """
+    return [later["from"] - earlier["from"] for earlier, later in itertools.pairwise(runs)]
+
+
+def _ping_pong_returns(runs: list[dict]) -> list[dict]:
+    """Each `m1 → m2 → m1` on the box: how long the model held before it was dropped, and the
+    interval between the two times it was loaded.
+
+    `SPEC-M4` is about this shape, and the number that matters is `cycle_s`: the time between one load
+    of a model and the next. A cycle shorter than the lease is the definition of paying for the same
+    model twice. `shadow_lease_age_ms` records the same interval on a live fleet (#381 Phase 1), from
+    the refusal side rather than the service side.
+    """
+    out = []
+    for earlier, middle, later in zip(runs, runs[1:], runs[2:], strict=False):
+        if earlier["model"] == later["model"] and middle["model"] != earlier["model"]:
+            out.append({"model": earlier["model"], "cycle_s": later["from"] - earlier["from"],
+                        "dropped_after_s": middle["from"] - earlier["from"]})
+    return out
+
+
+@pytest.mark.xfail(strict=False, reason=(
+    "SPEC-M1 / SPEC-M4 (#478): the lease's floor does not exist. On a one-slot single-model box with two "
+    "models each holding a continuous stream, the box changes resident model every ~0.26 s and pays one "
+    "model load per answer — `turns_per_load` 1.0. #386 ruling 4's slice is unimplemented on the model "
+    "axis, and #478's 180 s lease is what implements it."))
+async def test_a_wanted_model_is_not_handed_over_inside_its_lease():
+    """SPEC-M1's floor (#478): a model that is being asked for keeps the machine for its lease.
+
+    Demand is continuous on both models, so no hand-over here is justified by silence: every change of
+    resident model should be a lease ending, not a gap in the traffic. Measured on the machine's own
+    service order — the interval between consecutive changes — and on `turns_per_load`, which is the
+    number a lease exists to raise. `SPEC-M3`'s release-to-a-waiter rule (#400) is what makes the
+    *early* yield legitimate; nothing today makes a hand-over wait.
+    """
+    async with sim_fleet(**_lease_box()) as fleet:
+        per_agent, _rows = await _two_agents(fleet)
+        engine = fleet.engine("leasebox")
+        runs = _agent_runs(engine)
+        intervals = _handover_intervals(runs)
+        fastest = min(intervals, default=float("inf"))
+        per_load = engine.turns_per_load()
+        served = {m: sum(1 for c in codes if c == 200) for m, codes in per_agent.items()}
+        assert fastest >= LEASE_S and per_load >= 2.0, (
+            f"SPEC-M1/SPEC-M4: {len(runs)} runs on one box, fastest change of resident model "
+            f"{fastest:.3f}s against a {LEASE_S:.2f}s lease; {engine.agent_turn_count()} turns needed "
+            f"{engine.load_count()} model loads — {per_load:.2f} turns per load, "
+            f"{engine.avoidable_time_s():.2f}s of the box's time spent loading models it did not have to "
+            f"re-load. Served 200s per agent: {served}. Ruled 2026-11-26: 'when a model is loaded, it is "
+            f"loaded for X minutes' — a wanted model holds the machine for a **run**, and the other model "
+            f"waits for the lease, not for a gap in the traffic."
+        )
+
+
+@pytest.mark.xfail(strict=False, reason=(
+    "SPEC-M4 (#478): prevention, not recording. The box re-loads a model 0.50 s after loading it, once "
+    "per turn of that model's own traffic, because every hand-over is justified only by the other model "
+    "having a waiter. #381 Phase 1's shadow measures this shape; #478's lease is the mechanism that stops "
+    "it, and this is the test its acceptance bar is written against."))
+async def test_a_model_is_not_dropped_and_brought_back_inside_its_lease():
+    """SPEC-M4 (#478): a lease is what makes the ping-pong *prevented* rather than measured.
+
+    Two bounds, both read off the ruled lease. No model may be loaded again inside its own lease — a
+    cycle shorter than the lease is the definition of paying for the same model twice. And no model may
+    be loaded more often than the number of leases that fit in the time the box spent busy, which is the
+    same claim counted from the engine's side instead of from the schedule's.
+    """
+    async with sim_fleet(**_lease_box()) as fleet:
+        per_agent, _rows = await _two_agents(fleet)
+        engine = fleet.engine("leasebox")
+        runs = _agent_runs(engine)
+        returns = _ping_pong_returns(runs)
+        fastest_cycle = min((r["cycle_s"] for r in returns), default=float("inf"))
+        busy = runs[-1]["until"] - runs[0]["from"] if runs else 0.0
+        leases_that_fit = busy / LEASE_S + 1
+        loads = collections.Counter(e["model"] for e in engine.timeline if e["model_swap"])
+        busiest_model, busiest_loads = max(loads.items(), key=lambda kv: kv[1], default=("-", 0))
+        shortest_visit = min((r["dropped_after_s"] for r in returns), default=0.0)
+        refused = {m: sum(1 for c in codes if c >= 500) for m, codes in per_agent.items()}
+        assert fastest_cycle >= LEASE_S and busiest_loads <= leases_that_fit, (
+            f"SPEC-M4: {len(returns)} ping-pong cycles, shortest {fastest_cycle:.3f}s against a "
+            f"{LEASE_S:.2f}s lease (a model was dropped {shortest_visit:.3f}s after being loaded, then "
+            f"re-loaded {fastest_cycle:.3f}s after that load). `{busiest_model}` was loaded "
+            f"{busiest_loads} times in {busy:.2f}s of busy time, which fits {leases_that_fit:.1f} leases. "
+            f"Refusals per agent: {refused} — #400 ruled a hand-over is a wait, never a refusal, so a "
+            f"lease that starts refusing callers fails this test too. Ruled: ping-pong is prevented, so "
+            f"a model that is wanted is not re-loaded inside the time it was loaded for."
+        )
+
+
+async def test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends():
+    """SPEC-M1's release half, green today and it must stay green: silence, not demand, ends a run.
+
+    "IF no requests come in for that model in Y seconds, it can be yielded early" — 60 s shipped, the
+    shape #400's quiet period already implements. So this is a control on #478, not a red test: the lease
+    bounds how long a **wanted** model holds a machine, and it must not become a floor under a silent one
+    and turn a 60 s release into a 180 s wait for a caller that is here now. `SPEC-M3` (#400) is the same
+    rule from the waiter's side.
+    """
+    async with sim_fleet(**_lease_box()) as fleet:
+        for n in range(1, 4):
+            answer = await fleet.chat("caller", "m1", chain="caller-m1", turn=n, history=True)
+            assert answer.status_code == 200, answer.text
+        engine = fleet.engine("leasebox")
+        waiting = await fleet.chat("caller", "m2", chain="caller-m2", turn=1, history=True)
+        served = engine.agent_entries()
+        m1_last = max((e["end"] or e["asked_at"] for e in served if e["model"] == fleet.model("m1")),
+                      default=0.0)
+        m2_first = next((e["asked_at"] for e in served if e["model"] == fleet.model("m2")),
+                        float("inf"))
+        silence_s = m2_first - m1_last
+        assert waiting.status_code == 200, waiting.text
+        assert silence_s < LEASE_S, (
+            f"SPEC-M1: the box took {silence_s:.3f}s after its last `m1` turn to serve `m2`, against a "
+            f"{LEASE_S:.2f}s lease ({LEASE_GRACE_S:.2f}s grace + one ~0.2s warm-gate load window fits "
+            f"inside it). Ruled: 60 seconds of nobody asking releases the machine early. A lease that "
+            f"makes this wait out the lease is the wrong mechanism: it bounds a wanted model, not a "
+            f"silent one."
         )
 
 

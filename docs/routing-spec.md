@@ -145,7 +145,7 @@ slices it by **conversation** on replies-or-clock. They are the same bounded cla
 window, grace, in-flight exemption, release to a waiter who has waited as long as the claim has left — so
 the implementation is one primitive, built once (#478, #480). The numbers are the maintainer's, not an
 implementation's.
-**Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **xfail (residence half)**; `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **xfail (fairness half)**. Live: `scripts/queue_guard.py` SPEC-M1 prices service order between resident-model changes with `warm_gate_ms`.
+**Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **xfail (residence half)**; `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **xfail (fairness half)**; `test_a_wanted_model_is_not_handed_over_inside_its_lease` — **xfail (the floor the lease adds)**: on a one-slot box with two continuously-wanted models the router changes resident model every **0.251 s** against a 0.60 s lease scaled from 180 s, at **1.00 turns per load**; `test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends` — **green control** (the silence release must stay a release: a lease bounds a *wanted* model and must not become a floor under a quiet one). Live: `scripts/queue_guard.py` SPEC-M1 prices service order between resident-model changes with `warm_gate_ms`.
 **Measured:** **nodata** — every machine carrying traffic has `single_model_mode` off (`discovery_single_model_verdict`, #255), so the ruled shape does not occur on this fleet. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur.
 
 ## SPEC-M2 — a load is paid because a waiter is standing there
@@ -182,7 +182,7 @@ priced as swap time **plus** the prefix cache it discards, and the maintainer ru
 authored defaults rather than wait for the second term — so #413's benchmark moves from prerequisite to
 the instrument that checks 3 minutes, and #414's question narrows to whether a benchmark may override the
 authored number by default.
-**Proves it.** Witness: `tests/test_lease_shadow.py::test_being_asked_back_to_what_the_last_swap_dropped_is_rotation`, `tests/test_lease_shadow.py::test_rotation_outranks_the_guards_own_reason`.
+**Proves it.** Witness: `tests/test_lease_shadow.py::test_being_asked_back_to_what_the_last_swap_dropped_is_rotation`, `tests/test_lease_shadow.py::test_rotation_outranks_the_guards_own_reason` — both measure the **record**. Simulated: `tests/test_design_thrash.py::test_a_model_is_not_dropped_and_brought_back_inside_its_lease` — **xfail (prevention half)**: 38 ping-pong cycles on a one-slot box, shortest **0.505 s** against a 0.60 s lease scaled from 180 s (a model dropped 0.254 s after being loaded, re-loaded 0.505 s after that load), and one model loaded 20 times in 9.98 s of busy time, where 17.6 leases fit.
 
 ## SPEC-C1 — prefill thrash, and chains that outlive the machine that built them
 
@@ -513,7 +513,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-R1
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2
-- `tests/test_design_thrash.py` — SPEC-M1, SPEC-C1
+- `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F4
 - `tests/test_design_state.py` — SPEC-S1
 
