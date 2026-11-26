@@ -7,10 +7,12 @@ run of that suite is not evidence the system is right.
 
 Ruled on 2026-11-25 (#386 comment 14113):
 
-* **SPEC-Q1** — "*one global queue feeding machines as slots free up*". #393 already ruled the other
-  half and built it: the waiters live in **one** queue for the whole fleet (`WaitQueue`, and
-  `docs/routing.md:198` — "One queue for the fleet; the selection is per-machine"). What is missing
-  is the feeding: which machine a parked waiter is a candidate for.
+* **SPEC-Q1** — "*one global queue feeding machines as slots free up*". #393 ruled and built one half:
+  the waiters live in **one** queue for the whole fleet (`WaitQueue`). #497 built the feeding, so the
+  award searches that queue for any waiter whose allowed-machine rule covers the machine whose slot
+  freed (`ServerScheduler._may_award`). What is asserted here is therefore shipped behaviour, with the
+  three controls that keep it honest: an excluded machine never takes the slot, a waiter with no rule
+  stays where it parked (#66), and the depth and the slot go back to the right machines.
 * **SPEC-R1** — "*`queue_global_depth` 256 is the right knob; the per-machine cap doesn't make sense
   in the context of 1)*". So a refusal should mean the **fleet** ran out of admitted waiting room,
   not that one machine's share of it did.
@@ -48,18 +50,14 @@ def _drop_test_machines():
 
 
 # --------------------------------------------------------------------------- SPEC-Q1
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-Q1 (#386 comment 14113, ruling 1): one queue should feed the machines as their slots free "
-    "up. The queue is already fleet-wide (#393) but the award is not: `ServerScheduler._pop_next` "
-    "selects with `where=_is_here`, so a freed slot only ever sees waiters parked on its own machine. "
-    "#494 built the award *order* this ruling assumes (SPEC-P1's ladder) and retired #393's switch with "
-    "it, so what is left here is the candidate set. Measured: the waiter stayed parked while a second "
-    "machine's slot sat empty."))
 async def test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers():
     """A waiter parked behind a busy machine is eligible for another machine's freed slot.
 
     The design in one sentence: there is one line, so standing at the front of it means standing at
-    the front of it — not waiting for the particular machine you happened to walk up to.
+    the front of it — not waiting for the particular machine you happened to walk up to. Both waiters
+    name both machines as allowed, which is exactly what §4 eligibility hands `acquire_slot` for a
+    request with two candidates; the slot that frees on the idle machine must go to the better-ranked
+    one no matter which box it stood behind. #494 built the order this asserts on, #497 the feeding.
     """
     uid = _uid()
     admin = await admin_id()
@@ -67,19 +65,129 @@ async def test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_qu
     idle = await bare_server(admin, f"specq1-idle-{uid}", max_concurrent=1)
     sched_busy = scheduler_registry.get(busy)
     sched_idle = scheduler_registry.get(idle)
-    # #393's half of the ruling, asserted before the half that is missing: if the queue were no
+    # #393's half of the ruling, asserted before the half that was missing: if the queue were no
     # longer one, this file's premise would be stale and the test would be lying about something else.
     assert sched_busy.wait_queue is sched_idle.wait_queue, "#393's single queue is gone"
 
     assert sched_busy.try_acquire("m"), "first grab of a free slot must succeed"
     assert sched_idle.try_acquire("m"), "first grab of a free slot must succeed"
-    waiter = await park_waiter(busy, user_id=admin, rank=2, model="m", tag="front-of-line")
-    await wait_scheduler(busy.id, lambda s: s.queued == 1, message="waiter parked")
+    both = frozenset({busy.id, idle.id})
+    front = await park_waiter(busy, user_id=admin, rank=2, model="m", allowed=both, tag="front")
+    behind = await park_waiter(idle, user_id=admin, rank=7, model="m", allowed=both, tag="behind")
+    await wait_scheduler(busy.id, lambda s: s.queued == 1, message="front waiter parked")
+    await wait_scheduler(idle.id, lambda s: s.queued == 1, message="behind waiter parked")
 
     sched_idle.release("m")  # an engine frees elsewhere in the fleet
     try:
-        got = await asyncio.wait_for(asyncio.shield(waiter.outcome), timeout=1.0)
-        assert got == "granted", f"expected a grant, got the refusal {got!r}"
+        assert await front.result(timeout=1.0) == "granted", (
+            "SPEC-Q1: the slot freed on the idle machine was not offered to the waiter standing at the "
+            "front of the fleet's queue — the selection is still confined to the machine it parked on")
+        assert not behind.outcome_settled(), (
+            "the award ignored the fleet order: the waiter standing on the machine that freed the slot "
+            "should lose to the better-ranked one that is merely allowed here")
+        assert sched_idle.active == 1, "the granted waiter runs on the machine that freed the slot"
+        await front.release()
+        assert await behind.result(timeout=1.0) == "granted", (
+            "the machine's own waiter must still be served by its next free slot")
+    finally:
+        await drop_waiters(front, behind)
+
+
+async def test_a_machine_the_waiters_rule_excludes_is_never_awarded_its_slot():
+    """`allowed` is a bound, not a hint: an excluded machine leaves the waiter where it is.
+
+    Without this control the fleet award would be "any slot anywhere", which eligibility has actually
+    ruled out for the request — a `previous_response_id` turn or a `<server>/` prefix resolves to one
+    machine (§6.8) and must not be served by a second box that never mounted its chain.
+    """
+    uid = _uid()
+    admin = await admin_id()
+    busy = await bare_server(admin, f"specq1-excl-busy-{uid}", max_concurrent=1)
+    idle = await bare_server(admin, f"specq1-excl-idle-{uid}", max_concurrent=1)
+    sched_busy = scheduler_registry.get(busy)
+    sched_idle = scheduler_registry.get(idle)
+
+    assert sched_busy.try_acquire("m")
+    assert sched_idle.try_acquire("m")
+    waiter = await park_waiter(busy, user_id=admin, rank=2, model="m",
+                               allowed=frozenset({busy.id}), tag="busy-only")
+    await wait_scheduler(busy.id, lambda s: s.queued == 1, message="waiter parked")
+
+    sched_idle.release("m")
+    try:
+        await asyncio.sleep(0.05)  # a dispatch would have run by now
+        assert not waiter.outcome_settled(), (
+            "a machine outside the waiter's allowed set took its slot: SPEC-Q1's award is gated on "
+            "eligibility, not on availability")
+        assert sched_idle.active == 0, "the excluded machine must not have occupied its freed slot"
+        assert sched_busy.queued == 1, "the waiter is still waiting where it parked"
+    finally:
+        await drop_waiters(waiter)
+
+
+async def test_a_waiter_that_recorded_no_allowed_rule_stays_on_the_machine_it_parked():
+    """#66: an unknown rule is neither an exclusion nor a guess, so the local binding stands.
+
+    `realtime.py` and every hand-built waiter pass no allowed set. Treating that as "eligible
+    everywhere" would put machines in the award that eligibility never spoke about, which is the same
+    reason the shared-backlog shadow skips these waiters rather than counting them (#315).
+    """
+    uid = _uid()
+    admin = await admin_id()
+    busy = await bare_server(admin, f"specq1-norule-busy-{uid}", max_concurrent=1)
+    idle = await bare_server(admin, f"specq1-norule-idle-{uid}", max_concurrent=1)
+    sched_busy = scheduler_registry.get(busy)
+    sched_idle = scheduler_registry.get(idle)
+
+    assert sched_busy.try_acquire("m")
+    assert sched_idle.try_acquire("m")
+    waiter = await park_waiter(busy, user_id=admin, rank=2, model="m", tag="no-rule")
+    await wait_scheduler(busy.id, lambda s: s.queued == 1, message="waiter parked")
+
+    sched_idle.release("m")
+    try:
+        await asyncio.sleep(0.05)
+        assert not waiter.outcome_settled(), (
+            "an empty allowed set was read as 'eligible everywhere' rather than 'no rule recorded'")
+        assert sched_idle.active == 0
+        assert sched_busy.queued == 1
+    finally:
+        await drop_waiters(waiter)
+
+
+async def test_a_fleet_award_frees_the_depth_of_the_parking_machine_and_returns_its_slot():
+    """The bookkeeping a cross-machine award must get right: whose queue it emptied, whose slot it holds.
+
+    Two separate accounts, both wrong if the code assumes the admitting machine: `queued` is what
+    `queue_full()` and #362's `Retry-After` read, so it follows the waiter's parking machine; the slot is
+    the granting machine's capacity, so `release()` goes back there or that machine's slot stays spent
+    forever and its own waiters are never dispatched.
+    """
+    uid = _uid()
+    admin = await admin_id()
+    busy = await bare_server(admin, f"specq1-acct-busy-{uid}", max_concurrent=1)
+    idle = await bare_server(admin, f"specq1-acct-idle-{uid}", max_concurrent=1)
+    sched_busy = scheduler_registry.get(busy)
+    sched_idle = scheduler_registry.get(idle)
+
+    assert sched_busy.try_acquire("m")
+    assert sched_idle.try_acquire("m")
+    waiter = await park_waiter(busy, user_id=admin, rank=2, model="m",
+                               allowed=frozenset({busy.id, idle.id}), tag="parked-at-busy")
+    await wait_scheduler(busy.id, lambda s: s.queued == 1, message="waiter parked")
+
+    sched_idle.release("m")
+    try:
+        await waiter.hold_slot()
+        assert sched_busy.queued == 0, (
+            "machine A still counts a waiter machine B served, so its queue_full() refuses at a depth "
+            "nobody occupies")
+        assert scheduler_registry.global_queued() == 0
+        assert sched_idle.active == 1, "the grant occupies the machine that freed the slot"
+        assert sched_busy.active == 1, "and not the machine the caller walked up to"
+        await waiter.release()
+        assert sched_idle.active == 0, "the slot went back to the machine that granted it"
+        assert sched_busy.active == 1, "the busy machine's own in-flight request is untouched"
     finally:
         await drop_waiters(waiter)
 

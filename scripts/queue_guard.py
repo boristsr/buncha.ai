@@ -421,38 +421,52 @@ async def _db_server_meta(server_ids: Iterable[int]) -> dict[int, dict[str, Any]
 
 # --------------------------------------------------------------------------- SPEC-Q1
 def check_queue_shape(rows: list[Row]) -> Check:
-    """SPEC-Q1: the fleet's one queue should feed any machine whose slot frees.
+    """SPEC-Q1: the fleet's one queue feeds any machine whose slot frees (#497 shipped it).
 
-    The router already compares its own per-machine pick against what one fleet-wide queue would
-    have chosen (#315's shadow) and writes the answer on the row, so this is not an estimate built
-    from timings: it is the counterfactual the dispatcher computed at the instant of the award.
-    `cross_server` and `idle_fill` are the two verdicts that can only exist while awards are
-    machine-local — the first names a better-ranked waiter sitting in another machine's queue, the
-    second a slot that went unused while a waiter elsewhere in the fleet was entitled to it.
+    The router compares its own pick against what one fleet-wide queue would have chosen (#315's
+    shadow) and writes the answer on the row, so this is not an estimate built from timings: it is the
+    counterfactual the dispatcher computed at the instant of the award. **What the two verdicts mean
+    changed with #497.** `cross_server` and `idle_fill` described a queue in the wrong place — a
+    better-ranked waiter sitting in another machine's queue, or a slot left empty while a waiter
+    elsewhere in the fleet was entitled to this machine. Under the fleet award both are impossible:
+    the pop and the counterfactual now search the same population and apply the same allowed-machine
+    rule, and where this machine cannot *start* the model both decline it for the same reason (#315
+    keeps capability in both queues). So a window that contains either verdict is a window that
+    **straddles the deploy** — rows written by a pre-#497 build — and the check says so rather than
+    reporting a gap in code that no longer produces it.
+
+    What the shadow still measures is the other kind of disagreement, the one the design *keeps*:
+    `owner_pass` (SPEC-P1's rung), `batch` (#98's in-flight model first) and `affinity` (#154's family
+    preference) are each a rule today's dispatcher applies and the counterfactual drops, and `same` is
+    the fleet's steady state. Those counts are what a live window can now say about SPEC-Q1: with the
+    award fleet-wide, a queue-shape disagreement can only be an order disagreement.
     """
     evaluated = [r for r in rows if r.backlog_verdict]
     if not evaluated:
         return Check(
             spec="SPEC-Q1", title="one queue feeds every machine",
-            ruling="One global queue feeding machines as slots free up (#386 ruling 1).",
-            how="count of #315's shared-backlog shadow verdicts, which compare today's award with "
+            ruling="One global queue feeding machines as slots free up (#386 ruling 1, built by #497).",
+            how="count of #315's shared-backlog shadow verdicts, which compare the award made with "
                 "one fleet-wide queue's pick",
             verdict=NODATA,
-            summary="no row carries a shared-backlog verdict, so the award locality question is "
-                    "unmeasured here",
+            summary="no row carries a shared-backlog verdict, so nothing in this window weighed its "
+                    "award against the fleet queue's",
             hints=["turn on `backlog_shadow_enabled` (it changes nothing and measures the "
-                   "counterfactual), or widen the window"],
+                   "counterfactual), or widen the window: with the award fleet-wide a served row that "
+                   "waited for a slot normally reads `same`"],
         )
     counts: dict[str, int] = {}
     for r in evaluated:
         counts[r.backlog_verdict] = counts.get(r.backlog_verdict, 0) + 1
+    # Verdicts the current dispatcher cannot produce: both name a queue in the wrong place, and #497
+    # removed that shape. They stay in the vocabulary because the ledger column holds them for rows
+    # written before the change.
     locality = counts.get("cross_server", 0) + counts.get("idle_fill", 0)
-    # `idle_fill` with a startable alternative is the sharpest form: the machine had nothing to
-    # run, and what was waiting elsewhere was not merely permitted here but able to begin.
-    # `idle_fill` with a startable alternative is the sharpest form: the machine had nothing to run, and
-    # what was waiting elsewhere was not merely permitted here but able to begin. `unknown` is neither:
-    # it means the startability projection held no fact for that (machine, model) pair, so those rows
-    # prove a missed award without saying whether the miss was avoidable — #470 is about exactly that.
+    # `idle_fill` with a startable alternative was the sharpest form of the old gap: the machine had
+    # nothing to run, and what was waiting elsewhere was not merely permitted here but able to begin.
+    # `unknown` is neither: the startability projection held no fact for that (machine, model) pair, so
+    # those rows proved a missed award without saying whether the miss was avoidable — #470 is about
+    # exactly that, and it is why this breakdown is still printed for a straddling window.
     idle_rows = [r for r in evaluated if r.backlog_verdict == "idle_fill"]
     idle_startable = sum(1 for r in idle_rows if r.backlog_alt_startable in {"resident", "loading",
                                                                             "loadable"})
@@ -461,37 +475,43 @@ def check_queue_shape(rows: list[Row]) -> Check:
         key = r.backlog_alt_startable or "not_recorded"
         idle_startable_by_state[key] = idle_startable_by_state.get(key, 0) + 1
     starved = idle_rows
+    order = {v: counts.get(v, 0) for v in ("owner_pass", "batch", "affinity")}
     metrics = {
         "evaluated": len(evaluated),
         "by_verdict": counts,
-        "locality_misses": locality,
+        "locality_verdicts": locality,
         "locality_share": _share(locality, len(evaluated)),
+        "order_verdicts": sum(order.values()),
+        "order_by_verdict": {k: v for k, v in order.items() if v},
+        "same": counts.get("same", 0),
         "idle_fill_with_startable_alt": idle_startable,
         "idle_fill_alt_startable_by_state": idle_startable_by_state,
         "waited_ms_when_idle_filled": _pct(starved, lambda r: r.waited_ms),
     }
     return Check(
         spec="SPEC-Q1", title="one queue feeds every machine",
-        ruling="One global queue feeding machines as slots free up (#386 ruling 1).",
-        how="count of #315's shared-backlog shadow verdicts: the award the fleet queue would have "
-            "made, against the one this machine's own queue made",
+        ruling="One global queue feeding machines as slots free up (#386 ruling 1, built by #497).",
+        how="count of #315's shared-backlog shadow verdicts: the award made, against the one a single "
+            "fleet queue would have made",
         verdict=GAP if locality else MATCH,
         summary=(f"{locality} of {len(evaluated)} evaluated awards ({_share(locality, len(evaluated))}) "
-                 f"went to a machine-local pick over a waiter the fleet queue preferred"
+                 f"carry a queue-shape verdict (`cross_server`/`idle_fill`) that the current dispatcher "
+                 f"cannot produce — this window reaches back past #497"
                  if locality else
-                 f"all {len(evaluated)} evaluated awards agree with the fleet queue's pick"),
+                 f"all {len(evaluated)} evaluated awards are of a shape #497 can produce: "
+                 f"{counts.get('same', 0)} `same`, {sum(order.values())} order disagreement(s)"),
         metrics=metrics,
-        hints=([f"{idle_startable} award(s) left a machine idle while something it could have "
-                f"started was waiting elsewhere"] if idle_startable else []) +
-               ([] if locality else [
-                   # A zero here is a statement about this window's traffic, not about the code: the
-                   # two orders can only differ when one machine is busy enough to have a queue while
-                   # another has a free slot, and a fleet below that point never gets the chance to
-                   # disagree. The simulated corpus shows the capability is absent.
-                   "0 misses means this window never offered the fleet a chance to disagree, not that "
-                   "the award is fleet-wide: `tests/test_design_queue_shape.py` (SPEC-Q1) shows the "
-                   "capability is missing"
-               ]),
+        hints=([f"the {locality} locality row(s) predate #497 ({_share(locality, len(evaluated))} of the "
+                f"window): narrow the window to after the deploy, or compare against the pre-#497 count "
+                f"as the number the change closed"] if locality else
+               [f"{sum(order.values())} disagreement(s) are the rules the design keeps (SPEC-P1's rung, "
+                f"#98's batch, #154's family), not the queue shape SPEC-Q1 ruled away"] +
+               ([] if counts.get("same", 0) else [
+                   # No `same` row means no award was weighed against the fleet queue and agreed with it,
+                   # which on a warm fleet reads as a window with no queued awards rather than as a gap.
+                   "no `same` row here: every evaluated award disagreed, or the window held no served "
+                   "award that waited for a slot"
+               ])),
     )
 
 

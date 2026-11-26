@@ -49,16 +49,25 @@ knows the first two because eligibility already ruled them out before anything q
 lives in `routing/warmth`, and the scheduler must not reach into it.
 
 What #397 changes is that the third axis can now be **reported**. `routing/startability` mirrors
-warmth's residency facts into the scheduler, so a verdict carries `backlog_alt_startable` — whether
-this machine could have *begun* the model it is being said to have deserved the slot for. That is the
-difference between a `cross_server` row meaning "a better-ranked waiter was reachable here by rule" and
-meaning "this slot went unused while a request that could have run here sat elsewhere", and until #397
-the two were indistinguishable in the ledger. It is recorded and never filtered on: hiding the
-un-startable cases would make rows taken before #397 unreadable next to rows taken after, and the
-whole point of the shadow is that today's routing is untouched by it.
+warmth's residency facts into the scheduler, so a verdict carries `backlog_alt_startable` — whether this
+machine could have *begun* the model it is being said to have deserved the slot for. That is the
+difference between a locality verdict meaning "a better-ranked waiter was reachable here by rule" and
+meaning "this slot went unused while a request that could have run here sat elsewhere", and until #397 the
+two were indistinguishable in the ledger. It is recorded and never filtered on: hiding the un-startable
+cases would make rows taken before #397 unreadable next to rows taken after, and the whole point of the
+shadow is that today's routing is untouched by it.
 
-#345's volunteer act and #393's award order are the callers that will *decide* with it, and both are
-sequenced behind #397 for exactly that reason.
+#397 and #497 together changed what this module **is for**. #497 made the award itself fleet-wide, so the
+counterfactual and the dispatcher now search one population under one allowed-machine rule, and the two
+verdicts that named a queue in the wrong place — `cross_server`, `idle_fill` — have no producer in the
+code. What the shadow still measures is the disagreement the design *keeps*: SPEC-P1's owner rung, #98's
+in-flight batch and #154's family preference, each a rule today applies and the counterfactual drops. A
+row is therefore no longer evidence for building the dispatch — it is the live readout of an award that is
+already shipped, which is why `scripts/queue_guard.py` SPEC-Q1 counts the two retired verdicts as a
+window straddling the deploy instead of as a gap.
+
+#345's volunteer act is the caller that would *decide* with it, and it is sequenced behind #397 for
+exactly that reason.
 """
 from __future__ import annotations
 
@@ -92,16 +101,22 @@ churn-vs-fairness trade: a JIT engine reloads per family switch, so removing the
 stop starving a family and start paying a reload on every alternation."""
 VERDICT_CROSS_SERVER = "cross_server"
 """Neither of the above: the shared backlog preferred a waiter that is sitting in **another machine's**
-queue, purely because it ranks better or arrived earlier. Today's dispatcher cannot see it, because it
-only ever looks at its own heap. This is the queue-locality cost #315 exists to remove, and the case
-#345 (dispatching a backlog waiter to a machine that must load its model) turns into an act."""
+queue, purely because it ranks better or arrived earlier. **No producer since #497**: the award is
+fleet-wide, so today's dispatcher searches the same population the counterfactual does
+(`ServerScheduler._may_award`) and picks the same waiter. The name stays in the vocabulary because the
+ledger column holds it for rows written before the change, and a window that shows it is a window that
+reaches back past the deploy — `scripts/queue_guard.py` SPEC-Q1 reads it that way."""
 VERDICT_IDLE_FILL = "idle_fill"
-"""The machine freed a slot that its own queue could not fill, while the shared backlog held a waiter
-allowed on this machine that could have taken it. Recorded on the *missed* waiter's row, because there
-is no winner row to carry it: a slot went unused while someone waiting elsewhere was entitled to it.
-This is the under-utilisation #315 fixes, and on a `queue_timeout` row it is also #315's reversal of
-§4.5's "a queue-timeout waiter is not retried on another server" — the wait ran out on a machine that
-had room for it somewhere else."""
+"""The machine freed a slot that its own queue could not fill while the shared backlog held a waiter
+allowed on this machine that could have taken it. Recorded on the *missed* waiter's row, because there is
+no winner row to carry it. **No producer since #497**: the only way a pop now returns nothing is a
+capability rule (#98's gate, #103's probe window, #400's quiet period), and #315's counterfactual applies
+those same rules through `ServerScheduler._may_take`, so both decline the same waiter and nothing is
+booked. Before #497 this was the under-utilisation #315 existed to measure, and on a `queue_timeout` row
+it was also #315's counter-argument to §4.5's "a queue-timeout waiter is not retried on another server" —
+the wait ran out on a machine that had room for it somewhere else. A refusal now carries no verdict at
+all, because every machine the request was allowed on stayed busy to the deadline: that is a capacity
+fact, not a disagreement between two queues."""
 
 VERDICTS: tuple[str, ...] = (
     VERDICT_SAME, VERDICT_OWNER_PASS, VERDICT_BATCH, VERDICT_AFFINITY,

@@ -206,16 +206,28 @@ offering the model.
 
 ## 6. Admission and queueing
 
-**One queue for the fleet; the selection is per-machine.** #393's first commit removed the two heaps
-each `ServerScheduler` used to hold. Waiters now park in a single `WaitQueue` owned by
-`scheduler_registry` and injected into every scheduler it builds, and each entry records the machine it
-was admitted against (`QueueEntry.server_id`). What has stayed per-machine is **which waiter a freed
-slot is awarded**, and that locality is **unconditional**: every selection carries
-`ServerScheduler._is_here` in its predicate — the waiter must be parked against this machine — so one
-queue is still searched one machine at a time, and `queue_global_depth` (`256`) is still only a
-fleet-wide refusal cap checked at admission (§12). #494 replaced the switch that was meant to change
-this with the ruled award order (§9), so the remaining half — a freed machine taking the best waiter in
-the fleet's queue rather than its own share of it — is SPEC-Q1 and still unbuilt.
+**One queue for the fleet, awarded fleet-wide.** #393's first commit removed the two heaps each
+`ServerScheduler` used to hold; waiters park in a single `WaitQueue` owned by `scheduler_registry` and
+injected into every scheduler it builds. #497 built the half that was missing, #386's ruling 1 — *"one
+global queue that just feeds machines as slots free up"*: a freed slot searches **the whole queue** for
+the best-placed waiter whose allowed-machine rule covers this machine. The predicate is
+`ServerScheduler._may_award` — parked here, or this machine is in the entry's `allowed` set (§4
+eligibility's candidate list, recorded on the waiter by `acquire_slot`, #315) — and it replaced
+`_is_here` in all three pops, in `_peek_head` and in #352's `outranking_waiters`, because a peek and a
+"who is ahead of me" count that described a machine-local line would disagree with the award that
+actually happened. Three things follow the award instead of the admission: `QueueEntry.granted_by` names
+the machine that handed the slot out, `Slot(granted=…)` returns it there and `Slot.server_id` names the
+machine whose capacity is held (the proxy re-homes the request to it and rebuilds `resolved` and the
+forward body for that machine, §5), and `_unpark` decrements the **parking** machine's `queued`, which is
+what `queue_full()` and #362's `Retry-After` read. An empty `allowed` means no rule was recorded, and #66
+makes that a bound rather than a wildcard: `realtime.py` and every hand-built waiter pass none, so those
+waiters stay on the machine they parked on. What stays per-machine is the **capability** half of the
+selection — #98's model gate, #103's probe window, #400's quiet period, all enforced in the predicate's
+`where` half ahead of any order — and each machine's own depth: `wait_facts` and `oldest_wait_s` still
+price the waiters parked here, because "what may be served here" and "what is waiting here" are
+different questions. `queue_global_depth` (`256`) remains a fleet-wide refusal cap checked at admission
+and `queue_per_server_factor` (`10` × `max_concurrent`) a per-machine one (§12, SPEC-R1 is the open
+question about which of the two should answer).
 
 Each server has `max_concurrent` slots (a column on the server row, default 1, #145). A request first
 tries a **non-blocking** slot grab; failing that it is enqueued and awaits a slot. A freed slot is
@@ -892,12 +904,12 @@ objectives at the end of this section are the tie-breakers those rules trade bet
 * **SPEC-Q4.** No preemption of an in-flight request.
 * **SPEC-Q3.** A queue-timeout waiter is not retried on another server (§6) — and stays terminal
   **until #315**, because the caller has already paid that wait.
-* **SPEC-Q1 — the queue's shape (#393, ruled 2026-11-09).** One `WaitQueue` for the fleet, each
-  waiter carrying the machine it was admitted against; **the award order is the policy, and it is now
-  built**: SPEC-P1's ladder (#494) decides who a freed slot goes to, and the switch that used to hold it
-  back is retired. Selection
-  stays per-machine, so the ruled order is the half that is built
-  and the cross-machine search is the half that is not.
+* **SPEC-Q1 — the queue's shape (#393 ruled 2026-11-09, #497 landed 2026-11-27).** One `WaitQueue` for
+  the fleet, each waiter carrying the machines it may run on, and **a slot freed anywhere is awarded by
+  the fleet's order**: `_may_award` searches the whole queue, `granted_by`/`Slot(granted=…)` carry the
+  grant to the machine that freed the capacity, and the depth follows the machine that parked the waiter.
+  The award order it selects on is SPEC-P1's ladder (#494); the switch that used to hold both halves back
+  is retired. What stays per-machine is capability and the machine's own `queued` (§6).
 * **SPEC-Q2.** A request is never parked in a queue when another candidate can **start it now**
   (#314, landed 2026-11-02); `queue_full` falls through to the next candidate (#314).
 * **SPEC-P3.** A keyless caller queues below all nine priority levels (#208).
@@ -993,22 +1005,21 @@ measurement, not declared.
 
 Nothing in this section is behaviour. It exists so a reader cannot infer a mechanism from an approval.
 
-* **#315 — one shared backlog of waiters**, each carrying an allowed-server rule, dispatched to
-  machines as they become available and only when that machine can serve the waiter now (maintainer,
-  2026-11-02; #393's ruling of 2026-11-09 built it, "ditch the per machine queue"). What has landed is
-  the queue itself: waiters park in one fleet-wide `WaitQueue` and every machine selects from it (§6).
-  What has **not** landed is dispatching *across* machines — a freed slot is still only ever awarded to
-  a waiter admitted against that machine — because the grant does not currently travel back: `Slot`
-  binds the machine the caller asked for, so a machine awarding another's waiter would hold a slot
-  nothing releases while the caller forwarded to a machine that granted nothing. Building that half
-  means the grant travelling back on the slot and re-deriving the per-machine facts §4, §5 and §6.4
-  computed for the machine the waiter parked against. `queue_global_depth` remains a fleet-wide refusal
-  cap, and §6's terminal queue timeout stays terminal: in one queue the waiter already contested every
-  machine it was allowed on, so there is nothing left to retry onto — the verdict means "nothing in the
-  fleet could start this within the wait". The award *order* this ruling assumes is built: SPEC-P1's
-  ladder (§6, #494) replaced both orders #393's switch chose between, and the switch was retired with
-  them, so what is left here is the candidate set — a freed slot still only sees the waiters parked on
-  its own machine.
+* **#315 — one shared backlog of waiters** (maintainer, 2026-11-02; #393's ruling of 2026-11-09, "ditch
+  the per machine queue") **is built**: the queue (#393), the award order (SPEC-P1's ladder, #494) and the
+  cross-machine dispatch (#497) all landed, so this ruling moved to §11 as SPEC-Q1. Two residues of it are
+  not behaviour yet, and are what this bullet keeps. **A machine dying mid-wait is still terminal**:
+  `WaitQueue.fail_parked` fails every waiter admitted against it (`server_offline`), even ones whose
+  `allowed` set holds another machine that was idle at that moment. #386's ruling is about *slots freeing*,
+  not about machines dying, and re-routing a waiter mid-wait is a separate act with its own ledger question
+  (#133's null-server row, #341's admission note), which `test_refusal_log.py` and `test_admission_note.py`
+  pin as it stands. **And the grant's re-home does not re-ask #333's swap guard**: §11's SPEC-M3 note is
+  unchanged by #497 — a fleet award can hand a machine a waiter for a model it does not hold, committing a
+  swap the candidate walk would have declined. #400's quiet period *is* enforced at the dispatch, and
+  #397's `startability` is the sanctioned door for the rest; the follow-up ticket says so.
+  `queue_global_depth` remains a fleet-wide refusal cap and §6's queue timeout stays terminal: in one queue
+  the waiter has contested every machine it was allowed on, so the verdict means "nothing in the fleet
+  could start this within the wait" — which machines *may* answer it is SPEC-R1's open question (§11).
 * **#393's ruled award order is superseded.** Its rank-first-with-owner-tiebreak key, and §6.2's
   absolute owner pass it was switchable against, were both replaced on 2026-11-26 by #386's ruling 2 —
   the one-rung ladder (§6, #494). Neither order exists in the code any more, and neither does the

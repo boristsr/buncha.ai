@@ -44,6 +44,7 @@ from llm_router.config import Settings, get_settings
 from llm_router.db import get_session_factory
 from llm_router.models import ConnectMode, RequestLog, Server, ShareScope, utcnow
 from llm_router.monitor import analytics
+from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.proxy.router import _record_refusal
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import (
@@ -322,35 +323,57 @@ def test_a_granted_wait_records_that_the_two_queues_agree():
     asyncio.run(_go())
 
 
-def test_the_owner_pass_and_the_cross_server_case_are_named_on_the_winners_row():
-    """Two of the four removals, read from a real freed slot: the owner's turn today against a waiter a
-    global queue would rank first, and a better-ranked waiter sitting in another machine's queue."""
-    async def _owner_pass() -> None:
+def test_the_owners_rung_is_named_on_the_winners_row():
+    """SPEC-P1's rung, read from a real freed slot: the owner's waiter takes the slot a global queue
+    would rank for a stranger, so the row says which rule filled it (#315's reason, #494's ladder).
+
+    Both waiters are candidates for machine 1 — #497 made the award fleet-wide, so a waiter parked on
+    machine 2 whose rule covers machine 1 competes here — and both sit in the ladder's upper band, which
+    isolates the one field that separates them: the owner flag. The counterfactual ranks on plain rank
+    with no ownership in it, so it still prefers rank 2, and that disagreement is what `owner_pass` means.
+    """
+    async def _go() -> None:
         row1, row2 = _server_row(1), _server_row(2)
         with _fleet(row1, row2):
             s1, s2 = _peek(1), _peek(2)
             slot = await acquire_slot(row1, user_id=2, rank=50, model="m")
-            owner = _push(s1, rank=9, user_id=1, allowed=frozenset({1}))
-            _push(s2, rank=1, allowed=frozenset({1}))
+            owner = _push(s1, rank=5, user_id=1, allowed=frozenset({1}))
+            away = _push(s2, rank=2, user_id=2, allowed=frozenset({1, 2}))
             slot.release()
+            assert owner.future.done() and not away.future.done(), \
+                "the owner's rung decides the award; the stranger stays queued"
             assert owner.shadow is not None and owner.shadow.verdict == VERDICT_OWNER_PASS
-            assert owner.shadow.alt_rank == 1, "the other waiter beat the owner on rank, not arrival"
+            assert owner.shadow.alt_rank == 2, "the other waiter beat the owner on rank, not arrival"
+            assert s2.queued == 1, "a waiter nobody awarded still counts on the machine that parked it"
 
-    # A second fleet for the other case: the first scenario's waiter is still queued on machine 2,
-    # and reusing that machine would make *that* waiter the winner of this slot.
-    async def _cross_server() -> None:
+    asyncio.run(_go())
+
+
+def test_the_fleet_award_makes_the_two_queues_agree_on_the_winners_row():
+    """#497: the better-ranked waiter parked on another machine now takes this machine's freed slot, so
+    the award and the counterfactual name the same request and the winner's row reads `same`.
+
+    Before the award was fleet-wide this exact configuration booked `cross_server` on the local waiter —
+    that verdict described a machine that could not see the fleet's line. It is gone, and with it the
+    row's alt fields: `same` invents no alternative (#66). The waiter that lost carries nothing, because
+    a fleet award passing it over is competition inside one queue, not a machine being kept from it.
+    """
+    async def _go() -> None:
         row3, row4 = _server_row(3), _server_row(4)
         with _fleet(row3, row4):
             s3, s4 = _peek(3), _peek(4)
             slot = await acquire_slot(row3, user_id=2, rank=50, model="m")
             here = _push(s3, rank=5, user_id=2, allowed=frozenset({3}))
-            _push(s4, rank=2, user_id=2, allowed=frozenset({3, 4}))
+            away = _push(s4, rank=2, user_id=2, allowed=frozenset({3, 4}))
             slot.release()
-            assert here.shadow is not None and here.shadow.verdict == VERDICT_CROSS_SERVER
-            assert here.shadow.alt_rank == 2 and here.shadow.alt_count == 1
+            assert away.future.done() and not here.future.done(), \
+                "SPEC-Q1: the slot went to the better-ranked waiter the fleet queue prefers"
+            assert away.shadow is not None and away.shadow.verdict == VERDICT_SAME
+            assert away.shadow.alt_rank is None, "`same` describes no alternative"
+            assert here.shadow is None, "a waiter passed inside the fleet queue carries no verdict"
+            assert s4.queued == 0 and s3.queued == 1, "the depth follows the waiter, not the award"
 
-    asyncio.run(_owner_pass())
-    asyncio.run(_cross_server())
+    asyncio.run(_go())
 
 
 def test_a_busy_engines_batch_order_is_counted_apart_from_its_gate():
@@ -389,55 +412,95 @@ def test_the_family_preference_is_reported_as_the_starvation_trade_it_is():
     asyncio.run(_go())
 
 
-def test_an_idle_machine_books_idle_fill_on_the_waiter_it_passed_over():
-    """The under-utilisation #315 exists to remove: a slot went unused here while a waiter entitled to
-    this machine sat in another machine's queue. It is booked on *that* waiter's row, and the slot is
-    still left unused — a shadow that filled it would be acting, not measuring."""
+def test_an_idle_machine_now_serves_the_waiter_the_fleet_queue_prefers():
+    """#497 removed the under-utilisation #315 existed to measure: a slot freed on an idle machine goes to
+    the entitled waiter wherever it parked, so the pass-over it used to book is gone.
+
+    `idle_fill` stays in the vocabulary because rows written before #497 carry it and the ledger column
+    still holds it; what no longer exists is a producer. The verdict this configuration now writes is
+    `same` — the award and the counterfactual name the same waiter — and the waiter's own wait still
+    rides the row, which is the number #315's acceptance bar was built to compare.
+    """
     async def _go() -> None:
         with _fleet(_server_row(1), _server_row(2)):
             s1, s2 = _peek(1), _peek(2)
             entitled = _push(s2, rank=1, waited_s=9.0, allowed=frozenset({1, 2}))
             s1._dispatch_next()
-            assert s1.active == 0 and s1.queued == 0, "nothing moved and nothing was taken"
-            assert not entitled.future.done(), "the machine that owns the waiter kept it queued"
-            assert entitled.shadow is not None and entitled.shadow.verdict == VERDICT_IDLE_FILL
-            assert entitled.shadow.alt_rank == 1 and entitled.shadow.alt_wait_ms >= 9000
+            assert s1.active == 1, "the idle machine took the waiter it was allowed to serve"
+            assert s2.queued == 0, "and freed the depth it was holding on machine 2 (#497)"
+            assert entitled.future.done() and entitled.shadow is not None
+            assert entitled.shadow.verdict == VERDICT_SAME
+            assert entitled.shadow.alt_rank is None, "`same` names no alternative (#66)"
 
     asyncio.run(_go())
 
 
-def test_the_first_verdict_wins_rather_than_the_last_miss():
-    """A waiter passed over for a slot it was entitled to keeps that verdict when it is later granted:
-    the first thing one queue would have done differently is the fact worth reading."""
+def test_a_machine_that_cannot_start_the_model_books_no_queue_shape_verdict():
+    """The remaining empty slot is a *capability* fact, and the counterfactual knows it too.
+
+    #315's shadow keeps machine capability (#98's gate, #103's probe window, #400's quiet period) and drops
+    only queue shape, so a machine held mid-load declines the waiter in both queues and nothing is booked.
+    Before #497 this configuration wrote `idle_fill` because the machine's own queue could not fill the
+    slot; with the award fleet-wide the pop and the counterfactual decline the same waiter for the same
+    reason, which is why `idle_fill` has no producer left — the slot is empty because the engine cannot
+    start the model, not because a queue was in the wrong place.
+    """
+    async def _go() -> None:
+        with _fleet(_server_row(1), _server_row(2)):
+            s2 = _peek(2)
+            s1 = _peek(1)
+            s1.begin_probe("warming")                    # #103: no slot may go to this model yet
+            entitled = _push(s2, rank=1, waited_s=9.0, model="warming", allowed=frozenset({1, 2}))
+            s1._dispatch_next()
+            assert s1.active == 0, "a machine mid-load grants nothing"
+            assert not entitled.future.done()
+            assert entitled.shadow is None, (
+                "a capability hold is not a queue-shape disagreement (#315 keeps capability in both "
+                "queues); booking `idle_fill` here would blame the queue for the engine")
+            assert s2.queued == 1
+
+    asyncio.run(_go())
+
+
+def test_the_verdict_the_award_booked_is_the_one_that_stands():
+    """A waiter marked at the dispatch that granted it is not re-marked by a later dispatch elsewhere:
+    the first thing one queue did with this request is the fact worth reading.
+
+    Under #497 the awarding machine and the parking machine can differ, so two dispatches can now touch one
+    waiter's row — machine 2 freeing its own slot after machine 1 had already served that waiter. The
+    first-verdict-wins rule in `_note_backlog_shadow` is what keeps the row describing the award it won.
+    """
     async def _go() -> None:
         with _fleet(_server_row(1), _server_row(2)):
             s1, s2 = _peek(1), _peek(2)
-            waiter = _push(s2, rank=1, waited_s=4.0, allowed=frozenset({1, 2}))
+            owner = _push(s2, rank=5, user_id=1, waited_s=4.0, allowed=frozenset({1, 2}))
+            _push(s2, rank=2, user_id=2, waited_s=4.0, allowed=frozenset({1}))
+            s1._dispatch_next()                          # machine 1 awards the owner on its rung
+            first = owner.shadow
+            assert first is not None and first.verdict == VERDICT_OWNER_PASS
+            s2._dispatch_next()                          # the parking machine re-runs its dispatcher
             s1._dispatch_next()
-            assert waiter.shadow is not None and waiter.shadow.verdict == VERDICT_IDLE_FILL
-            first = waiter.shadow
-            s2._dispatch_next()                          # its own machine frees a slot for it next
-            assert waiter.shadow is first, "re-marking would report the last miss instead of the first"
+            assert owner.shadow is first, "re-marking would report the last dispatch, not the award"
 
     asyncio.run(_go())
 
 
 def test_the_switch_off_asks_nothing_and_records_nothing():
     """Off is not a different answer — it is no question, so `QueueEntry.shadow` stays None and the
-    columns stay NULL, which reads *not evaluated* rather than *the two queues agree* (#66)."""
+    columns stay NULL, which reads *not evaluated* rather than *the two queues agree* (#66). The award
+    itself is unaffected: #497's fleet pick runs identically either way."""
     async def _go() -> None:
         row = _server_row(1)
         with _settings(backlog_shadow_enabled=False), _fleet(row, _server_row(2)):
             s1, s2 = _peek(1), _peek(2)
             slot = await acquire_slot(row, user_id=2, rank=50, model="m")
-            winner = _push(s1, rank=5, allowed=frozenset({1}))
-            _push(s2, rank=1, allowed=frozenset({1}))
+            winner = _push(s2, rank=1, allowed=frozenset({1}))
+            _push(s1, rank=5, allowed=frozenset({1}))
             slot.release()
-            assert winner.future.done(), "the queue dispatches exactly as it does today"
+            assert winner.future.done(), "the fleet queue dispatches with the shadow off too"
             assert winner.shadow is None
-            entitled = _push(s2, rank=1, allowed=frozenset({1}))
             s1._dispatch_next()
-            assert entitled.shadow is None
+            assert winner.shadow is None
 
     asyncio.run(_go())
 
@@ -467,10 +530,16 @@ def test_routing_is_identical_with_the_shadow_on_and_off():
 
 # --------------------------------------------------------------------------- the verdict reaches the caller
 @pytest.mark.slow  # long set (#354): >= 1 s measured — this wait runs out on a real queue timer
-def test_a_wait_that_was_passed_over_carries_its_verdict_into_the_refusal():
-    """`queue_timeout` is the refusal #315 reverses (§4.5's terminal wait). The verdict rides the error
-    the walk already catches, so the row that records the refusal can say the wait ran out on a machine
-    while another machine this request was allowed to use had a slot it could have taken."""
+def test_a_wait_that_ran_out_with_every_allowed_machine_busy_carries_no_verdict():
+    """`queue_timeout` still answers the client exactly as before; what changed is what it can say.
+
+    The verdict used to ride this refusal because machine 11 had freed a slot its own queue could not
+    fill — `idle_fill` naming the machine that let an entitled waiter starve (#315's whole reason to
+    exist). #497 removed that producer: machine 11 now serves the waiter machine 12 parked, so the only
+    way a wait runs out is that **every** machine the request was allowed to use stayed busy, which is a
+    capacity fact and not a disagreement between two queues. The row therefore reads *not evaluated*
+    (#66) rather than inventing a counterfactual that would have answered it.
+    """
     async def _go() -> None:
         row1, row2 = _server_row(11), _server_row(12)
         with _settings(queue_wait_timeout_s=1.5), _fleet(row1, row2):
@@ -479,38 +548,50 @@ def test_a_wait_that_was_passed_over_carries_its_verdict_into_the_refusal():
             waiting = asyncio.create_task(
                 acquire_slot(row2, user_id=2, rank=50, model="m", allowed=frozenset({11, 12}))
             )
-            await asyncio.sleep(0.1)                     # the waiter is on machine 12's heap
-            held_here.release()                          # 11 frees a slot its own queue cannot fill
-            with pytest.raises(QueueRefusal) as exc:
+            await asyncio.sleep(0.1)                     # parked on 12, allowed on both
+            with pytest.raises(OpenAIAPIError) as exc:
                 await waiting
             assert exc.value.status == 504 and exc.value.code == "queue_timeout"
-            assert exc.value.shadow is not None and exc.value.shadow.verdict == VERDICT_IDLE_FILL
-            assert exc.value.shadow.alt_rank == 50
+            assert getattr(exc.value, "shadow", "absent") == "absent", (
+                "both allowed machines stayed busy all the way to the deadline: there is no award the "
+                "two queues disagree about, so the refusal is the plain 504, not a #315 `QueueRefusal`")
             assert exc.value.to_response().status_code == 504, "the client-facing answer is unchanged"
             assert exc.value.to_anthropic_response().status_code == 500, \
                 "#312's relay on the other door: 504 collapses to api_error there, as any router 5xx does"
+            held_here.release()
             held_there.release()
 
     asyncio.run(_go())
 
 
 def test_a_granted_wait_carries_its_verdict_on_the_slot():
-    """The served row needs the same fact: who the shared backlog preferred over this request, and how
-    long that one had already waited — the two waits the acceptance bar compares."""
+    """The served row keeps the fact #315's acceptance bar needs: who the shared backlog preferred over
+    this request, and how long that one had already waited — the two waits it compares.
+
+    Machine 13 freed its slot and handed it to the owner's waiter on SPEC-P1's rung, while one fleet-wide
+    queue ordering on plain rank would have served the stranger parked on machine 14 — the award is
+    fleet-wide since #497, so the two queues now disagree about *who*, which is what the row says.
+    """
     async def _go() -> None:
         row1, row2 = _server_row(13), _server_row(14)
-        with _fleet(row1, row2):
+        # A short wait cap: if the award goes to the wrong waiter this test should say so in seconds,
+        # not after the 600 s default runs out (#409) and looks like a hang.
+        with _settings(queue_wait_timeout_s=2.0), _fleet(row1, row2):
             s2 = _peek(14)
             held = await acquire_slot(row1, user_id=2, rank=50, model="m")
-            _push(s2, rank=1, user_id=2, waited_s=6.0, allowed=frozenset({13}))
+            _push(s2, rank=2, user_id=2, waited_s=6.0, allowed=frozenset({13, 14}))
             waiting = asyncio.create_task(
-                acquire_slot(row1, user_id=2, rank=9, model="m", allowed=frozenset({13}))
+                acquire_slot(row1, user_id=1, rank=5, model="m", allowed=frozenset({13}))
             )
             await asyncio.sleep(0.1)
             held.release()
             slot = await waiting
-            assert slot.shadow is not None and slot.shadow.verdict == VERDICT_CROSS_SERVER
-            assert slot.shadow.alt_rank == 1 and slot.shadow.alt_wait_ms >= 6000
+            assert slot.shadow is not None and slot.shadow.verdict == VERDICT_OWNER_PASS
+            assert slot.shadow.alt_rank == 2 and slot.shadow.alt_wait_ms >= 6000, \
+                "the plain-rank queue preferred the stranger that had already waited 6 s"
+            assert slot.shadow.alt_count == 1, "one other waiter was eligible on this machine"
+            assert slot.server_id == 13, "the grant is machine 13's capacity"
+            assert s2.queued == 1, "the waiter nobody awarded still counts where it parked"
 
     asyncio.run(_go())
 

@@ -2,11 +2,12 @@
 
 Admission is per-server: a request tries a non-blocking slot grab; if the server is at
 `max_concurrent` it enqueues and awaits a slot future. **The waiters live in one fleet-wide queue**
-(`WaitQueue`, #393) rather than two heaps per machine; what is per-machine is the *selection* the
-dispatcher makes from it, which still answers to the machine the waiter was admitted against (#494
-replaced the switch that was meant to change that — SPEC-Q1's other half is the open ticket).
-Selection is by a key, not by draining and re-pushing a heap, so the order a decision compares on is
-written down once.
+(`WaitQueue`, #393) rather than two heaps per machine, and **the award is fleet-wide too** (#497): a slot
+freed anywhere goes to the best-placed waiter whose allowed-machine rule includes this machine, not to
+whoever parked here — `_may_award` is that predicate, and it replaced the machine-local binding #494's
+ladder order was built for. What stays per-machine is the *capability* half of the selection (#98's gate,
+#103's probe window, #400's quiet period) and the machine's own `queued` depth. Selection is by a key, not
+by draining and re-pushing a heap, so the order a decision compares on is written down once.
 
 That order is **SPEC-P1's ladder** (`_ladder_order`): `Owner High > Owner Medium > Other High > Other
 Medium > Owner Low > Other Low`, so owning a server lifts a request one rung and no further. §6.2's
@@ -125,11 +126,11 @@ class QueueEntry:
     # request it describes — including a row written by a refusal that ended its wait. First verdict
     # wins: the slot a waiter missed outranks the one it later took.
     shadow: BacklogShadow | None = field(compare=False, default=None)
-    # #393: the machine this waiter was admitted against, written by `ServerScheduler.enqueue` and read
-    # by every selection that still honours today's "a waiter waits on the machine it chose" rule. It is
-    # not a restriction on which machines *may* serve the request — `allowed` is that — and a waiter
-    # parked anywhere in the fleet's one queue ought to be a candidate for every machine in its allowed
-    # set, which is SPEC-Q1's missing half. 0 = never parked (a hand-built test waiter).
+    # #393: the machine this waiter was admitted against, written by `ServerScheduler.enqueue`. Since #497
+    # it is no longer the machine that may serve the request — `_may_award` reads `allowed` for that — but
+    # it is still what makes this waiter *this* machine's queue depth for `queued`, #344's eviction price,
+    # #400's starvation floor and every dashboard reader that asks a machine how full it is. 0 = never
+    # parked (a hand-built test waiter).
     server_id: int = field(compare=False, default=0)
     # #497: the machine that handed out the slot this waiter won, written by `_dispatch_next` at the
     # instant of the award. 0 = nothing granted yet (still waiting, or refused). Under SPEC-Q1 the granting
@@ -152,8 +153,11 @@ class WaitQueue:
     *"build the single queue. Ditch the per machine queue."* The reason it is cheaper than the shared
     backlog looked is that there is then nothing to **re-home** — a waiter never lives inside a
     machine's queue, so the slot-release mis-wiring and the re-run of eligibility across machines that
-    made the counterfactual look like a rebuild of admission have no subject. What differs between
-    today's rule and the ruled one is *which predicate selects*, not where the waiter lives.
+    made the counterfactual look like a rebuild of admission have no subject. #497 changed the one thing
+    that still disagreed with the ruling, *which predicate selects*: a freed slot now searches this whole
+    queue for a waiter whose allowed-machine rule covers the granting machine (`ServerScheduler._may_award`)
+    rather than only the waiters parked here. The waiter's home was never the question; the slot's is, and
+    that is what `QueueEntry.granted_by` carries.
 
     Removal is lazy, exactly as it was: #169 takes a departed caller out of the **accounting** the
     moment its client vanishes (`cancel_waiter`) and leaves the entry here until a selection skips it,
@@ -180,13 +184,17 @@ class WaitQueue:
                 if not e.cancelled and not e.future.done()
                 and (server_id is None or e.server_id == server_id)]
 
-    def parked(self, server_id: int) -> list[QueueEntry]:
+    def parked(self, server_id: int | None = None) -> list[QueueEntry]:
         """Entries parked here that have not been cancelled — granted ones included.
 
-        `outranking_waiters` needs this precise set: today it counted the two heaps, which held
-        exactly the not-cancelled entries, because a granted waiter had been popped out of them.
+        `outranking_waiters` needs this precise set: it counts the two heaps this queue replaced, which
+        held exactly the not-cancelled entries, because a granted waiter had been popped out of them.
+        `None` (the default since #497) is every machine's entry: a fleet award means the line a request
+        joins is not confined to the machine it parked on, so a reader asking who is ahead of it has to
+        see the whole queue and filter on the award rule itself.
         """
-        return [e for e in self._entries if not e.cancelled and e.server_id == server_id]
+        return [e for e in self._entries if not e.cancelled
+                and (server_id is None or e.server_id == server_id)]
 
     def all_entries(self) -> list[QueueEntry]:
         return list(self._entries)
@@ -215,9 +223,12 @@ class WaitQueue:
     def fail_parked(self, server_id: int, exc: BaseException) -> int:
         """Fail every waiter parked on `server_id`: the machine went away. Returns how many.
 
-        `fail_all`'s old loop over two heaps, in one place. A waiter whose client can be re-routed
-        elsewhere is not failed here at all — that is SPEC-Q1's missing half — so this stays the
-        terminal path for the machine it was admitted against.
+        `fail_all`'s old loop over two heaps, in one place. #497 made a waiter here a candidate for
+        *another* machine's slot while it lives, but a machine dying is still a terminal answer for the
+        waiters admitted against it: re-routing them mid-wait is a different act with its own ledger
+        question (#133's null-server row, #341's admission note), which `test_refusal_log.py` and
+        `test_admission_note.py` pin as `server_offline`. #386's ruling is about slots freeing, not about
+        machines dying, so this stays the terminal path until that question is answered.
         """
         failed = 0
         for entry in list(self._entries):
@@ -456,9 +467,27 @@ class ServerScheduler:
         return (ladder_band(entry.rank), self._owner_flag(entry), entry.rank,
                 entry.enqueue_time, entry.seq)
 
-    def _is_here(self, entry: QueueEntry) -> bool:
-        """The legacy binding: is this waiter parked on **this** machine?"""
-        return entry.server_id == self.server_id
+    def _may_award(self, entry: QueueEntry) -> bool:
+        """SPEC-Q1 (#497): is this waiter a candidate for a slot freed on **this** machine?
+
+        Two ways in, both facts the waiter itself carries. It was admitted against this machine, which is
+        what `server_id` records; or this machine is in its `allowed` set — the candidate list §4
+        eligibility built for the request and `acquire_slot` recorded on the entry (#315). The second is
+        the ruling: *"a global queue that just feeds machines as slots free up"* (#386 comment 14113,
+        ruling 1), so standing at the front of the fleet's line means standing at the front of every
+        machine's line that is allowed to answer the request, rather than waiting for the particular box
+        the caller happened to walk up to.
+
+        An empty `allowed` means no rule was recorded, and #66 says an unknown rule is neither an exclusion
+        nor a guess: `realtime.py` and the hand-built test waiters pass none, so they stay bound to the
+        machine they parked on instead of becoming candidates for machines eligibility never spoke about.
+
+        Capability is deliberately not asked here. #98's model gate, #103's probe window and #400's quiet
+        period are enforced by the busy/idle branch and the `exclude` sets of `_dispatch_next`, ahead of any
+        order — #393's invariant that no rung of the ladder can reach a waiter this machine cannot start,
+        which a fleet award makes more important, not less.
+        """
+        return entry.server_id == self.server_id or self.server_id in entry.allowed
 
     def _unpark(self, entry: QueueEntry) -> None:
         """Free the queue slot this waiter occupied, on the machine that **parked** it (#497).
@@ -483,7 +512,7 @@ class ServerScheduler:
         # the same order. The order itself is SPEC-P1's ladder (`_ladder_order`): the rung the waiter
         # sits on, then ownership inside that rung, then arrival.
         return self.wait_queue.take(
-            where=lambda e: self._is_here(e) and not (exclude and e.model in exclude),
+            where=lambda e: self._may_award(e) and not (exclude and e.model in exclude),
             key=self._ladder_order,
         )
 
@@ -492,7 +521,7 @@ class ServerScheduler:
 
         Same order as `_pop_next`; the rescan-and-stash this replaces preserved that order by hand
         because a heap has no way to ask for a subset, and a key does."""
-        return self.wait_queue.take(where=lambda e: self._is_here(e) and e.model == model,
+        return self.wait_queue.take(where=lambda e: self._may_award(e) and e.model == model,
                                     key=self._ladder_order)
 
     def wait_facts(self, model: str, *, now: float | None = None) -> tuple[int, float]:
@@ -543,15 +572,17 @@ class ServerScheduler:
         this is plain-ladder order ahead of rank-aware drain: it answers "is somebody above me waiting",
         not "exactly who goes next".
 
-        Read-only and bounded: this machine's share of the queue is capped by
-        `queue_per_server_factor * max_concurrent` (§5), so this is a scan over a queue the server is
-        already holding.
+        Read-only and bounded: since #497 it scans the fleet's queue rather than this machine's share of
+        it, because that is the line the request really stands in, and the whole queue is capped by
+        `queue_global_depth` (§5) — a bound the router enforces on admission, so this is a scan over work
+        the fleet is already holding.
         """
         mine = (ladder_band(rank), 0 if user_id == self.owner_id else 1, rank)
         return sum(
-            1 for entry in self.wait_queue.parked(self.server_id)
-            if (ladder_band(entry.rank),
-                0 if entry.user_id == self.owner_id else 1, entry.rank) < mine
+            1 for entry in self.wait_queue.parked()
+            if self._may_award(entry)
+            and (ladder_band(entry.rank),
+                 0 if entry.user_id == self.owner_id else 1, entry.rank) < mine
         )
 
     def _peek_head(self) -> QueueEntry | None:
@@ -559,11 +590,16 @@ class ServerScheduler:
 
         Ranked by the ladder, because #154's family preference acts on this head and #315's shadow
         reports *why* a pick won: a peek that used plain rank while the dispatcher used the ladder
-        would have the affinity branch and the verdict disagree about who is next.
+        would have the affinity branch and the verdict disagree about who is next. It scans the fleet's
+        queue and filters on `_may_award` (#497), which is the same set `_pop_next` pops from: a peek
+        over only the waiters parked here would have the affinity branch prefer a family while the award
+        went to a waiter from another machine, and the shadow's reason would describe a line nobody drew.
         """
         key = self._ladder_order
         best: QueueEntry | None = None
-        for entry in self.wait_queue.waiting(self.server_id):
+        for entry in self.wait_queue.waiting():
+            if not self._may_award(entry):
+                continue
             if best is None or key(entry) < key(best):
                 best = entry
         return best
@@ -579,7 +615,7 @@ class ServerScheduler:
         answer, not even `fail_all` at a drain.
         """
         return self.wait_queue.take(
-            where=lambda e: (self._is_here(e) and e.family == family
+            where=lambda e: (self._may_award(e) and e.family == family
                              and not (exclude and e.model in exclude)),
             key=self._ladder_order,
         )
@@ -1205,11 +1241,14 @@ async def acquire_slot(
     A slot granted before the poll fires outranks it here — the dispatch itself is watched
     by the caller instead, since #322 extended cancel-on-disconnect past the queue. The
     check is transport code, so the caller injects it.
-    `allowed` (#315) is the set of machines this request may be served on — the candidate list §4
-    eligibility built, recorded on the waiter so the shared-backlog shadow knows what a single queue
-    could have dispatched to this machine. Empty means the caller recorded no rule, and then the
-    shadow asks nothing about this waiter rather than guessing its eligibility (#66). It changes no
-    admission decision: the waiter still queues on the machine it asked, exactly as before.
+    `allowed` (#315, deciding since #497) is the set of machines this request may be served on — the
+    candidate list §4 eligibility built, recorded on the waiter. The shared-backlog shadow used it only to
+    say what a single queue *would* have dispatched to this machine; now `_may_award` reads the same set as
+    the award rule, so a slot freed on any machine in it can hand out this waiter and the walk re-homes the
+    request there. Empty means the caller recorded no rule: the shadow asks nothing about this waiter
+    (#66), and the award keeps the machine-local binding rather than inventing eligibility. The request
+    still *queues* on the machine it asked — that is where its depth is counted — but it no longer waits
+    only there.
 
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a

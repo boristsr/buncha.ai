@@ -50,18 +50,36 @@ the caller · `S` state across time · `E` what a machine may be believed to be
 ## SPEC-Q1 — one global queue feeding machines as their slots free up
 
 **Rule.** [SPEC-Q1](routing-principles.md).
-**Status:** contradicted.
-**Today.** There is one fleet-wide `WaitQueue` (`routing/scheduler.py`), and the award *order* the rule
-assumes is built — SPEC-P1's ladder, #494. What is not built is the candidate set: selection is still
-per-machine, because `ServerScheduler._pop_next` selects with `where=_is_here`, so a request parked for
-machine A stays there while machine B's slot sits empty. #494 retired #393's switch along with the two
-orders it chose between, which leaves this ruling with one half missing rather than two. #393 is the
-implementation ticket, #397 its prerequisite.
-**Proves it.** Simulated: `tests/test_design_queue_shape.py::test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers` — **xfail (SPEC-Q1)**. Live: `scripts/queue_guard.py` SPEC-Q1, counting the router's own counterfactual (#315's shared-backlog shadow: `cross_server`, `idle_fill`).
+**Status:** implemented; the live half needs a re-measure.
+**Today.** One fleet-wide `WaitQueue`, and the award searches it. `ServerScheduler._may_award` replaced
+`_is_here` in all three pops (`_pop_next`, `_pop_for_model`, `_pop_for_family`), in `_peek_head` and in
+#352's `outranking_waiters`: a waiter is a candidate wherever it parked, or wherever its `allowed` set —
+§4 eligibility's candidate list, recorded on the entry by `acquire_slot` — names the machine whose slot
+freed. An empty `allowed` records no rule, so #66 keeps that waiter bound to the machine it parked on
+(`realtime.py` and every hand-built waiter pass none). The grant travels: `QueueEntry.granted_by` names
+the machine that handed the slot out, `Slot(granted=…)` releases on that scheduler and `Slot.server_id`
+names the capacity held, the proxy re-homes the request to the granting candidate and rebuilds `resolved`
+and the forward body for it, and `_unpark` decrements the parking machine's `queued` so `queue_full()` and
+#362's `Retry-After` keep counting what is actually held. Capability stays out of the order key and in the
+predicate's `where` half (#98's gate, #103's probe window, #400's quiet period). Built 2026-11-27 (#497),
+on #393's queue, #397's projection and #494's ladder order. A machine dying mid-wait is still terminal
+(`fail_parked` → `server_offline`) and #333's swap guard is still not consulted at the dispatch — both
+spelled out in `routing.md` §12.
+**Proves it.** Simulated, all green: `tests/test_design_queue_shape.py`
+`test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers` (the award goes to the
+best-placed waiter whoever parked where), `test_a_machine_the_waiters_rule_excludes_is_never_awarded_its_slot`
+(`allowed` is a bound), `test_a_waiter_that_recorded_no_allowed_rule_stays_on_the_machine_it_parked` (#66),
+`test_a_fleet_award_frees_the_depth_of_the_parking_machine_and_returns_its_slot` (the bookkeeping).
+Witnesses beside it: `tests/test_shared_backlog_shadow.py`
+`test_the_fleet_award_makes_the_two_queues_agree_on_the_winners_row` and
+`test_an_idle_machine_now_serves_the_waiter_the_fleet_queue_prefers`, which pin that #315's two
+machine-local verdicts now have no producer. Live: `scripts/queue_guard.py` SPEC-Q1.
 **Measured** (24 h to 2026-11-25 12:24 UTC, https://router.example): **gap** — 76 of 1,286
-evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. Every row carries
-`backlog_alt_startable=unknown`, so the number means "a waiter was missed", not "missed avoidably": the
-startability column is unpopulated on this path, which is #470.
+evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. That is the number #497 closes, and it
+is pre-change: the live instance still runs a build from before #478, so the guard has no post-#497 window
+to read yet. Every row also carries `backlog_alt_startable=unknown`, so even the old number meant "a
+waiter was missed", not "missed avoidably" — the startability column is unpopulated on this path, which is
+#470.
 
 ## SPEC-Q2 — never park a request another candidate could start now
 

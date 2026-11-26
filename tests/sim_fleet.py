@@ -766,11 +766,15 @@ class Waiter:
 
 
 async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: str = "",
-                      tag: str = "w") -> Waiter:
+                      tag: str = "w", allowed: frozenset[int] = frozenset()) -> Waiter:
     """Enqueue one request against `server` and hand back a handle to its outcome.
 
     A granted waiter keeps its slot until the test calls `release()`, so a test controls the exact
     moment a slot frees and can name who the dispatcher chose with it.
+
+    `allowed` is the waiter's fleet rule (#315), and since #497 it is also what decides which machines
+    may award it: pass the ids a test wants eligible, and leave it empty for a waiter that recorded no
+    rule, which stays bound to `server` exactly as a realtime turn does (#66).
     """
     from llm_router.proxy.errors import OpenAIAPIError
     from llm_router.routing.scheduler import acquire_slot, scheduler_registry
@@ -782,7 +786,7 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
 
     async def _run() -> None:
         try:
-            slot = await acquire_slot(server, user_id, rank, model=model)
+            slot = await acquire_slot(server, user_id, rank, model=model, allowed=allowed)
         except OpenAIAPIError as exc:
             if not outcome.done():
                 outcome.set_result((exc.status, exc.code))
