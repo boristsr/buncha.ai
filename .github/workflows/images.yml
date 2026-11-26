@@ -154,7 +154,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},prefix=v
             type=raw,value=latest
 
-      # A branch build publishes two tags and neither is `latest`.
+      # A branch build publishes three tags and none of them is `latest`.
       #
       # `dev` is the moving one, so a testing instance can point at it and never need editing again. That is
       # the whole point of #420: an instance used for testing could only ever pull the last release, so a fix
@@ -169,6 +169,40 @@ jobs:
       # `org.opencontainers.image.revision` with the commit (`docker image inspect` the image on the host that
       # pulled it and it is there — measured), so the answer exists; it is just not in the tag.
       #
+      # `dev-<UTC stamp>` is the third one, and it is for the question `dev-<sha>` cannot answer without a
+      # `git log`: "is this build older than that one, and roughly when". A sha does not sort, so two dev
+      # tags side by side in the registry say nothing about which is newer, and that is the exact judgement
+      # a deploy makes when it decides whether pulling `dev` has actually moved it. `dev-2026-11-26-1345Z`
+      # sorts, reads, and names the build out loud.
+      #
+      # The stamp is the **commit's** UTC time, not the build's wall clock, and choosing `{{commit_date}}`
+      # over `{{date}}` is what makes that work here. This job is a two-image matrix and each leg renders its
+      # own metadata: `{{date}}` is read when that leg's step happens to run, so a build straddling a minute
+      # boundary would publish `llm-router:dev-...0745` and `llm-router-agent:dev-...0746` — two images from
+      # one commit carrying two different stamps, which is the same class of "the tag says something untrue"
+      # bug as `prefix_pattern=v` above. `commit_date` is a property of the commit, so both legs agree, and a
+      # re-run of the same commit overwrites its own tag rather than minting a second name for identical
+      # code. The wall clock is not lost, because metadata-action emits its own
+      # `org.opencontainers.image.created` label by default and that says when the image was built.
+      #
+      # It is deliberately *not* keyed on `github.run_started_at`. That property is not in the contexts
+      # reference (which lists `run_id`, `run_number` and `run_attempt`), and a nonexistent context property
+      # "will evaluate to an empty string" rather than failing the run — so the tag would have been published
+      # as `dev-` with nothing after it, and the only way to notice is to ask the registry.
+      #
+      # `org.opencontainers.image.version` is pinned to `dev-<sha>` rather than left to the action, because
+      # left alone the version label is whatever the highest-priority tag renders as, and the package version
+      # it could carry is `0.1.1` for every dev build until someone cuts a release — which is the number this
+      # step is trying to be able to tell you is not the answer. Two pushes inside one minute do collide on
+      # the stamp tag; `dev-<sha>` is what distinguishes them, and the stamp tag is a convenience name, not
+      # the immutable handle.
+      #
+      # The custom label `io.github.boristsr.llm-router.actions-run` is the run that produced the image, so
+      # `docker image inspect` on the box reaches the build log without anyone guessing a run number. A custom
+      # key is deliberate: `url`, `documentation` and `description` are OCI fields with defined meanings, and a
+      # provenance pointer is none of them. Nothing is commented *inside* a `labels: |` block — block scalars
+      # have no comment syntax, so a `#` line there is content and reaches the action as a label entry.
+      #
       # Not publishing `latest` from a branch is the load-bearing part of this step. If `latest` moved on every
       # `devnext` push, then "the router is on `latest`" would stop meaning "the router is on a release", and
       # the one string an operator can be told without qualification would become the string that cannot be
@@ -182,9 +216,40 @@ jobs:
           labels: |
             org.opencontainers.image.title=${{ matrix.name }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=dev-{{sha}}
+            io.github.boristsr.llm-router.actions-run=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           tags: |
             type=raw,value=dev
             type=sha,prefix=dev-
+            type=raw,value=dev-{{commit_date 'YYYY-MM-DD-HHmm' tz='UTC'}}Z
+
+      # A guard, not a log line: every expression above can come back empty, and an empty expression "evaluates
+      # to an empty string" rather than failing the run, so a mistyped one publishes a tag like `dev-Z` and
+      # nothing on GitHub says so. This is the same failure `prefix_pattern=v` was — the attribute or the
+      # template is not what the action knows, the run is green, and only the registry tells you. Checking the
+      # tags the action actually produced is the cheap version of asking the registry.
+      - name: The branch tags are the three this step claims
+        if: github.ref_type != 'tag'
+        env:
+          TAGS: ${{ steps.meta-dev.outputs.tags }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          names = [t.rsplit(":", 1)[-1] for t in os.environ["TAGS"].splitlines() if t.strip()]
+          checks = {
+              "the moving tag": lambda t: t == "dev",
+              "a dev-<sha> tag": lambda t: re.fullmatch(r"dev-[0-9a-f]{7}", t) is not None,
+              "a dev-<UTC stamp> tag": lambda t: re.fullmatch(r"dev-\d{4}-\d{2}-\d{2}-\d{4}Z", t) is not None,
+          }
+          bad = [f"{what}: none of {names}" for what, ok in checks.items() if not any(ok(t) for t in names)]
+          if bad:
+              print("::error::branch tags are not what the metadata step claims")
+              for line in bad:
+                  print(f"  {line}")
+              sys.exit(1)
+          print("branch tags: " + ", ".join(sorted(names)))
+          PY
 
       - name: Build and push
         uses: docker/build-push-action@v6

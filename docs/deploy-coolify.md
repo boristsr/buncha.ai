@@ -169,14 +169,19 @@ curl -s https://router.example.com/openapi.json | python3 -c "import json,sys; p
 curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admin/api/v1/me
 ```
 
-`/healthz` answers, `/openapi.json` states the release the container is running — `0.1.1` in this build — and
+`/healthz` answers, `/openapi.json` states the version the *package* carries — `0.1.1` in this build — and
 `/me` says which account your token is and whether it is an admin. That last one matters more than it looks:
 **Settings needs an admin account**, so a token minted for a normal user gets `403 Admin privileges required`
 from Settings reads and writes, and the natural reading of that is "the panel is broken".
 
 Which build the *container* is, independent of what it claims about itself, is Coolify's image field plus the
-digest; the image also carries `org.opencontainers.image.revision` (the commit it was built from), which
-`docker image inspect` shows you from the Coolify host.
+digest — and note what that field cannot say when you pointed the box at `:dev`: it shows the tag you typed,
+which never changes, while the tag itself moves. A `:dev` box therefore answers `0.1.1` at `/openapi.json`
+whatever commit it is running, because that string comes from the tree and every dev build since the `0.1.1`
+release carries it. The answer is in the image metadata instead. `docker image inspect` on the Coolify host
+shows `org.opencontainers.image.revision` (the commit it was built from), `org.opencontainers.image.version`
+(`dev-<sha>` on a branch build), `org.opencontainers.image.created` (when it was built) and a link to the
+Actions run that produced it. The registry names the same build as `dev-<sha>` and as `dev-<UTC stamp>`.
 
 ## 8. Redeploying
 

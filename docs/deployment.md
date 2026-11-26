@@ -610,20 +610,28 @@ git tag vX.Y.Z && git push github vX.Y.Z
 `:dev` exists because the alternative was measured and is worse. A deployment that only ever pulls releases
 cannot see anything until somebody feels the ceremony of cutting one, so on an instance used for testing,
 fixes landed but were never visible — and `:latest` could not fix it, because `latest` is *whichever release
-was tagged last*. Two tags come from a branch push, and neither is `latest`:
+was tagged last*. Three tags come from a branch push, and none is `latest`:
 
 * `dev` moves, which is what makes it usable as a permanent reference for a test box.
 * `dev-<sha>` is the immutable one, for the question "which build was that" asked after `dev` has moved on.
+* `dev-<UTC stamp>` (`dev-2026-11-26-1345Z`) is the readable one. A sha does not sort, so two dev tags lying
+  side by side in the registry say nothing about which build is newer, and "has pulling `dev` actually moved
+  this box" is exactly that judgement. The stamp sorts and answers "roughly when" without a `git log`. It is
+  the **commit's** time in UTC rather than the build's wall clock, because the job builds both images in one
+  matrix and a clock read per leg could land either side of a minute for a single commit.
 
 A branch build deliberately does not take `latest`. If `latest` moved on every branch push, "this router is on
 `latest`" would stop meaning "this router is on a release" — and that string is the only one an operator can
 be handed without a qualification attached to it.
 
-What `:dev` does **not** buy is a version number. The version stamped into the package is whatever the tree
-carried when the build ran, so a `:dev` image of a tree whose last release was `0.1.1` answers `0.1.1` at
-`/openapi.json` while running newer code. That is #420's open half, and the honest workaround is the image's
-own metadata: the build labels carry `org.opencontainers.image.revision`, so `docker image inspect` the image
-on the host that pulled it and the commit is right there.
+What `:dev` does **not** buy is a version number *in the running app*. The version stamped into the package is
+whatever the tree carried when the build ran, so a `:dev` image of a tree whose last release was `0.1.1` answers
+`0.1.1` at `/openapi.json` while running newer code. The image's own metadata does say what it is: a branch
+build sets `org.opencontainers.image.version` to `dev-<sha>`, carries `org.opencontainers.image.revision` with
+the commit, `org.opencontainers.image.created` with the build time, and a link to the Actions run that produced
+it — so `docker image inspect` on the host that pulled it names the commit, the dev version and the build log.
+The number `/openapi.json` answers with is still the one in the tree; closing that half means injecting the
+version at build time, which is a change to the package rather than to the workflow.
 
 The published tags are `vX.Y.Z`, `vX.Y` and `latest` from the release after #423, and **`v`-less before it**.
 That is worth knowing before you name a tag, because it has already cost a deploy: `v0.1.0` and `v0.1.1` were
