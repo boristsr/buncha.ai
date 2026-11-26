@@ -2088,14 +2088,20 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 - `GET /analytics/speed?window=24h&min_samples=3&min_text_tokens=8` — tokens-per-second at three
   granularities (#86): `models` (per model), `servers` (per server), and `server_models` (per
   model-on-server, grouped by the concrete model actually served). Each entry carries `prefill_tps`,
-  `decode_tps`, `output_tps` and the sample counts behind them (`samples`, `decode_samples`,
-  `output_samples`). A rate is `null` until `min_samples` served requests produced one, so a lone
-  request never ranks a model. `min_text_tokens` (#216) is the second gate, on the *content* of a
-  sample: a reply below it is excluded from the decode and output rates and from their counts,
-  because a one-token answer measures scheduling rather than generation. Prefill is unaffected — it
-  is measured on the prompt. Both gates are echoed in the response
-  (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart from "traffic
-  that generated nothing measurable".
+  `decode_tps`, `output_tps` and the sample counts behind them (`samples`, `prefill_samples`,
+  `decode_samples`, `output_samples`). A rate is `null` until `min_samples` served requests produced
+  one, so a lone request never ranks a model. `min_text_tokens` (#216) is the second gate, on the
+  *content* of a sample: a reply below it is excluded from the decode and output rates and from their
+  counts, because a one-token answer measures scheduling rather than generation. Prefill is unaffected
+  by that gate — it is measured on the prompt. Its numerator is the **uncached** prompt (#486): the
+  reported `prompt_tokens` less the tokens the engine served from its own prefix cache, which cost it
+  no computation, so `prefill_samples` can be below the requests that had a prompt and a first token
+  (a request whose whole prompt was cached has no prefill to measure — its first byte is a cache
+  lookup). `prefill_measured` counts those requests and `prefill_cached_reported` how many of them
+  carried a cached count at all; `0` there means the engine reports none, so the rate fell back to
+  the whole prompt and is not comparable with a machine that does report them. Both gates are echoed
+  in the response (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart
+  from "traffic that generated nothing measurable".
 - `GET /analytics/dashboard?minutes=60` — the composite payload the live dashboard page polls every
   5 s (#120): the window's per-minute series (throughput bars, red error slice, latency line) plus
   the current in-flight / queued tiles and the per-server rows the stats table renders. The SSR page

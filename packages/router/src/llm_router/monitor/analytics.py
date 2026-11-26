@@ -1046,8 +1046,12 @@ _ROUTING_COLS = (
     RequestLog.status, RequestLog.latency_ms, RequestLog.ttft_ms, RequestLog.queue_wait_ms,
     RequestLog.prompt_tokens, RequestLog.completion_tokens, RequestLog.pin_state,
     RequestLog.model_status, RequestLog.error_class,
+    # #486: the engine's reported cached count, so a prefill rate built from these rows counts
+    # only the tokens it had to compute. Appended, so every existing index constant still points
+    # at the same column.
+    RequestLog.cached_tokens,
 )
-_ST, _LAT, _TTFT, _QUEUE, _PROMPT, _COMPL, _PIN, _MSTAT, _ERRCLS = range(9)
+_ST, _LAT, _TTFT, _QUEUE, _PROMPT, _COMPL, _PIN, _MSTAT, _ERRCLS, _CACHED = range(10)
 
 
 def _mean(values: list[float]) -> float | None:
@@ -1138,21 +1142,54 @@ async def median_warm_gate_ms(
 SPEED_MIN_TEXT_TOKENS = 8
 
 
-def _derived(*, latency_ms, ttft_ms, queue_wait_ms, prompt_tokens, completion_tokens) -> dict:
+def _uncached_prompt(prompt_tokens, cached_tokens) -> int | None:
+    """#486: the prompt tokens an engine actually had to compute, for any prefill rate.
+
+    ``prompt_tokens`` is the engine's own count of the prompt, which **includes everything it
+    served from its prefix cache**. Those tokens cost no computation, so the whole prompt over
+    time to first token prints a rate the hardware never achieved — and the error grows with how
+    much a fleet repeats a long system prompt, which is exactly the traffic pattern that fills a
+    cache. Every prefill figure the router shows goes through here so the name cannot mean two
+    things on two pages.
+
+    Three cases the callers share:
+
+      * ``cached_tokens`` is None — the engine reports no cached count at all (LM Studio reports
+        none, #437) — so the whole prompt is used. That is the best estimate available, not a
+        measured uncached count, and any surface quoting the rate says which it is.
+      * a cached count above the prompt (a broken engine report) clamps to 0 rather than
+        producing a negative rate.
+      * a prompt served entirely from cache gives 0, which callers skip: a request with nothing to
+        prefill measures a cache lookup, not prefill, so it has no prefill rate to average.
+    """
+    if not prompt_tokens:
+        return None
+    if cached_tokens is None or cached_tokens <= 0:
+        return prompt_tokens
+    return max(prompt_tokens - cached_tokens, 0)
+
+
+def _derived(
+    *, latency_ms, ttft_ms, queue_wait_ms, prompt_tokens, completion_tokens, cached_tokens=None,
+) -> dict:
     """Derived per-request timings and rates from the primitives we reliably capture.
 
     ``prefill_ms`` is the engine-side time to first token (queue wait is measured
     separately, so TTFT already excludes it). ``decode_ms`` is the generation window
     (first token → last token). Rates are only produced when their inputs exist, so a
     stream that omits usage simply leaves the token-based rates as ``None``.
+
+    The prefill rate is measured on ``_uncached_prompt`` (#486), not on the reported prompt, so
+    a request whose prompt was mostly cache reads as the short computation it was.
     """
     prefill_ms = ttft_ms
     decode_ms = None
     if latency_ms is not None and ttft_ms is not None and latency_ms > ttft_ms:
         decode_ms = latency_ms - ttft_ms
     prefill_tps = None
-    if prompt_tokens and prefill_ms and prefill_ms > 0:
-        prefill_tps = round(prompt_tokens / (prefill_ms / 1000.0), 1)
+    computed_prompt = _uncached_prompt(prompt_tokens, cached_tokens)
+    if computed_prompt and prefill_ms and prefill_ms > 0:
+        prefill_tps = round(computed_prompt / (prefill_ms / 1000.0), 1)
     decode_tps = None
     if completion_tokens and decode_ms and decode_ms > 0:
         decode_tps = round(completion_tokens / (decode_ms / 1000.0), 1)
@@ -1221,8 +1258,14 @@ def _routing_metrics(rows: list[tuple]) -> dict:
             for r in served
         ]),
         "avg_latency_ms": _mean([r[_LAT] for r in served]),
+        # #486: the numerator is the prompt minus what the engine served from its own prefix
+        # cache, so this answers "how fast did it compute the tokens it had to", not "how many
+        # tokens were named". A request whose whole prompt was cached contributes nothing: there
+        # was no prefill to measure, and its first token is a cache lookup.
         "avg_prefill_tps": _mean([
-            (r[_PROMPT] / (r[_TTFT] / 1000.0)) if (r[_PROMPT] and r[_TTFT] and r[_TTFT] > 0) else None
+            (u / (r[_TTFT] / 1000.0)) if (
+                (u := _uncached_prompt(r[_PROMPT], r[_CACHED])) and r[_TTFT] and r[_TTFT] > 0
+            ) else None
             for r in served
         ]),
         # Generation rates honour the text floor (#216): a served request that answered with one
@@ -2262,8 +2305,10 @@ async def routing_digest(
 _SPEED_COLS = (
     RequestLog.status, RequestLog.latency_ms, RequestLog.ttft_ms,
     RequestLog.prompt_tokens, RequestLog.completion_tokens,
+    # #486: cached prompt tokens, so the prefill rate counts only what the engine computed.
+    RequestLog.cached_tokens,
 )
-_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL = range(5)
+_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL, _SP_CACHED = range(6)
 
 
 def _speed_metrics(
@@ -2280,16 +2325,32 @@ def _speed_metrics(
     ``ttft ≈ latency`` so its decode window collapses to ~0 and is excluded here (and by the
     ``latency > ttft`` guard). Both generation rates additionally require a reply of at least
     ``min_text_tokens`` completion tokens (#216, see `SPEED_MIN_TEXT_TOKENS`); prefill is unaffected
-    because it is measured on the prompt, which a probe request sends in full.
+    by that floor because it is measured on the prompt, which a probe request sends in full.
+
+    #486: prefill's numerator is ``_uncached_prompt`` — the prompt less the tokens the engine served
+    from its prefix cache — because those cost it no computation. Two counts come back with it so a
+    surface can say what the figure is worth: `prefill_samples` is the requests that had something to
+    prefill (a fully-cached prompt contributes nothing, since its first token is a cache lookup), and
+    `prefill_cached_reported` is how many of the requests measured at all carried a cached count. Zero
+    there means the engine reports none — LM Studio reports none at all, #437 — so the rate is the
+    whole prompt over TTFT, the pre-#486 figure, and the page has to say so rather than quietly
+    mixing two kinds of number.
     """
     served = [r for r in rows if r[_SP_ST] < 400]
     prefill_vals: list[float] = []
+    prefill_measured = 0
+    prefill_cached_reported = 0
     decode_vals: list[float] = []
     output_vals: list[float] = []
     for r in served:
         lat, ttft, ptok, ctok = r[_SP_LAT], r[_SP_TTFT], r[_SP_PROMPT], r[_SP_COMPL]
         if ptok and ttft and ttft > 0:
-            prefill_vals.append(ptok / (ttft / 1000.0))
+            prefill_measured += 1
+            if r[_SP_CACHED] is not None:
+                prefill_cached_reported += 1
+            computed = _uncached_prompt(ptok, r[_SP_CACHED])
+            if computed:
+                prefill_vals.append(computed / (ttft / 1000.0))
         if ctok and ctok >= min_text_tokens and lat is not None and ttft is not None and lat > ttft:
             decode_vals.append(ctok / ((lat - ttft) / 1000.0))
         if ctok and ctok >= min_text_tokens and lat and lat > 0:
@@ -2305,6 +2366,8 @@ def _speed_metrics(
         "prefill_samples": len(prefill_vals),
         "decode_samples": len(decode_vals),
         "output_samples": len(output_vals),
+        "prefill_measured": prefill_measured,
+        "prefill_cached_reported": prefill_cached_reported,
         "prefill_tps": rate(prefill_vals),
         "decode_tps": rate(decode_vals),
         "output_tps": rate(output_vals),
@@ -2515,9 +2578,14 @@ def _request_row(
     derived = _derived(
         latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
         prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
+        cached_tokens=log.cached_tokens,
     )
     # Cached vs uncached input (#66): uncached is only known when the engine reported a
-    # cached count; otherwise it stays None (unknown), distinct from a genuine 0.
+    # cached count; otherwise it stays None (unknown), distinct from a genuine 0. That is a
+    # stricter question than `_uncached_prompt` answers — a rate needs a number either way and
+    # falls back to the whole prompt — so the two disagree by design on a row from an engine that
+    # reports no cached count: `uncached_tokens` is None ("cannot be known"), while
+    # `derived["prefill_tps"]` is the whole-prompt figure, labelled as such wherever it is shown.
     cached = log.cached_tokens
     uncached = None
     if log.prompt_tokens is not None and cached is not None:

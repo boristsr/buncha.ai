@@ -136,7 +136,7 @@
               macro the expansion quotes as its definition, so the two cannot drift apart. -#}
           <th class="num tablet-hide" title="{{ help_tokens(window_hours, period) }}">{{ label_tokens(window_hours, period) }}</th>
           <th class="num tablet-hide" title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</th>
-          <th class="num" title="{% trans samples=min_samples, tokens=min_text_tokens %}Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode / output. Below {{ samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ tokens }} tokens measures no generation at all (#216).{% endtrans %}">{% if period %}{% trans %}Tok/s avg{% endtrans %}{% else %}{% trans hours=window_hours %}Tok/s avg ({{ hours }} h){% endtrans %}{% endif %}</th>
+          <th class="num" title="{% trans samples=min_samples, tokens=min_text_tokens %}Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode / output. Prefill counts only the prompt tokens the engine had to compute — anything it served back from its own prefix cache is left out — so a machine whose engine reports no cached count is measured on the whole prompt instead. Below {{ samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ tokens }} tokens measures no generation at all.{% endtrans %}">{% if period %}{% trans %}Tok/s avg{% endtrans %}{% else %}{% trans hours=window_hours %}Tok/s avg ({{ hours }} h){% endtrans %}{% endif %}</th>
           <th class="num tablet-hide" title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</th>
           <th class="num tablet-hide" title="{{ help_ewma_speed() }}">{{ label_ewma_speed() }}</th>
           <th class="num tablet-hide" title="{{ help_pin_warm() }}">{{ label_pin_warm() }}</th>
@@ -277,7 +277,7 @@
     beside it still means only what it says — a disabled engine keeps reading <em>online</em>, because
     disabling is not a connection cut (#245, #348).{% endtrans %}
     {% if period %}
-      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output);
+      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
       <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
       <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
       dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
@@ -288,7 +288,7 @@
       traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
       are counted fleet-wide, never against a server.{% endtrans %}
     {% else %}
-      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, hours=window_hours %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output);
+      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, hours=window_hours %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
       <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
       <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
       dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer

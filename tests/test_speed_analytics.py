@@ -10,6 +10,10 @@ The second gate is on the *content* of a sample (#216): a reply that generated a
 the shape a probe or a load-test request answers with — measures scheduling rather than generation,
 so it is excluded from the decode and output rates and from their sample counts. That is what lets
 a surface distinguish "not enough traffic yet" from "traffic that never generated anything".
+
+The third rule is about the numerator of prefill (#486): a prompt the engine served mostly from its
+own prefix cache contained few tokens to compute, so the rate counts only the uncached part and says
+so when an engine reports no cached count at all.
 """
 from __future__ import annotations
 
@@ -293,3 +297,150 @@ def test_speed_endpoint_reports_and_accepts_both_gates():
                         "min_samples=3").json()
         again = next(m for m in lowered["models"] if m["model"] == seed["probe"])
         assert again["decode_tps"] == 100.0
+
+
+# --------------------------------------------------------------------------- uncached prefill (#486)
+async def _seed_cached() -> dict:
+    """One server, five models whose traffic differs only in what the engine had to compute.
+
+    Every request shares a first-token clock, so a prefill rate here is a pure statement about the
+    numerator — which is the defect #486 found. Dividing the reported prompt by TTFT counted tokens
+    the engine served from its own prefix cache, and on a fleet that repeats a long system prompt
+    that prints a speed the hardware never had.
+
+      * `mostly-cached` — 10,000 prompt tokens, 9,500 of them cached, 250 ms to first token: 500
+        tokens computed in a quarter of a second → **2,000** tok/s, where the old formula said 40,000.
+      * `no-hit` — the same prompt with `cached_tokens = 0`: nothing to subtract.
+      * `silent` — `cached_tokens = NULL`, the shape an engine that reports no cached count leaves
+        every row in (LM Studio, #437): the whole prompt is the best estimate available, and
+        `prefill_cached_reported = 0` is what keeps that from being read as a comparable figure.
+      * `full-cache` — the prompt entirely cached, so there was no prefill to measure at all: the
+        first byte is a cache lookup, and the sample is skipped rather than averaging in a 0.
+      * `over-reported` — `cached_tokens` above `prompt_tokens` from a broken engine count, clamped
+        instead of producing a negative rate.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    admin_name, admin_pass = f"cached-admin-{suffix}", "cachedpass123"
+    names = {k: f"{k}-{suffix}" for k in
+             ("mostly-cached", "no-hit", "silent", "full-cache", "over-reported")}
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=admin_name, password_hash=hash_password(admin_pass),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+        srv = Server(owner_id=admin.id, name=f"cached-{suffix}", connect_mode=ConnectMode.direct,
+                     engine_url=DEAD_ENGINE, share_scope=ShareScope.owner)
+        s.add(srv)
+        await s.commit()
+        await s.refresh(srv)
+        s.add_all([ServerModel(server_id=srv.id, model_id=m, status=ModelStatus.ready)
+                   for m in names.values()])
+
+        def log(model, *, prompt, ttft, cached, completion=500, latency=1200):
+            return RequestLog(
+                user_id=admin.id, server_id=srv.id, model_requested=model, model_resolved=model,
+                status=200, prompt_tokens=prompt, ttft_ms=ttft, cached_tokens=cached,
+                completion_tokens=completion, latency_ms=latency, streamed=True,
+            )
+
+        for _ in range(3):
+            s.add(log(names["mostly-cached"], prompt=10_000, ttft=250, cached=9_500))
+            # Same clock, nothing cached: the rate the machine really has for a cold prompt.
+            s.add(log(names["no-hit"], prompt=1_000, ttft=250, cached=0))
+            # Same numbers, and the engine says nothing about its cache.
+            s.add(log(names["silent"], prompt=1_000, ttft=250, cached=None))
+            # Nothing to compute in either case, so neither has a prefill rate.
+            s.add(log(names["full-cache"], prompt=1_000, ttft=250, cached=1_000))
+            s.add(log(names["over-reported"], prompt=1_000, ttft=250, cached=1_200))
+        await s.commit()
+        sid = srv.id
+    return {"admin_name": admin_name, "admin_pass": admin_pass, "server_id": sid, **names}
+
+
+def _cached_models() -> dict:
+    return {m["model"]: m for m in _report()["models"]}
+
+
+def test_a_cached_prompt_is_not_prefilled_but_is_still_counted_as_one():
+    """The rate the maintainer's figure called absurd: 10,000 named tokens, 500 of them computed."""
+    seed = asyncio.run(_seed_cached())
+    models = _cached_models()
+
+    entry = models[seed["mostly-cached"]]
+    assert entry["prefill_tps"] == 2000.0, (
+        "uncached 500 tokens over 250 ms; the whole-prompt figure would be 40,000"
+    )
+    assert entry["prefill_samples"] == 3 and entry["prefill_measured"] == 3
+    assert entry["prefill_cached_reported"] == 3
+    # The generation rates are untouched by any of this: same clock, same floor.
+    assert entry["decode_samples"] == 3 and entry["output_samples"] == 3
+
+
+def test_an_engine_that_reports_no_cached_count_is_measured_on_the_whole_prompt():
+    """#437's case kept honest: no cached count exists, so the estimate is the prompt itself."""
+    seed = asyncio.run(_seed_cached())
+    models = _cached_models()
+
+    silent = models[seed["silent"]]
+    assert silent["prefill_tps"] == 4000.0          # 1,000 tokens / 250 ms
+    assert silent["prefill_measured"] == 3
+    assert silent["prefill_cached_reported"] == 0, "the page must be able to say this rate is not comparable"
+
+    hit = models[seed["no-hit"]]
+    assert hit["prefill_tps"] == 4000.0 and hit["prefill_cached_reported"] == 3
+
+
+def test_a_request_with_nothing_to_prefill_has_no_prefill_rate():
+    """A fully-cached prompt and a broken cached count are skipped, not averaged in as 0 or below."""
+    seed = asyncio.run(_seed_cached())
+    models = _cached_models()
+
+    for name in (seed["full-cache"], seed["over-reported"]):
+        entry = models[name]
+        assert entry["samples"] == 3, "the requests were served — they simply measured nothing"
+        assert entry["prefill_measured"] == 3 and entry["prefill_samples"] == 0
+        assert entry["prefill_tps"] is None
+
+    # No speed figure on any row of this seed is negative, whatever an engine reported.
+    for entry in models.values():
+        for key in ("prefill_tps", "decode_tps", "output_tps"):
+            assert entry[key] is None or entry[key] >= 0.0, (entry["model"], key, entry[key])
+
+
+def test_speed_payload_carries_the_prefill_basis():
+    """An agent ranking models must be able to tell a computed-token rate from a whole-prompt one."""
+    seed = asyncio.run(_seed_cached())
+    with TestClient(app) as c:
+        _login(c, seed["admin_name"], seed["admin_pass"])
+        body = c.get("/admin/api/v1/analytics/speed?window=24h").json()
+        by_model = {m["model"]: m for m in body["models"]}
+        assert {"prefill_samples", "prefill_measured", "prefill_cached_reported"} <= set(
+            by_model[seed["mostly-cached"]]
+        )
+        assert by_model[seed["mostly-cached"]]["prefill_tps"] == 2000.0
+        assert by_model[seed["silent"]]["prefill_cached_reported"] == 0
+
+
+def test_the_uncached_prompt_is_one_rule_for_every_prefill_figure():
+    """The helper behind the rate, on its own: the three report shapes, and the clamp."""
+    assert analytics._uncached_prompt(10_000, 9_500) == 500
+    assert analytics._uncached_prompt(1_000, 0) == 1_000
+    assert analytics._uncached_prompt(1_000, None) == 1_000, "not reported is not the same as zero cached"
+    assert analytics._uncached_prompt(1_000, 1_200) == 0, "clamped: a broken count never goes negative"
+    assert analytics._uncached_prompt(None, 10) is None
+    assert analytics._uncached_prompt(0, 0) is None
+
+    def derived(**over):
+        base = dict(latency_ms=1200, ttft_ms=250, queue_wait_ms=0,
+                    prompt_tokens=10_000, completion_tokens=500)
+        return analytics._derived(**{**base, **over})
+
+    assert derived(cached_tokens=9_500)["prefill_tps"] == 2000.0
+    assert derived(cached_tokens=None)["prefill_tps"] == 40_000.0
+    assert derived(cached_tokens=10_000)["prefill_tps"] is None
+    # decode and output keep their own denominators (#216), unaffected by the numerator's basis.
+    assert derived(cached_tokens=9_500)["decode_tps"] == 526.3
+    assert derived(cached_tokens=9_500)["output_tps"] == 416.7

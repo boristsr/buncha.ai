@@ -216,7 +216,10 @@ def test_all_three_pages_use_the_same_column_labels():
     legend = pages["dashboard"][pages["dashboard"].index("</table>"):]
     for phrase in ("mean of per-request rates", "live estimate over the last few requests",
                    "fewer than 3 served requests", "Out-of-queue refusals"):
-        assert phrase in legend[:1500], phrase
+        # The bound keeps these in the opening vocabulary block rather than anywhere on the page.
+        # #486 grew the Tok/s sentence to name prefill's uncached basis, which pushes the fourth
+        # phrase past 1500; the bound moves with the copy, the intent does not.
+        assert phrase in legend[:1800], phrase
     # #234: the legend names the two failure columns and says which one a route gap belongs to.
     assert ('<strong>Unsupported</strong> counts the attempts an engine answered "no such route" to'
             in pages["dashboard"])

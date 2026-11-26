@@ -132,6 +132,52 @@ def test_routing_by_model_effectiveness_and_breakdown():
     assert entry["avg_output_tps"] == 500.0     # (800/1.0 + 100/0.5) / 2 = (800 + 200) / 2
 
 
+def test_avg_prefill_tps_counts_only_the_tokens_the_engine_had_to_compute():
+    """#486: the throughput breakdown divides the **uncached** prompt, not the reported one.
+
+    Three served rows on one model, all with a 200 ms first-token clock:
+
+      A — 1,000 prompt tokens, 950 of them served from the engine's prefix cache → 50 computed → 250 tok/s
+      B — 1,000 prompt tokens, none cached → 5,000 tok/s
+      C — 1,000 prompt tokens, all cached → nothing to compute, so no rate at all: its first byte is
+            a cache lookup, and averaging a 0 in would report a speed the machine did not run at.
+
+    The mean of the two that measured is 2,625. The whole-prompt formula would have said 5,000 for
+    all three rows, which is the figure that read as an 8-bit MoE moving 180,000 tokens a second.
+    """
+    model = f"prefill-uncached-{uuid.uuid4().hex[:10]}"
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            server = Server(
+                owner_id=admin.id, name=f"prefill-{uuid.uuid4().hex[:6]}",
+                connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:1",
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            for cached in (950, 0, 1_000):
+                session.add(RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model,
+                    user_id=admin.id, server_id=server.id, status=200,
+                    latency_ms=1000, ttft_ms=200, prompt_tokens=1_000, cached_tokens=cached,
+                    completion_tokens=500, streamed=True,
+                ))
+            await session.commit()
+
+    asyncio.run(_go())
+    rows = _run(lambda s: analytics.routing_by_model(s, since=utcnow() - timedelta(hours=1), limit=1000))
+    entry = next((r for r in rows if r["model"] == model), None)
+    assert entry is not None
+    assert entry["served"] == 3
+    assert entry["avg_prefill_tps"] == 2625.0
+
+
 def test_routing_report_and_by_server_present():
     info = _seed()
     report = _run(lambda s: analytics.routing_report(s, since=utcnow() - timedelta(hours=1)))
