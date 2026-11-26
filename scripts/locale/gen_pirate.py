@@ -327,13 +327,19 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # of these is rendered by four pages at once, so this is the largest set the sweep has named, and
     # the reason it is named as a set rather than as refusals arrive: `Errors`, `Serving` and
     # `Unsupported` are single words no rule can reach, while the windowed spellings beside them
-    # (`Errors (%(hours)s h)` and its siblings) were *already* arriving at this decoration from the
+    # (`Requests (%(hours)s h)` and its siblings) were *already* arriving at this decoration from the
     # prose fallback — a column header and the same header carrying its window must not be able to
     # read as two different kinds of label, which is what happens when one is decorated by decision
     # and its neighbour by accident.
-    "Active / Queued", "Errors", "Errors (%(hours)s h)", "In / Out tok (%(hours)s h)", "Pin · Warm",
-    "Queue / TTFT / Latency avg (ms)", "Requests (%(hours)s h)", "Serving", "Tok/s (EWMA)",
-    "TTFT / Latency (EWMA ms)", "Unsupported", "Unsupported (%(hours)s h)",
+    #
+    # #489 merged the two failure columns into one heading, `Errors / Unsupported`, which carries its
+    # window on a second line inside the same message id, so both spellings are named here for the
+    # same reason the pair they replaced was: `Errors` and `Unsupported` remain headings on the
+    # Analytics account and key tables, and the per-server table's merged heading must not read as a
+    # different kind of thing from the labels beside it. The `<br>` is markup, not text, and stays.
+    "Active / Queued", "Errors", "Errors / Unsupported", "Errors / Unsupported<br>(%(hours)s h)",
+    "In / Out tok (%(hours)s h)", "Pin · Warm", "Queue / TTFT / Latency avg (ms)",
+    "Requests (%(hours)s h)", "Serving", "Tok/s (EWMA)", "TTFT / Latency (EWMA ms)", "Unsupported",
     # `cold` and `no text` are not labels, they are the *reason a numeric cell has no number* — what
     # a speed cell reads instead of a triple (#216). They go here rather than with the chips below
     # because a reader meets them inside a measurement column and parses them as a value; and they go

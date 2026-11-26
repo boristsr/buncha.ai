@@ -65,7 +65,8 @@
    desktop reader gets from hovering it, and the two cannot drift apart. Bodies are single lines for
    the same reason as the speed macros above — the pages match these cells as substrings. #}
 {# The three labels whose text carries a window take the rolling/period pair described at the top of
-   this file; `Requests`, `Errors` and `Unsupported` do the same inline in the header row. `Tok/s avg
+   this file; `Requests` and the merged `Errors / Unsupported` heading do the same inline in the header
+   row. `Tok/s avg
    (%(hours)s h)` is deliberately the same message id the model browser already uses for the same
    figure, so the two pages cannot name one measurement two ways. #}
 {% macro label_tokens(window_hours, period='') %}{% if period %}{% trans %}In / Out tok{% endtrans %}{% else %}{% trans hours=window_hours %}In / Out tok ({{ hours }} h){% endtrans %}{% endif %}{% endmacro %}
@@ -126,13 +127,20 @@
           <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload (#115, #120, #348). `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch (#277), `address off` the engine-address guard (#289). A status alone is not a promise that this machine takes requests — #245 settled that disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans %}Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.{% endtrans %}">{% trans %}Active / Queued{% endtrans %}</th>
           <th title="{% trans %}The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.{% endtrans %}">{% trans %}Serving{% endtrans %}</th>
-          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the Errors and Unsupported columns beside it are slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.{% endtrans %}">{% if period %}{% trans %}Requests{% endtrans %}{% else %}{% trans hours=window_hours %}Requests ({{ hours }} h){% endtrans %}{% endif %}</th>
-          <th class="num" title="{% trans %}Failed attempts over the same period that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. A chat-only host asked for speech is not failing, so its &#8220;no such route&#8221; answers are the Unsupported column beside it instead (#234).{% endtrans %}">{% if period %}{% trans %}Errors{% endtrans %}{% else %}{% trans hours=window_hours %}Errors ({{ hours }} h){% endtrans %}{% endif %}</th>
-          <th class="num" title="{% trans %}Attempts this engine answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer, and the host is not demoted or marked degraded for it (#234). These rows are inside the Requests total and outside the Errors one: a server that cannot do speech is a fine server for chat.{% endtrans %}">{% if period %}{% trans %}Unsupported{% endtrans %}{% else %}{% trans hours=window_hours %}Unsupported ({{ hours }} h){% endtrans %}{% endif %}</th>
+          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the pair in the Errors / Unsupported column beside it are two slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.{% endtrans %}">{% if period %}{% trans %}Requests{% endtrans %}{% else %}{% trans hours=window_hours %}Requests ({{ hours }} h){% endtrans %}{% endif %}</th>
+          {#- #489: the two failure columns became one, headed on two lines, because the pair read
+              side by side cost a column of width to make a distinction a reader had to hold in their
+              head between two adjacent numbers. #234's rule — never fold a route gap into a fault
+              count — is kept by printing `faults / gaps` rather than a sum, and by leaving the
+              percentage underneath measuring faults only. The heading is one message id with the
+              break inside it: `({{ hours }} h)` on its own would ask the corpus for a fragment — a
+              string with no noun in it, which a translator cannot place and this repo's wording rule
+              exists to stop. Markup inside a trans block is what the legend already does. -#}
+          <th class="num" title="{% trans %}Written faults / route gaps over the same period. Faults are the attempts that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. Route gaps are the attempts it answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer and does not mark this one degraded for a gap. The percentage under the pair is faults over requests, so a chat-only host asked for speech moves the second count and keeps a clean rate (#234). Both counts sit inside the Requests total; neither is added to the other.{% endtrans %}">{% if period %}{% trans %}Errors / Unsupported{% endtrans %}{% else %}{% trans hours=window_hours %}Errors / Unsupported<br>({{ hours }} h){% endtrans %}{% endif %}</th>
           {#- #219: from here down are the five columns the tablet band hides, reached through each row's
               expand control below. `tablet-hide` is a stylesheet rule, not a template switch: the markup
               is identical at every width, so nothing is withheld at tablet width that desktop shows, and
-              the phone band's scrolling table keeps all thirteen columns. Each header's prose is the
+              the phone band's scrolling table keeps all twelve columns. Each header's prose is the
               macro the expansion quotes as its definition, so the two cannot drift apart. -#}
           <th class="num tablet-hide" title="{{ help_tokens(window_hours, period) }}">{{ label_tokens(window_hours, period) }}</th>
           <th class="num tablet-hide" title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</th>
@@ -209,14 +217,14 @@
                 {% endif %}
               </td>
               <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.requests | nsep }}{% endif %}</td>
+              {#- #234 held these two apart on the reasoning that a merged total would hide a
+                  chat-only host behind a clean error rate. #489 keeps that rule and stops spending a
+                  column on it: one cell, `faults / gaps`, the percentage still faults over requests.
+                  A pair, never a sum — adding them is the exact thing #234 refused. -#}
               <td class="num">
-                {% if not detail %}{{ withheld() }}{% else %}{{ s.errors | nsep }}
+                {% if not detail %}{{ withheld() }}{% else %}{{ s.errors | nsep }} / {{ s.unsupported | nsep }}
                 <span class="muted">{{ '%.1f%%' % (s.error_rate * 100) if s.error_rate is not none else '—' }}</span>{% endif %}
               </td>
-              {#- #234: a capability fact beside the fault count, deliberately not merged into it —
-                  the rate above stays the server's fault rate, so a chat-only host asked for speech
-                  reads clean on the column an operator judges a machine by. -#}
-              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.unsupported | nsep }}{% endif %}</td>
               <td class="num tablet-hide">{{ tokens_value(s, detail) }}</td>
               <td class="num tablet-hide">{{ latency_avg_value(s, detail) }}</td>
               {#- #216: the triple names its missing gate instead of printing three dashes; the
@@ -240,7 +248,7 @@
                 open, and no id is duplicated — the expansion deliberately carries none of the `live-`
                 hooks. -#}
             <tr class="tablet-more">
-              <td colspan="8">
+              <td colspan="7">
                 <details class="stats-more" data-section="stats-more-{{ s.id }}">
                   <summary title="{% trans %}Five figures this row does not show at tablet width (#219): tokens, the windowed timing average, the two EWMA columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
                   <p class="stats-more-hint">{% trans %}Tap a figure's name for what it means — the same definition the column header gives on a wider screen.{% endtrans %}</p>
@@ -313,15 +321,16 @@
     not. An em dash means only
     the other thing — nothing in the window to measure, or nothing loaded (#230) — so the two
     statements cannot read as one another.{% endtrans %}
-    {%+ trans trimmed %}<strong>Errors</strong> counts the attempts that failed and are the engine's or the router's fault
-    (an engine's own 4xx or 5xx, a transport failure where it never answered, a failed warm-up probe);
-    <strong>Unsupported</strong> counts the attempts an engine answered "no such route" to (#234).
-    Both are slices of the Requests column, and a server's error rate is Errors over Requests, so a
-    chat-only host asked for speech moves Unsupported alone — routing never demotes it for that.
-    At tablet width (#219, 641–1100 px) five of these columns are hidden and every row gains a
+    {%+ trans trimmed %}<strong>Errors / Unsupported</strong> is one cell holding two counts: the faults that
+    are the engine's or the router's fault (an engine's own 4xx or 5xx, a transport failure where it
+    never answered, a failed warm-up probe), and the attempts an engine answered "no such route" to
+    (#234). They are printed as a pair and never added, and the percentage under them is faults over
+    requests alone — so a chat-only host asked for speech moves the second number only, and the figure
+    routing is judged by stays a statement about failures (#234). Both counts sit inside the Requests
+    column. At tablet width (#219, 641–1100 px) five of these columns are hidden and every row gains a
     <strong>More figures</strong> control holding them — tokens, the timing average, the two EWMA
     columns and the pin and warm rates — each with the definition the header above it carries. The
-    numbers are the same there, only the reading order differs; the phone band shows all thirteen
+    numbers are the same there, only the reading order differs; the phone band shows all twelve
     columns in a table that scrolls.{% endtrans %}
   </p>
 {% endmacro %}

@@ -312,9 +312,11 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_or_model():
     assert cells[1] == "online"                      # health is shared: you route to it, you may know it is up
     assert cells[2] == "not shown to you"            # 3 / 7 of 8 are not the grantee's to read
     assert cells[3] == "not shown to you"            # nor which model it is batching
-    # #230: the nine withheld windowed cells read `*`, not the em dash that means "nothing in the
-    # window to measure". One glyph carrying both statements was the complaint this closes.
-    assert cells[4:13] == ["*"] * 9
+    # #230: the withheld windowed cells read `*`, not the em dash that means "nothing in the window
+    # to measure". One glyph carrying both statements was the complaint this closes. #489 merged the
+    # two failure columns, so the withheld run is eight cells wide and still runs to the row's last
+    # column: a grantee neither loses a windowed figure nor gains one.
+    assert cells[4:12] == ["*"] * 8
     assert "—" not in "".join(cells)                 # nothing on this row is left reading two ways
     assert SECRET_MODEL not in html
     # #489 reversed #206's clause about the name: a grantee may know whose machine they route to.
@@ -373,7 +375,9 @@ def test_analytics_page_hides_the_per_server_numbers_of_a_foreign_server():
     with TestClient(app) as c:
         _login_viewer(c, info, "grant")
         html = c.get("/analytics?window=24").text
-    assert _stats_row(html, info["sid"])[4:13] == ["*"] * 9   # #230: withheld, and never a dash
+    # #230: withheld, and never a dash. #489 merged the two failure columns, so the run of withheld
+    # cells is eight wide; it still reaches the row's last column, which is the point.
+    assert _stats_row(html, info["sid"])[4:12] == ["*"] * 8
 
     with TestClient(app) as c:
         _login_viewer(c, info, "peer")

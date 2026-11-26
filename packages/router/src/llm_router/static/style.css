@@ -315,10 +315,11 @@ code { background: var(--well); padding: 0.1rem 0.35rem; border-radius: 4px; fon
    so here each tile takes half the row and grows into it — the gap is 0.75rem, so half the row
    minus half a gap is what actually fits two. An odd last tile stretches across the row, which is
    the same shape the phone layout already produces. */
-/* #219: the tablet keep-list, the maintainer's decision on this ticket (comment 7480) — eight of the
-   thirteen per-server columns are what an operator glances at, and the five timing, token and rate
-   columns are figures you read deliberately. Hiding them is a rule of this band only: desktop has the
-   room for all thirteen, and the phone band's table shows all thirteen and scrolls. The hidden values
+/* #219: the tablet keep-list, the maintainer's decision on this ticket (comment 7480) — the columns
+   an operator glances at, and the five timing, token and rate columns are figures you read
+   deliberately. #219 settled the split at eight of thirteen; #489 merged the Errors and Unsupported
+   columns into one, so seven are kept of twelve. Hiding them is a rule of this band only: desktop has
+   the room for all twelve, and the phone band's table shows all twelve and scrolls. The hidden values
    stay in the DOM and are repeated inside each row's expand row, which is hidden outside this band —
    so the table markup one page serves is the same at every width, and an expansion cannot disagree
    with the column it is repeating (both come from the same template macro). `min-width: 0` on the
