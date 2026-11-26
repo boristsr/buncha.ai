@@ -42,8 +42,8 @@ weakened to make a ruled expectation pass.
 ### Facets
 
 `Q` queue shape and admission · `P` priority and ownership · `M` model thrash · `C` conversation and
-prefix thrash · `H` residency holds · `F` fairness over one warm machine · `R` refusal posture and the
-caller · `S` state across time · `E` what a machine may be believed to be
+prefix thrash · `H` model residency holds · `F` fairness over one warm machine · `R` refusal posture and
+the caller · `S` state across time · `E` what a machine may be believed to be
 
 ---
 
@@ -69,6 +69,12 @@ startability column is unpopulated on this path, which is #470.
 **Today.** The candidate walk puts startable candidates first, each group keeping its ranked order, and a
 busy candidate stays the fallback; `queue_full` falls through instead of answering (#314, landed
 2026-11-02). `routing/startability.py`, `proxy/router.py`.
+**What the rule does not see (#475).** A *resident-but-busy* machine loses to a *loadable-but-idle* one, and
+the grouping never asks what the idle start costs — which is sound, because #312's premise behind the rule
+is about a **model load** ("a load dwarfs generation speed") and not about a prefix re-prefill. Whether
+waiting one turn for the warm machine beats paying a re-prefill elsewhere is unruled and unmeasured; #352's
+`flip_*` columns already watch the same trade from the pin's side, and #475 is the instrument that puts the
+two numbers beside each other.
 **Proves it.** Witness: `tests/test_start_now_admission.py::test_startable_candidates_go_first_and_each_group_keeps_its_order`, `tests/test_shared_backlog_shadow.py::test_a_busy_engines_batch_order_is_counted_apart_from_its_gate`. No design-corpus test yet: the rule is currently green enough that a corpus test would photograph it rather than challenge it.
 
 ## SPEC-Q3 — a queue timeout is terminal
@@ -124,16 +130,21 @@ removes its pins (`routing/pins.py`) and its conversation identity (`routing/con
 ## SPEC-M1 — model time-slices: run a model long enough for its load to pay
 
 **Rule.** [SPEC-M1](routing-principles.md).
-**Status:** not built (the slices), with a rate axis ruled for retirement.
-**Today.** No slices. What exists is #400's rate axis: `model_swap_cooldown_max_swaps = 12` per
-`model_swap_cooldown_window_s = 300`, `model_swap_cooldown_s = 60.0`, `model_swap_quiet_period_s = 10.0` —
-the ruled 10 s grace is already the shipped number, so the missing piece is the slice, not the grace.
+**Status:** not built (the lease), with a rate axis ruled for retirement.
+**Today.** No lease. What exists is #400's machinery around the idea: `model_swap_quiet_period_s = 10.0` is
+the shipped ancestor of the ruled 60 s silence release, `model_swap_cooldown_s = 60.0` holds the return leg,
+and `model_swap_cooldown_max_swaps = 12` per `model_swap_cooldown_window_s = 300` is the rate backstop. The
+ruling lands as `model_lease_s = 180` plus a rename of the quiet period to `model_lease_idle_release_s = 60`
+— the maintainer chose the named pair over the smaller migration, so a settings migration and its
+doc-currency work come with it.
 **The sequencing, because getting it backwards is a regression:** a cap of 12 swaps per 300 s permits a swap
-every 25 s, so today's cap is **looser** than a 2–3 minute slice. It retires when the slice lands, not
+every 25 s, so today's cap is **looser** than a 3-minute lease. It retires when the lease lands, not
 first; #407 (no off value) is a symptom of the same shape.
-**Two slices, one undecided unit.** This entry slices a machine by **model**, SPEC-F1 by **conversation** —
-the same ruling's two faces, which must be bounded in the same unit, and #472 has not settled it (SPEC-F3).
-The 2–3 minutes are the maintainer's figure, not an implementation's.
+**Two slices, two units, one instrument.** This entry slices a machine by **model** on a clock; `SPEC-F1`
+slices it by **conversation** on replies-or-clock. They are the same bounded claim with two subjects — floor,
+window, grace, in-flight exemption, release to a waiter who has waited as long as the claim has left — so
+the implementation is one primitive, built once (#478, #480). The numbers are the maintainer's, not an
+implementation's.
 **Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **xfail (residence half)**; `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **xfail (fairness half)**. Live: `scripts/queue_guard.py` SPEC-M1 prices service order between resident-model changes with `warm_gate_ms`.
 **Measured:** **nodata** — every machine carrying traffic has `single_model_mode` off (`discovery_single_model_verdict`, #255), so the ruled shape does not occur on this fleet. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur.
 
@@ -157,15 +168,20 @@ unused (#344). It does **not** reach a request already parked on that machine �
 the walk only, so a parked waiter is granted the swap the walk would have refused (#403).
 **Proves it.** Witness: `tests/test_warm_guard.py::test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for`, `tests/test_eviction_shadow.py::test_a_resident_still_in_flight_is_not_unused`. Live: `scripts/queue_guard.py` SPEC-C1 and SPEC-H1 read the holds these guards produce.
 
-## SPEC-M4 — a rotation is recorded as a rotation
+## SPEC-M4 — a model's lease beats the ping-pong
 
 **Rule.** [SPEC-M4](routing-principles.md).
-**Status:** partial (Phase 1 records it; no ceiling ships).
+**Status:** partial — the record is built, the lease that prevents is not (#478).
 **Today.** `routing/lease.py`: a machine asked straight back to the model its last swap dropped is recorded
 as `rotation` ahead of the guard's own reason, with `shadow_lease_age_ms` carrying the interval between the
-two swaps. The precedence exists so `cooldown` does not swallow every interval a ceiling would be chosen
-from. No ceiling, because a hand-over is priced as swap time **plus** the prefix cache it discards, and the
-second term is what #413 measures and #414 asks whether a measured figure may set a default.
+two swaps; the precedence exists so `cooldown` does not swallow the intervals a number has to be chosen
+from. The other half of the prevention is already shipped and points the wrong way for the ruling:
+`model_swap_cooldown_s` (60) refuses to load back a model this machine *dropped*, which is the return leg;
+what the ruling asks for is the forward lease that keeps the *resident* model where it is. A hand-over is
+priced as swap time **plus** the prefix cache it discards, and the maintainer ruled on 2026-11-26 to ship
+authored defaults rather than wait for the second term — so #413's benchmark moves from prerequisite to
+the instrument that checks 3 minutes, and #414's question narrows to whether a benchmark may override the
+authored number by default.
 **Proves it.** Witness: `tests/test_lease_shadow.py::test_being_asked_back_to_what_the_last_swap_dropped_is_rotation`, `tests/test_lease_shadow.py::test_rotation_outranks_the_guards_own_reason`.
 
 ## SPEC-C1 — prefill thrash, and chains that outlive the machine that built them
@@ -177,6 +193,12 @@ scope and stays a hard constraint" — one candidate machine, `503 sticky_target
 is offline or disabled (`proxy/router.py`), never a flip candidate. Resumability is bounded by `conv_ttl_s`
 (1800 s), not by what the engine's cache can still answer. The ruling answers #355: a chain may re-home, it
 must not fail.
+**Whether it stays a separate mechanism is open (#476).** The chain, the pin and a residency hold are three
+claims on a warm machine, keyed on three different objects — a response id the client named, a credential,
+and a conversation the router inferred — and they fail differently: a pin's machine holds only warmth, which
+another machine can repay by paying a prefill, while a chain's machine holds the parent response itself, and
+`proxy/router.py` strips `previous_response_id` from a forwarded body rather than send an id the target
+engine never produced.
 **Proves it.** `tests/test_design_thrash.py::test_a_chain_returns_to_the_machine_that_holds_its_prefix` —
 **green control** (the pin's purpose must not regress while the hard route is relaxed);
 `test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone` — **xfail (SPEC-C1)**. Live:
@@ -187,7 +209,11 @@ conversations; **0 `sticky_target_unavailable` refusals** in that window; 646 tu
 a minute, of which 1 paid a cold load window. Pins are holding: 4,277 turns served by their pinned server
 against 69 that moved.
 
-## The residency rules
+## The model residency rules
+
+What a hold claims here is a **(machine, model) pair**, on behalf of the conversation that is warm on it. A
+**model lease** (`SPEC-M1`, `SPEC-M4`) claims the machine for the model itself and defends no conversation's
+prefix. Same instrument, two subjects, and the maintainer's reason for the longer facet name (#477).
 
 **The residency rule is a paraphrase, and it says so** where it is stated — see `routing-principles.md`.
 The fairness rulings below have a verbatim record (#472 quotes the maintainer directly); this half does not,
@@ -261,6 +287,8 @@ conversation per (machine, model), the engine time it held, and whether another 
 waiting inside it. No red simulated test is written deliberately: under rank-then-arrival, a request queued
 behind twelve others *should* wait, so a simulated monopolist could only be built by rigging the harness —
 the same division of labour as SPEC-H1–H3.
+The bound it measures changes with #480: the guard stops borrowing `conv_residency_window_s` and measures
+the ruled slice — replies, wall clock, and the floor — against knobs of its own.
 **Measured** (48 h to 2026-11-25 13:46 UTC, same instance, 6,125 rows, 8 machines with traffic): **gap** —
 2 of 8 pairs held one conversation two turns or more past the 60 s bound **while another conversation was
 refused or waiting**: 112 turns / 1,230 s on `box-anon` x qwen3.8-flash-next-unsloth-ud-iq2_xs, and
@@ -288,21 +316,22 @@ admin-API path — no tier column (#471); `--data-dir` sees it.
 ### SPEC-F3 — the slice boundary beats the connection pin, and the re-prefill it costs is intended
 
 **Rule.** [SPEC-F3](routing-principles.md).
-**Status:** decision pending — #472's open half. No test, because no rule is settled.
+**Status:** not built — the unit is ruled, the price is not.
 **Today.** No slice exists to beat anything, so today the pin and the residency window both outrank a
-boundary that has not been drawn. Two things must be ruled before this entry can carry a test:
-1. **What a slice is made of** — turns, wall-clock seconds, engine seconds, or the smaller of two. The live
-   numbers make it a real choice: a 5-turn slice is 41 s of machine time at the median on the strata boxes
-   and 375 s on `box-anon`'s slow pair, while a 60-second slice cannot bind there at all — 95 % of that pair's
-   turns are already longer than 60 s, and nothing preempts a message in flight (SPEC-Q4).
-2. **What a boundary costs** — #438 and #466: the shadow charges a hold three turns and credits one
-   re-prefill, and `conv_residency_enforce_ratio` is **0.0** live, so the router cannot currently say what
-   cutting a run short is worth. A rotation with no price is a rotation that cannot be tuned, only argued
-   about.
-
-**Proves it.** Nothing yet. When the unit is ruled, SPEC-F1's live threshold becomes that unit and a corpus
-test joins this entry; meanwhile SPEC-F1 measures runs in turns *and* engine seconds, which is
-unit-independent.
+boundary that has not been drawn. What a slice is made of was ruled on 2026-11-26: **8 replies or 60
+seconds, whichever comes first, never cut shorter than a configurable floor** — the floor's default is the
+one number still open on #472, and engine busy-seconds were considered and dropped as unconvincing. What
+remains open is what a boundary costs: #438 and #466 — the shadow charges a hold three turns and credits it
+one re-prefill, and `conv_residency_enforce_ratio` is **0.0** live, so the router cannot yet say what
+cutting a run short is worth. A rotation with no price can still be shipped; it cannot be tuned.
+**Proves it.** Nothing yet. #480 is the implementation; when it lands, `SPEC-F1`'s live threshold becomes the
+slice rather than `conv_residency_window_s`, and a corpus test joins this entry. Meanwhile `SPEC-F1`
+measures runs in turns *and* engine seconds, which is unit-independent.
+**Measured** (48 h to 2026-11-25, this instance; #472 comment 14263) — the numbers the ruling was made from:
+a 5-reply slice is 41 s of machine time at the median on the strata boxes and 375 s on `box-anon` x
+Qwen3.5-4B-MLX-8bit, while **95 %** of that pair's turns already exceed 60 s and nothing preempts a message
+in flight (`SPEC-Q4`). The third unit considered, engine busy-seconds, measured 930 s busy inside a 1,174 s
+span; the maintainer dropped it as unconvincing.
 
 ### SPEC-F4 — a newcomer gets no carve-out: under load it is refused
 

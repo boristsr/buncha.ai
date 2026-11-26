@@ -28,8 +28,30 @@ definition: it is tuned by measurement, not declared.
 ## Facets
 
 `Q` queue shape and admission · `P` priority and ownership · `M` model thrash · `C` conversation and
-prefix thrash · `H` residency holds · `F` fairness over one warm machine · `R` refusal posture and the
-caller · `S` state across time · `E` what a machine may be believed to be
+prefix thrash · `H` model residency holds · `F` fairness over one warm machine · `R` refusal posture and
+the caller · `S` state across time · `E` what a machine may be believed to be
+
+## The two thrashes, and the three claims about a warm machine
+
+Two things are expensive to move. A **prompt the engine has already read** costs again when it is sent
+somewhere else; a **model that was loaded and swapped out** costs again when it comes back. The `M`, `C`,
+`H` and `F` facets are one system seen from those two costs, and they cannot be tuned independently: a
+model swap discards the prefix cache, so model-thrash prevention tries not to pay that cost,
+prefill-thrash prevention defends exactly that thing, and `SPEC-M1`'s slices manufacture it on purpose.
+
+Three claims can be made about a warm machine, and they are keyed on three *different* objects — which is
+why they are three rules and not one:
+
+| claim | keyed on | may it make another caller wait? |
+|---|---|---|
+| `SPEC-C1` — a client's declared chain | the response id the client named | only as a consequence |
+| the **pin** | a credential and a model | **never** |
+| `SPEC-H` — a model residency hold | the conversation the router inferred | **yes — that is its entire cost** |
+
+The word for the free rung is **pinning**; **re-prefill** is what it buys down, and **prefill thrash** is
+what a fleet pays instead when conversations move between machines. A **model lease** (`SPEC-M1`,
+`SPEC-M4`) is the same kind of claim one level up: not a conversation holding a machine, but a model
+holding one.
 
 ---
 
@@ -46,7 +68,9 @@ assignment made too early, and if a machine goes offline its waiters return sile
 A request is queued only where no eligible candidate can begin it this instant; a full queue at one
 candidate falls through to the next rather than becoming the answer.
 **Decides:** fullness at the first-choice machine is not a refusal, and a busy candidate stays a
-fallback — the walk reorders, it never drops a machine a flaky peer would have cost the caller. — #314
+fallback — the walk reorders, it never drops a machine a flaky peer would have cost the caller. It answers
+"may this be parked", not "should this start cold rather than wait for the warm one": that trade is #475.
+— #314
 
 ### SPEC-Q3 — A queue timeout is terminal
 When the wait runs out the answer is "nothing in the fleet could start this in time". The waiter is not
@@ -83,12 +107,13 @@ conversation, because a shared anonymous lineage would describe nobody's actual 
 ## Model thrash
 
 ### SPEC-M1 — A model earns its load
-Run a resident model long enough for its load to pay: 2–3 minute slices, then swap and drain the other
-model's queue for the same length, with a 10 s quiet grace before a model is yielded early. The rotation
-is what replaces a rate cap.
+*"When a model is loaded, it is loaded for X minutes. If no requests come in for that model in Y seconds,
+it can be yielded early."* X = 3 minutes, Y = 60 seconds, both tunable. A model still being asked for holds
+the machine for its lease; then the other model's queue gets a turn of the same length, and that rotation is
+what replaces a rate cap.
 **Decides:** paying a model load per message is a defect; a resident model is not pushed out the moment
-another model is wanted; and the swap-rate cap retires only when the slices exist, never before them.
-— #386 ruling 4
+another model is wanted; and silence, not demand, is what ends a run early. — #386 ruling 4, maintainer
+ruling 2026-11-26 (which sets Y at 60 s where ruling 4 said 10 s)
 
 ### SPEC-M2 — A load is paid because a waiter is standing there
 Loads are paid to serve a request that is queued now. Warming ahead of demand is allowed only on a
@@ -98,18 +123,19 @@ history, and stays off until an operator asks.
 #334
 
 ### SPEC-M3 — An unworthy swap is declined before the slot, and never starves a waiter
-A swap the router can show is not worth it is refused before a slot is taken. Both swap guards release to
-a waiter that has already waited as long as the hold has left, and a model somebody is pinned to is not
-"unused".
+A swap the router can show is not worth it is refused before a slot is taken. Every swap guard — the
+ping-pong cooldown, the quiet period, and `SPEC-M1`'s lease — releases to a waiter that has already waited
+as long as the guard has left to run, and a model somebody is pinned to is not "unused".
 **Decides:** starvation outranks cache-saving, and a refusal the caller could have been told about must
 not be turned into a silent queue wait — that half is #403's decision. — #333, #344
 
-### SPEC-M4 — A rotation is recorded as a rotation
-When a machine is asked straight back to the model its last swap dropped, the record names it
-`rotation` ahead of whatever else refused it, and carries the interval between the two swaps. No ceiling
-ships until a hand-over is priced: swap time plus the prefix cache it discards.
-**Decides:** rotation is a measurable event of its own, not a symptom of cooldown — and an unpriced
-ceiling would be a routing change nobody approved. — #381, #414
+### SPEC-M4 — A model's lease beats the ping-pong
+A machine asked straight back to the model its own last swap dropped is refused while that model's lease
+stands — `SPEC-M1`'s 3 minutes, cut short by 60 seconds of nobody asking. The record names it `rotation`
+ahead of whatever else refused it, and carries the interval between the two swaps.
+**Decides:** ping-pong prevention is a lease, not a cooldown or a rate cap; a model nobody wants may be
+released before its lease ends; and the intervals stay in the ledger so the shipped number is checked
+against traffic rather than argued from memory. — #381, #414, maintainer ruling 2026-11-26
 
 ## Conversation and prefix thrash
 
@@ -122,7 +148,14 @@ cache can still answer.
 while a healthy holder still gets the chain back. It also answers #355: a chain may yield when its
 pinned server starves. — #386 ruling 3
 
-## Residency holds
+## Model residency holds
+
+What is held here is a **(machine, model) pair**, claimed by the conversation that is warm on it. The lever
+the router pulls is the model's residence on that machine — that is the thing it can decline to give up —
+and the beneficiary is one conversation's prefix. The facet is named for the lever, to keep it apart from
+a **model lease** (`SPEC-M1`, `SPEC-M4`), where the claimant is the model itself and no conversation is
+defending anything. The settings keep their `conv_residency_*` names: renaming those is a migration, not a
+rename (#477).
 
 A machine holding a model should stay with it, serving the requests that want it, for a reasonable time,
 until other factors make switching worth it — and a caller should never wait for a load on a machine when
@@ -170,9 +203,9 @@ queued afresh. — #472
 ### SPEC-F3 — A slice boundary is allowed to beat the pin
 Ending a conversation's turn costs the next visit a cold prefix, and paying that occasionally is the
 point of slicing: 1/10th or 1/100th of the time, not on every message.
-**Decides:** not yet ruled — whether a boundary may break affinity at all, and what a slice is made of:
-turns, wall-clock seconds, engine seconds, or the smaller of two. This entry has no test until #472
-answers. — #472
+**Decides:** a boundary may break affinity — nobody owns a warm machine until their slice ends — and the
+slice is 8 replies or 60 seconds, whichever comes first, never cut shorter than a configurable floor. What
+a boundary *costs* is still #438's and #466's to settle. — #472, maintainer ruling 2026-11-26
 
 ### SPEC-F4 — A newcomer gets no carve-out
 *"I would expect new conversations to either be refused or timed out. I would lean towards time out at the
