@@ -1,0 +1,715 @@
+"""The LLM catalog author (#498): the model is asked, and the code is the one that decides.
+
+Nothing here reaches a network. The pattern is the docwriter's (#109): a fake endpoint object injected
+in place of an `httpx.Client`, and every guarantee tested on the *deterministic* half — what is lifted
+out of a string before the model sees it, what a rejected answer looks like, and which answers are
+allowed into a catalog.
+
+That split is the design. A model's taste cannot be asserted, so these tests do not try: they pin the
+contract that makes a model's answer safe to commit, which is the half a translation workflow for a real
+language will reuse unchanged.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+from babel.messages.catalog import Catalog
+from babel.messages.pofile import read_po
+from scripts.locale import author, briefs
+
+from llm_router import i18n
+
+
+class _Response:
+    def __init__(self, status_code: int, payload: dict | None = None, text: str = "") -> None:
+        self.status_code = status_code
+        self._payload = payload or {}
+        self.text = text
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _Endpoint:
+    """A stand-in endpoint that answers one completion per call, in the order given.
+
+    A prepared item is either the content a model would return, or a :class:`_Response` to pass through
+    unchanged for the cases that are not a 200.
+    """
+
+    def __init__(self, answers: list) -> None:
+        self.answers = list(answers)
+        self.requests: list[dict] = []
+
+    def post(self, url, headers=None, json=None):
+        self.requests.append({"url": url, "headers": headers, "body": json})
+        assert self.answers, "the run asked more times than this endpoint was prepared to answer"
+        answer = self.answers.pop(0)
+        if isinstance(answer, _Response):
+            return answer
+        return _Response(200, {"choices": [{"message": {"content": answer}, "finish_reason": "stop"}]})
+
+    def close(self) -> None:
+        pass
+
+
+PIRATE = briefs.brief_for(i18n.PSEUDO_LOCALE)
+
+
+# --- what the model is shown, and what is kept from it --------------------------------------------
+
+def test_everything_that_is_not_prose_is_lifted_out_before_the_model_sees_it():
+    """An interpolation, a tag, an entity and a literal code span come back byte-identical.
+
+    `<code>` is lifted as a whole element and `<em>` as its tags only — the difference is the whole
+    point, and it is what a future `zh-Hans` run depends on: the words between `<em>`s are the copy,
+    and what is between `<code>`s is a string the router accepts.
+    """
+    source = 'Press <em>Edit prices</em> to save %(pct)s%% over <code>fastest</code>, 24h later'
+    guarded = author.protect(source)
+    assert "<em>" not in guarded.prose
+    assert "<code>fastest</code>" in guarded.spans
+    assert "%(pct)s" in guarded.spans and "%%" in guarded.spans
+    assert guarded.restore(guarded.prose) == source
+
+
+def test_a_message_id_that_already_carries_a_marker_of_its_own_is_refused():
+    """The marker scheme belongs to the guard, so a corpus that uses it would mis-restore silently."""
+    with pytest.raises(author.AuthorError):
+        author.protect("A label with [[P0]] in it")
+
+
+def _lines(*texts: str, unit: str = "u", forms: int | None = None) -> list[author.Line]:
+    """Lines in the shape `pack` builds them: one `protect` per line, markers numbered per line."""
+    return [
+        author.Line(unit=unit, form=index, forms=forms or len(texts), raw=text, guarded=author.protect(text))
+        for index, text in enumerate(texts)
+    ]
+
+
+def test_the_ask_numbers_the_lines_and_says_what_each_marker_stands_for():
+    """A model that does not know what `[[P0]]` is will drop it, and a dropped marker is a broken page."""
+    ask = author.user_prompt(_lines("Servers", "Sign out %(name)s?"), PIRATE)
+    assert "1. Servers" in ask
+    assert "2. Sign out [[P0]]?" in ask
+    assert "[[P0]] = %(name)s" in ask
+    assert "Pirate English" in ask
+    # The voice is the brief's, not the code's: this is the half a second locale changes.
+    assert "doubloons" in author.system_prompt(PIRATE)
+
+
+def test_a_plural_pair_is_asked_as_two_lines_that_say_which_count_each_serves():
+    ask = author.user_prompt(_lines("1 server", "%(n)s servers", forms=2), PIRATE)
+    assert "count is ONE thing" in ask
+    assert "more than one" in ask
+    assert "a flourish on the end is not a plural" in ask
+
+
+def test_each_line_is_asked_with_its_own_marker_numbering():
+    """The regression that cost 24 entries of the first full run.
+
+    Marking a batch with one number space reads tidier in the prompt and is what `Guarded.restore`
+    cannot honour: it checks an answer against *that line's* spans, so a second plural form told its
+    interpolation was `[[P1]]` answered `[[P1]]`, and the check refused a correct translation as an
+    invented placeholder. Every line now numbers from zero, and the legend is inline so there is no
+    global list to disagree with.
+    """
+    lines = _lines("<em>cold</em>", "%(count)s models · %(priced)s priced")
+    assert "[[P0]]" in lines[0].source and "[[P1]]" in lines[1].source
+    ask = author.user_prompt(lines, PIRATE)
+    # Line 2's first marker is `[[P0]]`, not `[[P2]]`: the numbering restarts, and the legend the model
+    # reads is the one that matches what `restore` will accept.
+    assert ask.index("[[P0]] = <em>") < ask.index("[[P0]] = %(count)s")
+    assert "[[P2]]" not in ask
+    # And an answer in that shape is accepted rather than refused.
+    assert not author.validate(
+        lines[1], "[[P0]] hull · [[P1]] plunder", PIRATE
+    ).reasons
+
+
+# --- what the answer has to look like -------------------------------------------------------------
+
+def test_the_answer_is_aligned_by_its_numbering_and_not_by_hope():
+    """A batch that skipped a line would hand every entry below it its neighbour's translation.
+
+    Nothing about the resulting catalog looks wrong, which is why alignment is verified rather than
+    assumed, and why a model that starts numbering at 3 is refused instead of being read positionally.
+    """
+    assert author.parse_answer("```text\n1. Ahoy\n2. Yer keys\n```", 2) == ["Ahoy", "Yer keys"]
+    assert author.parse_answer("- 1) Ahoy\n- 2) Yer keys", 2) == ["Ahoy", "Yer keys"]
+    # A long tooltip wrapped across two lines is one answer, not two.
+    assert author.parse_answer("1. Ahoy, and a long\nsentence\n2. Yer keys", 2) == [
+        "Ahoy, and a long sentence", "Yer keys"
+    ]
+    for broken in ("1. Ahoy\n3. Third", "1. Ahoy", "Ahoy\nYer keys", "3. Third\n4. Fourth"):
+        with pytest.raises(author.AuthorError):
+            author.parse_answer(broken, 2)
+
+
+def test_a_translation_that_begins_with_a_number_is_not_read_as_an_answer_number():
+    """`24 hours, arrr` is a column header's translation, not line 24 of an ask that has sixteen."""
+    assert author.parse_answer("1. 24 hours, arrr", 1) == ["24 hours, arrr"]
+
+
+# --- the checks, which are what makes a commit safe -------------------------------------------------
+
+def _line(text: str) -> author.Line:
+    return author.Line(unit=text, form=0, forms=1, raw=text, guarded=author.protect(text))
+
+
+def _refused(text: str, translation: str) -> tuple[str, ...]:
+    return author.validate(_line(text), translation, PIRATE).reasons
+
+
+def test_a_translation_that_lost_a_placeholder_is_refused():
+    """A dropped `%(name)s` is a page that prints `Scuttle the matey?` where it meant a named key."""
+    reasons = _refused("Revoke %(name)s?", "Scuttle the matey?")
+    assert len(reasons) == 1 and "markers were not carried back" in reasons[0]
+    assert "missing [[P0]]" in reasons[0]
+    assert not author.validate(_line("Revoke %(name)s?"), "Scuttle [[P0]], matey?", PIRATE).reasons
+
+
+def test_echoing_the_literal_instead_of_the_marker_is_refused():
+    """The reason the ask shows a marker and not the interpolation.
+
+    An answer that writes `%(name)s` back is *almost* right, and the temptation is to let it through.
+    It is refused because the guarantee is then situational: the same leniency for a tag lets the model
+    re-write `href` too, and a span the model retyped is not the span the code holds. The retry that
+    follows is told exactly this, in the wording the model can act on.
+    """
+    assert "markers were not carried back" in " ".join(_refused("Revoke %(name)s?", "Scuttle %(name)s?"))
+
+
+def test_a_translation_that_swapped_two_protected_spans_is_refused():
+    """`restore` happily puts markers anywhere, so this check is what keeps two values from trading places.
+
+    The contract is the **order of the non-prose spans**, not which words sit inside a tag: the model may
+    re-link whichever words it likes, but `<code>fastest</code>` printing under the column that means
+    cheapest is a page that lies.
+    """
+    source = "From <code>fastest</code> to <code>cheapest</code>"
+    reasons = _refused(source, "[[P1]] to [[P0]]")
+    assert reasons == ("protected spans moved out of order",)
+    assert not author.validate(
+        _line(source), "From [[P0]] to [[P1]], arrr", PIRATE
+    ).reasons
+
+
+def test_markup_the_line_never_had_is_refused_whether_or_not_it_was_moved():
+    """A `<b>` the model added is not a decoration, it is markup the template never declared."""
+    reasons = _refused("Servers", "Ye <b>Olde</b> Servers")
+    assert any("markup the line never had" in one for one in reasons)
+    assert any("markup characters added" in one for one in reasons)
+
+
+def test_numbers_are_not_traded_for_flavour():
+    """A header that says `24 h` and a header that says `a day` are two different measurements."""
+    assert "numbers dropped: 24" in _refused("Errors (24 h)", "Errors in a day, arrr")
+    assert "numbers added: 3" in _refused("Errors", "3 kinds o' errors, arrr")
+
+
+def test_a_term_the_locale_must_not_translate_survives_or_the_answer_is_refused():
+    """`Tok/s` is what a column says the column holds, and a locale that rewords it unlabels the figure."""
+    assert any("terms to keep" in one for one in _refused("Tok/s avg", "The mean o' speed, arrr"))
+    assert not author.validate(_line("Tok/s avg"), "Tok/s avg, arrr", PIRATE).reasons
+
+
+def test_a_translation_that_invents_a_unit_is_refused():
+    """The other half of the keep-term rule, and the one the first full run actually hit.
+
+    `Tokens` came back as `Tok/s, arrr`, and four tooltips that said "completion tokens" said
+    "completion Tok/s" — a rate printed where the page counts. A term on the keep list is a unit or a
+    product name, so it is not prose and may not move in *either* direction: putting one in where the
+    English had none makes a column claim a measurement it does not hold, which is the same failure as
+    a number appearing out of nowhere, and is refused the same way.
+    """
+    assert any("never used" in one and "Tok/s" in one for one in _refused("Tokens", "Tok/s, arrr"))
+    assert any("never used" in one for one in _refused(
+        "completion tokens over the window", "completion Tok/s o'er the window"))
+    # A term the English used stays fine, and so does a prose word that merely shares letters with one.
+    assert not author.validate(_line("Tok/s avg"), "the mean Tok/s, arrr", PIRATE).reasons
+    assert not author.validate(_line("the router asked"), "the router be askin', arrr", PIRATE).reasons
+
+
+def test_an_answer_giving_two_candidates_for_one_line_is_refused_by_name():
+    """A short fragment out of context invites `engine: [[P0]] [[P0]] engine, arrr` — two answers, one line.
+
+    Refusing it is easy; the useful part is telling the model *that* is what it did. "Put every marker
+    back" reads as a formatting complaint and the retry comes back with the same pair.
+    """
+    reasons = _refused("engine: %(label)s", "[[P0]] [[P0]] engine, arrr")
+    assert any("two answers" in one for one in reasons)
+    assert any("marker" in one for one in reasons)
+
+
+def test_an_answer_that_echoes_the_english_before_answering_is_refused():
+    """On a long tooltip the model often writes both wordings, and the parser joins them into one entry.
+
+    Not identical to the English, so the rule below misses it; within the length a sentence is allowed, so
+    that misses it too. The page would get the English sentence and its translation, which is the shape
+    #353's acceptance test — a reader can tell what they are looking at — exists to rule out.
+    """
+    source = ("How this row answers a capability question: what an operator declares here beats "
+              "what a wire was observed doing, and both beat the engine's own answer.")
+    both = (f"{source} What this row says about a capability be what an operator declares here, "
+            "and that beats what a wire was seen doin'.")
+    reasons = _refused(source, both)
+    assert any("carries the English" in one for one in reasons)
+    # Sharing a *phrase* with the English is not an echo, and a locale that had to keep a clause of a
+    # tooltip for the meaning to survive would otherwise be refused for it.
+    half = ("What an operator declares here beats what a wire was seen doin', arrr — and that is the "
+            "order o' things the page follows.")
+    assert not author.validate(_line(source), half, PIRATE).reasons
+
+
+def test_nothing_may_render_the_english_unchanged():
+    """#388's rule, and the one the maintainer kept when he freed the model to rename everything."""
+    assert "the answer is the English unchanged" in _refused("Servers", "Servers")
+    # Renaming the thing a header names is allowed: the ruling is *"No vessels in the fleet is fine"*.
+    assert not author.validate(_line("No servers yet"), "No hulls in these waters", PIRATE).reasons
+
+
+def test_a_column_header_that_comes_back_as_a_paragraph_is_refused():
+    """The surviving half of the decoration rule: a label stays a label, or the table it heads breaks."""
+    reasons = _refused("Servers", "Here lie the servers that sailed from these waters, arrr")
+    assert any("too long" in one for one in reasons)
+    # The same length is fine on a sentence, which is what the two budgets are for.
+    assert not author.validate(_line("Servers"), "Ye Olde Servers", PIRATE).reasons
+
+
+def test_an_empty_answer_is_refused_because_a_blank_cell_is_not_a_translation():
+    assert "the answer is empty" in _refused("no text", "   ")
+
+
+def test_a_sentence_gets_the_looser_budget_and_a_label_does_not():
+    """`endswith((".?", "!"))` asks whether an id ends in the literal `.?`, so prose never got its branch.
+
+    Every full stop in the corpus — 525 ids, the majority — was measured against a nav item's bound,
+    which is how a faithful 560-character rendering of a 284-character tooltip was refused as "too long
+    for what it is". The length a tooltip is, judged as though it were a column header.
+    """
+    body = "How the engine reported this model's own state on that engine"
+    assert PIRATE.budget(f"{body}.") > PIRATE.budget(f"{body}:")
+    assert PIRATE.budget(f"{body}?") > PIRATE.budget(f"{body}:")
+    assert PIRATE.budget(f"{body}!") > PIRATE.budget(f"{body}:")
+
+
+def test_an_abbreviation_of_what_the_english_spelled_out_is_not_a_lie():
+    """The one direction the keep-term rule had wrong, and the gloss that separates the two cases.
+
+    `Tokens` come back as `Tok/s, arrr`: a rate printed under a count, refused. `tokens per second` come
+    back as `Tok/s`: the same figure, shorter, allowed — a locale is entitled to the unit the rest of
+    the page uses. Only the brief knows which is which, so the difference is data.
+    """
+    assert not author.check_pair(
+        "both prefer a warm model, then live tokens per second for fastest",
+        "baith prefer a warm model, then live Tok/s for the fastest", PIRATE,
+    ).reasons
+    assert any("never used" in one for one in
+               author.check_pair("Tokens", "Tok/s, arrr", PIRATE).reasons)
+    # A product name has no gloss, so it is never a fair abbreviation of the word "router".
+    assert any("never used" in one for one in author.check_pair(
+        "the router answered this itself", "the LLM Router answered this itself", PIRATE).reasons)
+
+
+# --- the same checks on a finished pair, which is how the committed catalog is judged ---------------
+
+
+def test_a_committed_pair_is_checked_by_the_same_code_as_a_model_answer():
+    """`check_pair` is the reason a shipped file cannot drift from the rules that gated it.
+
+    The hole this closes is a *span whose contents moved*: `<code>fastest</code>` printed under the
+    column that means cheapest. Tag count and tag order are both perfect, so no marker-level check can
+    see it, and an answer that had already been restored into a catalog looked like a translation.
+    """
+    assert not author.check_pair("Strategy: <code>fastest</code>", "Strategy: <code>fastest</code>, arrr",
+                                 PIRATE).reasons
+    reasons = author.check_pair("Strategy: <code>fastest</code>",
+                               "Strategy: <code>cheapest</code>", PIRATE).reasons
+    assert any("markup the line never had" in one for one in reasons)
+    assert any("protected spans lost" in one for one in reasons)
+
+
+def test_a_committed_pair_still_refuses_a_keep_term_it_never_had():
+    """The direction the four hand-copied guards were missing, so the shipped file proves it too."""
+    reasons = author.check_pair("Tokens", "Tok/s, arrr", PIRATE).reasons
+    assert any("never used" in one and "Tok/s" in one for one in reasons)
+
+
+def test_a_plural_pair_that_only_differs_by_flourish_is_named():
+    """The rule the catalog guard reuses, stated once so both callers get the same wording.
+
+    What the singular form is caught doing is holding the English *plural word* — the shape a model
+    falls into when it decorates both halves instead of declining one of them.
+    """
+    pair = ("1 hull in these waters", "1 hulls in these waters")
+    why = author.plural_mismatch(pair, ("1 hulls in these waters, arrr",
+                                        "1 hulls in these waters, matey"))
+    assert why and "hulls" in why
+    assert not author.plural_mismatch(pair, ("one hull in these waters",
+                                             "1 hulls in these waters"))
+
+
+# --- one run of the machinery, against an injected endpoint ----------------------------------------
+
+def _batch(*texts: str) -> list[author.Line]:
+    """A unit's lines, in the shape `pack` builds them."""
+    return _lines(*texts, unit=texts[0])
+
+
+def test_a_batch_refused_on_the_first_ask_is_asked_again_with_the_reason():
+    endpoint = _Endpoint([
+        "1. Servers\n2. Keys",  # both came back as their own English
+        "1. Ye Olde Servers\n2. Yer keys",
+    ])
+    accepted, reasons, _asked = author.author_lines(
+        _batch("Servers", "Keys"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=endpoint,
+    )
+    assert accepted == ["Ye Olde Servers", "Yer keys"]
+    assert reasons == [(), ()]
+    assert len(endpoint.requests) == 2
+    retry = endpoint.requests[1]["body"]["messages"][1]["content"]
+    assert "rejected" in retry and "English unchanged" in retry
+
+
+def test_the_retry_asks_only_for_the_lines_that_failed():
+    """A batch of sixteen must not re-translate fifteen good lines because one came back wrong."""
+    endpoint = _Endpoint(["1. Servers\n2. Yer keys", "1. Ye Olde Servers"])
+    accepted, _reasons, _asked = author.author_lines(
+        _batch("Servers", "Keys"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=endpoint,
+    )
+    assert accepted == ["Ye Olde Servers", "Yer keys"]
+    assert len(endpoint.requests) == 2
+    retry = endpoint.requests[1]["body"]["messages"][1]["content"]
+    assert "Keys" not in retry, "the retry is the refused lines, not the batch again"
+    assert retry.count("1.") == 1
+
+
+def test_a_line_that_fails_every_attempt_is_left_out_rather_than_written_anyway():
+    """A refused entry costs a locale one blank string; a bad one costs a page."""
+    endpoint = _Endpoint(["1. Servers"] * author.ATTEMPTS)
+    accepted, reasons, _asked = author.author_lines(
+        _batch("Servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=endpoint,
+    )
+    assert accepted == [None]
+    assert any("English unchanged" in one for one in reasons[0])
+    assert len(endpoint.requests) == author.ATTEMPTS
+
+
+def test_a_refusal_from_the_endpoint_is_retried_and_then_reported():
+    """A 503 from a loaded router is an ordinary part of a run, not a crash and not a written entry."""
+    endpoint = _Endpoint([_Response(503, text="queue_full") for _ in range(author.ATTEMPTS)])
+    accepted, reasons, _asked = author.author_lines(
+        _batch("Servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=endpoint,
+    )
+    assert accepted == [None]
+    assert "503" in reasons[0][0]
+
+
+def test_a_plural_pair_that_differs_only_by_its_flourish_is_asked_again():
+    """`… models …, yarrr` / `… models …, arrr` passes the identical check and still prints `1 models`.
+
+    The rule reads the English pair, not the translation's taste: the word the English adds *only* in its
+    plural form may not appear in the translation of the singular. For a locale whose plural is not an
+    `-s`, that English word never shows up in its own translation and the rule says nothing.
+    """
+    pair = _batch("%(count)s model here.", "%(count)s models here.")
+    decorated = "1. [[P0]] models here, yarrr\n2. [[P0]] models here, arrr"
+    proper = "1. [[P0]] hull in these waters\n2. [[P0]] hulls in these waters"
+    endpoint = _Endpoint([decorated, proper])
+    accepted, reasons, _asked = author.author_lines(
+        pair, brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        timeout=5.0, client=endpoint,
+    )
+    assert accepted == ["%(count)s hull in these waters", "%(count)s hulls in these waters"]
+    assert all(reasons for _one in reasons[:2]), "a pair refused for its plural says so"
+    assert len(endpoint.requests) == 2
+    retry = endpoint.requests[1]["body"]["messages"][1]["content"]
+    assert "flourish" in retry and "models" in retry
+
+
+def test_a_plural_pair_that_came_back_identical_is_asked_again():
+    """The one check that needs both forms at once, and it is a live case, not a theoretical one.
+
+    Nine of this corpus's eleven plural pairs put `%(count)s` in **both** forms, so a model that answers
+    the singular and the plural with one sentence passes every per-line check and still leaves a locale
+    that says `1 model` and `5 model`. `%(n)s`-only pairs cannot do this — the plural's marker makes the
+    two restored strings differ — which is exactly why the rule has to look at the pair.
+    """
+    pair = _batch("%(count)s model · %(priced)s priced", "%(count)s models · %(priced)s priced")
+    same = "1. [[P0]] model · [[P1]] plunder\n2. [[P0]] model · [[P1]] plunder"
+    counted = "1. [[P0]] hull · [[P1]] plunder\n2. [[P0]] hulls · [[P1]] plunder"
+    endpoint = _Endpoint([same, counted])
+    accepted, reasons, _asked = author.author_lines(
+        pair, brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        timeout=5.0, client=endpoint,
+    )
+    assert accepted == ["%(count)s hull · %(priced)s plunder", "%(count)s hulls · %(priced)s plunder"]
+    assert reasons == [(), ()], "a pair that settled is not reported as refused"
+    assert len(endpoint.requests) == 2
+    retry = endpoint.requests[1]["body"]["messages"][1]["content"]
+    assert "same sentence" in retry
+
+
+# --- the catalog side -------------------------------------------------------------------------------
+
+def _pot(*ids: str | tuple[str, str]) -> Catalog:
+    pot = Catalog(project="llm-router", version="test")
+    for one in ids:
+        pot.add(one)
+    return pot
+
+
+@pytest.fixture
+def locale_dir(tmp_path, monkeypatch):
+    """A locale tree and a cache dir that are not the repo's, so a test cannot write either.
+
+    `i18n.LOCALE_DIR` is patched because `catalog_path` reads it, and `author.CACHE_DIR` because the
+    cache lives in the repo otherwise — a test that wrote it would poison the real run's resumability.
+    """
+    monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
+    monkeypatch.setattr(author, "CACHE_DIR", tmp_path / ".cache")
+    monkeypatch.setattr(
+        author.extract_mod,
+        "extract",
+        lambda: _pot("Servers", "Keys", ("1 server", "%(n)s servers")),
+    )
+    return tmp_path
+
+
+def _catalog(locale: str) -> Catalog:
+    with (i18n.catalog_path(locale)).open("rb") as handle:
+        return read_po(handle, locale=locale)
+
+
+def test_a_run_translates_the_blank_entries_and_writes_the_catalog(locale_dir):
+    endpoint = _Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert (report.translated, report.from_cache, report.settled, report.refused) == (3, 0, 0, [])
+    strings = {msg.id: msg.string for msg in _catalog(i18n.PSEUDO_LOCALE) if msg.id}
+    assert strings["Servers"] == "Ye Olde Servers"
+    assert strings[("1 server", "%(n)s servers")] == ("1 hull", "%(n)s hulls")
+    # The header says who authored the file, so nobody hand-edits something the next run rewrites.
+    assert "scripts/locale/author.py" in _catalog(i18n.PSEUDO_LOCALE).header_comment
+
+
+def test_the_run_counts_every_completion_it_asked_for_not_only_the_batches(locale_dir):
+    """A batch that failed once and settled on the retry is two calls, and the report says two.
+
+    The number a reader uses to judge what a full-corpus run cost the endpoint. Counting batches
+    instead — which is what this did — reads as though a run never retried, at the exact moment a
+    loaded fleet is the reason it did.
+    """
+    endpoint = _Endpoint([
+        "1. Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls",  # line 1 came back as its English
+        "1. Ye Olde Servers",  # the retry is the one refused line, not the batch again
+    ])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert report.translated == 3
+    assert report.calls == len(endpoint.requests) == 2, "one batch, asked twice"
+
+
+def test_a_second_run_under_the_same_brief_answers_from_the_cache_without_a_call(locale_dir):
+    """`--reauthor` after a run is the shape of a resumed run: the work is there, the asks are not."""
+    endpoint = _Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"])
+    author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                          model="gemma-test", batch=16, timeout=5.0, client=endpoint)
+    calls = len(endpoint.requests)
+    report = author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                                   model="gemma-test", batch=16, timeout=5.0, client=endpoint,
+                                   reauthor=True)
+    assert len(endpoint.requests) == calls, "the cache exists so a resumed run pays for nothing"
+    assert report.from_cache == 3 and report.translated == 0
+
+
+def test_a_plain_run_never_rewrites_what_the_last_one_wrote(locale_dir):
+    """`sync` then `author` is the daily loop, so an ordinary run must ask for nothing it already has."""
+    endpoint = _Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"])
+    author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                          model="gemma-test", batch=16, timeout=5.0, client=endpoint)
+    calls = len(endpoint.requests)
+    report = author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                                   model="gemma-test", batch=16, timeout=5.0, client=endpoint)
+    assert len(endpoint.requests) == calls
+    assert (report.translated, report.from_cache) == (0, 0)
+    assert report.settled == 3
+
+
+def test_a_cached_answer_under_a_different_model_is_not_an_answer(locale_dir):
+    """A translation this model never gave cannot be reused as an answer from it."""
+    author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                          model="gemma-test", batch=16, timeout=5.0,
+                          client=_Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"]))
+    second = _Endpoint(["1. Ahoy servers\n2. Yer keys, matey\n3. 1 hull\n4. [[P0]] hulls"])
+    report = author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                                   model="some-other-model", batch=16, timeout=5.0, client=second,
+                                   reauthor=True)
+    assert report.from_cache == 0 and report.translated == 3
+
+
+def test_a_cached_answer_under_a_different_brief_is_not_an_answer(locale_dir):
+    """The cache keys on the style brief too, so changing Pirate's voice cannot be papered over.
+
+    A stale hit here is a silent style regression: the file says it was authored under today's brief and
+    most of it was not. Re-translating is cheaper than detecting that after the fact.
+    """
+    author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                          model="gemma-test", batch=16, timeout=5.0,
+                          client=_Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"]))
+    path = author.cache_path(i18n.PSEUDO_LOCALE)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["brief"] = "a-brief-nobody-wrote-anymore"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    report = author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                                   model="gemma-test", batch=16, timeout=5.0,
+                                   client=_Endpoint(["1. Ahoy servers\n2. Yer keys, matey\n3. 1 hull\n4. [[P0]] hulls"]),
+                                   reauthor=True)
+    assert report.from_cache == 0 and report.translated == 3
+
+
+def test_a_cached_answer_the_current_checks_never_accepted_is_not_an_answer(locale_dir):
+    """The cache keys on the checks as well as the ask.
+
+    A run after a rule change would otherwise write answers straight from the cache that the new rule
+    exists to refuse — a catalog reporting 100 % under checks it never passed, which is the same lie
+    #388 found in the exemption list. `RULES_VERSION` is bumped when a check changes; this is the guard
+    that makes the bump mean something.
+    """
+    author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                          model="gemma-test", batch=16, timeout=5.0,
+                          client=_Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"]))
+    path = author.cache_path(i18n.PSEUDO_LOCALE)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["rules"] = "checks-from-before-the-rule"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    report = author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                                   model="gemma-test", batch=16, timeout=5.0,
+                                   client=_Endpoint(["1. Ahoy servers\n2. Yer keys, matey\n3. 1 hull\n4. [[P0]] hulls"]),
+                                   reauthor=True)
+    assert report.from_cache == 0 and report.translated == 3
+
+
+def test_a_cached_answer_the_current_checks_refuse_is_asked_again(locale_dir):
+    """The judge decides whether a stored answer is an answer, not only the stamp on the file.
+
+    A rule added after a run must not be bypassed by text that arrived before it. The poison here is the
+    shape the first full corpus run actually produced — `Tok/s` where the English said a count — which no
+    check refused until the run had already written it and cached it too.
+    """
+    author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                          model="gemma-test", batch=16, timeout=5.0,
+                          client=_Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"]))
+    path = author.cache_path(i18n.PSEUDO_LOCALE)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["entries"]["Keys"]["out"] = ["Tok/s, arrr"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    second = _Endpoint(["1. Keys o' yer own"])
+    report = author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
+                                   model="gemma-test", batch=16, timeout=5.0, client=second,
+                                   reauthor=True)
+    assert report.translated == 1 and report.from_cache == 2
+    assert len(second.requests) == 1, "only the poisoned answer is re-asked"
+    strings = {msg.id: msg.string for msg in _catalog(i18n.PSEUDO_LOCALE) if msg.id}
+    assert strings["Keys"] == "Keys o' yer own"
+
+
+def test_a_settled_entry_is_left_alone_and_a_fuzzy_one_is_authored_again(locale_dir):
+    """Re-running after new strings must not destroy a translation somebody else wrote (#353)."""
+    existing = Catalog(locale=i18n.PSEUDO_LOCALE)
+    existing.add("Servers", "Ye Olde Servers")  # settled
+    existing.add("Keys", "Yer keys", flags=["fuzzy"])  # Babel's guess about moved English
+    existing.add("Dashboard")  # nobody has written this
+    units = author.units_to_author(existing, reauthor=False, only=None)
+    assert [unit.key for unit in units] == ["Keys", "Dashboard"]
+    assert [unit.key for unit in author.units_to_author(existing, reauthor=True, only=None)] == [
+        "Servers",
+        "Keys",
+        "Dashboard",
+    ]
+    assert not (locale_dir / i18n.PSEUDO_LOCALE).exists(), (
+        "choosing what to author is not a write; the author had no business touching the catalog"
+    )
+
+
+def test_a_new_plural_is_on_the_todo_list_even_though_babel_fills_it():
+    """A brand-new plural carries `("", "")`, and a tuple of two empty strings is **truthy**.
+
+    `i18n.is_translated` was written against exactly this trap (#353 follow-up): read the container and
+    the entry looks finished, so a plain run skips it and the page ships a hole until someone remembers
+    to pass a flag. The author's `--reauthor` is for entries a person settled, and an empty one is
+    nobody's work.
+    """
+    merged = Catalog(locale=i18n.PSEUDO_LOCALE)
+    merged.update(_pot(("last %(n)s hour", "last %(n)s hours")))
+    fresh = merged.get(("last %(n)s hour", "last %(n)s hours"))
+    assert fresh.string == ("", ""), "Babel changed the shape this guard is written against"
+    assert [unit.forms for unit in author.units_to_author(merged, reauthor=False, only=None)] == [
+        ("last %(n)s hour", "last %(n)s hours")
+    ]
+
+
+def test_only_the_entries_asked_for_are_considered(locale_dir):
+    """`--only` is how a refusal is re-run without paying for the whole catalog again."""
+    existing = Catalog(locale=i18n.PSEUDO_LOCALE)
+    existing.add("Servers")
+    existing.add("Server keys")
+    assert [unit.key for unit in author.units_to_author(existing, reauthor=True, only="keys")] == [
+        "Server keys"
+    ]
+
+
+def test_a_locale_with_no_brief_is_refused_before_anything_is_asked(locale_dir):
+    """A model with no brief invents a register, which is worse than English, so the run refuses."""
+    with pytest.raises(author.AuthorError, match="no style brief"):
+        author.author_catalog("de", base_url="http://endpoint", api_key="sk-lr-x",
+                              model="gemma-test", timeout=5.0, client=_Endpoint([]))
+
+
+def test_a_refused_entry_is_counted_as_carried_not_as_done(locale_dir, capsys):
+    """Coverage cannot tell an entry this run authored from one it merely left standing.
+
+    A refused entry keeps the text it already had, so the catalog still reads complete — which is how a
+    file can claim 100 % while holding translations no current check ever accepted. The run's own line
+    has to carry the distinction.
+    """
+    endpoint = _Endpoint([
+        "1. Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls",  # line 1 stays English
+        "1. Servers",  # and again, on the retry that asks for that line alone
+        "1. Servers",
+    ])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert (report.translated, report.from_cache, len(report.refused)) == (2, 0, 1)
+    report.show()
+    assert "1 refused and kept what they had" in capsys.readouterr().out
+
+
+def test_a_run_that_refused_an_entry_leaves_it_untouched_and_says_so(locale_dir):
+    """Nothing a locale lacks costs as much as a locale that ships a broken string."""
+    refused = "1. Servers\n2. Keys\n3. 1 server\n4. %(n)s servers"
+    endpoint = _Endpoint([refused, refused, refused])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert report.translated == 0
+    assert {key for key, _reasons in report.refused} == {"Servers", "Keys", "1 server"}
+    assert all(reasons for _key, reasons in report.refused), "a refusal has to say why"
+    strings = {msg.id: msg.string for msg in _catalog(i18n.PSEUDO_LOCALE) if msg.id}
+    assert strings["Servers"] == ""
+    assert not author.load_cache(i18n.PSEUDO_LOCALE, model="gemma-test", brief=PIRATE), (
+        "a refused entry may not be cached, or the next run would skip it as done"
+    )

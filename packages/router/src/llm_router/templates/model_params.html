@@ -11,8 +11,8 @@
 
   {% if server_filter %}
     {# #391: the anchor stays inside the message rather than being split out. Its position is part of
-       the sentence, and gen_pirate already holds `<a href>` aside byte-for-byte, so a locale gets the
-       whole thought and the link keeps its target. #}
+       the sentence, and `scripts/locale/author.py` holds `<a href>` aside byte-for-byte, so a locale
+       gets the whole thought and the link keeps its target. #}
     <p class="muted">{% trans %}Filtered to one server — <a href="/model-params">show all servers</a>.{% endtrans %}</p>
   {% endif %}
 

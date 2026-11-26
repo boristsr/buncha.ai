@@ -42,10 +42,11 @@
    Prose that needs the horizon to make sense of itself — what a `cold` cell is short of, what a rate
    was measured over — still states it in full, in a tooltip rather than on a label. #}
 
-{# #216 again, in the #391 shape: the markers themselves. `cold` and `no text` are named in
-   `gen_pirate.STATE_WORDS` — they name a state, like `priced`, so they keep their word and wear the
-   state decoration. `*` (the withheld marker below) and the em dash `—` are **not** messages at all:
-   a glyph is punctuation, not copy, and there is no locale in which `*` has a translation. What says
+{# #216 again, in the #391 shape: the markers themselves. `cold` and `no text` are copy the page
+   prints, so they carry message ids and the locale author translates them like any other label — its
+   brief says a one-word cell marker must not come back as the English it started with. `*` (the
+   withheld marker below) and the em dash `—` are **not** messages at all: a glyph is punctuation, not
+   copy, and there is no locale in which `*` has a translation. What says
    the thing is the tooltip beside the glyph, so that is what carries the message id. #}
 
 {% macro rate_or_reason(rate, rate_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if rate is not none %}{{ rate | nsep }}{% elif rate_samples < min_samples %}<span class="muted" title="{% if period %}{% trans samples=min_samples, tokens=min_text_tokens, bounds=period, have=rate_samples %}The decode rate needs {{ samples }} served requests that each generated at least {{ tokens }} tokens in {{ bounds }}; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow.{% endtrans %}{% else %}{% trans samples=min_samples, tokens=min_text_tokens, hours=window_hours, have=rate_samples %}The decode rate needs {{ samples }} served requests that each generated at least {{ tokens }} tokens in the last {{ hours }} h; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow.{% endtrans %}{% endif %}">{% trans %}no text{% endtrans %}</span>{% else %}—{% endif %}{% endmacro %}

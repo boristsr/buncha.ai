@@ -54,7 +54,8 @@
     <a href="/servers">{% trans %}Back to servers{% endtrans %}</a> ·
     {# #391: the sentence wraps, the endpoint does not. A literal API path is not copy — a locale
        that "translated" `/servers/{id}/edits` would publish a URL that answers nothing — so the
-       path interpolates as a value and no word rule in `gen_pirate` can reach inside it. #}
+       path interpolates as a value inside `<code>`, which the locale author protects as one whole
+       span and refuses an answer that rewrote it. #}
     {% trans id=server.id %}the same rows as data for a script: <code>GET /admin/api/v1/servers/{{ id }}/edits</code>.{% endtrans %}
   </p>
 {% endblock %}
