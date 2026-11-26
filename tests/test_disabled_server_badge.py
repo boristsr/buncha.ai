@@ -319,10 +319,10 @@ def test_the_legend_says_what_the_badge_means():
             assert "out of rotation and who stopped it" in body, path
             assert "<strong>disabled</strong> is its owner's switch" in body, path
             assert "<strong>guard off</strong> the private-engine URL" in body, path
-            assert "<strong>address off</strong> the engine-address guard (#289)" in body, path
+            assert "<strong>address off</strong> the engine-address guard" in body, path
             # The sentence that keeps the two statements apart: a disabled engine still reads online,
             # because disabling is not a connection cut (#245).
-            assert "disabling is not a connection cut (#245, #348)" in body, path
+            assert "disabling is not a connection cut" in body, path
 
 
 # --------------------------------------------------------------------------- the poll

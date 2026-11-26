@@ -49,7 +49,7 @@
    the thing is the tooltip beside the glyph, so that is what carries the message id. #}
 
 {% macro rate_or_reason(rate, rate_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if rate is not none %}{{ rate | nsep }}{% elif rate_samples < min_samples %}<span class="muted" title="{% if period %}{% trans samples=min_samples, tokens=min_text_tokens, bounds=period, have=rate_samples %}The decode rate needs {{ samples }} served requests that each generated at least {{ tokens }} tokens in {{ bounds }}; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow.{% endtrans %}{% else %}{% trans samples=min_samples, tokens=min_text_tokens, hours=window_hours, have=rate_samples %}The decode rate needs {{ samples }} served requests that each generated at least {{ tokens }} tokens in the last {{ hours }} h; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow.{% endtrans %}{% endif %}">{% trans %}no text{% endtrans %}</span>{% else %}—{% endif %}{% endmacro %}
-{% macro speed_entry(prefill, decode, samples, decode_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if samples < min_samples %}<span class="muted" title="{% if period %}{% trans need=min_samples, bounds=period, have=samples %}Needs {{ need }} served requests in {{ bounds }} before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% else %}{% trans need=min_samples, hours=window_hours, have=samples %}Needs {{ need }} served requests in the last {{ hours }} h before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% endif %}">{% trans %}cold{% endtrans %}</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}{% endmacro %}
+{% macro speed_entry(prefill, decode, samples, decode_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if samples < min_samples %}<span class="muted" title="{% if period %}{% trans need=min_samples, bounds=period, have=samples %}Needs {{ need }} served requests in {{ bounds }} before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one.{% endtrans %}{% else %}{% trans need=min_samples, hours=window_hours, have=samples %}Needs {{ need }} served requests in the last {{ hours }} h before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one.{% endtrans %}{% endif %}">{% trans %}cold{% endtrans %}</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}{% endmacro %}
 {% macro speed_cell(sp, min_samples, min_text_tokens, window_hours, period='') %}{{ speed_entry(sp.prefill_tps if sp else none, sp.decode_tps if sp else none, sp.samples if sp else 0, sp.decode_samples if sp else 0, min_samples, min_text_tokens, window_hours, period) }}{% endmacro %}
 
 {# #230: a figure kept from the reader gets its own marker, `*`, and the em dash keeps exactly one
@@ -62,7 +62,7 @@
    because these columns are narrow and right-aligned: prose in nine cells would widen the table and
    make a quiet own server look like a shared one. The tooltip says the reason on the spot, and the
    legend names both markers so the page cannot disagree with itself. #}
-{% macro withheld() %}<span class="muted" title="{% trans %}Not shown to you (#206): this figure is part of how someone else's engine is running, so the router does not send it to you. It is withheld, not zero, and not a rate the window failed to measure.{% endtrans %}">*</span>{% endmacro %}
+{% macro withheld() %}<span class="muted" title="{% trans %}Not shown to you: this figure is part of how someone else's engine is running, so the router does not send it to you. It is withheld, not zero, and not a rate the window failed to measure.{% endtrans %}">*</span>{% endmacro %}
 
 {# #219: the five figures a tablet reader reaches by expanding a row, and the five visible columns
    beside them are not. Each label and each explanation is written **once**, here: the column header
@@ -139,17 +139,17 @@
     <table class="data server-stats">
       <thead>
         <tr>
-          <th title="{% trans %}The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip names the account that owns it; its capacity, load and windowed figures stay theirs.{% endtrans %}">{% trans %}Server{% endtrans %}</th>
-          <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload (#115, #120, #348). `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch (#277), `address off` the engine-address guard (#289). A status alone is not a promise that this machine takes requests — #245 settled that disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+          <th title="{% trans %}The server's label, then the slug clients address it by — the server's name, a slash, then the model. A `shared` chip names the account that owns it; its capacity, load and windowed figures stay theirs.{% endtrans %}">{% trans %}Server{% endtrans %}</th>
+          <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload. `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch, `address off` the engine-address guard. A status alone is not a promise that this machine takes requests: disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans %}Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.{% endtrans %}">{% trans %}Active / Queued{% endtrans %}</th>
-          <th title="{% trans %}The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.{% endtrans %}">{% trans %}Serving{% endtrans %}</th>
-          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the pair in the Errors / Unsupported column beside it are two slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
+          <th title="{% trans %}The model this server is batching right now, and whether its single-model gate is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown at work on that machine.{% endtrans %}">{% trans %}Serving{% endtrans %}</th>
+          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the pair in the Errors / Unsupported column beside it are two slices of this same total, never an addition to it. Out-of-queue refusals are the router's own admission decision, so no server owns that row.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
           {#- #489: the two failure columns became one, headed on two lines, because the pair read
               side by side cost a column of width to make a distinction a reader had to hold in their
               head between two adjacent numbers. #234's rule — never fold a route gap into a fault
               count — is kept by printing `faults / gaps` rather than a sum, and by leaving the
               percentage underneath measuring faults only. -#}
-          <th class="num" title="{% trans %}Written faults / route gaps over the same period. Faults are the attempts that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. Route gaps are the attempts it answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer and does not mark this one degraded for a gap. The percentage under the pair is faults over requests, so a chat-only host asked for speech moves the second count and keeps a clean rate (#234). Both counts sit inside the Requests total; neither is added to the other.{% endtrans %}">{% trans %}Errors / Unsupported{% endtrans %}</th>
+          <th class="num" title="{% trans %}Written faults / route gaps over the same period. Faults are the attempts that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. Route gaps are the attempts it answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object. The router fails over to a server that can answer and does not mark this one degraded for a gap. The percentage under the pair is faults over requests, so a chat-only host asked for speech moves the second count and keeps a clean rate. Both counts sit inside the Requests total; neither is added to the other.{% endtrans %}">{% trans %}Errors / Unsupported{% endtrans %}</th>
           {#- #219: from here down are the five columns the tablet band hides, reached through each row's
               expand control below. `tablet-hide` is a stylesheet rule, not a template switch: the markup
               is identical at every width, so nothing is withheld at tablet width that desktop shows, and
@@ -210,23 +210,23 @@
                 {% if detail %}
                   <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">{% trans cap=s.max_concurrent %}of {{ cap }}{% endtrans %}</span>
                 {% else %}
-                  <span class="muted" title="{% trans %}Not shown to you (#206): how busy someone else's engine is, and how many slots it allows, is its owner's operating picture — a shared server still tells you whether it is reachable.{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>
+                  <span class="muted" title="{% trans %}Not shown to you: how busy someone else's engine is, and how many slots it allows, is its owner's operating picture — a shared server still tells you whether it is reachable.{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>
                 {% endif %}
               </td>
               <td>
                 {% if detail %}
                   {{ s.serving_model or '—' }}
-                  {% if s.single_model_mode %}<span class="tag" title="{% trans %}Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
-                  {% if s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency (#439, bounded by #441): a long conversation keeps this server's model pair while its reply runs, briefly after it, and only up to the residency window; a request from another conversation waits for that, never past the hold cap. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
+                  {% if s.single_model_mode %}<span class="tag" title="{% trans %}Single-model mode: only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
+                  {% if s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency: a long conversation keeps this server's model pair while its reply runs, briefly after it, and only up to the residency window; a request from another conversation waits for that, never past the hold cap. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
                   {#- #333: the answer to "why is a machine with free slots refusing this model?".
                       Rendered only when the cooldown has actually bitten, so an ordinary fleet's
                       markup is unchanged; the numbers are live and in-process, like the two tiles
                       beside them, and the history is the ledger's refusal rows (#133). -#}
                   {% if s.swap_refusals or s.swap_holds %}
-                  <span class="tag" title="{% trans swaps=s.swaps_in_window, refused=s.swap_refusals, held=s.swap_holds %}Model-swap cooldown (#333) is active on this machine: {{ swaps }} router-caused model swap(s) inside its cooldown window, {{ refused }} candidate(s) passed over with 503 model_swap_cooldown in the same window, {{ held }} model(s) held out of a reload right now. Both windows and the swap cap are the Warm-handoff guard card on the Settings page.{% endtrans %}">{% trans swaps=s.swaps_in_window, refused=s.swap_refusals %}swaps {{ swaps }} &#183; refused {{ refused }}{% endtrans %}</span>
+                  <span class="tag" title="{% trans swaps=s.swaps_in_window, refused=s.swap_refusals, held=s.swap_holds %}Model-swap cooldown is active on this machine: {{ swaps }} router-caused model swap(s) inside its cooldown window, {{ refused }} candidate(s) passed over with 503 model_swap_cooldown in the same window, {{ held }} model(s) held out of a reload right now. Both windows and the swap cap are the Warm-handoff guard card on the Settings page.{% endtrans %}">{% trans swaps=s.swaps_in_window, refused=s.swap_refusals %}swaps {{ swaps }} &#183; refused {{ refused }}{% endtrans %}</span>
                   {% endif %}
                 {% else %}
-                  <span class="muted" title="{% trans %}Not shown to you (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>
+                  <span class="muted" title="{% trans %}Not shown to you: which model someone else's engine is batching right now, and whether its queue is gated.{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>
                 {% endif %}
               </td>
               <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.requests | nsep }}{% endif %}</td>
@@ -263,7 +263,7 @@
             <tr class="tablet-more">
               <td colspan="7">
                 <details class="stats-more" data-section="stats-more-{{ s.id }}">
-                  <summary title="{% trans %}Five figures this row does not show at tablet width (#219): tokens, the windowed timing average, the two live-estimate columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
+                  <summary title="{% trans %}Five figures this row does not show at tablet width: tokens, the windowed timing average, the two live-estimate columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
                   <p class="stats-more-hint">{% trans %}Tap a figure's name for what it means — the same definition the column header gives on a wider screen.{% endtrans %}</p>
                   <dl>
                     <div><dt title="{{ help_tokens(window_hours, period) }}">{{ label_tokens() }}</dt><dd>{{ tokens_value(s, detail) }}</dd></div>
@@ -294,10 +294,10 @@
        name — see the note above `disable_badge`. They stay English because the badge they name does. #}
     {%+ trans trimmed %}A second badge on the Status column says an engine is out of rotation and who stopped it:
     <strong>disabled</strong> is its owner's switch, <strong>guard off</strong> the private-engine URL
-    switch (#277), <strong>address off</strong> the engine-address guard (#289). Nothing new is routed
-    there while its running and queued work finishes on its own (#114, #124), and the health status
+    switch, <strong>address off</strong> the engine-address guard. Nothing new is routed
+    there while its running and queued work finishes on its own, and the health status
     beside it still means only what it says — a disabled engine keeps reading <em>online</em>, because
-    disabling is not a connection cut (#245, #348).{% endtrans %}
+    disabling is not a connection cut.{% endtrans %}
     {% if period %}
       {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
       <strong>Tok/s (live)</strong> is the live exponentially weighted estimate over the last few requests that
@@ -306,7 +306,7 @@
       than {{ samples }} served requests in {{ bounds }}, since an average needs {{ samples }}.
       <strong>no text</strong> means the row has served requests but fewer than {{ samples }} of them
       generated at least {{ tokens }} tokens: a shorter reply measures scheduling, not generation
-      (#216). Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
+      . Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
       traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
       are counted fleet-wide, never against a server.{% endtrans %}
     {% else %}
@@ -317,26 +317,26 @@
       than {{ samples }} served requests in the last {{ hours }} h, since an average needs {{ samples }}.
       <strong>no text</strong> means the row has served requests but fewer than {{ samples }} of them
       generated at least {{ tokens }} tokens: a shorter reply measures scheduling, not generation
-      (#216). Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
+      . Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
       traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
       are counted fleet-wide, never against a server.{% endtrans %}
     {% endif %}
     {# `*` again unquoted as a word: the legend names the glyph with the same character the cell
        prints, so the reader can match them, and `not shown to you` quotes the live cell's own words. #}
-    {%+ trans trimmed %}On a server shared with you (#206) its owner's capacity, load and windowed numbers are
+    {%+ trans trimmed %}On a server shared with you its owner's capacity, load and windowed numbers are
     withheld: live cells read <em>not shown to you</em> and measured columns read <strong>*</strong>,
     which is a figure kept from you and never a zero claiming an idle engine. The chip does name the
     account that shares it — whose machine you are routing to is yours to know, how loaded it is is
     not. An em dash means only
-    the other thing — nothing in the window to measure, or nothing loaded (#230) — so the two
+    the other thing — nothing in the window to measure, or nothing loaded — so the two
     statements cannot read as one another.{% endtrans %}
     {%+ trans trimmed %}<strong>Errors / Unsupported</strong> is one cell holding two counts: the faults that
     are the engine's or the router's fault (an engine's own 4xx or 5xx, a transport failure where it
     never answered, a failed warm-up probe), and the attempts an engine answered "no such route" to
-    (#234). They are printed as a pair and never added, and the percentage under them is faults over
+    . They are printed as a pair and never added, and the percentage under them is faults over
     requests alone — so a chat-only host asked for speech moves the second number only, and the figure
-    routing is judged by stays a statement about failures (#234). Both counts sit inside the Requests
-    column. At tablet width (#219, 641–1100 px) five of these columns are hidden and every row gains a
+    routing is judged by stays a statement about failures. Both counts sit inside the Requests
+    column. At tablet width (641–1100 px) five of these columns are hidden and every row gains a
     <strong>More figures</strong> control holding them — tokens, the timing average, the two live
     columns and the pin and warm rates — each with the definition the header above it carries. The
     numbers are the same there, only the reading order differs; the phone band shows all twelve
