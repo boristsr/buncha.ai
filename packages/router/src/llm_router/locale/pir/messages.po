@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-26 23:15+1100\n"
+"POT-Creation-Date: 2026-11-26 23:26+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -85,7 +85,7 @@ msgstr ""
 "and nay a rate the window failed to measure, arrr."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:77
-#: packages/router/src/llm_router/templates/dashboard.html:174
+#: packages/router/src/llm_router/templates/dashboard.html:173
 #: packages/router/src/llm_router/templates/requests.html:86
 msgid "In / Out tok"
 msgstr "In / Out tok, arrr"
@@ -201,8 +201,8 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/_server_stats.html:142
 #: packages/router/src/llm_router/templates/analytics.html:521
-#: packages/router/src/llm_router/templates/dashboard.html:142
-#: packages/router/src/llm_router/templates/dashboard.html:170
+#: packages/router/src/llm_router/templates/dashboard.html:141
+#: packages/router/src/llm_router/templates/dashboard.html:169
 #: packages/router/src/llm_router/templates/models.html:93
 #: packages/router/src/llm_router/templates/models.html:158
 #: packages/router/src/llm_router/templates/request_detail.html:77
@@ -231,7 +231,7 @@ msgstr ""
 "disabling leaves the health status alone, arrr."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:143
-#: packages/router/src/llm_router/templates/dashboard.html:171
+#: packages/router/src/llm_router/templates/dashboard.html:170
 #: packages/router/src/llm_router/templates/keys.html:78
 #: packages/router/src/llm_router/templates/keys.html:127
 #: packages/router/src/llm_router/templates/models.html:160
@@ -350,7 +350,7 @@ msgstr ""
 "arrr."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:160
-#: packages/router/src/llm_router/templates/dashboard.html:144
+#: packages/router/src/llm_router/templates/dashboard.html:143
 #: packages/router/src/llm_router/templates/models.html:164
 #: packages/router/src/llm_router/templates/models.html:210
 #: packages/router/src/llm_router/templates/servers.html:731
@@ -889,8 +889,8 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:187
 #: packages/router/src/llm_router/templates/analytics.html:386
 #: packages/router/src/llm_router/templates/analytics.html:437
-#: packages/router/src/llm_router/templates/dashboard.html:141
-#: packages/router/src/llm_router/templates/dashboard.html:169
+#: packages/router/src/llm_router/templates/dashboard.html:140
+#: packages/router/src/llm_router/templates/dashboard.html:168
 #: packages/router/src/llm_router/templates/model_costs.html:91
 #: packages/router/src/llm_router/templates/requests.html:78
 #: packages/router/src/llm_router/templates/servers.html:724
@@ -1258,7 +1258,7 @@ msgstr ""
 "the same rows one by one, arrr."
 
 #: packages/router/src/llm_router/templates/analytics.html:295
-#: packages/router/src/llm_router/templates/dashboard.html:172
+#: packages/router/src/llm_router/templates/dashboard.html:171
 #: packages/router/src/llm_router/templates/requests.html:81
 #: packages/router/src/llm_router/templates/servers.html:858
 msgid "Error class"
@@ -2226,7 +2226,7 @@ msgid "Dashboard"
 msgstr "Ye Olde Dashboard"
 
 #: packages/router/src/llm_router/templates/base.html:82
-#: packages/router/src/llm_router/templates/dashboard.html:111
+#: packages/router/src/llm_router/templates/dashboard.html:110
 #: packages/router/src/llm_router/templates/servers.html:5
 #: packages/router/src/llm_router/templates/servers.html:10
 msgid "Servers"
@@ -2395,35 +2395,35 @@ msgstr "Last hour, arrr"
 msgid ""
 "Bars: requests per minute (red = faults, amber = attempts an engine "
 "answered \"no such route\" to, which the router failed over rather than "
-"treating as a failure of that server (#234)) · dashed line: mean latency, "
-"own scale · minute buckets include the current (partial) minute."
+"treating as a failure of that server) · dashed line: mean latency, own "
+"scale · minute buckets include the current (partial) minute."
 msgstr ""
 "Bars: requests per minute (red = faults, amber = attempts an engine "
 "answered \"no such route\" to, which the router failed over rather than "
-"treating as a failure of dat server (#234)) · dashed line: mean latency, "
-"own scale · minute buckets include the current (partial) minute, arrr."
+"treating as a failure of dat server) · dashed line: mean latency, own scale"
+" · minute buckets include the current (partial) minute, arrr."
 
-#: packages/router/src/llm_router/templates/dashboard.html:112
+#: packages/router/src/llm_router/templates/dashboard.html:111
 msgid "Servers your keys can route to: ones you own, plus ones shared with you"
 msgstr "Servers yer keys can route to: ones ye own, plus ones shared wi' ye"
 
-#: packages/router/src/llm_router/templates/dashboard.html:112
+#: packages/router/src/llm_router/templates/dashboard.html:111
 msgid "a server you don't own is configured by its owner"
 msgstr "a server ye don' own be configured by its owner"
 
-#: packages/router/src/llm_router/templates/dashboard.html:119
+#: packages/router/src/llm_router/templates/dashboard.html:118
 msgid "No servers yet."
 msgstr "No servers in these waters, arrr."
 
-#: packages/router/src/llm_router/templates/dashboard.html:119
+#: packages/router/src/llm_router/templates/dashboard.html:118
 msgid "Register one"
 msgstr "Enlist one"
 
-#: packages/router/src/llm_router/templates/dashboard.html:126
+#: packages/router/src/llm_router/templates/dashboard.html:125
 msgid "Model speeds"
 msgstr "Model speeds, arrr"
 
-#: packages/router/src/llm_router/templates/dashboard.html:128
+#: packages/router/src/llm_router/templates/dashboard.html:127
 #, python-format
 msgid ""
 "<em>Tok/s avg</em> is this model's mean per-request rate on that server "
@@ -2433,7 +2433,7 @@ msgid ""
 "of them the row reads <em>cold</em> instead of a speed, and <em>no "
 "text</em> when fewer than that many of those replies generated at least "
 "%(speed_min_text_tokens)s tokens — a shorter reply measures scheduling, not"
-" generation (#216). Neither is a zero: a measured rate prints as a number."
+" generation. Neither is a zero: a measured rate prints as a number."
 msgstr ""
 "<em>Tok/s avg</em> be this model's mean per-request rate on dat server over"
 " the last %(speed_hours)s h, written prefill / decode — the same figures "
@@ -2442,14 +2442,13 @@ msgstr ""
 "row reads <em>cold</em> instead of a speed, and <em>no text</em> when fewer"
 " than dat many of those replies generated at least "
 "%(speed_min_text_tokens)s tokens — a shorter reply measures scheduling, nay"
-" generation (#216). Neither be a zero: a measured rate prints as a number, "
-"arrr."
+" generation. Neither be a zero: a measured rate prints as a number, arrr."
 
-#: packages/router/src/llm_router/templates/dashboard.html:143
+#: packages/router/src/llm_router/templates/dashboard.html:142
 msgid "Served"
 msgstr "Served, arrr"
 
-#: packages/router/src/llm_router/templates/dashboard.html:160
+#: packages/router/src/llm_router/templates/dashboard.html:159
 msgid ""
 "No models are advertised yet. Register a server and its models will appear "
 "here."
@@ -2457,26 +2456,26 @@ msgstr ""
 "No models be advertised yet. Register a server and its models will appear "
 "here, arrr."
 
-#: packages/router/src/llm_router/templates/dashboard.html:163
+#: packages/router/src/llm_router/templates/dashboard.html:162
 msgid "Recent activity"
 msgstr "Latest doings"
 
-#: packages/router/src/llm_router/templates/dashboard.html:168
+#: packages/router/src/llm_router/templates/dashboard.html:167
 #: packages/router/src/llm_router/templates/requests.html:74
 #: packages/router/src/llm_router/templates/servers.html:855
 msgid "Time"
 msgstr "Time, arrr"
 
-#: packages/router/src/llm_router/templates/dashboard.html:173
+#: packages/router/src/llm_router/templates/dashboard.html:172
 msgid "Latency"
 msgstr "Latency, arrr"
 
-#: packages/router/src/llm_router/templates/dashboard.html:175
+#: packages/router/src/llm_router/templates/dashboard.html:174
 #: packages/router/src/llm_router/templates/request_detail.html:83
 msgid "Streamed"
 msgstr "Streamed, arrr"
 
-#: packages/router/src/llm_router/templates/dashboard.html:197
+#: packages/router/src/llm_router/templates/dashboard.html:196
 msgid "No requests logged yet."
 msgstr "No requests logged in the ship's book, arrr."
 
@@ -2519,16 +2518,16 @@ msgstr ""
 #: packages/router/src/llm_router/templates/digest.html:33
 msgid ""
 "Every figure here is summed by the database rather than fetched row by row,"
-" so the page costs the same over a quiet hour and over a storm of refusals "
-"(#338). It holds counts only: no request body, no key name, and no account "
-"is shown — the row-by-row detail, including identities where you are "
-"allowed them, stays on the request log."
+" so the page costs the same over a quiet hour and over a storm of refusals."
+" It holds counts only: no request body, no key name, and no account is "
+"shown — the row-by-row detail, including identities where you are allowed "
+"them, stays on the request log."
 msgstr ""
 "Every figure here be summed by the database rather than fetched row by row,"
 " so the page plunder the same over a quiet hour and over a storm of "
-"refusals (#338). It holds counts on'y: no request body, no key name, and no"
-" ship be shown — the row-by-row detail, including identities where ye be "
-"allowed them, stays on the request log, arrr."
+"refusals. It holds counts on'y: no request body, no key name, and no ship "
+"be shown — the row-by-row detail, including identities where ye be allowed "
+"them, stays on the request log, arrr."
 
 #: packages/router/src/llm_router/templates/digest.html:36
 msgid ""
@@ -6733,13 +6732,12 @@ msgstr "More about %(label)s (%(key)s), arrr"
 msgid ""
 "The setting's display name, with an `overridden` chip when a stored value "
 "has replaced the environment default. Its `?` badge carries the settings "
-"key, the environment variable it falls back to, and what changing it does "
-"(#205)."
+"key, the environment variable it falls back to, and what changing it does."
 msgstr ""
 "The setting's display name, wi' an `overridden` chip when a stored value "
 "has replaced the environment default. Its `?` badge carries the settings "
-"key, the environment variable it falls back to, and what changing it does "
-"(#205), arrr."
+"key, the environment variable it falls back to, and what changing it does, "
+"arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:20
 msgid "Setting"
@@ -6751,14 +6749,13 @@ msgid ""
 " has been saved, otherwise the environment default in the column beside it."
 " Saving writes an override; Reset removes it and falls back. A credential "
 "is never shown as its value: the box stays empty, an empty submission keeps"
-" the stored one, and the line under it says whether one is set (#325)."
+" the stored one, and the line under it says whether one is set."
 msgstr ""
 "What the router be using fer this key right now: the stored override if one"
 " has been saved, otherwise the environment default in the column beside it."
 " Saving writes an override; Reset removes it and falls back. A credential "
 "be ne'er shown as its value: the box stays empty, an empty submission keeps"
-" the stored one, and the line under it says whether one be set (#325), "
-"arrr."
+" the stored one, and the line under it says whether one be set, arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:21
 msgid "Value"
@@ -6801,14 +6798,13 @@ msgid ""
 "The value this key takes when nothing is stored: what the process read from"
 " its environment at startup, or the built-in default if the variable was "
 "never set. Reset returns the key to exactly this (§10). For a credential "
-"the column only says a value is set in the environment, never what it is "
-"(#325)."
+"the column only says a value is set in the environment, never what it is."
 msgstr ""
 "The value this key takes when nothing be stored: what the process read from"
 " its environment at startup, or the built-in default if the variable was "
 "ne'er set. Reset returns the key to exactly this (§10). Fer a credential "
-"the column on'y says a value be set in the environment, ne'er what it be "
-"(#325), arrr."
+"the column on'y says a value be set in the environment, ne'er what it be, "
+"arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:24
 msgid "Env default"
@@ -6972,8 +6968,7 @@ msgid ""
 "order: a <code>?lang=</code> on the URL, the visitor's own choice on their "
 "Profile page, the language they last switched to from the top bar, and what"
 " their browser advertises. This one decides for the visitor who does none "
-"of those, and only from the languages this build ships catalogs for (#353, "
-"#378)."
+"of those, and only from the languages this build ships catalogs for."
 msgstr ""
 "How this instance presents itself. The name ye set here appears before the "
 "project name in the page header and on the public landing page. The landing"
@@ -6983,8 +6978,7 @@ msgstr ""
 "a <code>?lang=</code> on the URL, the visitor's own choice on their Profile"
 " page, the tongue they last switched to from the top bar, and what their "
 "browser advertises. This one decides fer the visitor who does none of "
-"those, and on'y from the languages this build ships catalogs fer (#353, "
-"#378), arrr."
+"those, and on'y from the languages this build ships catalogs fer, arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:219
 msgid ""
@@ -7006,7 +7000,7 @@ msgid ""
 "restart: a command generated after an edit carries the new values. Whether "
 "an engine may point at a private or loopback address used to be asked on "
 "this card: it is a security question rather than a deployment detail, so it"
-" now sits on the Security posture card above (#279)."
+" now sits on the Security posture card above."
 msgstr ""
 "The agent image and its container-name base shape the Docker command "
 "generated fer a tunnel server. The public URL be dat command's callback "
@@ -7014,7 +7008,7 @@ msgstr ""
 "restart: a command generated after an edit carries the new values. Whether "
 "an engine may point at a private or loopback address used to be asked on "
 "this card: it be a security question rather than a deployment detail, so it"
-" now sits on the Security posture card above (#279), arrr."
+" now sits on the Security posture card above, arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:273
 msgid "Upstream key encryption"
@@ -7194,29 +7188,29 @@ msgstr "Ye Olde Notifications"
 msgid ""
 "The notification bus delivers events to whichever providers are configured:"
 " the built-in <code>log</code> one, and Gotify once its URL and app token "
-"are filled in on this card — the next event uses whatever you save (#325). "
-"The token is write-only: this page only says that one is set, so type a "
-"value to replace it, leave the box empty to keep the stored one, and Reset "
-"falls back to the environment default. Enable Notifications is the bus's "
-"own on/off — off means no provider is called at all, whatever the other "
-"boxes say. The rest choose which events you hear about, and the fields "
-"underneath say who gets told: providers turned off by name, the servers "
-"that receive server-scoped events, and where Gotify is dialled. How often "
-"the bus runs, the storm guard and the spike thresholds are tuning constants"
-" and sit under <em>Advanced</em> at the bottom of this page (#251)."
+"are filled in on this card — the next event uses whatever you save. The "
+"token is write-only: this page only says that one is set, so type a value "
+"to replace it, leave the box empty to keep the stored one, and Reset falls "
+"back to the environment default. Enable Notifications is the bus's own "
+"on/off — off means no provider is called at all, whatever the other boxes "
+"say. The rest choose which events you hear about, and the fields underneath"
+" say who gets told: providers turned off by name, the servers that receive "
+"server-scoped events, and where Gotify is dialled. How often the bus runs, "
+"the storm guard and the spike thresholds are tuning constants and sit under"
+" <em>Advanced</em> at the bottom of this page."
 msgstr ""
 "The notification bus delivers events to whichever providers be configured: "
 "the built-in <code>log</code> one, and Gotify once its URL and app token be"
-" filled in on this card — the next event uses whatever ye save (#325). The "
-"token be write-on'y: this page on'y says dat one be set, so type a value to"
-" replace it, leave the box empty to keep the stored one, and Reset falls "
+" filled in on this card — the next event uses whatever ye save. The token "
+"be write-on'y: this page on'y says dat one be set, so type a value to "
+"replace it, leave the box empty to keep the stored one, and Reset falls "
 "back to the environment default. Enable Notifications be the bus's own "
 "on/off — off means no provider be called at all, whatever the other boxes "
 "say. The rest choose which events ye hear about, and the fields underneath "
 "say who gets told: providers turned off by name, the servers dat receive "
 "server-scoped events, and where Gotify be dialled. How often the bus runs, "
 "the storm guard and the spike thresholds be tuning constants and sit under "
-"<em>Advanced</em> at the bottom of this page (#251), arrr."
+"<em>Advanced</em> at the bottom of this page, arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:425
 msgid "Alerts are not reaching this address."
@@ -7233,22 +7227,22 @@ msgid ""
 "reason it would not have reached anyone (no URL, no app token), "
 "<em>disabled</em> by the master switch or by name, or <em>failed</em> with "
 "the answer it got. It goes to the providers directly rather than through "
-"the bus, so a full queue or the storm guard cannot swallow the answer "
-"(#390) — which also means it is not a rehearsal of a real alert: it does "
-"not wait for an event, and it does not check the per-event switches, only "
-"that the channel itself carries traffic. Press it after every change to the"
-" URL or the token."
+"the bus, so a full queue or the storm guard cannot swallow the answer — "
+"which also means it is not a rehearsal of a real alert: it does not wait "
+"for an event, and it does not check the per-event switches, only that the "
+"channel itself carries traffic. Press it after every change to the URL or "
+"the token."
 msgstr ""
 "Asks every provider — <code>log</code> and Gotify — to take one probe event"
 " now, and reports each one back: <em>sent</em>, <em>skipped</em> wi' the "
 "reason it would nay have reached anyone (no URL, no app token), "
 "<em>disabled</em> by the master switch or by name, or <em>failed</em> wi' "
 "the answer it got. It goes to the providers directly rather than through "
-"the bus, so a full queue or the storm guard cannot swallow the answer "
-"(#390) — which also means it be nay a rehearsal of a real alert: it does "
-"nay wait fer an event, and it does nay check the per-event switches, on'y "
-"dat the channel itself carries traffic. Press it after every change to the "
-"URL or the token, arrr."
+"the bus, so a full queue or the storm guard cannot swallow the answer — "
+"which also means it be nay a rehearsal of a real alert: it does nay wait "
+"fer an event, and it does nay check the per-event switches, on'y dat the "
+"channel itself carries traffic. Press it after every change to the URL or "
+"the token, arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:466
 msgid "Vulnerability disclosure"
@@ -7257,16 +7251,16 @@ msgstr "Vulnerability disclosure, arrr"
 #: packages/router/src/llm_router/templates/settings.html:467
 msgid ""
 "Where people tell you about a vulnerability. Whatever you set here is "
-"published at <code>/.well-known/security.txt</code> (#281), a path anyone "
-"can ask for with no credential, so this value is public — and leaving it "
-"blank publishes nothing: that path answers 404, which is the honest answer "
-"for a deployment with no stated channel."
+"published at <code>/.well-known/security.txt</code>, a path anyone can ask "
+"for with no credential, so this value is public — and leaving it blank "
+"publishes nothing: that path answers 404, which is the honest answer for a "
+"deployment with no stated channel."
 msgstr ""
 "Where people tell ye about a vulnerability. Whatever ye set here be "
-"published at <code>/.well-known/security.txt</code> (#281), a path anyone "
-"can ask fer wi' no credential, so this value be public — and leaving it "
-"blank publishes nothing: dat path answers 404, which be the honest answer "
-"fer a deployment wi' no stated channel, arrr."
+"published at <code>/.well-known/security.txt</code>, a path anyone can ask "
+"fer wi' no credential, so this value be public — and leaving it blank "
+"publishes nothing: dat path answers 404, which be the honest answer fer a "
+"deployment wi' no stated channel, arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:473
 msgid ""
@@ -7276,7 +7270,7 @@ msgid ""
 "worth deciding on purpose rather than by default. <code>http://</code> is "
 "refused outright — a disclosure report usually carries a working proof of "
 "an unpatched flaw, and plain HTTP sends it unencrypted, the same transport "
-"the Servers page warns about (#284)."
+"the Servers page warns about."
 msgstr ""
 "A <code>mailto:</code> address be the safer value: it be on'y an address. "
 "An <code>https://</code> URL advertises an endpoint on yer own "
@@ -7284,7 +7278,7 @@ msgstr ""
 " deciding on purpose rather than by default. <code>http://</code> be "
 "refused outright — a disclosure report usually carries a working proof of "
 "an unpatched flaw, and plain HTTP sends it unencrypted, the same transport "
-"the Servers page warns about (#284), arrr."
+"the Servers page warns about, arrr."
 
 #: packages/router/src/llm_router/templates/settings.html:480
 msgid ""

@@ -17,11 +17,11 @@
     <table class="data settings-table">
       <thead>
         <tr>
-          <th title="{% trans trimmed %}The setting's display name, with an `overridden` chip when a stored value has replaced the environment default. Its `?` badge carries the settings key, the environment variable it falls back to, and what changing it does (#205).{% endtrans %}">{% trans %}Setting{% endtrans %}</th>
-          <th title="{% trans trimmed %}What the router is using for this key right now: the stored override if one has been saved, otherwise the environment default in the column beside it. Saving writes an override; Reset removes it and falls back. A credential is never shown as its value: the box stays empty, an empty submission keeps the stored one, and the line under it says whether one is set (#325).{% endtrans %}">{% trans %}Value{% endtrans %}</th>
+          <th title="{% trans trimmed %}The setting's display name, with an `overridden` chip when a stored value has replaced the environment default. Its `?` badge carries the settings key, the environment variable it falls back to, and what changing it does.{% endtrans %}">{% trans %}Setting{% endtrans %}</th>
+          <th title="{% trans trimmed %}What the router is using for this key right now: the stored override if one has been saved, otherwise the environment default in the column beside it. Saving writes an override; Reset removes it and falls back. A credential is never shown as its value: the box stays empty, an empty submission keeps the stored one, and the line under it says whether one is set.{% endtrans %}">{% trans %}Value{% endtrans %}</th>
           <th title="{% trans trimmed %}What the control accepts — `bool`, an integer, a float, a string, or a comma-separated list. The type is what the value is parsed as before anything else reads it (§10).{% endtrans %}">{% trans %}Type{% endtrans %}</th>
           <th title="{% trans trimmed %}The bounds this key accepts. A submitted value outside them is refused outright: the save comes back naming the key as `Invalid value for` it and nothing is written, so a mistyped number cannot quietly widen a guard. A character cap is stated in words; an em dash means the key declares no bounds.{% endtrans %}">{% trans %}Range{% endtrans %}</th>
-          <th title="{% trans trimmed %}The value this key takes when nothing is stored: what the process read from its environment at startup, or the built-in default if the variable was never set. Reset returns the key to exactly this (§10). For a credential the column only says a value is set in the environment, never what it is (#325).{% endtrans %}">{% trans %}Env default{% endtrans %}</th>
+          <th title="{% trans trimmed %}The value this key takes when nothing is stored: what the process read from its environment at startup, or the built-in default if the variable was never set. Reset returns the key to exactly this (§10). For a credential the column only says a value is set in the environment, never what it is.{% endtrans %}">{% trans %}Env default{% endtrans %}</th>
           <th></th>
         </tr>
       </thead>
@@ -55,7 +55,7 @@
                       Set, and hidden.
                     {% else %}
                       Set, but this router cannot read it: it sits on an encryption key that is no
-                      longer in the environment (#247). Type the value again, or put that key back
+                      longer in the environment. Type the value again, or put that key back
                       in <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>.
                     {% endif %}
                   </div>
@@ -175,7 +175,7 @@
         has not chosen one of their own, and four things outrank it, in order: a <code>?lang=</code> on the
         URL, the visitor's own choice on their Profile page, the language they last switched to from the top
         bar, and what their browser advertises. This one decides for the visitor who does none of those, and
-        only from the languages this build ships catalogs for (#353, #378).
+        only from the languages this build ships catalogs for.
       {% endtrans %}</p>
       <div class="deployment-grid">
         {% for f in branding %}
@@ -237,7 +237,7 @@
         Neither needs a restart: a command generated after an edit carries the new values.
         Whether an engine may point at a private or loopback address used to be asked on this card: it
         is a security question rather than a deployment detail, so it now sits on the Security posture
-        card above (#279).
+        card above.
       {% endtrans %}</p>
       <div class="deployment-grid">
         {% for f in deployment %}
@@ -379,14 +379,14 @@
       <p class="muted">{% trans trimmed %}
         The notification bus delivers events to whichever providers are configured: the built-in
         <code>log</code> one, and Gotify once its URL and app token are filled in on this card — the
-        next event uses whatever you save (#325). The token is write-only: this page only says that
+        next event uses whatever you save. The token is write-only: this page only says that
         one is set, so type a value to replace it, leave the box empty to keep the stored one, and
         Reset falls back to the environment default. Enable Notifications is the bus's own on/off —
         off means no provider is called at all, whatever the other boxes say. The rest choose which
         events you hear about, and the fields underneath say who gets told: providers turned off by
         name, the servers that receive server-scoped events, and where Gotify is dialled. How often
         the bus runs, the storm guard and the spike thresholds are tuning constants and sit under
-        <em>Advanced</em> at the bottom of this page (#251).
+        <em>Advanced</em> at the bottom of this page.
       {% endtrans %}</p>
       <div class="settings-group">
         {% for f in notify_toggles %}
@@ -438,7 +438,7 @@
         each one back: <em>sent</em>, <em>skipped</em> with the reason it would not have reached
         anyone (no URL, no app token), <em>disabled</em> by the master switch or by name, or
         <em>failed</em> with the answer it got. It goes to the providers directly rather than through
-        the bus, so a full queue or the storm guard cannot swallow the answer (#390) — which also
+        the bus, so a full queue or the storm guard cannot swallow the answer — which also
         means it is not a rehearsal of a real alert: it does not wait for an event, and it does not
         check the per-event switches, only that the channel itself carries traffic. Press it after
         every change to the URL or the token.
@@ -466,7 +466,7 @@
       <h2>{% trans %}Vulnerability disclosure{% endtrans %}</h2>
       <p class="muted">{% trans trimmed %}
         Where people tell you about a vulnerability. Whatever you set here is published at
-        <code>/.well-known/security.txt</code> (#281), a path anyone can ask for with no credential, so
+        <code>/.well-known/security.txt</code>, a path anyone can ask for with no credential, so
         this value is public — and leaving it blank publishes nothing: that path answers 404, which is the
         honest answer for a deployment with no stated channel.
       {% endtrans %}</p>
@@ -475,7 +475,7 @@
         URL advertises an endpoint on your own infrastructure that any stranger can reach without signing
         in, which is worth deciding on purpose rather than by default. <code>http://</code> is refused
         outright — a disclosure report usually carries a working proof of an unpatched flaw, and plain HTTP
-        sends it unencrypted, the same transport the Servers page warns about (#284).
+        sends it unencrypted, the same transport the Servers page warns about.
       {% endtrans %}</p>
       <p class="muted">{% trans trimmed %}
         The file also carries an <code>Expires:</code> stamp one year out, recomputed on every response, so
