@@ -15,7 +15,7 @@ Run it when you want a number, not on a schedule:
     python -m scripts.queue_guard --baseline out.json                       # what moved since then
     python -m scripts.queue_guard --strict                                  # exit 1 on any gap
 
-Eleven checks, one per ruled behaviour, sharing their ids with the corpus and with
+Twelve checks, one per ruled behaviour, sharing their ids with the corpus and with
 `docs/routing-spec.md` so a ticket, a test and a live number all name the same thing:
 
   SPEC-Q1  one global queue feeding the machines as slots free up
@@ -26,7 +26,10 @@ Eleven checks, one per ruled behaviour, sharing their ids with the corpus and wi
   SPEC-H1  a residency hold ends when the machine stops changing hands
   SPEC-H2  a declined hold names the arrival's own reason
   SPEC-H3  the price gate sees the holds it exists to price
-  SPEC-F1  fairness: conversations wanting one warm machine take it in bounded slices
+  SPEC-F1  fairness: conversations wanting one warm machine take it in bounded slices (the unit of a
+           slice is ruled — #480 — and this check says which half of it bound a run first)
+  SPEC-F3  whether that ruled unit can bind at all on a machine whose replies are longer than the
+           clock, and what a cut costs (#480's pre-flight read)
   SPEC-F2  priority decides, and a residency hold does not cancel it
   SPEC-R1  refusal posture: only the fleet bound turns a caller away
   SPEC-S1  the routing scores survive a restart
@@ -34,13 +37,17 @@ Eleven checks, one per ruled behaviour, sharing their ids with the corpus and wi
 `SPEC-H1`–`H3` are the residency rule's three measured defects (#446, #465, #466). The ruling they are
 measured against has no verbatim record yet — see the residency section of `docs/routing-spec.md` — so
 they report what the mechanism did, and the tickets carry what to do about it. `SPEC-F1`–`F2` do have a
-verbatim ruling, quoted from #472; what remains open there is the *unit* of a slice, not the rotation.
+verbatim ruling (#472), and #480 ruled the *unit* of a slice: 8 replies or 60 s of ownership, whichever
+comes first, never cut before 3 replies. What is still open there is what a boundary **costs** — the
+re-prefill price of cutting a run short (#438, #466) — which is why a rotation can be shipped and not
+yet tuned.
 
 Each check states the ruling, the measurement, and a verdict:
 
   `match` the fleet is behaving as ruled;
   `gap`   the fleet is not — this is the design expectation failing on real traffic;
-  `info`  a number worth tracking, where the ruling names no bound to check against;
+  `info`  a number worth tracking: the ruling names no bound to check against, or names one the code
+          does not implement yet, so there is no behaviour to compare it with (`SPEC-F3`);
   `nodata` this instance's ledger cannot answer it, with the reason.
 
 Two data paths, because the two ways to reach a router see different amounts. The **ledger** path
@@ -94,6 +101,9 @@ DEFAULT_HOLD_CAP_S = 300.0           # conv_residency_hold_cap_s, when the reade
 DEFAULT_WINDOW_S = 60.0              # conv_residency_window_s: the bound on one conversation's turn
 DEFAULT_MODEL_LEASE_S = 180.0         # #478 / SPEC-M1: "a model is loaded for 3 minutes". No setting yet.
 DEFAULT_MODEL_LEASE_RELEASE_S = 60.0  # …and Y: it may be yielded early after 60 s of nobody asking for it
+DEFAULT_SLICE_REPLIES = 8            # #480 / SPEC-F3: a conversation's run of service ends at 8 replies …
+DEFAULT_SLICE_S = 60.0               # … or 60 s of ownership, whichever comes first …
+DEFAULT_SLICE_FLOOR_REPLIES = 3      # … and never before 3 replies, whatever the clock says
 
 MATCH, GAP, INFO, NODATA = "match", "gap", "info", "nodata"
 
@@ -725,8 +735,7 @@ def _lease_evidence(unleased: dict[str, dict[str, Any]], lease_s: float, total_r
 
 def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict[str, Any], *,
                        min_turns_per_swap: float, max_swaps_per_hour: float,
-                       lease_s: float = DEFAULT_MODEL_LEASE_S,
-                       release_s: float = DEFAULT_MODEL_LEASE_RELEASE_S) -> Check:
+                       lease_s: float, release_s: float) -> Check:
     """SPEC-M1 / SPEC-M4: a machine should hold its model for a lease, not for one request.
 
     Two numbers, one per half of the ruling. `turns / loads` is the amortisation read — the same one the
@@ -1120,10 +1129,12 @@ def _pair_turns(rows: list[Row]) -> dict[tuple[int, str | None], list[Row]]:
 def _runs(turns: list[Row]) -> list[dict[str, Any]]:
     """Unbroken runs of one conversation on a pair, and the machine time each one occupied.
 
-    `engine_ms` sums served latency, so it is the part of the machine the run actually held; `span_s`
-    is wall clock from the run's first turn starting to its last ending, which includes whatever the
-    caller spent between turns. A slice ruling is a claim about the first, and #472's open question is
-    about which of the two (or neither) the bound should be written in.
+    `ends` is the end of every reply in service order, which is what a slice boundary has to be walked
+    on: the ruled bound (#480) fires **at a reply**, because a message already generating is never cut
+    off (`SPEC-Q4`). `engine_ms` sums served latency — the part of the machine the run actually held —
+    and stays as context: #480 considered it as a unit and dropped it, so it is reported and never a
+    bound. `span_s` is wall clock from the run's first reply starting to its last ending, including
+    whatever the caller spent between replies, which is what "60 seconds of ownership" is written in.
     """
     runs: list[dict[str, Any]] = []
     for r in turns:
@@ -1134,10 +1145,42 @@ def _runs(turns: list[Row]) -> list[dict[str, Any]]:
             run["turns"] += 1
             run["engine_ms"] += r.latency_ms or 0
             run["span_s"] = end_s - run["from_s"]
+            run["ends"].append(end_s)
         else:
             runs.append({"conv": conv, "turns": 1, "engine_ms": r.latency_ms or 0,
-                         "from_s": r.start_s, "span_s": (r.latency_ms or 0) / 1000.0})
+                         "from_s": r.start_s, "span_s": (r.latency_ms or 0) / 1000.0,
+                         "ends": [end_s]})
     return runs
+
+
+def _slice_ruling(slice_replies: int, slice_s: float, floor_replies: int) -> str:
+    """#472's rotation with #480's ruled unit, as the guard states it."""
+    return (f"A gets a slice, then B, then C, then back to A; nobody holds the machine while others "
+            f"wait (#472). A slice is {slice_replies} replies or {slice_s:.0f} s of ownership, whichever "
+            f"comes first, and is never cut before {floor_replies} replies (#480).")
+
+
+def _slice_boundary(run: dict[str, Any], *, slice_replies: int, slice_s: float,
+                    floor_replies: int) -> dict[str, Any] | None:
+    """The first reply at which the ruled slice said *end here*, or None if it never got to say so.
+
+    The floor is not a rounding rule, it is the reason this walk skips the first replies: on a slow
+    machine the clock can never bind mid-run (`box-anon` x Qwen3.5-4B-MLX-8bit: a median reply of 75.6 s,
+    95 % of them over 60 s — #472 comment 14263), so without a floor the bound would fire after every
+    single reply and a rotation would mean a re-prefill per message. Below the floor a run is **not**
+    over its slice, however long it took.
+    """
+    for n, end_s in enumerate(run["ends"], start=1):
+        if n < floor_replies:
+            continue
+        elapsed_s = end_s - run["from_s"]
+        over_replies = n >= slice_replies
+        over_clock = elapsed_s >= slice_s
+        if over_replies or over_clock:
+            fired = ("replies and wall clock" if over_replies and over_clock
+                     else "replies" if over_replies else "wall clock")
+            return {"at_reply": n, "elapsed_s": round(elapsed_s, 1), "bound": fired}
+    return None
 
 
 def _sat_out(turns: list[Row]) -> dict[str, int]:
@@ -1181,27 +1224,38 @@ def _demand_by_model(rows: list[Row]) -> dict[str | None, list[Row]]:
     return out
 
 
-def _contended(runs: list[dict[str, Any]], demand: list[Row], sid: int,
-               window_s: float) -> dict[str, Any]:
-    """The runs past the bound that a boundary could have stopped, and the waiting demand on each.
+def _slice_read(runs: list[dict[str, Any]], demand: list[Row], sid: int, *, slice_replies: int,
+                slice_s: float, floor_replies: int) -> dict[str, Any]:
+    """Runs that went on past their slice, what the slice said, and who was waiting while they did.
 
-    Only runs of **two or more turns** count. A single turn longer than the bound is not a monopoly: a
-    message is never preempted (shipped rule, and #446's measurement of why), so on a pair whose p50
-    turn is 75 s — `box-anon` x Qwen3.5-4B-MLX-8bit measures exactly that — every turn on that machine is
-    "over the bound" and none of them is anything a slice could have shortened. Counting those would
-    report a slow machine as an unfair one, which is the opposite of what #472 is about. They are
-    reported separately as `single_turn_over_window`, because that number is what makes a wall-clock
-    slice unenforceable and belongs in the open half of the ruling (SPEC-F3).
+    A run is over its slice when it continued **past the reply the boundary fired at** — the run kept
+    the machine after the bound had already permitted a hand-over. A run that ends at the boundary is
+    the mechanism working, not a violation, which is why the bound is written as a walk over replies
+    (`_slice_boundary`) rather than as a comparison against the run's total length.
+
+    Only runs that reached the floor can violate anything: below it the router is *not allowed* to cut,
+    so those runs are counted separately as `runs_over_clock_under_floor`. On this fleet that number is
+    not a rounding detail — on `box-anon` x Qwen3.5-4B-MLX-8bit, where a reply's p50 is 75 s, 58 of 443
+    replies individually exceed 60 s, and a clock-only bound would call every one of them a monopoly.
 
     Two kinds of waiting evidence, because the ledger sees them differently. A refusal for the same model
-    anywhere in the fleet is the strongest signal: a conversation asked for this model and was turned
-    away while this pair was owned. Weaker, and only counted when it is on *this* machine, is a request
-    that queued here — the fleet's own `queue_wait_ms`, which says the caller wanted this box and waited
-    for it. Anything else (a caller that waited and was then placed elsewhere) is this window's offered
-    load, not a slice violation, so it is not counted.
+    anywhere in the fleet is the strongest signal: a conversation asked for this model and was turned away
+    while this pair was owned. Weaker, and only counted when it is on *this* machine, is a request that
+    queued here — the fleet's own `queue_wait_ms`, which says the caller wanted this box and waited for
+    it. Anything else (a caller that waited and was then placed elsewhere) is this window's offered load,
+    not a slice violation, so it is not counted.
     """
-    over = [r for r in runs if r["turns"] >= 2 and r["engine_ms"] > window_s * 1000.0]
-    for run in over:
+    fired: dict[str, int] = {}
+    over: list[dict[str, Any]] = []
+    for run in runs:
+        boundary = _slice_boundary(run, slice_replies=slice_replies, slice_s=slice_s,
+                                   floor_replies=floor_replies)
+        run["slice_bound_fired"] = boundary["bound"] if boundary else None
+        run["slice_overrun_replies"] = (run["turns"] - boundary["at_reply"]) if boundary else 0
+        if not boundary or run["turns"] <= boundary["at_reply"]:
+            continue
+        over.append(run)
+        fired[boundary["bound"]] = fired.get(boundary["bound"], 0) + 1
         until = run["from_s"] + run["span_s"]
         span = [r for r in demand if run["from_s"] <= r.start_s < until
                 and str(r.conversation_id) != run["conv"]]
@@ -1211,34 +1265,44 @@ def _contended(runs: list[dict[str, Any]], demand: list[Row], sid: int,
         run["waited_here_rows"] = here
         run["waiting_rows"] = refused + here
     contended = sum(1 for r in over if r["waiting_rows"])
-    worst = max(over, key=lambda r: r["waiting_rows"], default=None)
+    worst = max(over, key=lambda r: (r["waiting_rows"], r["slice_overrun_replies"]), default=None)
     return {"runs_over": len(over), "runs_over_contended": contended, "worst_over": worst,
-            "single_turn_over_window": sum(1 for r in runs
-                                           if r["turns"] == 1 and r["engine_ms"] > window_s * 1000.0)}
+            "bound_fired": fired,
+            "worst_overrun_replies": (worst or {}).get("slice_overrun_replies", 0),
+            "runs_over_clock_under_floor": sum(
+                1 for r in runs
+                if r["span_s"] > slice_s and r["turns"] < floor_replies)}
 
 
-def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]],
-                   knobs: dict[str, Any]) -> Check:
+def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict[str, Any], *,
+                   slice_replies: int, slice_s: float, floor_replies: int) -> Check:
     """SPEC-F1: conversations that want the same warm machine take it in turns, in bounded slices.
 
-    The ruling (#472) is a rotation — A has a slice, then B, then C, then back to A — and what it
-    settles is that a conversation may not keep a machine while others wait. What it does not settle is
-    the *unit* of a slice, so this measures run length against the only bound already on the books,
-    `conv_residency_window_s` (#439): the longest unbroken stretch of ownership a residency hold may
-    protect. A run past it is reported as a gap only where other conversations were waiting during it;
-    the run-length numbers are printed either way, because the day the unit is ruled, this check changes
-    its threshold and nothing else.
+    The ruling (#472) is a rotation — A has a slice, then B, then C, then back to A — and #480 ruled
+    what a slice **is**: 8 replies or 60 seconds of ownership, whichever comes first, never cut before
+    3 replies. So this no longer borrows `conv_residency_window_s` as the bound. The clock half reads
+    that setting when the router has one, because #480 extends it rather than replacing it; the reply
+    half is the ruled pair of numbers, with nothing on the Settings page behind them yet.
+
+    A run is a violation when it kept the machine **past the reply where the boundary said end** (see
+    `_slice_boundary`), and it is a *gap* only where another conversation was refused or waiting during
+    it: a long run with nobody else asking is inefficient at worst, and calling it unfair sends someone
+    to fix a machine that has nothing to fix. The run-length numbers print either way.
     """
-    window_s = float(knobs.get("conv_residency_window_s") or DEFAULT_WINDOW_S)
-    source = ("the router's own setting" if knobs.get("conv_residency_window_s")
-              else f"assumed default {DEFAULT_WINDOW_S:.0f} s; this reader cannot see the router")
+    clock_knob = knobs.get("conv_residency_window_s")
+    slice_s = float(clock_knob or slice_s)
+    slice_source = (f"the router's own `conv_residency_window_s` ({slice_s:.0f} s) — the clock #480 adds "
+                    "a reply dimension to" if clock_knob is not None else
+                    "the ruled 60 s (#480): this reader cannot see the router's "
+                    "`conv_residency_window_s`, so the ruling's number is the bound")
+    reply_source = (f"the ruled {slice_replies} replies and {floor_replies}-reply floor (#480): no "
+                    "setting for the reply dimension exists yet")
     pairs = {key: value for key, value in _pair_turns(rows).items()
              if len({str(r.conversation_id) for r in value}) >= 2}
     if not pairs:
         return Check(
             spec="SPEC-F1", title="a warm machine takes its conversations in turns",
-            ruling="A gets a time slice, then B, then C, then back to A; nobody holds the machine while "
-                   "others wait (#472).",
+            ruling=_slice_ruling(slice_replies, slice_s, floor_replies),
             how="the served-turn order per (machine, model): the longest unbroken run of one "
                 "conversation, the engine time it held, and whether anything else was asking",
             verdict=NODATA, summary="no (machine, model) pair in the window carried two conversations",
@@ -1248,18 +1312,22 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]],
     demand = _demand_by_model(rows)
     per_pair: list[dict[str, Any]] = []
     gaps = 0
+    fired_totals: dict[str, int] = {}
     for (sid, model), turns in pairs.items():
         runs = _runs(turns)
-        contention = _contended(runs, demand.get(model, []), sid, window_s)
+        slices = _slice_read(runs, demand.get(model, []), sid, slice_replies=slice_replies,
+                             slice_s=slice_s, floor_replies=floor_replies)
         held = _sat_out(turns)
-        if contention["runs_over_contended"]:
+        if slices["runs_over_contended"]:
             gaps += 1
+        for reason, count in slices["bound_fired"].items():
+            fired_totals[reason] = fired_totals.get(reason, 0) + count
         engine = sum(r["engine_ms"] for r in runs)
         monopolised = sum(r["engine_ms"] for r in runs if r["turns"] >= 5)
         sliceable = [r for r in runs if r["turns"] >= 2]
         longest = max(sliceable, key=lambda r: r["engine_ms"], default={"turns": 0, "engine_ms": 0,
                                                                         "span_s": 0.0})
-        worst_over = contention["worst_over"]
+        worst_over = slices["worst_over"]
         per_pair.append({
             "pair": f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
             "turns": len(turns),
@@ -1267,57 +1335,200 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]],
             "longest_run_turns": longest["turns"],
             "longest_run_engine_s": round(longest["engine_ms"] / 1000.0, 1),
             "longest_run_span_s": round(longest["span_s"], 1),
-            "runs_over_bound": contention["runs_over"],
-            "runs_over_while_others_waited": contention["runs_over_contended"],
+            "runs_past_slice": slices["runs_over"],
+            "runs_past_slice_while_others_waited": slices["runs_over_contended"],
+            "slice_bound_fired": slices["bound_fired"],
+            "worst_overrun_replies": slices["worst_overrun_replies"],
             "worst_over_waiting_rows": (worst_over or {}).get("waiting_rows", 0),
             "worst_over_refused_rows": (worst_over or {}).get("refused_rows", 0),
-            "single_turn_over_window": contention["single_turn_over_window"],
+            "worst_over_span_s": round((worst_over or {}).get("span_s", 0.0), 1),
+            "runs_over_clock_under_floor": slices["runs_over_clock_under_floor"],
             "held_arrivals": held["held_rows"],
             "held_worst_sat_out_turns": held["worst_sat_out_turns"],
             "held_worst_sat_out_conversations": held["worst_sat_out_conversations"],
             "engine_in_runs_of_5plus": round(monopolised / engine, 4) if engine else None,
         })
-    per_pair.sort(key=lambda p: (-p["runs_over_while_others_waited"], -p["longest_run_engine_s"]))
+    per_pair.sort(key=lambda p: (-p["runs_past_slice_while_others_waited"], -p["longest_run_engine_s"]))
     worst = per_pair[0]
     loneliest = max(per_pair, key=lambda p: p["held_worst_sat_out_turns"])
-    verdict = GAP if gaps else (INFO if any(p["runs_over_bound"] for p in per_pair) else MATCH)
+    total_over = sum(p["runs_past_slice"] for p in per_pair)
+    under_floor = sum(p["runs_over_clock_under_floor"] for p in per_pair)
+    verdict = GAP if gaps else (INFO if total_over else MATCH)
+    which_bound = ", ".join(f"{k} {v}" for k, v in sorted(fired_totals.items())) or "nothing"
     summary = (
-        f"{gaps} of {len(pairs)} pair(s) held by one conversation for two turns or more past the "
-        f"{window_s:.0f} s ownership bound *while other conversations were waiting*: worst is "
-        f"{worst['pair']} at {worst['longest_run_turns']} turns / {worst['longest_run_engine_s']} s of "
-        f"the machine, with {worst['worst_over_refused_rows']} refusal(s) and "
+        f"{gaps} of {len(pairs)} pair(s) kept the machine past the reply their slice ended at, "
+        f"{total_over} overrun run(s) in all, while another conversation was refused or waiting: worst "
+        f"is {worst['pair']} at {worst['worst_over_span_s']} s, {worst['worst_overrun_replies']} "
+        f"repl{'y' if worst['worst_overrun_replies'] == 1 else 'ies'} past its boundary, with "
+        f"{worst['worst_over_refused_rows']} refusal(s) and "
         f"{worst['worst_over_waiting_rows'] - worst['worst_over_refused_rows']} waiter(s) for that model "
-        f"inside the run. A held caller watched up to {loneliest['held_worst_sat_out_turns']} other "
-        f"turns ({loneliest['held_worst_sat_out_conversations']} different conversations') on "
-        f"{loneliest['pair']}"
+        f"inside the run. Which bound fired: {which_bound}. "
+        f"{under_floor} run(s) ran over {slice_s:.0f} s without reaching the {floor_replies}-reply floor, "
+        f"so no bound was available to them. A held caller watched up to "
+        f"{loneliest['held_worst_sat_out_turns']} other turns "
+        f"({loneliest['held_worst_sat_out_conversations']} different conversations') on {loneliest['pair']}"
         if gaps else
-        f"no pair held the machine for two turns or more past the {window_s:.0f} s bound while others "
-        f"were waiting; worst sliceable run is {worst['longest_run_turns']} turns / "
-        f"{worst['longest_run_engine_s']} s on {worst['pair']}, and a held caller watched up to "
-        f"{loneliest['held_worst_sat_out_turns']} other turns")
+        f"no pair kept the machine past its slice boundary while others were waiting; "
+        f"{total_over} overrun run(s) with nobody else asking; longest sliceable run "
+        f"{worst['longest_run_turns']} replies / {worst['longest_run_span_s']} s on {worst['pair']}, "
+        f"and a held caller watched up to {loneliest['held_worst_sat_out_turns']} other turns")
     return Check(
         spec="SPEC-F1", title="a warm machine takes its conversations in turns",
-        ruling="A gets a time slice, then B, then C, then back to A; nobody holds the machine while "
-               "others wait (#472).",
-        how=f"the served-turn order per (machine, model): unbroken runs of **two turns or more** and "
-            f"the engine time they held, against `conv_residency_window_s = {window_s:.0f} s` "
-            f"({source}), and refusals or waiters for that model inside each run",
+        ruling=_slice_ruling(slice_replies, slice_s, floor_replies),
+        how="the served-turn order per (machine, model), walked reply by reply: the reply at which the "
+            f"ruled boundary ({slice_replies} replies / {slice_s:.0f} s / floor {floor_replies} replies) "
+            "first permitted a hand-over, how many replies the run went on past it, and refusals or "
+            "waiters for that model inside the run. Which bound fired is reported, because the ruling "
+            "says whichever comes first and a fleet should say which one it is living under",
         verdict=verdict,
         summary=summary,
-        metrics={"window_s": window_s, "window_source": source, "pairs": len(pairs),
-                 "pairs_over_while_waited": gaps, "worst_pairs": per_pair[:5]},
+        metrics={"slice_replies": slice_replies, "slice_s": slice_s,
+                 "slice_floor_replies": floor_replies, "clock_source": slice_source,
+                 "reply_source": reply_source, "pairs": len(pairs),
+                 "pairs_over_while_waited": gaps, "runs_past_slice": total_over,
+                 "bound_fired": fired_totals, "runs_over_clock_under_floor": under_floor,
+                 "worst_pairs": per_pair[:5]},
         hints=["run length is a fairness read, not a throughput one: the monopolist is usually the "
                "*efficient* caller, which is why #438/#466's missing prefill price is what makes this "
                "hard to settle in code rather than in the ledger",
-               "runs of one turn are excluded from the bound: a message is never preempted, so a "
-               "single 340 s turn is a slow machine, not an unfair one. single_turn_over_window "
-               "counts them — where that number is large, a slice measured in seconds cannot bind "
-               "at all, which is the open half of #472 (SPEC-F3)",
-               "engine_in_runs_of_5plus is the share of machine time inside runs of five turns or "
+               f"`runs_over_clock_under_floor` ({under_floor}) is the floor doing its job: below "
+               f"{floor_replies} replies the router is not allowed to cut, so a slow pair's long runs are "
+               "reported, not counted as unfair. On `box-anon` x Qwen3.5-4B-MLX-8bit a reply's p50 is 75 s "
+               "and 95 % of replies already exceed 60 s (#472 comment 14263), so without the floor the "
+               "clock would fire after every message and a rotation would mean a re-prefill per message",
+               "engine_in_runs_of_5plus is the share of machine time inside runs of five replies or "
                "more: 52-57 % measured on this fleet's strata boxes over 48 h",
-               "the slice's unit is still open (#472): a wall-clock slice is one turn whatever its "
-               "length on a slow pair — `box-anon` x Qwen3.5-4B-MLX-8bit measures a 75 s p50 turn, so "
-               "95 % of its turns already overshoot a 60 s slice"],
+               f"the reply half of the bound has no setting to read: {reply_source}. The clock half is "
+               f"{slice_source}"],
+    )
+
+
+def _earliest_cut(run: dict[str, Any], *, floor_replies: int) -> float | None:
+    """The first moment a boundary was *allowed* to cut this run, measured from its first reply.
+
+    None when the run never reached the floor: below it the router is not permitted to cut at all, so
+    no moment exists. This is the number that says whether the ruled 60 s half can bind on a pair at
+    all — on a machine whose replies are 75 s each, the third reply lands at 225 s, and a 60 s bound
+    has nothing to fire on.
+    """
+    if len(run["ends"]) < floor_replies:
+        return None
+    return round(run["ends"][floor_replies - 1] - run["from_s"], 1)
+
+
+def check_slice_boundary(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict[str, Any], *,
+                         slice_replies: int, slice_s: float,
+                         floor_replies: int) -> Check:
+    """SPEC-F3: would the ruled slice boundary actually bind on this fleet, and what would it cost?
+
+    A pre-flight read, not a compliance one, and it can only be that today: #480's boundary is not in
+    the code, so there is no behaviour to compare against the ruling and no verdict of `match` or `gap`
+    is honest. What this measures instead is whether the ruled numbers **could** be enforced as
+    written, pair by pair, and it is the measurement #480 was opened to settle: a boundary fires *at a
+    reply* (a message in flight is never cut off, `SPEC-Q4`), so on a pair whose replies are longer
+    than the clock bound the only number that can bind is the floor, and the slice's real length is
+    `floor_replies` replies however the seconds read.
+
+    The cost half is reported as what the ledger does **not** have: no column prices a prefix a cut
+    discards. The closest quantity on the books is `residency_saved_ms` — the credit a residency hold
+    books for a prefix it *kept* — which is the same money with the opposite sign and is only written
+    where a hold could have been made, which today means almost nowhere (`conv_residency_enforce_ratio`
+    0.0, #438 and #466). A boundary that rotates conversations without that price is a rotation that
+    pays an unbudgeted bill, which is why #480 ships the shape and not the tuning.
+    """
+    pairs = _pair_turns(rows)
+    if not pairs:
+        return Check(
+            spec="SPEC-F3", title="a slice boundary, measured against what a reply costs",
+            ruling=_slice_ruling(slice_replies, slice_s, floor_replies),
+            how="per (machine, model): how long a reply takes, the earliest wall clock at which the "
+                "ruled floor permits a cut, and whether the clock half can bind before that moment",
+            verdict=NODATA, summary="no (machine, model) pair in the window carried two conversations",
+            hints=["widen the window", "conversation identity needs conversation telemetry on"],
+        )
+
+    clock_knob = knobs.get("conv_residency_window_s")
+    window_s = float(clock_knob or DEFAULT_WINDOW_S)
+    per_pair: list[dict[str, Any]] = []
+    for (sid, model), turns in pairs.items():
+        runs = _runs(turns)
+        durations = sorted((r.latency_ms or 0) / 1000.0 for r in turns)
+        cuts = [c for c in (_earliest_cut(r, floor_replies=floor_replies) for r in runs) if c is not None]
+        longest_reply = durations[-1] if durations else 0.0
+        p50_reply = statistics.median(durations) if durations else 0.0
+        median_cut = statistics.median(cuts) if cuts else None
+        per_pair.append({
+            "pair": f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
+            "turns": len(turns),
+            "conversations": len({str(r.conversation_id) for r in turns}),
+            "reply_s_p50": round(p50_reply, 1),
+            "reply_s_p95": round(durations[int(0.95 * (len(durations) - 1))], 1) if durations else 0.0,
+            "reply_s_max": round(longest_reply, 1),
+            "replies_over_clock": sum(1 for d in durations if d >= slice_s),
+            "earliest_cut_s_median": median_cut,
+            "earliest_cut_s_min": min(cuts) if cuts else None,
+            "clock_bound_binds": (median_cut is not None and median_cut <= slice_s),
+            "slice_replies_would_bind": len(runs) > 0 and max(r["turns"] for r in runs) >= slice_replies,
+        })
+    per_pair.sort(key=lambda p: (p["earliest_cut_s_median"] is None,
+                                 -(p["earliest_cut_s_median"] or 0.0)))
+    binds = sum(1 for p in per_pair if p["clock_bound_binds"])
+    floor_only = [p for p in per_pair if not p["clock_bound_binds"]]
+    no_floor = sum(1 for p in per_pair if p["earliest_cut_s_median"] is None)
+    credited = sum(r.residency_saved_ms or 0 for r in rows if r.residency_saved_ms)
+    credited_rows = sum(1 for r in rows if r.residency_saved_ms)
+    worst = floor_only[0] if floor_only else per_pair[0]
+    with_cut = [p for p in per_pair if p["earliest_cut_s_median"] is not None]
+    fastest = min(with_cut, key=lambda p: p["earliest_cut_s_median"]) if with_cut else per_pair[0]
+    enforceable = _share(binds, len(per_pair))
+    worst_cut = worst["earliest_cut_s_median"]
+    served = sum(p["turns"] for p in per_pair)
+    over_clock = sum(p["replies_over_clock"] for p in per_pair)
+    return Check(
+        spec="SPEC-F3", title="a slice boundary, measured against what a reply costs",
+        ruling=_slice_ruling(slice_replies, slice_s, floor_replies),
+        how="per (machine, model): the reply-duration distribution, and the earliest wall clock at "
+            f"which the {floor_replies}-reply floor permits a cut. A boundary fires at a reply, so "
+            "where that moment is later than the clock bound, the clock half is inoperative there and "
+            "the floor is the number that decides how long a slice is",
+        verdict=INFO,
+        summary=(f"{binds} of {len(per_pair)} pair(s) can reach {slice_s:.0f} s of ownership before "
+                 f"{floor_replies} replies, so the clock half of the ruled boundary can bind there. On "
+                 f"{len(floor_only) - no_floor} the floor costs more than that, so the floor is the "
+                 f"bound and not the clock; on {no_floor} no run in the window even reached "
+                 f"{floor_replies} replies, so a boundary would never have fired there at all. Worst is "
+                 f"{worst['pair']}: a reply's p50 is {worst['reply_s_p50']:.1f} s, p95 "
+                 f"{worst['reply_s_p95']:.1f} s, longest {worst['reply_s_max']:.1f} s, so the earliest "
+                 f"cut the floor permits is {(worst_cut or 0.0):.0f} s — "
+                 f"{(worst_cut or 0.0) / slice_s:.1f}x the {slice_s:.0f} s bound. {over_clock} of "
+                 f"{served} served replies individually exceed {slice_s:.0f} s. The cost half is "
+                 f"unbudgeted: {_fmt_ms(credited)} of prefix value is credited in this window across "
+                 f"{credited_rows} row(s), and nothing prices the prefix a cut discards"),
+        metrics={"slice_replies": slice_replies, "slice_s": slice_s,
+                 "slice_floor_replies": floor_replies,
+                 "clock_source": (f"the router's own `conv_residency_window_s` ({window_s:.0f} s)"
+                                  if clock_knob is not None else
+                                  f"the shipped default {DEFAULT_WINDOW_S:.0f} s; #480 has no setting "
+                                  "of its own yet"),
+                 "pairs": len(per_pair), "pairs_where_clock_binds": binds,
+                 "pairs_floor_costs_more_than_clock": len(floor_only) - no_floor,
+                 "pairs_no_run_reached_the_floor": no_floor,
+                 "enforceable_share": enforceable, "worst_pairs": per_pair[:6],
+                 "residency_saved_ms_credited": credited, "credited_rows": credited_rows},
+        hints=["`info` and not `match` or `gap` on purpose: #480's boundary does not exist in the "
+               "routing code yet, so there is no behaviour to compare with the ruling. This is the "
+               "measurement that decides whether the ruled numbers can be enforced as written, and it "
+               "becomes a compliance read in the commit that ships the boundary",
+               "`earliest_cut_s_median` is what the floor costs in machine time: on a pair whose "
+               f"replies run {worst['reply_s_p50']:.0f} s, {floor_replies} replies are already "
+               f"{(worst_cut or 0.0):.0f} s of ownership, so a {slice_s:.0f} s slice is physically one "
+               "reply there and the floor, not the clock, is what a slice means",
+               "which is also why #480 kept the floor a setting rather than a constant: on a fast pair "
+               f"({fastest['pair']}: reply p50 {fastest['reply_s_p50']:.1f} s) the clock half does the "
+               "work, and a fleet with both shapes needs both numbers tunable",
+               "the re-prefill price a boundary pays has no column in the ledger (#438, #466): "
+               "`residency_saved_ms` is the same money for the opposite action, and it is written only "
+               "where a hold was possible, so its total here prices the *keeps*, never the cuts"],
     )
 
 
@@ -1526,7 +1737,10 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                            lease_s=args.model_lease_s, release_s=args.model_lease_release_s),
         check_prefill_thrash(rows, cold_resume_ms=args.cold_resume_ms),
         *check_residency_rules(rows, args.knobs),
-        check_fairness(rows, meta, args.knobs),
+        check_fairness(rows, meta, args.knobs, slice_replies=args.slice_replies,
+                       slice_s=args.slice_seconds, floor_replies=args.slice_floor_replies),
+        check_slice_boundary(rows, meta, args.knobs, slice_replies=args.slice_replies,
+                             slice_s=args.slice_seconds, floor_replies=args.slice_floor_replies),
         check_priority_holds(rows, args.knobs),
         check_refusals(rows),
         check_score_persistence(rows, gap_s=args.restart_gap_s, boots=boots),
@@ -1611,6 +1825,16 @@ def main() -> None:
     parser.add_argument("--model-lease-release-s", type=float, default=DEFAULT_MODEL_LEASE_RELEASE_S,
                         help=f"SPEC-M1 silence release that justifies an early hand-over "
                              f"(default {DEFAULT_MODEL_LEASE_RELEASE_S}, the #478 ruling)")
+    parser.add_argument("--slice-replies", type=int, default=DEFAULT_SLICE_REPLIES,
+                        help=f"SPEC-F1/SPEC-F3 replies a conversation's run of service ends at "
+                             f"(default {DEFAULT_SLICE_REPLIES}, the #480 ruling)")
+    parser.add_argument("--slice-seconds", type=float, default=DEFAULT_SLICE_S,
+                        help=f"SPEC-F1/SPEC-F3 wall clock a run of service ends at (default "
+                             f"{DEFAULT_SLICE_S}, the #480 ruling). The router's own "
+                             f"`conv_residency_window_s` wins when this reader can see it")
+    parser.add_argument("--slice-floor-replies", type=int, default=DEFAULT_SLICE_FLOOR_REPLIES,
+                        help=f"SPEC-F1/SPEC-F3 replies below which a run may not be cut "
+                             f"(default {DEFAULT_SLICE_FLOOR_REPLIES}, the #480 ruling)")
     parser.add_argument("--cold-resume-ms", type=float, default=DEFAULT_COLD_RESUME_MS,
                         help="a warm-gate window above this says a prefix was lost")
     parser.add_argument("--restart-gap-s", type=float, default=300.0,
