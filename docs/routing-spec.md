@@ -514,7 +514,8 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 
 | Ticket | Asks | Where it touches |
 |---|---|---|
-| #472 | What a conversation's slice is made of — turns, wall-clock seconds, engine seconds, or the smaller of two — and where a bounded slice sits against the connection pin | SPEC-F1's bound, all of SPEC-F3, and by extension SPEC-M1's model slice and SPEC-H1's window. The rotation, the priority ruling and the no-carve-out ruling are **answered** (SPEC-F1, F2, F4); only the unit is open |
+| #475 | Is waiting one turn on a warm machine ever cheaper than starting now on a machine that must re-prefill? | SPEC-Q2's blind spot, and the price #480's slice boundary pays. #438 and #466 are the measurements it needs: the shadow charges a hold three turns and credits one re-prefill, and `conv_residency_enforce_ratio` is 0.0 live |
+| #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3. The recommendation on the ticket is to keep the three keys separate and share only the bounded-claim primitive; **no ruling recorded yet** |
 | #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — making it bind turns a refusal the caller could have had into a queue wait |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
 | #375 | Is a single-model engine's last-served model a residency fact, or only a hint? | SPEC-M1, SPEC-H1, SPEC-E4 |
@@ -522,6 +523,11 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 | #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered by ruling 3** (yes); needs the answer posted before the ticket closes |
 | #413 | Benchmark at registration; a benchmark button | SPEC-S1, SPEC-M4: a persistent score and a measured score are two answers to the same question |
 | #431, #432, #435, #410 | Queue and admission shaping from earlier runs | SPEC-Q3, SPEC-R1, `routing.md` §6 |
+
+**#472 is no longer on this list** (it was, until 2026-11-26): all four of its rulings are answered — the
+rotation (SPEC-F1), priority decides (SPEC-F2), no carve-out for a newcomer (SPEC-F4), and the unit of a
+slice, 8 replies or 60 s whichever comes first and never before 3 replies (SPEC-F3). #480 and #478 carry
+those as mechanisms, and what remains open there is a *measurement* question (#438, #466), not a decision.
 
 ---
 
