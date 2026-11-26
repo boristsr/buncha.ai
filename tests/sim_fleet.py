@@ -535,21 +535,34 @@ class SimFleet:
         """Drop the process's routing memory the way a restart does.
 
         `metrics_registry`, `scheduler_registry`, `last_used_registry` and the conversation tree are
-        all in-memory; the pin table is the one that is re-read from the database, so it is
-        reloaded rather than cleared — a restart that forgot the pins too would be a different
-        failure than the one SPEC-S1 is about.
+        all in-memory; the pin table and the EWMA scores are the two that a restart reads back from
+        the database, so they are flushed and reloaded rather than cleared — a restart that forgot
+        them too would be a different failure than the one SPEC-S1 is about.
+
+        The flushes come first because that is what the process does: `main.py` writes one final
+        metrics snapshot and one final pin flush during shutdown (#490 and #396). Skipping them makes
+        the sim a crash, not a deploy — and a pin or a score that the process would have written is
+        exactly the state the test is asking whether the router keeps.
         """
         from llm_router.routing.conversation import conversation_registry
         from llm_router.routing.last_used import last_used_registry
-        from llm_router.routing.metrics import metrics_registry
+        from llm_router.routing.log_writer import flush_pins
+        from llm_router.routing.metrics import (
+            load_scores_from_db,
+            metrics_registry,
+            snapshot_to_db,
+        )
         from llm_router.routing.pins import pin_table
         from llm_router.routing.scheduler import scheduler_registry
 
+        await snapshot_to_db()
+        await flush_pins()
         scheduler_registry.clear()
         metrics_registry.clear()
         last_used_registry.clear()
         conversation_registry.clear()
         await pin_table.load()
+        await load_scores_from_db()
 
 
 @contextlib.asynccontextmanager

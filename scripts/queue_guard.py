@@ -32,7 +32,7 @@ Twelve checks, one per ruled behaviour, sharing their ids with the corpus and wi
            clock, and what a cut costs (#480's pre-flight read)
   SPEC-F2  priority decides, and a residency hold does not cancel it
   SPEC-R1  refusal posture: only the fleet bound turns a caller away
-  SPEC-S1  the routing scores survive a restart
+  SPEC-S1  what a boot still costs, now that the routing scores survive it (#490)
 
 `SPEC-H1`–`H3` are the residency rule's three measured defects (#446, #465, #466). The ruling they are
 measured against has no verbatim record yet — see the residency section of `docs/routing-spec.md` — so
@@ -1676,10 +1676,11 @@ async def _db_boot_boundaries(gap_s: float) -> list[float]:
     """Boot boundaries from the metrics snapshot loop, which runs whether or not traffic does.
 
     That is what makes it a restart detector rather than an idleness detector: `ServerMetrics` rows
-    are written every `metrics_snapshot_interval_s` by a task inside the process, so a stretch of
-    them missing means the process was not running, while a quiet fleet keeps writing them. The
-    ledger cannot say this — no rows is exactly what an idle fleet looks like — so the admin-API
-    path, which cannot see the table, falls back to the weaker read and says which it used.
+    are written every `health_check_interval_s` (60 s by default — the same cadence `main.py` hands
+    `metrics_snapshot_loop`) by a task inside the process, so a stretch of them missing means the
+    process was not running, while a quiet fleet keeps writing them. The ledger cannot say this — no
+    rows is exactly what an idle fleet looks like — so the admin-API path, which cannot see the table,
+    falls back to the weaker read and says which it used.
     """
     from llm_router.models import ServerMetrics
 
@@ -1697,13 +1698,18 @@ async def _db_boot_boundaries(gap_s: float) -> list[float]:
 
 def check_score_persistence(rows: list[Row], *, gap_s: float, window_s: int = 300,
                             boots: list[float] | None = None) -> Check:
-    """SPEC-S1: what a restart costs, because the routing scores did not survive it.
+    """SPEC-S1: what a boot still costs, now that the routing scores survive it.
 
-    The ruling itself — that the EWMA should be reloaded at boot — is asserted in the simulated
-    corpus, where a restart can be created and measured. On the live fleet this check asks the
-    question a restart can actually answer from a ledger: is the traffic right after a boot measurably
-    worse than the traffic right before it? A router that kept its scores has nothing to rediscover
-    and should show no difference; the gap between the two windows is the price of cold start.
+    The ruled half — that the EWMA should be reloaded at boot — is built (#490) and asserted in the
+    simulated corpus, where a restart can be created and measured. On the live fleet this check asks
+    the question a restart can actually answer from a ledger: is the traffic right after a boot
+    measurably worse than the traffic right before it? Whatever gap remains is the cost of the state
+    a snapshot cannot carry: models to bring back up, and the 1 h error-rate window, which a single
+    ratio cannot reconstruct.
+
+    The guard cannot see which build a router runs, so on a deployment older than #490 the discarded
+    scores are part of what this prices too; that is why the summary quotes the measured delta rather
+    than a verdict about the fix.
 
     `boots` is the trustworthy list, from the metrics snapshot loop; without it boundaries are
     stretches with no ledger rows at all, which an idle fleet produces identically to a restart. The
@@ -1788,8 +1794,10 @@ def check_score_persistence(rows: list[Row], *, gap_s: float, window_s: int = 30
                     "against")
                  + f" ({source})"),
         metrics=metrics,
-        hints=["a positive delta is cold-start cost; the score-persistence fix is the one the "
-               "simulated corpus names (SPEC-S1)"]
+        hints=["a positive delta is what a boot still costs after #490 reloaded the scores at startup: "
+               "models to bring back up, and the 1 h error-rate window to re-earn. The guard cannot see "
+               "the build under test, so on a router older than #490 the discarded scores are part of "
+               "this figure too"]
               + ([] if priced else ["no boot here had a baseline that was waiting, so only the "
                                     "absolute millisecond difference means anything"])
               + ([] if boots is not None else [

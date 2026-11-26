@@ -474,18 +474,27 @@ wait on (#341).
 ## SPEC-S1 — what a machine is good at should survive a restart
 
 **Rule.** [SPEC-S1](routing-principles.md).
-**Status:** not built.
-**Today.** `routing/metrics.py` is "in-memory per-server metrics with EWMA" and snapshots to `ServerMetrics`
-every 60 s for the dashboard — **nothing loads it back**. A restart starts scoring from scratch, so the
-first request after a boot is decided without a measurement the process had already paid for. The related
-unbuilt asks (benchmark at registration, a benchmark button) are #413.
-**Proves it.** `tests/test_design_state.py::test_the_router_still_avoids_the_slow_box_after_a_restart` —
-**xfail (SPEC-S1)**; `test_a_box_measured_slower_is_not_the_one_the_next_request_is_sent_to` — **green
-control**, so the red test is about persistence and nothing else. Live: `scripts/queue_guard.py` SPEC-S1
-prices cold start; boot boundaries come from gaps in the snapshot loop, which runs whether or not traffic
-does — a restart detector, not an idleness detector.
+**Status:** implemented.
+**Today.** `routing/metrics.py` keeps the EWMA in memory for the hot path, snapshots it to
+`ServerMetrics` on the health cadence for the dashboard, **and reads it back at boot**
+(`load_scores_from_db`, called from `main.py`'s lifespan beside `pin_table.load()`): the newest row of
+each live server seeds the three EWMAs, with a snapshot older than 24 h dropped rather than trusted.
+`main.py` also writes one final snapshot during shutdown beside `flush_pins()` (#396), so a deploy
+loses neither the scores it had nor the interval since its last snapshot. What is still cold after a
+restart is the `error_rate_1h` term — a ratio over a rolling list of individual outcomes, which one
+row cannot reconstruct — so that term returns to its neutral default until the window is re-earned.
+**Proves it.** `tests/test_design_state.py::test_the_router_still_avoids_the_slow_box_after_a_restart`
+— **green since #490** (was `xfail`), with
+`test_a_box_measured_slower_is_not_the_one_the_next_request_is_sent_to` as the control, so the two
+halves differ only by the restart. Live: `scripts/queue_guard.py` SPEC-S1 prices what a boot still
+costs; boot boundaries come from gaps in the snapshot loop, which runs whether or not traffic does — a
+restart detector, not an idleness detector.
 **Measured:** **match** — 3 boots priced, +2,544 ms mean wait after a boot against the hour before
-(ledger-silence boundaries on the API path).
+(API path, ledger-silence boundaries), on the build that did **not** reload the scores. After #490 the
+same check prices what a restart still cannot restore — models to reload, and the error window — not
+the ranking.
+**Open beside it:** #413 asks the other half of the same question — a score measured *before* traffic
+(benchmark at registration) rather than carried across a restart.
 
 ## What a machine may be believed to be
 

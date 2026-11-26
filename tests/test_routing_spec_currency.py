@@ -267,9 +267,11 @@ def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
     assert unknown == [], f"docs/routing.md §11 cites ids the principles file does not state: {unknown}"
 
     # The reverse direction is deliberately not asserted: several ruled principles (SPEC-P1's ladder,
-    # SPEC-R1's fleet bound, SPEC-S1's persistent scores, all of `SPEC-F` and `SPEC-H`) are rulings the code
-    # does not implement, so they have no current-state policy line to sit on. Their place is the rules file,
-    # and `routing.md` §12 is where an approval with no behaviour is catalogued.
+    # SPEC-R1's fleet bound, much of `SPEC-F` and `SPEC-H`) are rulings the code does not implement, so
+    # they have no current-state policy line to sit on. Their place is the rules file, and `routing.md`
+    # §12 is where an approval with no behaviour is catalogued. (`SPEC-S1` sat in that list until #490
+    # built it on 2026-11-26, which is when it joined §11 — a ruled decision is a policy line once the
+    # code actually enacts it.)
 
 
 # --------------------------------------------------------------------------- non-vacuity (#291)
@@ -290,11 +292,22 @@ def test_the_guards_fail_on_a_split_that_drifted() -> None:
         "the id guard missed the dropped rule"
     )
 
-    # 2. an invented status in the status file
-    made_up = _text(SPEC).replace("**Status:** not built.", "**Status:** mostly there.**", 1)
-    assert made_up != _text(SPEC), "the probe could not edit a status line"
+    # 2. an invented status in the status file, probed against whichever status line is actually first.
+    # Pinning this to a particular word would have broken it on #490, which turned the file's only
+    # `not built` into `implemented`: a probe whose sample string disappears stops probing and still
+    # reports green, which is the vacuity #291 was written against.
+    spec_text = _text(SPEC)
+    first_status = STATUS_RE.search(spec_text)
+    assert first_status is not None, "no declared status line in docs/routing-spec.md: nothing to probe"
+    # Which entry that line belongs to, by heading offset — the wording repeats across entries, so
+    # matching on the string would name the wrong one.
+    victim_head = max((h.start() for h in HEADING_RE.finditer(spec_text) if h.start() < first_status.start()))
+    victim = ENTRY_RE.match(spec_text[victim_head:]).group(1)
+    made_up = (spec_text[:first_status.start()] + "**Status:** mostly there.**"
+               + spec_text[first_status.end():])
+    assert made_up != spec_text, "the probe could not edit a status line"
     assert sorted(sid for sid, body in spec_entries(made_up).items() if not STATUS_RE.search(body)) == [
-        next(sid for sid, body in spec_entries().items() if "**Status:** not built." in body)
+        victim
     ], "the status guard missed the invented status"
 
     # 3. a witness test renamed where the document still cites the old name

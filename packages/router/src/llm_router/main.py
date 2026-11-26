@@ -47,7 +47,7 @@ from .proxy import router as proxy_router
 from .proxy.errors import OpenAIAPIError
 from .proxy.protocols import ANTHROPIC
 from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writer_loop
-from .routing.metrics import metrics_snapshot_loop
+from .routing.metrics import load_scores_from_db, metrics_snapshot_loop, snapshot_to_db
 from .routing.pins import pin_table
 from .routing.prewarm import prewarm_loop
 from .schema_gate import ensure_schema
@@ -151,8 +151,13 @@ async def lifespan(app: FastAPI):
     # outward read, and decrypted only inside the send that posts it.
     maybe_register_gotify(get_manager())
 
-    # Hot-path state: reload pins, start the log queue, and launch background loops.
+    # Hot-path state: reload pins, reload the scores the previous process measured, start the log
+    # queue, and launch background loops.
     await pin_table.load()
+    # SPEC-S1 (#490): the EWMA the router paid for by measurement is its knowledge, and #386 ruling 5
+    # ruled a restart must not discard it. The snapshot table exists for the dashboard; this is the
+    # read-back that makes ranking the same machine the same way after a deploy as before it.
+    seeded = await load_scores_from_db()
     init_log_queue()
 
     # Health checks (§11): probe /v1/models every interval — this also refreshes model
@@ -174,7 +179,7 @@ async def lifespan(app: FastAPI):
     prewarm_task = asyncio.create_task(prewarm_loop())
 
     _state["ready"] = True
-    log.info("startup_complete", data_dir=str(settings.data_dir))
+    log.info("startup_complete", data_dir=str(settings.data_dir), scores_restored=seeded)
     yield
     _state["ready"] = False
     log.info("shutdown_begin", draining=True)
@@ -195,6 +200,9 @@ async def lifespan(app: FastAPI):
             pass
     await flush_logs()
     await flush_pins()  # #396: pins ride the same writer, so the last seconds still reach the table
+    # SPEC-S1 (#490): and so do the scores. One last snapshot here means a deploy loses nothing to
+    # the interval the next process would otherwise have to re-measure from scratch.
+    await snapshot_to_db()
     await dispose_engine()
     log.info("shutdown_complete")
 
