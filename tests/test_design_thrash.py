@@ -41,11 +41,11 @@ pytestmark = pytest.mark.slow
 # --------------------------------------------------------------------------- SPEC-M1
 AGENTS = ("m1", "m2", "m3")
 TURNS_PER_AGENT = 4
-# The #400 brakes, switched off for the slice measurement. They are brakes on *swapping*; leaving them
-# in would let a test fail because a brake held and report something about a brake, when the ruling is
-# about the slice — the thing that is supposed to make a machine move on from a model *and* keep it
-# long enough to be worth loading. `tests/queue_guard` reports the same shape with the brakes on.
+# The #400 brakes, switched off for the two controls below. They are brakes on *swapping*: leaving them in
+# would let a coverage or fairness failure report the brake instead of what it measures, and both of those
+# claims are about the router's rotation, which the brakes do not change.
 SLICE_KNOBS = {
+    "model_lease_s": 0.0,                # no lease: these rigs measure rotation, not residence
     "model_lease_idle_release_s": 0.0,
     "model_swap_cooldown_s": 0.0,
     "model_swap_cooldown_window_s": 1.0,
@@ -53,21 +53,36 @@ SLICE_KNOBS = {
     "queue_wait_timeout_s": 4.0,   # short enough that a starved agent answers inside one test
     "warm_probe_timeout_s": 2.0,
 }
+# The same box with the ruled lease on. After #478 this is not "the brakes left in": the lease **is**
+# SPEC-M1's slice — the thing that makes a machine keep a model long enough to be worth loading, and then
+# move on. The scaled pair is the same 1/100 the lease rigs use (180 s → 1.8 s, 60 s → 0.6 s), and #333's
+# cooldown and the rate cap stay off, because those are brakes and the residence claim is not about them.
+# `queue_wait_timeout_s` is raised because a bounded lease is a wait, not a refusal (#400): with three
+# models rotating on one slot the last one in the rotation waits about two leases, and a test that starves
+# an agent would be measuring its own ceiling instead of the slice.
+SLICE_LEASE_KNOBS = {
+    **SLICE_KNOBS,
+    "model_lease_s": 1.8,
+    "model_lease_idle_release_s": 0.6,
+    "queue_wait_timeout_s": 12.0,
+}
 
 
-def _one_box_fleet() -> dict:
+def _one_box_fleet(*, lease: bool = False) -> dict:
     """Three agents' worth of demand on one one-slot, single-model box.
 
     The box charges itself 300 ms to load a model and 60 ms to answer a turn — the ratio that makes
     the ruling matter: at one load per turn, the machine spends ~84 % of its time loading, which is
     the maintainer's direct-to-engine observation ("90 % of the time is spent prefill thrashing").
+    `lease=True` runs the same box under the ruled lease, which is the shape SPEC-M1's residence half
+    is written against.
     """
     return {
         "engines": [EngineSpec(name="onebox", models=AGENTS, turn_ms=60, swap_ms=300)],
         "servers": [ServerSpec(name="onebox", engine="onebox", max_concurrent=1,
                                single_model_mode=True, engine_type=EngineType.omlx.value)],
         "keys": [KeySpec(label="agent")],
-        "settings": dict(SLICE_KNOBS),
+        "settings": dict(SLICE_LEASE_KNOBS if lease else SLICE_KNOBS),
     }
 
 
@@ -105,31 +120,35 @@ async def test_a_one_model_machine_gives_every_waiting_model_its_turn():
         )
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-M1 residence half (#386 comment 14113, ruling 4): 'run a slice of one model, drain what that "
-    "model has queued, load the next'. Measured on a one-slot single-model machine with three agents "
-    "each holding a continuous stream of four turns, the machine loads its model once per **turn** — "
-    "so a slice is one request long and the box pays its model-load cost on every answer. Counts are "
-    "in the failure text; `turns / loads` is the number to watch as this moves."))
 async def test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading():
-    """The ruling's actual content: a slice is a **run** of turns, not one request.
+    """SPEC-M1's residence half (#478): a slice is a **run** of turns, not one request.
 
-    "Drain what that model has queued" means a load pays for itself: the machine that just loaded
-    `m2` should answer the `m2` traffic that is already waiting before it thinks about `m1`. Measured
-    here as turns served per model load — with four turns per agent queued and no quiet period, the
-    design's floor is that a load services more than one turn; today it services exactly one.
+    "Drain what that model has queued" means a load pays for itself: the machine that just loaded `m2`
+    answers the `m2` traffic that is already waiting before it thinks about `m1`. The mechanism that makes
+    that happen is the model lease (#478), so this rig runs **with** it — the lease is not one of the
+    #400/#333 brakes the other rigs switch off, it is the residence the ruling asks for. Measured as turns
+    served per model load, with the box's own load-to-answer ratio (300 ms to load, 60 ms to answer) making
+    a one-turn slice a third of a second wasted per answer, and every agent's turns answered: a slice that
+    made an agent starve would be the same failure in the other direction.
     """
-    async with sim_fleet(**_one_box_fleet()) as fleet:
-        await _three_agents(fleet)
+    async with sim_fleet(**_one_box_fleet(lease=True)) as fleet:
+        per_agent, _rows = await _three_agents(fleet)
         engine = fleet.engine("onebox")
         turns, loads, per_load = (engine.agent_turn_count(), engine.load_count(),
                                   engine.turns_per_load())
+        served = {m: sum(1 for c in codes if c == 200) for m, codes in per_agent.items()}
+        refused = {m: [c for c in codes if c >= 500] for m, codes in per_agent.items()}
         assert per_load >= 2.0, (
             f"SPEC-M1: {turns} agent turns on one box needed {loads} model loads — {per_load:.2f} "
             f"turns per load. {engine.avoidable_time_s():.2f}s of the "
             f"{sum(e['cost_s'] for e in engine.timeline):.2f}s this box spent was model loading it did "
             f"not have to pay. Design: a slice serves a **run** of a model's queued turns "
-            f"(here {TURNS_PER_AGENT} per agent, all continuously queued) before moving on."
+            f"(here {TURNS_PER_AGENT} per agent) before moving on."
+        )
+        assert all(served[m] == TURNS_PER_AGENT for m in AGENTS), (
+            f"SPEC-M1: {per_load:.2f} turns per load, but the slices were not all served — 200s per "
+            f"agent {served}, refusals {refused}. A lease that a model cannot get its turns through is a "
+            f"refusal machine, which #400 ruled it must never become."
         )
 
 
@@ -163,17 +182,16 @@ async def test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants
 #     "When a model is loaded, it is loaded for X minutes. IF no requests come in for that model in Y
 #     seconds, it can be yielded early. A starting value could be 3 minutes, and 60 seconds grace period."
 #
-# X = 180 s and Y = 60 s, both scaled by 1/300 for the corpus the way `tests/test_design_fairness.py`
-# scales the 60 s residency window to 0.30 s: what is being asserted is the shape of a schedule, and
-# `tests/test_docs_currency.py` is what pins the shipped wall clock.
+# X = 180 s and Y = 60 s, both scaled for the corpus; the scale and why it is 1/100 are given below.
+# What is being asserted is the shape of a schedule, and `tests/test_docs_currency.py` is what pins the
+# shipped wall clock.
 #
-# The knobs are the **ruled** ones, not today's: the grace is 60 s scaled (0.2 s), not the shipped 10 s
-# (0.033 s at this scale), because the grace is not the missing half and a test that failed on a number the
-# ruling has already replaced would say nothing about #478. #400's cooldown and the swap rate cap are
-# switched off for the reason `SLICE_KNOBS` gives: they are brakes on swapping, and a brake that holds here
-# reports on the brake instead of on the lease. Left at their shipped values at this scale the shape is not
-# a lease at all but a refusal — half of `m1`'s turns come back 503 `model_swap_cooldown`, which is #407's
-# "the rate cap has no off value" showing up as traffic loss.
+# The knobs are the **ruled** ones, not the ones #400 shipped: the grace is 60 s scaled (0.6 s), not the
+# 10 s #400 started with. #400's cooldown and the swap rate cap are switched off for the reason
+# `SLICE_KNOBS` gives: they are brakes on swapping, and a brake that holds here reports on the brake
+# instead of on the lease. Left at their shipped values at this scale the shape is not a lease at all but a
+# refusal — half of `m1`'s turns come back 503 `model_swap_cooldown`, which is #407's "the rate cap has no
+# off value" showing up as traffic loss.
 # X = 180 s and Y = 60 s, scaled by 1/100 for the corpus. The scale is chosen by the ratio the ruling is
 # written against, not by the scale `tests/test_design_fairness.py` uses for its own window: what has to be
 # measurable is **turns per lease**, and the fleet's is 180 s / ~3.7 s ≈ 49. At 1/100 this box answers a
@@ -282,11 +300,6 @@ def _ping_pong_returns(runs: list[dict]) -> list[dict]:
     return out
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-M1 / SPEC-M4 (#478): the lease's floor does not exist. On a one-slot single-model box with two "
-    "models each holding a continuous stream, the box changes resident model every ~0.26 s and pays one "
-    "model load per answer — `turns_per_load` 1.0. #386 ruling 4's slice is unimplemented on the model "
-    "axis, and #478's 180 s lease is what implements it."))
 async def test_a_wanted_model_is_not_handed_over_inside_its_lease():
     """SPEC-M1's floor (#478): a model that is being asked for keeps the machine for its lease.
 
@@ -315,11 +328,6 @@ async def test_a_wanted_model_is_not_handed_over_inside_its_lease():
         )
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-M4 (#478): prevention, not recording. The box re-loads a model 0.50 s after loading it, once "
-    "per turn of that model's own traffic, because every hand-over is justified only by the other model "
-    "having a waiter. #381 Phase 1's shadow measures this shape; #478's lease is the mechanism that stops "
-    "it, and this is the test its acceptance bar is written against."))
 async def test_a_model_is_not_dropped_and_brought_back_inside_its_lease():
     """SPEC-M4 (#478): a lease is what makes the ping-pong *prevented* rather than measured.
 

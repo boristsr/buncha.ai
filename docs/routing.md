@@ -559,16 +559,36 @@ keeps its meaning through this: a swap the quiet period defers is **priced**, ne
 
 Two numbers keep the guard from becoming the thing it protects against. The idle grace **restarts** on
 every serve, so a resident model with steady traffic is not evicted the moment the *first* window expires;
-and the hold releases early when a waiter on that machine has already waited as long as the hold has left
-to run — #333's starvation floor, read from this machine's own queue. The lease is the half that does not
-restart (#478): every claim this machine mirrors is capped at `lease_taken_at + model_lease_s`, so a model
-that has been loaded for its lease is pushed out **while its own traffic is still arriving** and the
-machine goes to the next model with demand on it. That cap is the ceiling #386 ruling 4 asked for and
-#400 did not build — before it, the renewal meant a resident with uninterrupted demand held a machine for
-exactly as long as its traffic arrived, and `SPEC-M1`'s "a model runs for a bounded slice" had only its
-draining half. The lease clock starts when a model's claim starts (a served dispatch that finds the model
-already resident does not renew it) and stops when a swap pushes the model out, so a re-load starts a fresh
-claim instead of inheriting an expired one. The guard is consulted **last**, only after both #333 axes
+and the hold releases early when a waiter on that machine has already waited as long as this claim's floor
+asks it to wait — #333's starvation floor, read from this machine's own queue. Which number that floor is
+depends on what is holding the machine (#478): while the resident is **still being asked for** — a turn in
+flight on it, or a waiter parked for it — the floor is the whole `model_lease_s`, because a grace deadline
+moves with every served turn and a floor measured on it would release the rival at the grace on every hand,
+which is the rotating churn with a longer name. When the resident is quiet, the floor is the grace's own
+remaining time, exactly as #400 wrote it. On the scaled rig that difference is the whole result: the same
+one-slot box, two continuously-wanted models, changed resident model every 0.66 s against a 1.80 s lease
+under the grace-sized floor and **1.97 s** under the lease-sized one.
+
+The lease is the half that does not restart (#478): every claim this machine mirrors is capped at
+`lease_taken_at + model_lease_s`, so a model that has been loaded for its lease is pushed out **while its
+own traffic is still arriving** and the machine goes to the next model with demand on it. That cap is the
+ceiling #386 ruling 4 asked for and #400 did not build — before it, the renewal meant a resident with
+uninterrupted demand held a machine for exactly as long as its traffic arrived, and `SPEC-M1`'s "a model
+runs for a bounded slice" had only its draining half. The lease clock starts when a model's claim starts (a
+served dispatch that finds the model already resident does not renew it) and stops when a swap pushes the
+model out, so a re-load starts a fresh claim instead of inheriting an expired one.
+
+**A claim is now written, not only renewed (#478).** Serving a model on a `single_model_mode` machine walks
+that machine's own waiters and opens a `quiet` claim for every model they want that is neither proven
+resident here nor already mid-probe — the waiters a lease is about, named at the one instant that knows who
+is standing there. Before this, a claim existed only where a candidate walk happened to ask about that pair,
+so a waiter that parked **first** had no claim at all: the machine's residency moved under it, nothing had
+been written about it, and the dispatcher handed it the freed slot and the engine paid the eviction the rule
+exists to defer. That was #400's own original finding — on a one-slot machine with a queue the guard bounded
+nothing that mattered — and it is why the lease tests stayed red after the bound shipped. Waiters parked on
+*other* machines are not in that read: under #497's fleet award one of them can win a slot here and commit
+this machine to a swap, and whether the lease reaches that far is #499's open question rather than something
+this read decides. The guard is consulted **last**, only after both #333 axes
 would allow the swap, so a pair already refused on its cooldown or its rate cap keeps the reason, the hint
 and the `503` shape it had before this rule existed. `model_lease_idle_release_s: 0` turns the hold off, and
 so does `warm_guard_enabled`; `model_lease_s: 0` leaves the grace as the only bound. The swap-rate cap's own
@@ -956,7 +976,13 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   got it. #414's "no acting default until a hand-over is priced" is reversed by this ruling — #413's
   benchmark prices it and `scripts/queue_guard.py` measures it. The swap-rate cap moved from `4` to `12` on
   #400 and stays as the backstop for pathological churn; a 12-per-`300 s` cap permits a swap every 25 s, so
-  it is looser than the lease and no longer what prevents a rotation.
+  it is looser than the lease and no longer what prevents a rotation. **The claim is now written as well as
+  renewed (#478):** serving a model on a `single_model_mode` machine opens a `quiet` claim for every model
+  this machine's own parked waiters want and would have to load, so a waiter that arrived *before* any
+  candidate walk asked about the pair is held by the lease instead of handed the freed slot; measured on the
+  corpus rig that is what turned **12 loads for 12 turns** into **4 loads for 12 turns**. The floor that
+  releases a held waiter is sized to the whole lease while the resident is still being asked for (§7), which
+  is the difference between a resident that yields at 0.66 s and one that runs its 1.80 s slice.
 * **SPEC-M4 — a machine being asked straight back to the model its last swap dropped is recorded
   as the rotation it is, ahead of whatever else refused it (#381 Phase 1, 2026-11-18).** #333's
   own reason still rides the log line, but the request-log verdict is `rotation` and its
@@ -968,10 +994,12 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   that no ceiling could ship until the hand-over was priced. The *reason* that clause was written
   survives — a hand-over costs swap time *plus the prefill cache it discards*, and #413 measures the
   second term — which is why the authored 180 s is a bound to check rather than a target to tune, and
-  #414's remaining question is whether a measured figure may move it by default. What the lease does
-  not yet do is prevent a rotation on a machine. The half that makes a rotation *visible* on an engine
-  that cannot be asked has landed (#375, `SPEC-M1`); the machine to measure the rotation on is still
-  #470, and `SPEC-M1`'s measured shape reports both.
+  #414's remaining question is whether a measured figure may move it by default. The lease now also
+  **prevents** the rotation on a machine, not only records it (#478): on the corpus rig — one slot, two
+  models each with a continuous stream — a model is no longer re-loaded inside its own lease, and the
+  shortest ping-pong cycle the box produces is 1.97 s against a lease scaled to 1.80 s. The half that makes
+  a rotation *visible* on an engine that cannot be asked landed earlier (#375, `SPEC-M1`); the machine to
+  measure the rotation on is still #470, and `SPEC-M1`'s measured shape reports both.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26).** The EWMAs a ranking decision is made from are the process's knowledge, so a
   boot re-reads each live server's newest `ServerMetrics` row instead of starting the ranking blind;

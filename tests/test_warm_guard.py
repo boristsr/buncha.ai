@@ -702,7 +702,15 @@ async def test_probes_are_single_flight_per_engine_under_multi_model_contention(
     )
     engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=3)
     try:
-        rs = await asyncio.gather(*(_chat(client, key, n) for n in names))
+        # The grace is shortened, not switched off, and it has to be said: this is three cold models
+        # wanting one single-model engine at once, which is the shape #478's lease defers — the first
+        # model served, the other two held on its claim. At the shipped 60 s each of them pays about half
+        # of that in the queue before its probe can run, which is the ruled cost and not this test's
+        # subject. What the test measures is #180's engine-wide probe gate, so the grace is set to the
+        # shortest value that still runs the lease path, the same way #333's tests say which clock they
+        # are stepping around (`test_a_model_the_router_just_evicted_is_not_loaded_back`).
+        with _settings(model_lease_idle_release_s=0.2):
+            rs = await asyncio.gather(*(_chat(client, key, n) for n in names))
         assert [r.status_code for r in rs] == [200, 200, 200], [(r.status_code, r.text) for r in rs]
         probes = sorted((m, st) for m, kind, st in events if kind == "probe")
         assert probes == sorted((n, 200) for n in names), events  # one clean probe per model

@@ -366,6 +366,25 @@ class ServerScheduler:
                 earliest = entry.enqueue_time
         return None if earliest is None else max(0.0, now - earliest)
 
+    def waiting_models(self, *, exclude: str = "") -> set[str]:
+        """Which models this machine has live waiters for right now (#478).
+
+        The read `warmth` needs to name a claim **before it exists**: a caller parked here for another
+        model is exactly the caller the lease is about to hold, and the only instant that knows who is
+        standing there is the one where the machine's residency moves under them. Read-side only, and
+        bounded by the same per-machine queue ceiling §5 sets, so its cost is this machine's queue depth
+        rather than the fleet's.
+
+        Waiters parked on *other* machines are deliberately not here. Under #497's fleet award one of them
+        can win a slot on this machine and commit this machine to a swap — whether the lease should reach
+        that far is #499's open question, not something this read decides.
+        """
+        out: set[str] = set()
+        for entry in self.wait_queue.waiting(self.server_id):
+            if entry.model and entry.model != exclude:
+                out.add(entry.model)
+        return out
+
     def _occupy(self, model: str, family: str | None = None) -> None:
         self.active += 1
         self.active_by_model[model] = self.active_by_model.get(model, 0) + 1
