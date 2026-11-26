@@ -319,11 +319,12 @@ admin-API path — no tier column (#471); `--data-dir` sees it.
 **Status:** not built — the unit is ruled, the price is not.
 **Today.** No slice exists to beat anything, so today the pin and the residency window both outrank a
 boundary that has not been drawn. What a slice is made of was ruled on 2026-11-26: **8 replies or 60
-seconds, whichever comes first, never cut shorter than a configurable floor** — the floor's default is the
-one number still open on #472, and engine busy-seconds were considered and dropped as unconvincing. What
-remains open is what a boundary costs: #438 and #466 — the shadow charges a hold three turns and credits it
-one re-prefill, and `conv_residency_enforce_ratio` is **0.0** live, so the router cannot yet say what
-cutting a run short is worth. A rotation with no price can still be shipped; it cannot be tuned.
+seconds, whichever comes first, never cut shorter than 3 replies** — all three are settings, and the floor's
+default, open after the first ruling, came back the same day as 3. Engine busy-seconds, the third unit
+considered, were dropped as unconvincing. What remains open is what a boundary costs: #438 and #466 — the
+shadow charges a hold three turns and credits it one re-prefill, and `conv_residency_enforce_ratio` is
+**0.0** live, so the router cannot yet say what cutting a run short is worth. A rotation with no price can
+still be shipped; it cannot be tuned.
 **Proves it.** Nothing yet. #480 is the implementation; when it lands, `SPEC-F1`'s live threshold becomes the
 slice rather than `conv_residency_window_s`, and a corpus test joins this entry. Meanwhile `SPEC-F1`
 measures runs in turns *and* engine seconds, which is unit-independent.

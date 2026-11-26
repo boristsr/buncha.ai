@@ -204,8 +204,9 @@ queued afresh. — #472
 Ending a conversation's turn costs the next visit a cold prefix, and paying that occasionally is the
 point of slicing: 1/10th or 1/100th of the time, not on every message.
 **Decides:** a boundary may break affinity — nobody owns a warm machine until their slice ends — and the
-slice is 8 replies or 60 seconds, whichever comes first, never cut shorter than a configurable floor. What
-a boundary *costs* is still #438's and #466's to settle. — #472, maintainer ruling 2026-11-26
+slice is 8 replies or 60 seconds, whichever comes first, never cut shorter than **3 replies**, all three
+numbers configurable. What a boundary *costs* is still #438's and #466's to settle. — #472, maintainer
+ruling 2026-11-26
 
 ### SPEC-F4 — A newcomer gets no carve-out
 *"I would expect new conversations to either be refused or timed out. I would lean towards time out at the
