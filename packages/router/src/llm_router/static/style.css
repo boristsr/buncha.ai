@@ -78,9 +78,42 @@
 }
 :root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
+
+/* Allo 1.1.0 (#479), vendored unmodified under /static/fonts/ with OFL.txt beside it: the vendor's own
+   WOFF2 files, byte for byte, because a subset would be a "Modified Version" and OFL clause 3 would then
+   forbid the family name. The variable face carries weight (100–900) and the ROND roundness axis; the four
+   obliques are the *drawn* italics at the four weights this sheet asks for, because `<em>` is how this UI
+   voices an explanation and `.model-blocked td:first-child` is italic — a synthesised slant is where a warm
+   font looks cheapest. The old chain stays as the fallback: if the file cannot be fetched, or the text is in
+   a script Allo does not draw, the page renders the way it used to.
+   --font-round: 0 is the sharp end of the axis, 50 is the value the designer fixes in their own half-size
+   "friendly" webfont, i.e. the typeface's out-of-the-box setting. One knob, one place to change it. */
+:root { --font-round: 50; }
+@font-face {
+  font-family: "Allo"; font-weight: 100 900; font-style: normal; font-display: swap;
+  src: url("/static/fonts/AlloVariable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Allo"; font-weight: 400; font-style: italic; font-display: swap;
+  src: url("/static/fonts/Allo-Oblique.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Allo"; font-weight: 500; font-style: italic; font-display: swap;
+  src: url("/static/fonts/Allo-MediumOblique.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Allo"; font-weight: 600; font-style: italic; font-display: swap;
+  src: url("/static/fonts/Allo-SemiBoldOblique.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Allo"; font-weight: 700; font-style: italic; font-display: swap;
+  src: url("/static/fonts/Allo-BoldOblique.woff2") format("woff2");
+}
 body {
   margin: 0;
-  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  font-family: "Allo", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  font-optical-sizing: auto;   /* Allo switches cut itself: text cut at body size, display cut at headings */
+  font-variation-settings: "ROND" var(--font-round);
   background: var(--bg);
   color: var(--fg);
   line-height: 1.5;

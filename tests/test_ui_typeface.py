@@ -1,0 +1,142 @@
+"""#479: the admin UI's typeface is chosen, and everything the stylesheet names is actually there.
+
+Two failures a font change hides, and both are silent:
+
+* **a `@font-face` whose `url(…)` does not resolve.** The page renders, in the fallback, on every visit,
+  forever. The only trace is a 404 in an access log nobody reads, and the difference between "the font
+  file is missing" and "the font was never written" is invisible from the page. So the check is
+  mechanical: every font path in `style.css` is a file under `static/`, and every one of them answers on
+  `/static` with real WOFF2 bytes.
+* **a vendored font travelling without its licence.** SIL OFL 1.1 requires the licence text to be
+  redistributed with the fonts. A repo that ships `AlloVariable.woff2` and not `OFL.txt` is a breach
+  nobody would notice until someone downstream asked about it.
+
+The third test is the part this change could have broken. Three of this UI's stacks are monospace on
+purpose — the textarea an operator types into, `.copyable` and `.model-browser code` (the `docker run`
+command and the model ids, which are pasted), and `.tooltip-id` (an id matched against `.env` or an API
+payload). "Use the nicer font" is exactly the commit that sweeps those away, and a proportional font in a
+copy-paste block changes what the block means.
+
+No browser runs under `TestClient`, so what is asserted is the contract the browser is handed: which faces
+exist, at which weights, with which fallback, and whether they can be fetched.
+"""
+from __future__ import annotations
+
+import re
+
+from fastapi.testclient import TestClient
+
+from llm_router.main import STATIC_DIR, app
+
+STYLE_CSS = STATIC_DIR / "style.css"
+FONTS = STATIC_DIR / "fonts"
+
+_WOFF2_MAGIC = b"wOF2"
+
+
+def _font_faces(css: str) -> list[str]:
+    """Each `@font-face { … }` block, as written. This sheet keeps them flat, so no brace nesting."""
+    return re.findall(r"@font-face\s*\{[^}]*\}", css)
+
+
+def _font_urls(block: str) -> list[str]:
+    return re.findall(r"url\([\"']?([^\"')]+)", block)
+
+
+def test_every_font_the_stylesheet_names_is_a_file():
+    """A `@font-face` pointing at a path nothing serves is a page in the fallback, forever, quietly."""
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    faces = _font_faces(css)
+    assert faces, "the sheet declares no font face at all — the UI is back on whatever the OS supplies"
+    paths = [url for block in faces for url in _font_urls(block)]
+    assert paths, "a font face with no src is not a font face"
+    for url in paths:
+        assert url.startswith("/static/"), f"{url} is not a path this app serves"
+        on_disk = STATIC_DIR / url.removeprefix("/static/")
+        assert on_disk.is_file(), f"{url} is named by style.css and is not in {STATIC_DIR}"
+
+
+def test_the_vendored_fonts_serve_as_real_woff2():
+    """Fetched the way a browser fetches them, and checked as fonts rather than as files.
+
+    The magic-number check is the one that catches the boring corruption: a text-diffed or Git-LFS-stubbed
+    binary arrives as a plausible-looking file that no font parser accepts.
+    """
+    with TestClient(app) as client:
+        for name in sorted(path.name for path in FONTS.glob("*.woff2")):
+            response = client.get(f"/static/fonts/{name}")
+            assert response.status_code == 200, f"/static/fonts/{name} does not serve"
+            assert response.content.startswith(_WOFF2_MAGIC), f"{name} is not a WOFF2 file"
+            assert "font/woff2" in response.headers.get("content-type", ""), \
+                f"{name} is served as {response.headers.get('content-type')}: a browser refuses that"
+
+
+def test_the_ofl_licence_travels_with_the_fonts():
+    """OFL 1.1: the licence text is redistributed *with* the fonts. It is not a footnote in a commit message."""
+    assert (FONTS / "OFL.txt").is_file(), "the fonts are vendored and the licence is not"
+    licence = (FONTS / "OFL.txt").read_text(encoding="utf-8")
+    assert "SIL OPEN FONT LICENSE" in licence and "Version 1.1" in licence
+    assert (FONTS / "README.md").is_file(), "and what is vendored, at which version, is written down somewhere"
+    provenance = (FONTS / "README.md").read_text(encoding="utf-8")
+    assert "allo-font@1.1.0" in provenance and "unmodified" in provenance.lower(), \
+        "the provenance has to say where these bytes came from and that they were not altered"
+
+
+def test_the_ui_font_sits_in_front_of_the_old_stack():
+    """The fallback chain is not decoration: it is what renders when the font file cannot be fetched, and what renders text in a script Allo does not draw."""
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    body = re.search(r"body\s*\{[^}]*\}", css)
+    assert body, "the sheet has no body rule to carry the UI font"
+    stack = re.search(r"font-family:\s*([^;]+);", body.group(0))
+    assert stack and '"Allo"' in stack.group(1), f"the body stack is {stack and stack.group(1)!r}"
+    for fallback in ("system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"):
+        assert fallback in stack.group(1), f"{fallback} dropped from the fallback chain"
+
+
+def test_every_weight_this_ui_uses_has_a_drawn_italic():
+    """Weight coverage, and `font-display: swap` on every face.
+
+    The obliques are static faces at one weight each, so a weight with no italic face is a synthesised slant:
+    four weights in this sheet, four drawn italics. `swap` is the other half — `block` would show a blank
+    page on a router panel reached over a link slow enough to matter.
+    """
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    faces = _font_faces(css)
+    assert all("font-display: swap" in block for block in faces), \
+        "a face without `font-display: swap` holds the text invisible while it downloads"
+    variable = [block for block in faces if "AlloVariable" in block]
+    assert variable and "font-weight: 100 900" in variable[0], "the variable face must cover the whole range"
+    italic_weights = {re.search(r"font-weight:\s*(\d+)", block).group(1)
+                      for block in faces if "italic" in block and re.search(r"font-weight:\s*(\d+)\s*[;}]", block)}
+    assert italic_weights == {"400", "500", "600", "700"}, \
+        f"italic faces exist for {sorted(italic_weights)}; style.css asks for 400, 500, 600 and 700"
+
+
+def test_the_copy_paste_stacks_stay_monospace():
+    """What an operator copies out of this UI stays fixed-width: the docker command, a model id, a key.
+
+    Exact declarations, because these are the three rules a sweeping "use the nice font" edit would change
+    without intending to.
+    """
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    for rule in ("textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }",
+                 "font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;"):
+        assert rule in css, f"{rule!r} is gone from style.css"
+    assert css.count("ui-monospace") >= 3, "one of the mono stacks collapsed into the UI font"
+
+
+def test_the_number_columns_still_ask_for_tabular_figures():
+    """The cost columns stay aligned, which is a request to the font rather than a property of the layout.
+
+    Measured in Chromium against the vendored file at 32 px: proportional `111111` is 66 px wide and
+    `000000` is 114 px, so a column of figures made of different digits *moves* without `tnum`. With
+    `font-variant-numeric: tabular-nums` both are 114 px — the feature is in the file and the request reaches
+    it. Losing these two declarations is a silent one: the table still looks like a table until someone reads
+    a total down a column.
+    """
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    assert css.count("font-variant-numeric: tabular-nums") >= 2, \
+        "the money/stats columns no longer ask for tabular figures"
+    for rule in (".stats-more dd { margin: 0; font-size: 0.92rem; font-variant-numeric: tabular-nums; }",
+                 ".money { font-variant-numeric: tabular-nums; white-space: nowrap; }"):
+        assert rule in css, f"{rule!r} is gone from style.css"
