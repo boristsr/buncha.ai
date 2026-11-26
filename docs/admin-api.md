@@ -1988,9 +1988,11 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   answered the question asked. Each chart bar on the Analytics page is a link to the bucket it is
   drawn for, so clicking the 13:00 bar re-reads every tile, table and breakdown over 13:00 to 14:00
   UTC; past two days a bar is a whole day, and clicking it reads that day. While a fixed period
-  stands, every label that would have printed an hour count prints the bounds instead, because a
-  duration in a column header would quote a number the page did not measure (#204/#216's rule that a
-  label states the period its figures cover). The period survives the page's own links — the Errors-only
+  stands, the statement above the per-server table that names the window names those bounds instead,
+  and so does every tooltip that quotes a horizon — a duration would quote a number the page did not
+  measure (#204/#216's rule that a figure states the period it covers; #487 put that statement in one
+  place above the table rather than on each numeric header, which is what removed the "label" from
+  the sentence this paragraph used to write). The period survives the page's own links — the Errors-only
   toggle and the Requests page both keep the bounds rather than slipping back to a window.
 - `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
   snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",

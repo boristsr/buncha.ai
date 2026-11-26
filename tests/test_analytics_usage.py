@@ -819,11 +819,14 @@ def test_a_period_the_page_cannot_honour_falls_back_and_says_so():
             assert info["model_a"] not in page.text and info["model_b"] not in page.text
 
 
-def test_a_named_period_renames_every_window_label():
-    """A period has no hour count, so a column that printed one would quote a number it missed.
+def test_a_named_period_renames_the_window_statement():
+    """A period has no hour count, so a statement that printed one would quote a number it missed.
 
-    #204/#216's honesty rule is that a label states the period it measured; #351 replaces the
-    duration with the bounds in the table header, its tooltips, and the legend that explains them.
+    #204/#216's honesty rule is that a figure states the period it measured. #351 replaced the
+    duration with the bounds in the tooltips and the prose that explains them; #487 then moved that
+    prose out of the column headers and into one statement above the table, where a reader meets it
+    before the numbers. So this checks the bounds appear where they now belong, and the hour count
+    nowhere.
     """
     info = _seed_period()
     hour = timedelta(hours=1)
@@ -834,14 +837,17 @@ def test_a_named_period_renames_every_window_label():
         # can see, which is this fixture's server regardless of what other suites deleted.
         _login_as(c, info["owner"])
         plain = c.get("/analytics?window=168").text
-        assert "Requests (168 h)" in plain and "In / Out tok (168 h)" in plain
-        assert "<strong>168 h</strong> columns cover the last 168 hours" in plain
+        assert ">Requests</th>" in plain and ">In / Out tok</th>" in plain
+        assert "Every windowed column below covers the last <strong>168 h</strong>." in plain
 
         period = c.get(f"/analytics?{_bounds(info['hour_b'] - hour, info['hour_b'] + hour)}").text
         assert "(168 h)" not in period
         assert ">Requests</th>" in period
         assert bounds in period
-        assert f"<strong>{bounds}</strong> is the period these columns cover" in period
+        # The one statement, naming the bounds it was asked for rather than a duration it did not
+        # measure — and still one statement, not a header each.
+        assert (f"Every windowed column below covers <strong>{bounds}</strong> — an absolute range "
+                "the page was asked for, not a rolling window.") in period
         # A tooltip that used to say "the last 24 h" now names the bounds it actually read.
         assert f"in {bounds}" in period
 

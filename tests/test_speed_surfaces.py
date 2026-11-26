@@ -4,8 +4,9 @@
 `GET /admin/api/v1/analytics/speed` (and the model catalog), while the dashboard's single `Tok/s`
 column was the live EWMA — a different measurement that looks identical in a header. These tests
 seed two servers whose request timings make the arithmetic unambiguous, then check that each page
-renders the windowed average, keeps the EWMA distinct, states the window, and honours the
-`min_samples` gate — where a below-gate group now reads `cold` and explains itself instead of
+renders the windowed average, keeps the live estimate distinct, states the window once above the
+table (#487), and honours the `min_samples` gate — where a below-gate group now reads `cold` and
+explains itself instead of
 printing a bare em dash (#216), and a warm server whose replies generated too little reads
 `no text`. #216 also puts the per-model averages on the Dashboard itself.
 
@@ -121,16 +122,19 @@ def _row(html: str, needle: str, after: str = "") -> str:
 
 
 # --------------------------------------------------------------------------- dashboard
-def test_dashboard_shows_average_tps_beside_the_ewma_and_labels_both():
+def test_dashboard_shows_average_tps_beside_the_live_estimate_and_labels_both():
     tag = uuid.uuid4().hex[:8]
     info = _seed(tag)
     with TestClient(app) as c:
         _login(c)
         html = c.get("/").text
     # Two columns, named so they cannot be mistaken for each other (#202). #204 moved both into
-    # the shared per-server component, so the labels are matched on their closing tag.
-    assert "Tok/s (EWMA)</th>" in html
-    assert "Tok/s avg (24 h)</th>" in html
+    # the shared per-server component, so the labels are matched on their closing tag. #487 renamed
+    # both: the live one says so instead of naming the estimator, and neither carries a window, which
+    # the statement above the table gives once for the whole set.
+    assert ">Tok/s (live)</th>" in html
+    assert ">Tok/s avg</th>" in html
+    assert "Every windowed column below covers the last <strong>24 h</strong>." in html
     # The averaged row, and the below-gate row rendering an em dash instead of a speed.
     assert PREFILL_CELL in _row(html, f"{info['name_a']} <span class=\"muted\">#{info['a']}</span>",
                                 "<h2>Servers</h2>")
@@ -138,9 +142,9 @@ def test_dashboard_shows_average_tps_beside_the_ewma_and_labels_both():
     assert "cold" in cold and PREFILL_CELL not in cold
     # #216: the state names itself, in the cell rather than only in a header.
     assert "Needs 3 served requests in the last 24 h" in cold
-    # The window and the gate are stated, not implied by a bare header.
+    # The gate is stated, not implied by a bare header; the window is stated above the table.
     legend = html[html.index("</table>", html.index("<h2>Servers</h2>")):][:1500]
-    assert "live estimate over the last few requests" in legend
+    assert "exponentially weighted estimate over the last few requests" in legend
     assert "last 24 h" in legend
     assert "fewer than 3 served requests" in legend
 
@@ -205,7 +209,7 @@ def test_server_card_model_table_shows_per_server_model_speeds():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/servers").text
-    assert ">Tok/s avg (24 h)</th>" in html
+    assert ">Tok/s avg</th>" in html
     assert PREFILL_CELL in _row(html, f"<td>{info['model_a']}</td>")
     cold = _row(html, f"<td>{info['model_b']}</td>")
     assert "cold" in cold and PREFILL_CELL not in cold
@@ -219,7 +223,7 @@ def test_model_browser_has_speed_columns_for_concrete_and_bare_ids():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/models").text
-    assert ">Tok/s avg (24 h)</th>" in html
+    assert ">Tok/s avg</th>" in html
     # Per (server, model) on the namespaced id, and per bare id pooled across its servers.
     assert PREFILL_CELL in _row(html, f'<code class="copyable">{info["name_a"]}/{info["model_a"]}</code>')
     assert PREFILL_CELL in _row(html, f'<code class="copyable">{info["model_a"]}</code>')

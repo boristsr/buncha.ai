@@ -4,8 +4,10 @@
    meant the live EWMA on one page and a windowed decode rate on another, errors were a percentage in
    one place and a count in another, and a server's tokens appeared nowhere. This partial is the only
    place that set is rendered, so the three pages cannot drift apart again; a page contributes only
-   the window it measured (`window_hours`) and the sample gate it used (`min_samples`), both of which
-   are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching field list. #}
+   the window it measured (`window_hours`) and the sample gate it used (`min_samples`). The window is
+   stated **once, above the table** (#487) — every column of one table covers the same span, so
+   repeating `(24 h)` on four headers printed one duration four times and crowded the names of the
+   figures off their own columns. `analytics.PER_SERVER_STATS` is the matching field list. #}
 
 {# #216: a speed cell that names the gate it is missing.
 
@@ -23,18 +25,22 @@
    Bodies are single lines with no stray whitespace: the pages match these triples as substrings. #}
 
 {# #351: the two ways a set of figures says what it covers. A rolling window names a duration
-   ("the last 24 h"); an absolute period names its bounds, and then the duration in a column label
-   would be a number the page did not measure. With no period every macro below renders exactly the
+   ("the last 24 h"); an absolute period names its bounds, because a duration would be a number the
+   page did not measure. With no period every macro below renders exactly the
    text it rendered before #351, byte for byte, which is what the label tests quote.
 
-   #391 moved that choice *into the messages*. Until now this file said "the last {{ n }} h" as a
-   fragment and appended it to a header that had already been translated — `Requests` plus ` (24 h)` —
+   #391 moved that choice *into the messages*. This file used to say "the last {{ n }} h" as a
+   fragment and append it to a header that had already been translated — `Requests` plus ` (24 h)` —
    which is the one thing a locale cannot do anything with: the fragment is not a message a person
-   could translate, and the sentence it lands in has already been reordered. So every message below
-   states the range it covers **inside itself**, as one of a pair — the rolling form names the
-   duration, the period form interpolates the bounds the page was given — and the two `window_phrase`
-   / `window_suffix` helpers are gone. Same rendered English, byte for byte; the difference is that a
-   locale now receives whole sentences and can put the range wherever its own grammar wants it. #}
+   could translate, and the sentence it lands in has already been reordered. So the range statement
+   became a whole message, one of a pair — the rolling form names the duration, the period form
+   interpolates the bounds the page was given — and the `window_phrase` / `window_suffix` helpers went.
+
+   #487 keeps that lesson and drops the place it was applied. The pair is now **one** statement above
+   the table instead of four inside it, and the headers are plain names: a locale still receives a
+   whole sentence it can put wherever its own grammar wants, and a reader reads the duration once.
+   Prose that needs the horizon to make sense of itself — what a `cold` cell is short of, what a rate
+   was measured over — still states it in full, in a tooltip rather than on a label. #}
 
 {# #216 again, in the #391 shape: the markers themselves. `cold` and `no text` are named in
    `gen_pirate.STATE_WORDS` — they name a state, like `priced`, so they keep their word and wear the
@@ -64,20 +70,19 @@
    name in the definition list, so a reader who never sees the header gets the identical wording a
    desktop reader gets from hovering it, and the two cannot drift apart. Bodies are single lines for
    the same reason as the speed macros above — the pages match these cells as substrings. #}
-{# The three labels whose text carries a window take the rolling/period pair described at the top of
-   this file; `Requests` and the merged `Errors / Unsupported` heading do the same inline in the header
-   row. `Tok/s avg
-   (%(hours)s h)` is deliberately the same message id the model browser already uses for the same
-   figure, so the two pages cannot name one measurement two ways. #}
-{% macro label_tokens(window_hours, period='') %}{% if period %}{% trans %}In / Out tok{% endtrans %}{% else %}{% trans hours=window_hours %}In / Out tok ({{ hours }} h){% endtrans %}{% endif %}{% endmacro %}
+{# #487 took the window out of every label: the statement above the table says what all these
+   columns cover, so a header is a name again and no label needs a rolling/period pair. `Tok/s avg`
+   is deliberately the same message id the model browser and the Servers page's model table use for
+   the same figure, so the pages cannot name one measurement two ways. #}
+{% macro label_tokens() %}{% trans %}In / Out tok{% endtrans %}{% endmacro %}
 {% macro label_latency_avg() %}{% trans %}Queue / TTFT / Latency avg (ms){% endtrans %}{% endmacro %}
-{% macro label_ewma_timing() %}{% trans %}TTFT / Latency (EWMA ms){% endtrans %}{% endmacro %}
-{% macro label_ewma_speed() %}{% trans %}Tok/s (EWMA){% endtrans %}{% endmacro %}
+{% macro label_ewma_timing() %}{% trans %}TTFT / Latency (ms){% endtrans %}{% endmacro %}
+{% macro label_ewma_speed() %}{% trans %}Tok/s (live){% endtrans %}{% endmacro %}
 {% macro label_pin_warm() %}{% trans %}Pin · Warm{% endtrans %}{% endmacro %}
 {% macro help_tokens(window_hours, period='') %}{% if period %}{% trans bounds=period %}Prompt and completion tokens served in {{ bounds }}. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endtrans %}{% else %}{% trans hours=window_hours %}Prompt and completion tokens served in the last {{ hours }} h. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endtrans %}{% endif %}{% endmacro %}
 {% macro help_latency_avg() %}{% trans %}Averaged over served requests only, so a failed attempt cannot pull the numbers down with its partial latency. Written queue wait / TTFT (time to first token) / total latency, in milliseconds.{% endtrans %}{% endmacro %}
-{% macro help_ewma_timing() %}{% trans %}Live EWMA estimates over the last few requests, written TTFT / total latency. Not an average.{% endtrans %}{% endmacro %}
-{% macro help_ewma_speed() %}{% trans %}A live estimate from the last few requests rather than a windowed average — this is the number the `fastest` strategy ranks a server on, so it stays separate from the windowed column beside it.{% endtrans %}{% endmacro %}
+{% macro help_ewma_timing() %}{% trans %}Not the windowed average beside it: a live exponentially weighted estimate (EWMA) over the last few requests, so recent traffic counts for more and the figure moves as the machine does. Written TTFT / total latency, in milliseconds.{% endtrans %}{% endmacro %}
+{% macro help_ewma_speed() %}{% trans %}A live exponentially weighted estimate (EWMA) from the last few requests rather than a windowed average — this is the number the `fastest` strategy ranks a server on, so it stays separate from the windowed column beside it.{% endtrans %}{% endmacro %}
 {% macro help_pin_warm() %}{% trans %}Pin hit rate — of the served requests that already had a pin, how many went back to that same server (a first request has none to hit) · warm-ready rate — of the served requests that recorded a model state, how many found the model already loaded.{% endtrans %}{% endmacro %}
 
 {# The values, also rendered once: the cell and the expansion call the same macro, so an expanded row
@@ -116,9 +121,20 @@
 {% macro stats_table(server_rows, window_hours, min_samples, min_text_tokens, only=None, period='') %}
   {# `only` restricts the table to a set of server ids (the Servers page renders the stats of the
      servers its filters actually left visible, so the table and the cards below it always agree).
-     `period` is #351's absolute range: when it is set the windowed columns drop their `(N h)`
-     suffix — a duration would be a number the page did not measure — and every tooltip that used to
-     say "the last N h" names the bounds instead. Absent, the markup is unchanged. #}
+     `period` is #351's absolute range: when it is set, the statement below names its bounds rather
+     than a duration, because a duration is a number the page did not measure. #}
+  {#- #487: the window, once, above the table. Four headers each repeating the same span asked a
+      reader to check one fact four times to read one table, and took width from the names of the
+      figures; the statement is here instead, as a single whole sentence. Every tooltip that needs the
+      horizon to explain a cell still states it — a `cold` cell that only said "needs 3 served
+      requests" would be a worse sentence than the label this replaced. -#}
+  <p class="muted">
+    {% if period %}
+      {% trans bounds=period %}Every windowed column below covers <strong>{{ bounds }}</strong> — an absolute range the page was asked for, not a rolling window.{% endtrans %}
+    {% else %}
+      {% trans hours=window_hours %}Every windowed column below covers the last <strong>{{ hours }} h</strong>.{% endtrans %}
+    {% endif %}
+  </p>
   <div class="table-scroll">
     <table class="data server-stats">
       <thead>
@@ -127,24 +143,21 @@
           <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload (#115, #120, #348). `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch (#277), `address off` the engine-address guard (#289). A status alone is not a promise that this machine takes requests — #245 settled that disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans %}Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.{% endtrans %}">{% trans %}Active / Queued{% endtrans %}</th>
           <th title="{% trans %}The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.{% endtrans %}">{% trans %}Serving{% endtrans %}</th>
-          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the pair in the Errors / Unsupported column beside it are two slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.{% endtrans %}">{% if period %}{% trans %}Requests{% endtrans %}{% else %}{% trans hours=window_hours %}Requests ({{ hours }} h){% endtrans %}{% endif %}</th>
+          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the pair in the Errors / Unsupported column beside it are two slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
           {#- #489: the two failure columns became one, headed on two lines, because the pair read
               side by side cost a column of width to make a distinction a reader had to hold in their
               head between two adjacent numbers. #234's rule — never fold a route gap into a fault
               count — is kept by printing `faults / gaps` rather than a sum, and by leaving the
-              percentage underneath measuring faults only. The heading is one message id with the
-              break inside it: `({{ hours }} h)` on its own would ask the corpus for a fragment — a
-              string with no noun in it, which a translator cannot place and this repo's wording rule
-              exists to stop. Markup inside a trans block is what the legend already does. -#}
-          <th class="num" title="{% trans %}Written faults / route gaps over the same period. Faults are the attempts that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. Route gaps are the attempts it answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer and does not mark this one degraded for a gap. The percentage under the pair is faults over requests, so a chat-only host asked for speech moves the second count and keeps a clean rate (#234). Both counts sit inside the Requests total; neither is added to the other.{% endtrans %}">{% if period %}{% trans %}Errors / Unsupported{% endtrans %}{% else %}{% trans hours=window_hours %}Errors / Unsupported<br>({{ hours }} h){% endtrans %}{% endif %}</th>
+              percentage underneath measuring faults only. -#}
+          <th class="num" title="{% trans %}Written faults / route gaps over the same period. Faults are the attempts that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. Route gaps are the attempts it answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer and does not mark this one degraded for a gap. The percentage under the pair is faults over requests, so a chat-only host asked for speech moves the second count and keeps a clean rate (#234). Both counts sit inside the Requests total; neither is added to the other.{% endtrans %}">{% trans %}Errors / Unsupported{% endtrans %}</th>
           {#- #219: from here down are the five columns the tablet band hides, reached through each row's
               expand control below. `tablet-hide` is a stylesheet rule, not a template switch: the markup
               is identical at every width, so nothing is withheld at tablet width that desktop shows, and
               the phone band's scrolling table keeps all twelve columns. Each header's prose is the
               macro the expansion quotes as its definition, so the two cannot drift apart. -#}
-          <th class="num tablet-hide" title="{{ help_tokens(window_hours, period) }}">{{ label_tokens(window_hours, period) }}</th>
+          <th class="num tablet-hide" title="{{ help_tokens(window_hours, period) }}">{{ label_tokens() }}</th>
           <th class="num tablet-hide" title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</th>
-          <th class="num" title="{% trans samples=min_samples, tokens=min_text_tokens %}Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode. Every request's own page still shows the third rate beside these two: completion tokens over the whole request, which is what a caller waited through. Prefill counts only the prompt tokens the engine had to compute — anything it served back from its own prefix cache is left out — so a machine whose engine reports no cached count is measured on the whole prompt instead. Below {{ samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ tokens }} tokens measures no generation at all.{% endtrans %}">{% if period %}{% trans %}Tok/s avg{% endtrans %}{% else %}{% trans hours=window_hours %}Tok/s avg ({{ hours }} h){% endtrans %}{% endif %}</th>
+          <th class="num" title="{% trans samples=min_samples, tokens=min_text_tokens %}Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode. Every request's own page still shows the third rate beside these two: completion tokens over the whole request, which is what a caller waited through. Prefill counts only the prompt tokens the engine had to compute — anything it served back from its own prefix cache is left out — so a machine whose engine reports no cached count is measured on the whole prompt instead. Below {{ samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ tokens }} tokens measures no generation at all.{% endtrans %}">{% trans %}Tok/s avg{% endtrans %}</th>
           <th class="num tablet-hide" title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</th>
           <th class="num tablet-hide" title="{{ help_ewma_speed() }}">{{ label_ewma_speed() }}</th>
           <th class="num tablet-hide" title="{{ help_pin_warm() }}">{{ label_pin_warm() }}</th>
@@ -250,10 +263,10 @@
             <tr class="tablet-more">
               <td colspan="7">
                 <details class="stats-more" data-section="stats-more-{{ s.id }}">
-                  <summary title="{% trans %}Five figures this row does not show at tablet width (#219): tokens, the windowed timing average, the two EWMA columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
+                  <summary title="{% trans %}Five figures this row does not show at tablet width (#219): tokens, the windowed timing average, the two live-estimate columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
                   <p class="stats-more-hint">{% trans %}Tap a figure's name for what it means — the same definition the column header gives on a wider screen.{% endtrans %}</p>
                   <dl>
-                    <div><dt title="{{ help_tokens(window_hours, period) }}">{{ label_tokens(window_hours, period) }}</dt><dd>{{ tokens_value(s, detail) }}</dd></div>
+                    <div><dt title="{{ help_tokens(window_hours, period) }}">{{ label_tokens() }}</dt><dd>{{ tokens_value(s, detail) }}</dd></div>
                     <div><dt title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</dt><dd>{{ latency_avg_value(s, detail) }}</dd></div>
                     <div><dt title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</dt><dd>{{ ewma_timing_value(s, detail) }}</dd></div>
                     <div><dt title="{{ help_ewma_speed() }}">{{ label_ewma_speed() }}</dt><dd>{{ ewma_speed_value(s, detail) }}</dd></div>
@@ -271,16 +284,12 @@
 
 {% macro stats_legend(window_hours, min_samples, min_text_tokens, period='') %}
   {# The vocabulary, stated once per page so a header cannot be read two ways. The phrases the
-     tests quote stay on one line each — a wrapped phrase is not a substring. #}
+     tests quote stay on one line each — a wrapped phrase is not a substring.
+
+     #487: what used to open this paragraph — the window the columns cover — now sits above the
+     table, where a reader meets it before the numbers rather than after them. What is left here is
+     the meaning of the marks, which is what a legend is for. -#}
   <p class="muted">
-    {# #391: the two forms of the opening line are the rolling/period pair, and each is a whole
-       sentence — the alternative is interpolating a translated fragment into a translated
-       sentence, which is the thing this sweep exists to stop doing. #}
-    {% if period %}
-      {% trans bounds=period %}<strong>{{ bounds }}</strong> is the period these columns cover — an absolute range the page was asked for (#351), not a rolling window, which is why its columns carry no hour count.{% endtrans %}
-    {% else %}
-      {% trans hours=window_hours %}<strong>{{ hours }} h</strong> columns cover the last {{ hours }} hours.{% endtrans %}
-    {% endif %}
     {# The badge names inside `<strong>` here are the three `admin/engine_policy` markers, quoted by
        name — see the note above `disable_badge`. They stay English because the badge they name does. #}
     {%+ trans trimmed %}A second badge on the Status column says an engine is out of rotation and who stopped it:
@@ -291,7 +300,7 @@
     disabling is not a connection cut (#245, #348).{% endtrans %}
     {% if period %}
       {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
-      <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
+      <strong>Tok/s (live)</strong> is the live exponentially weighted estimate over the last few requests that
       <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
       dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
       than {{ samples }} served requests in {{ bounds }}, since an average needs {{ samples }}.
@@ -302,7 +311,7 @@
       are counted fleet-wide, never against a server.{% endtrans %}
     {% else %}
       {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, hours=window_hours %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
-      <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
+      <strong>Tok/s (live)</strong> is the live exponentially weighted estimate over the last few requests that
       <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
       dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
       than {{ samples }} served requests in the last {{ hours }} h, since an average needs {{ samples }}.
@@ -328,7 +337,7 @@
     requests alone — so a chat-only host asked for speech moves the second number only, and the figure
     routing is judged by stays a statement about failures (#234). Both counts sit inside the Requests
     column. At tablet width (#219, 641–1100 px) five of these columns are hidden and every row gains a
-    <strong>More figures</strong> control holding them — tokens, the timing average, the two EWMA
+    <strong>More figures</strong> control holding them — tokens, the timing average, the two live
     columns and the pin and warm rates — each with the definition the header above it carries. The
     numbers are the same there, only the reading order differs; the phone band shows all twelve
     columns in a table that scrolls.{% endtrans %}

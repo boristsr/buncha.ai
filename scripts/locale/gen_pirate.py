@@ -306,15 +306,15 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # The model browser's column headers (#391). `Engine`, `Capabilities`, `Context`, `Strategy` and
     # `Owner` are single words with no rule to reach them, so the run is *refused* until they are
     # named here — that is `unhandled` doing its job. The rest (`Model id`, `Row status`, `At this
-    # door`, `Declared / observed`, `Tok/s avg (%(hours)s h)`, `Bare model id`, `Servers offering it`,
-    # `Profile id`) were already arriving at this decoration through the fallback: same bytes, arrived
+    # door`, `Declared / observed`, `Bare model id`, `Servers offering it`, `Profile id`) were
+    # already arriving at this decoration through the fallback: same bytes, arrived
     # at by luck, and `Why not` was arriving as "Why nay" — a word rule reaching into a header and
     # rewording the one word that tells you what the column answers. Naming the whole set says the
     # column header is what this decoration is for, which is the reason the set is named together
     # rather than one at a time as the refusals come in.
     "Model id", "Engine", "Row status", "At this door", "Why not", "Capabilities",
-    "Declared / observed", "Context", "Tok/s avg (%(hours)s h)", "Bare model id",
-    "Servers offering it", "Profile id", "Strategy", "Owner",
+    "Declared / observed", "Context", "Bare model id", "Servers offering it",
+    "Profile id", "Strategy", "Owner",
     # The model browser's four `<h2>`s. Each is the caption over a table rather than a heading that
     # says something — `All known model rows` names the rows below it, exactly as `Expired tokens`
     # names the tokens below its own caption — so all four take this decoration, and the two chips
@@ -327,19 +327,21 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # of these is rendered by four pages at once, so this is the largest set the sweep has named, and
     # the reason it is named as a set rather than as refusals arrive: `Errors`, `Serving` and
     # `Unsupported` are single words no rule can reach, while the windowed spellings beside them
-    # (`Requests (%(hours)s h)` and its siblings) were *already* arriving at this decoration from the
-    # prose fallback — a column header and the same header carrying its window must not be able to
-    # read as two different kinds of label, which is what happens when one is decorated by decision
-    # and its neighbour by accident.
+    # (each one spelled `Requests` plus an appended `(%(hours)s h)`) were *already* arriving at this
+    # decoration from the prose fallback — a column header and the same header carrying its window
+    # must not be able to read as two different kinds of label, which is what happens when one is
+    # decorated by decision and its neighbour by accident.
     #
-    # #489 merged the two failure columns into one heading, `Errors / Unsupported`, which carries its
-    # window on a second line inside the same message id, so both spellings are named here for the
-    # same reason the pair they replaced was: `Errors` and `Unsupported` remain headings on the
-    # Analytics account and key tables, and the per-server table's merged heading must not read as a
-    # different kind of thing from the labels beside it. The `<br>` is markup, not text, and stays.
-    "Active / Queued", "Errors", "Errors / Unsupported", "Errors / Unsupported<br>(%(hours)s h)",
-    "In / Out tok (%(hours)s h)", "Pin · Warm", "Queue / TTFT / Latency avg (ms)",
-    "Requests (%(hours)s h)", "Serving", "Tok/s (EWMA)", "TTFT / Latency (EWMA ms)", "Unsupported",
+    # #489 merged the two failure columns into one heading, `Errors / Unsupported`; #487 then took the
+    # window out of every header of this table and said it once above it, which retires the windowed
+    # spellings this entry used to carry (`Requests (%(hours)s h)` and its siblings, and the merged
+    # heading's `Errors / Unsupported<br>(%(hours)s h)`). What is named below is what the table now
+    # prints. `Errors` and `Unsupported` stay for their own reason: both are still headings on the
+    # Analytics account and key tables, and the per-server table's labels must not read as a
+    # different kind of thing from those.
+    "Active / Queued", "Errors", "Errors / Unsupported", "Pin · Warm",
+    "Queue / TTFT / Latency avg (ms)", "Serving", "Tok/s (live)", "TTFT / Latency (ms)",
+    "Unsupported",
     # `cold` and `no text` are not labels, they are the *reason a numeric cell has no number* — what
     # a speed cell reads instead of a triple (#216). They go here rather than with the chips below
     # because a reader meets them inside a measurement column and parses them as a value; and they go

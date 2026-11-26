@@ -172,16 +172,17 @@ def test_the_phone_breakpoint_is_untouched():
 # The maintainer's decision on this ticket (comment 7480): the columns a tablet reader glances at,
 # five behind a tap-to-expand row, in the order they sit in the table. Pinned as the exact labels the
 # table serves, because the label is what says which window a figure covers and which measurement it
-# is — `Tok/s avg (24 h)` and `Tok/s (EWMA)` are not interchangeable (#204).
+# is — `Tok/s avg` and `Tok/s (live)` are not interchangeable (#204). #487 is what lets a label be
+# a name again: the window now sits in one statement above the table instead of on six headers.
 #
 # #219 settled the split at eight of thirteen. #489 merged the two failure columns into one cell, so a
 # reader now glances at seven of twelve; the split itself is unchanged, since the same five figures
 # you read deliberately are still behind the expand control, and the maintainer asked for the merge
 # knowing it takes a column away.
-KEEP = ["Server", "Status", "Active / Queued", "Serving", "Requests (24 h)",
-        "Errors / Unsupported (24 h)", "Tok/s avg (24 h)"]
-EXPAND = ["In / Out tok (24 h)", "Queue / TTFT / Latency avg (ms)", "TTFT / Latency (EWMA ms)",
-          "Tok/s (EWMA)", "Pin · Warm"]
+KEEP = ["Server", "Status", "Active / Queued", "Serving", "Requests",
+        "Errors / Unsupported", "Tok/s avg"]
+EXPAND = ["In / Out tok", "Queue / TTFT / Latency avg (ms)", "TTFT / Latency (ms)",
+          "Tok/s (live)", "Pin · Warm"]
 
 # The three pages that render the shared per-server table, all on the same 24 h window so the labels
 # above have one meaning (#204: a page contributes only the window it measured).

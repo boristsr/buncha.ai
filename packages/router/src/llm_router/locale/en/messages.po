@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-26 19:49+1100\n"
+"POT-Creation-Date: 2026-11-26 21:12+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -18,7 +18,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.19.0\n"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:45
+#: packages/router/src/llm_router/templates/_server_stats.html:51
 #, python-format
 msgid ""
 "The decode rate needs %(samples)s served requests that each generated at "
@@ -31,7 +31,7 @@ msgstr ""
 "measured on the prompt, so it still prints. Nothing here was measured yet —"
 " that is not the same as being slow."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:45
+#: packages/router/src/llm_router/templates/_server_stats.html:51
 #, python-format
 msgid ""
 "The decode rate needs %(samples)s served requests that each generated at "
@@ -44,11 +44,11 @@ msgstr ""
 "Prefill is measured on the prompt, so it still prints. Nothing here was "
 "measured yet — that is not the same as being slow."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:45
+#: packages/router/src/llm_router/templates/_server_stats.html:51
 msgid "no text"
 msgstr "no text"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:46
+#: packages/router/src/llm_router/templates/_server_stats.html:52
 #, python-format
 msgid ""
 "Needs %(need)s served requests in %(bounds)s before an average is worth "
@@ -59,7 +59,7 @@ msgstr ""
 "showing — this group has %(have)s. One quick request cannot rank a server, "
 "and an engine that merely has no traffic is not a slow one (#216)."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:46
+#: packages/router/src/llm_router/templates/_server_stats.html:52
 #, python-format
 msgid ""
 "Needs %(need)s served requests in the last %(hours)s h before an average is"
@@ -70,11 +70,11 @@ msgstr ""
 " worth showing — this group has %(have)s. One quick request cannot rank a "
 "server, and an engine that merely has no traffic is not a slow one (#216)."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:46
+#: packages/router/src/llm_router/templates/_server_stats.html:52
 msgid "cold"
 msgstr "cold"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:59
+#: packages/router/src/llm_router/templates/_server_stats.html:65
 msgid ""
 "Not shown to you (#206): this figure is part of how someone else's engine "
 "is running, so the router does not send it to you. It is withheld, not "
@@ -84,34 +84,29 @@ msgstr ""
 "is running, so the router does not send it to you. It is withheld, not "
 "zero, and not a rate the window failed to measure."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:72
+#: packages/router/src/llm_router/templates/_server_stats.html:77
 #: packages/router/src/llm_router/templates/dashboard.html:174
 #: packages/router/src/llm_router/templates/requests.html:86
 msgid "In / Out tok"
 msgstr "In / Out tok"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:72
-#, python-format
-msgid "In / Out tok (%(hours)s h)"
-msgstr "In / Out tok (%(hours)s h)"
-
-#: packages/router/src/llm_router/templates/_server_stats.html:73
+#: packages/router/src/llm_router/templates/_server_stats.html:78
 msgid "Queue / TTFT / Latency avg (ms)"
 msgstr "Queue / TTFT / Latency avg (ms)"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:74
-msgid "TTFT / Latency (EWMA ms)"
-msgstr "TTFT / Latency (EWMA ms)"
+#: packages/router/src/llm_router/templates/_server_stats.html:79
+msgid "TTFT / Latency (ms)"
+msgstr "TTFT / Latency (ms)"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:75
-msgid "Tok/s (EWMA)"
-msgstr "Tok/s (EWMA)"
+#: packages/router/src/llm_router/templates/_server_stats.html:80
+msgid "Tok/s (live)"
+msgstr "Tok/s (live)"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:76
+#: packages/router/src/llm_router/templates/_server_stats.html:81
 msgid "Pin · Warm"
 msgstr "Pin · Warm"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:77
+#: packages/router/src/llm_router/templates/_server_stats.html:82
 #, python-format
 msgid ""
 "Prompt and completion tokens served in %(bounds)s. A zero means no engine "
@@ -122,7 +117,7 @@ msgstr ""
 "reported usage for these attempts, not that the prompt was empty; an em "
 "dash means the value was never collected."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:77
+#: packages/router/src/llm_router/templates/_server_stats.html:82
 #, python-format
 msgid ""
 "Prompt and completion tokens served in the last %(hours)s h. A zero means "
@@ -133,7 +128,7 @@ msgstr ""
 "no engine reported usage for these attempts, not that the prompt was empty;"
 " an em dash means the value was never collected."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:78
+#: packages/router/src/llm_router/templates/_server_stats.html:83
 msgid ""
 "Averaged over served requests only, so a failed attempt cannot pull the "
 "numbers down with its partial latency. Written queue wait / TTFT (time to "
@@ -143,25 +138,29 @@ msgstr ""
 "numbers down with its partial latency. Written queue wait / TTFT (time to "
 "first token) / total latency, in milliseconds."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:79
+#: packages/router/src/llm_router/templates/_server_stats.html:84
 msgid ""
-"Live EWMA estimates over the last few requests, written TTFT / total "
-"latency. Not an average."
+"Not the windowed average beside it: a live exponentially weighted estimate "
+"(EWMA) over the last few requests, so recent traffic counts for more and "
+"the figure moves as the machine does. Written TTFT / total latency, in "
+"milliseconds."
 msgstr ""
-"Live EWMA estimates over the last few requests, written TTFT / total "
-"latency. Not an average."
+"Not the windowed average beside it: a live exponentially weighted estimate "
+"(EWMA) over the last few requests, so recent traffic counts for more and "
+"the figure moves as the machine does. Written TTFT / total latency, in "
+"milliseconds."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:80
+#: packages/router/src/llm_router/templates/_server_stats.html:85
 msgid ""
-"A live estimate from the last few requests rather than a windowed average —"
-" this is the number the `fastest` strategy ranks a server on, so it stays "
-"separate from the windowed column beside it."
+"A live exponentially weighted estimate (EWMA) from the last few requests "
+"rather than a windowed average — this is the number the `fastest` strategy "
+"ranks a server on, so it stays separate from the windowed column beside it."
 msgstr ""
-"A live estimate from the last few requests rather than a windowed average —"
-" this is the number the `fastest` strategy ranks a server on, so it stays "
-"separate from the windowed column beside it."
+"A live exponentially weighted estimate (EWMA) from the last few requests "
+"rather than a windowed average — this is the number the `fastest` strategy "
+"ranks a server on, so it stays separate from the windowed column beside it."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:81
+#: packages/router/src/llm_router/templates/_server_stats.html:86
 msgid ""
 "Pin hit rate — of the served requests that already had a pin, how many went"
 " back to that same server (a first request has none to hit) · warm-ready "
@@ -173,7 +172,21 @@ msgstr ""
 "rate — of the served requests that recorded a model state, how many found "
 "the model already loaded."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:126
+#: packages/router/src/llm_router/templates/_server_stats.html:133
+#, python-format
+msgid ""
+"Every windowed column below covers <strong>%(bounds)s</strong> — an "
+"absolute range the page was asked for, not a rolling window."
+msgstr ""
+"Every windowed column below covers <strong>%(bounds)s</strong> — an "
+"absolute range the page was asked for, not a rolling window."
+
+#: packages/router/src/llm_router/templates/_server_stats.html:135
+#, python-format
+msgid "Every windowed column below covers the last <strong>%(hours)s h</strong>."
+msgstr "Every windowed column below covers the last <strong>%(hours)s h</strong>."
+
+#: packages/router/src/llm_router/templates/_server_stats.html:142
 msgid ""
 "The server's label, then the slug clients address it by — the server's "
 "name, a slash, then the model (#207). A `shared` chip names the account "
@@ -183,7 +196,7 @@ msgstr ""
 "name, a slash, then the model (#207). A `shared` chip names the account "
 "that owns it; its capacity, load and windowed figures stay theirs."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:126
+#: packages/router/src/llm_router/templates/_server_stats.html:142
 #: packages/router/src/llm_router/templates/analytics.html:521
 #: packages/router/src/llm_router/templates/dashboard.html:142
 #: packages/router/src/llm_router/templates/dashboard.html:170
@@ -194,7 +207,7 @@ msgstr ""
 msgid "Server"
 msgstr "Server"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:127
+#: packages/router/src/llm_router/templates/_server_stats.html:143
 msgid ""
 "Health as the monitor last saw it, plus a second badge when the engine is "
 "out of rotation, both refreshed by the live poll without a reload (#115, "
@@ -216,7 +229,7 @@ msgstr ""
 "machine takes requests — #245 settled that disabling leaves the health "
 "status alone."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:127
+#: packages/router/src/llm_router/templates/_server_stats.html:143
 #: packages/router/src/llm_router/templates/dashboard.html:171
 #: packages/router/src/llm_router/templates/keys.html:78
 #: packages/router/src/llm_router/templates/keys.html:127
@@ -233,7 +246,7 @@ msgstr ""
 msgid "Status"
 msgstr "Status"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:128
+#: packages/router/src/llm_router/templates/_server_stats.html:144
 msgid ""
 "Live scheduler state, not windowed: requests running now / waiting for a "
 "slot, against this server's concurrency cap."
@@ -241,11 +254,11 @@ msgstr ""
 "Live scheduler state, not windowed: requests running now / waiting for a "
 "slot, against this server's concurrency cap."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:128
+#: packages/router/src/llm_router/templates/_server_stats.html:144
 msgid "Active / Queued"
 msgstr "Active / Queued"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:129
+#: packages/router/src/llm_router/templates/_server_stats.html:145
 msgid ""
 "The model this server is batching right now, and whether its single-model "
 "gate (#98) is holding other models in the queue. A `swaps` chip beside it "
@@ -255,11 +268,11 @@ msgstr ""
 "gate (#98) is holding other models in the queue. A `swaps` chip beside it "
 "is the router's model-swap cooldown (#333) at work on that machine."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:129
+#: packages/router/src/llm_router/templates/_server_stats.html:145
 msgid "Serving"
 msgstr "Serving"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:130
+#: packages/router/src/llm_router/templates/_server_stats.html:146
 msgid ""
 "Every logged attempt attributed to this server over the period these "
 "columns cover, failures included — the pair in the Errors / Unsupported "
@@ -273,7 +286,7 @@ msgstr ""
 "it. Out-of-queue refusals (#133) are the router's own admission decision, "
 "so no server owns that row."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:130
+#: packages/router/src/llm_router/templates/_server_stats.html:146
 #: packages/router/src/llm_router/templates/analytics.html:87
 #: packages/router/src/llm_router/templates/analytics.html:188
 #: packages/router/src/llm_router/templates/analytics.html:205
@@ -283,12 +296,7 @@ msgstr ""
 msgid "Requests"
 msgstr "Requests"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:130
-#, python-format
-msgid "Requests (%(hours)s h)"
-msgstr "Requests (%(hours)s h)"
-
-#: packages/router/src/llm_router/templates/_server_stats.html:139
+#: packages/router/src/llm_router/templates/_server_stats.html:152
 msgid ""
 "Written faults / route gaps over the same period. Faults are the attempts "
 "that are this server's fault: an engine's own 4xx or 5xx, a transport "
@@ -312,16 +320,11 @@ msgstr ""
 "second count and keeps a clean rate (#234). Both counts sit inside the "
 "Requests total; neither is added to the other."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:139
+#: packages/router/src/llm_router/templates/_server_stats.html:152
 msgid "Errors / Unsupported"
 msgstr "Errors / Unsupported"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:139
-#, python-format
-msgid "Errors / Unsupported<br>(%(hours)s h)"
-msgstr "Errors / Unsupported<br>(%(hours)s h)"
-
-#: packages/router/src/llm_router/templates/_server_stats.html:147
+#: packages/router/src/llm_router/templates/_server_stats.html:160
 #, python-format
 msgid ""
 "Each request's own rate is worked out first, then these are averaged over "
@@ -344,20 +347,15 @@ msgstr ""
 "Below %(samples)s served requests the cell reads cold, and a request whose "
 "reply was shorter than %(tokens)s tokens measures no generation at all."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:147
+#: packages/router/src/llm_router/templates/_server_stats.html:160
 #: packages/router/src/llm_router/templates/dashboard.html:144
-msgid "Tok/s avg"
-msgstr "Tok/s avg"
-
-#: packages/router/src/llm_router/templates/_server_stats.html:147
 #: packages/router/src/llm_router/templates/models.html:165
 #: packages/router/src/llm_router/templates/models.html:211
 #: packages/router/src/llm_router/templates/servers.html:731
-#, python-format
-msgid "Tok/s avg (%(hours)s h)"
-msgstr "Tok/s avg (%(hours)s h)"
+msgid "Tok/s avg"
+msgstr "Tok/s avg"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:177
+#: packages/router/src/llm_router/templates/_server_stats.html:190
 #, python-format
 msgid ""
 "Owned by %(name)s. As an admin you read this server in full: its capacity, "
@@ -366,7 +364,7 @@ msgstr ""
 "Owned by %(name)s. As an admin you read this server in full: its capacity, "
 "load, models and metrics are all shown to you."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:177
+#: packages/router/src/llm_router/templates/_server_stats.html:190
 #, python-format
 msgid ""
 "Owned by %(name)s, who shares it with you. You may route to it and see "
@@ -377,12 +375,12 @@ msgstr ""
 "whether the health monitor reaches it; its capacity, load, models and "
 "metrics stay its owner's."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:177
+#: packages/router/src/llm_router/templates/_server_stats.html:190
 #: packages/router/src/llm_router/templates/servers.html:280
 msgid "shared"
 msgstr "shared"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:195
+#: packages/router/src/llm_router/templates/_server_stats.html:208
 msgid ""
 "degraded: the health monitor cannot reach this engine, so it is excluded "
 "from routing"
@@ -390,12 +388,12 @@ msgstr ""
 "degraded: the health monitor cannot reach this engine, so it is excluded "
 "from routing"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:198
+#: packages/router/src/llm_router/templates/_server_stats.html:211
 #, python-format
 msgid "of %(cap)s"
 msgstr "of %(cap)s"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:200
+#: packages/router/src/llm_router/templates/_server_stats.html:213
 msgid ""
 "Not shown to you (#206): how busy someone else's engine is, and how many "
 "slots it allows, is its owner's operating picture — a shared server still "
@@ -405,12 +403,12 @@ msgstr ""
 "slots it allows, is its owner's operating picture — a shared server still "
 "tells you whether it is reachable."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:200
-#: packages/router/src/llm_router/templates/_server_stats.html:216
+#: packages/router/src/llm_router/templates/_server_stats.html:213
+#: packages/router/src/llm_router/templates/_server_stats.html:229
 msgid "not shown to you"
 msgstr "not shown to you"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:206
+#: packages/router/src/llm_router/templates/_server_stats.html:219
 msgid ""
 "Single-model mode (#98): only one model's requests run concurrently; other "
 "models queue until it drains. This is why a server can show queued requests"
@@ -420,13 +418,13 @@ msgstr ""
 "models queue until it drains. This is why a server can show queued requests"
 " while slots are free."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:206
+#: packages/router/src/llm_router/templates/_server_stats.html:219
 #: packages/router/src/llm_router/templates/servers.html:212
 #: packages/router/src/llm_router/templates/servers.html:391
 msgid "single-model"
 msgstr "single-model"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:207
+#: packages/router/src/llm_router/templates/_server_stats.html:220
 #: packages/router/src/llm_router/templates/servers.html:214
 msgid ""
 "Conversation residency (#439, bounded by #441): a long conversation keeps "
@@ -441,13 +439,13 @@ msgstr ""
 "that, never past the hold cap. Only active while Residency enforcement is "
 "on in Settings."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:207
+#: packages/router/src/llm_router/templates/_server_stats.html:220
 #: packages/router/src/llm_router/templates/servers.html:214
 #: packages/router/src/llm_router/templates/servers.html:391
 msgid "residency"
 msgstr "residency"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:213
+#: packages/router/src/llm_router/templates/_server_stats.html:226
 #, python-format
 msgid ""
 "Model-swap cooldown (#333) is active on this machine: %(swaps)s router-"
@@ -462,12 +460,12 @@ msgstr ""
 "model(s) held out of a reload right now. Both windows and the swap cap are "
 "the Warm-handoff guard card on the Settings page."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:213
+#: packages/router/src/llm_router/templates/_server_stats.html:226
 #, python-format
 msgid "swaps %(swaps)s &#183; refused %(refused)s"
 msgstr "swaps %(swaps)s &#183; refused %(refused)s"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:216
+#: packages/router/src/llm_router/templates/_server_stats.html:229
 msgid ""
 "Not shown to you (#206): which model someone else's engine is batching "
 "right now, and whether its queue is gated (#98)."
@@ -475,21 +473,23 @@ msgstr ""
 "Not shown to you (#206): which model someone else's engine is batching "
 "right now, and whether its queue is gated (#98)."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:253
+#: packages/router/src/llm_router/templates/_server_stats.html:266
 msgid ""
 "Five figures this row does not show at tablet width (#219): tokens, the "
-"windowed timing average, the two EWMA columns and the pin and warm rates. "
-"The same values the desktop columns hold, with the same definitions."
+"windowed timing average, the two live-estimate columns and the pin and warm"
+" rates. The same values the desktop columns hold, with the same "
+"definitions."
 msgstr ""
 "Five figures this row does not show at tablet width (#219): tokens, the "
-"windowed timing average, the two EWMA columns and the pin and warm rates. "
-"The same values the desktop columns hold, with the same definitions."
+"windowed timing average, the two live-estimate columns and the pin and warm"
+" rates. The same values the desktop columns hold, with the same "
+"definitions."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:253
+#: packages/router/src/llm_router/templates/_server_stats.html:266
 msgid "More figures for this server"
 msgstr "More figures for this server"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:254
+#: packages/router/src/llm_router/templates/_server_stats.html:267
 msgid ""
 "Tap a figure's name for what it means — the same definition the column "
 "header gives on a wider screen."
@@ -497,23 +497,7 @@ msgstr ""
 "Tap a figure's name for what it means — the same definition the column "
 "header gives on a wider screen."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:280
-#, python-format
-msgid ""
-"<strong>%(bounds)s</strong> is the period these columns cover — an absolute"
-" range the page was asked for (#351), not a rolling window, which is why "
-"its columns carry no hour count."
-msgstr ""
-"<strong>%(bounds)s</strong> is the period these columns cover — an absolute"
-" range the page was asked for (#351), not a rolling window, which is why "
-"its columns carry no hour count."
-
-#: packages/router/src/llm_router/templates/_server_stats.html:282
-#, python-format
-msgid "<strong>%(hours)s h</strong> columns cover the last %(hours)s hours."
-msgstr "<strong>%(hours)s h</strong> columns cover the last %(hours)s hours."
-
-#: packages/router/src/llm_router/templates/_server_stats.html:286
+#: packages/router/src/llm_router/templates/_server_stats.html:295
 msgid ""
 "A second badge on the Status column says an engine is out of rotation and "
 "who stopped it: <strong>disabled</strong> is its owner's switch, "
@@ -533,73 +517,73 @@ msgstr ""
 " — a disabled engine keeps reading <em>online</em>, because disabling is "
 "not a connection cut (#245, #348)."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:293
+#: packages/router/src/llm_router/templates/_server_stats.html:302
 #, python-format
 msgid ""
 "<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / "
 "decode), prefill measured on the prompt tokens the engine had to compute "
 "rather than the ones it served back from its own cache; <strong>Tok/s "
-"(EWMA)</strong> is the live estimate over the last few requests that "
-"<code>fastest</code> routes on — neither replaces the other. A rate or "
-"latency cell shows an em dash below %(samples)s served requests, and a "
-"speed cell says <strong>cold</strong> for fewer than %(samples)s served "
-"requests in %(bounds)s, since an average needs %(samples)s. <strong>no "
-"text</strong> means the row has served requests but fewer than %(samples)s "
-"of them generated at least %(tokens)s tokens: a shorter reply measures "
-"scheduling, not generation (#216). Neither is a zero — a measured rate "
-"prints as a number, 0.0 included. A server with no traffic shows zeroes "
-"rather than vanishing: silence is a fact about it. Out-of-queue refusals "
-"are counted fleet-wide, never against a server."
+"(live)</strong> is the live exponentially weighted estimate over the last "
+"few requests that <code>fastest</code> routes on — neither replaces the "
+"other. A rate or latency cell shows an em dash below %(samples)s served "
+"requests, and a speed cell says <strong>cold</strong> for fewer than "
+"%(samples)s served requests in %(bounds)s, since an average needs "
+"%(samples)s. <strong>no text</strong> means the row has served requests but"
+" fewer than %(samples)s of them generated at least %(tokens)s tokens: a "
+"shorter reply measures scheduling, not generation (#216). Neither is a zero"
+" — a measured rate prints as a number, 0.0 included. A server with no "
+"traffic shows zeroes rather than vanishing: silence is a fact about it. "
+"Out-of-queue refusals are counted fleet-wide, never against a server."
 msgstr ""
 "<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / "
 "decode), prefill measured on the prompt tokens the engine had to compute "
 "rather than the ones it served back from its own cache; <strong>Tok/s "
-"(EWMA)</strong> is the live estimate over the last few requests that "
-"<code>fastest</code> routes on — neither replaces the other. A rate or "
-"latency cell shows an em dash below %(samples)s served requests, and a "
-"speed cell says <strong>cold</strong> for fewer than %(samples)s served "
-"requests in %(bounds)s, since an average needs %(samples)s. <strong>no "
-"text</strong> means the row has served requests but fewer than %(samples)s "
-"of them generated at least %(tokens)s tokens: a shorter reply measures "
-"scheduling, not generation (#216). Neither is a zero — a measured rate "
-"prints as a number, 0.0 included. A server with no traffic shows zeroes "
-"rather than vanishing: silence is a fact about it. Out-of-queue refusals "
-"are counted fleet-wide, never against a server."
+"(live)</strong> is the live exponentially weighted estimate over the last "
+"few requests that <code>fastest</code> routes on — neither replaces the "
+"other. A rate or latency cell shows an em dash below %(samples)s served "
+"requests, and a speed cell says <strong>cold</strong> for fewer than "
+"%(samples)s served requests in %(bounds)s, since an average needs "
+"%(samples)s. <strong>no text</strong> means the row has served requests but"
+" fewer than %(samples)s of them generated at least %(tokens)s tokens: a "
+"shorter reply measures scheduling, not generation (#216). Neither is a zero"
+" — a measured rate prints as a number, 0.0 included. A server with no "
+"traffic shows zeroes rather than vanishing: silence is a fact about it. "
+"Out-of-queue refusals are counted fleet-wide, never against a server."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:304
+#: packages/router/src/llm_router/templates/_server_stats.html:313
 #, python-format
 msgid ""
 "<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / "
 "decode), prefill measured on the prompt tokens the engine had to compute "
 "rather than the ones it served back from its own cache; <strong>Tok/s "
-"(EWMA)</strong> is the live estimate over the last few requests that "
-"<code>fastest</code> routes on — neither replaces the other. A rate or "
-"latency cell shows an em dash below %(samples)s served requests, and a "
-"speed cell says <strong>cold</strong> for fewer than %(samples)s served "
-"requests in the last %(hours)s h, since an average needs %(samples)s. "
-"<strong>no text</strong> means the row has served requests but fewer than "
-"%(samples)s of them generated at least %(tokens)s tokens: a shorter reply "
-"measures scheduling, not generation (#216). Neither is a zero — a measured "
-"rate prints as a number, 0.0 included. A server with no traffic shows "
-"zeroes rather than vanishing: silence is a fact about it. Out-of-queue "
-"refusals are counted fleet-wide, never against a server."
+"(live)</strong> is the live exponentially weighted estimate over the last "
+"few requests that <code>fastest</code> routes on — neither replaces the "
+"other. A rate or latency cell shows an em dash below %(samples)s served "
+"requests, and a speed cell says <strong>cold</strong> for fewer than "
+"%(samples)s served requests in the last %(hours)s h, since an average needs"
+" %(samples)s. <strong>no text</strong> means the row has served requests "
+"but fewer than %(samples)s of them generated at least %(tokens)s tokens: a "
+"shorter reply measures scheduling, not generation (#216). Neither is a zero"
+" — a measured rate prints as a number, 0.0 included. A server with no "
+"traffic shows zeroes rather than vanishing: silence is a fact about it. "
+"Out-of-queue refusals are counted fleet-wide, never against a server."
 msgstr ""
 "<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / "
 "decode), prefill measured on the prompt tokens the engine had to compute "
 "rather than the ones it served back from its own cache; <strong>Tok/s "
-"(EWMA)</strong> is the live estimate over the last few requests that "
-"<code>fastest</code> routes on — neither replaces the other. A rate or "
-"latency cell shows an em dash below %(samples)s served requests, and a "
-"speed cell says <strong>cold</strong> for fewer than %(samples)s served "
-"requests in the last %(hours)s h, since an average needs %(samples)s. "
-"<strong>no text</strong> means the row has served requests but fewer than "
-"%(samples)s of them generated at least %(tokens)s tokens: a shorter reply "
-"measures scheduling, not generation (#216). Neither is a zero — a measured "
-"rate prints as a number, 0.0 included. A server with no traffic shows "
-"zeroes rather than vanishing: silence is a fact about it. Out-of-queue "
-"refusals are counted fleet-wide, never against a server."
+"(live)</strong> is the live exponentially weighted estimate over the last "
+"few requests that <code>fastest</code> routes on — neither replaces the "
+"other. A rate or latency cell shows an em dash below %(samples)s served "
+"requests, and a speed cell says <strong>cold</strong> for fewer than "
+"%(samples)s served requests in the last %(hours)s h, since an average needs"
+" %(samples)s. <strong>no text</strong> means the row has served requests "
+"but fewer than %(samples)s of them generated at least %(tokens)s tokens: a "
+"shorter reply measures scheduling, not generation (#216). Neither is a zero"
+" — a measured rate prints as a number, 0.0 included. A server with no "
+"traffic shows zeroes rather than vanishing: silence is a fact about it. "
+"Out-of-queue refusals are counted fleet-wide, never against a server."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:317
+#: packages/router/src/llm_router/templates/_server_stats.html:326
 msgid ""
 "On a server shared with you (#206) its owner's capacity, load and windowed "
 "numbers are withheld: live cells read <em>not shown to you</em> and "
@@ -619,7 +603,7 @@ msgstr ""
 " window to measure, or nothing loaded (#230) — so the two statements cannot"
 " read as one another."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:324
+#: packages/router/src/llm_router/templates/_server_stats.html:333
 msgid ""
 "<strong>Errors / Unsupported</strong> is one cell holding two counts: the "
 "faults that are the engine's or the router's fault (an engine's own 4xx or "
@@ -631,7 +615,7 @@ msgid ""
 "failures (#234). Both counts sit inside the Requests column. At tablet "
 "width (#219, 641–1100 px) five of these columns are hidden and every row "
 "gains a <strong>More figures</strong> control holding them — tokens, the "
-"timing average, the two EWMA columns and the pin and warm rates — each with"
+"timing average, the two live columns and the pin and warm rates — each with"
 " the definition the header above it carries. The numbers are the same "
 "there, only the reading order differs; the phone band shows all twelve "
 "columns in a table that scrolls."
@@ -646,7 +630,7 @@ msgstr ""
 "failures (#234). Both counts sit inside the Requests column. At tablet "
 "width (#219, 641–1100 px) five of these columns are hidden and every row "
 "gains a <strong>More figures</strong> control holding them — tokens, the "
-"timing average, the two EWMA columns and the pin and warm rates — each with"
+"timing average, the two live columns and the pin and warm rates — each with"
 " the definition the header above it carries. The numbers are the same "
 "there, only the reading order differs; the phone band shows all twelve "
 "columns in a table that scrolls."
@@ -6550,13 +6534,13 @@ msgid ""
 "`cold` means the sample gate is not met; `no text` means too few of its "
 "replies were long enough to measure generation at all. Neither is a zero — "
 "a measured rate prints as a number. The prose above this table states the "
-"gates this server used."
+"window this column covers and the gates it used."
 msgstr ""
 "The mean of each served request's own rate, written prefill / decode. "
 "`cold` means the sample gate is not met; `no text` means too few of its "
 "replies were long enough to measure generation at all. Neither is a zero — "
 "a measured rate prints as a number. The prose above this table states the "
-"gates this server used."
+"window this column covers and the gates it used."
 
 #: packages/router/src/llm_router/templates/servers.html:737
 msgid ""
@@ -8743,4 +8727,28 @@ msgstr "· owner deleted user"
 
 #~ msgid "(%(hours)s h)"
 #~ msgstr "(%(hours)s h)"
+
+#~ msgid "In / Out tok (%(hours)s h)"
+#~ msgstr "In / Out tok (%(hours)s h)"
+
+#~ msgid ""
+#~ "Live EWMA estimates over the last "
+#~ "few requests, written TTFT / total "
+#~ "latency. Not an average."
+#~ msgstr ""
+#~ "Live EWMA estimates over the last "
+#~ "few requests, written TTFT / total "
+#~ "latency. Not an average."
+
+#~ msgid "Requests (%(hours)s h)"
+#~ msgstr "Requests (%(hours)s h)"
+
+#~ msgid "Errors / Unsupported<br>(%(hours)s h)"
+#~ msgstr "Errors / Unsupported<br>(%(hours)s h)"
+
+#~ msgid "<strong>%(hours)s h</strong> columns cover the last %(hours)s hours."
+#~ msgstr "<strong>%(hours)s h</strong> columns cover the last %(hours)s hours."
+
+#~ msgid "Tok/s avg (%(hours)s h)"
+#~ msgstr "Tok/s avg (%(hours)s h)"
 

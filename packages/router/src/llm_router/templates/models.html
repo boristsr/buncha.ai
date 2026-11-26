@@ -162,7 +162,7 @@
             <th title="{% trans trimmed %}The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.{% endtrans %}">{% trans %}Context{% endtrans %}</th>
             <th title="{% trans trimmed %}What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
             <th title="{% trans trimmed %}How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
-            <th class="num" title="{% trans trimmed %}The mean of each served request's own rate for this model on this server, written prefill / decode. `cold` means the sample gate is not met and `no text` that too few replies were long enough to measure generation — neither is a zero.{% endtrans %}">{% trans hours=speed_hours %}Tok/s avg ({{ hours }} h){% endtrans %}</th>
+            <th class="num" title="{% trans trimmed %}The mean of each served request's own rate for this model on this server, written prefill / decode. `cold` means the sample gate is not met and `no text` that too few replies were long enough to measure generation — neither is a zero.{% endtrans %}">{% trans %}Tok/s avg{% endtrans %}</th>
             <th></th>
           </tr>
         </thead>
@@ -208,7 +208,7 @@
         <thead><tr>
           <th title="{% trans trimmed %}The engine's own model id with no `server/` prefix. A client can request it as written, and the router resolves it across the servers that key may use — so which machine answers is the router's choice, not the client's.{% endtrans %}">{% trans %}Bare model id{% endtrans %}</th>
           <th title="{% trans trimmed %}Every server that offers this id to the account you are viewing as. A server that is offline, switched off, or hides the model (#99) is not among them, which is why a bare id can be requestable on some machines and not others.{% endtrans %}">{% trans %}Servers offering it{% endtrans %}</th>
-          <th class="num" title="{% trans trimmed %}The same rate figure pooled across every server offering this bare id, written prefill / decode. Read it as a fleet average for the id, not as what any one machine does — the row above names the servers, and the same id on two machines has two different speeds. `cold` and `no text` are sample gates, not zeros.{% endtrans %}">{% trans hours=speed_hours %}Tok/s avg ({{ hours }} h){% endtrans %}</th>
+          <th class="num" title="{% trans trimmed %}The same rate figure pooled across every server offering this bare id, written prefill / decode. Read it as a fleet average for the id, not as what any one machine does — the row above names the servers, and the same id on two machines has two different speeds. `cold` and `no text` are sample gates, not zeros.{% endtrans %}">{% trans %}Tok/s avg{% endtrans %}</th>
           <th></th>
         </tr></thead>
         <tbody>

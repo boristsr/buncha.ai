@@ -48,8 +48,8 @@ TOKENS_CELL = "3,000 / 300"
 # failure columns into one cell printed `faults / gaps`, which is why this list is twelve long.
 COLS = (
     "Server", "Status", "Active / Queued", "Serving", "Requests", "Errors / Unsupported",
-    "In / Out tok", "Queue / TTFT / Latency avg", "Tok/s avg", "TTFT / Latency (EWMA)",
-    "Tok/s (EWMA)", "Pin · Warm",
+    "In / Out tok", "Queue / TTFT / Latency avg", "Tok/s avg", "TTFT / Latency (ms)",
+    "Tok/s (live)", "Pin · Warm",
 )
 
 
@@ -212,17 +212,22 @@ def test_all_three_pages_use_the_same_column_labels():
     info = _seed(uuid.uuid4().hex[:8])
     pages = _pages(info)
     heads = {name: _labels(_stats_head(html)) for name, html in pages.items()}
-    # Identical labels, including the window each column names — not three vocabularies.
+    # Identical labels — not three vocabularies. #487 took the window out of them, so this compares
+    # whole labels where it used to compare everything before a ` (24 h)`.
     assert heads["dashboard"] == heads["servers"] == heads["analytics"]
     labels = heads["dashboard"]
-    assert [lab.split(" (")[0] for lab in labels[:4]] == list(COLS[:4])
-    for label in ("Requests (24 h)", "Errors / Unsupported (24 h)", "In / Out tok (24 h)",
-                  "Queue / TTFT / Latency avg (ms)", "Tok/s avg (24 h)",
-                  "TTFT / Latency (EWMA ms)", "Tok/s (EWMA)", "Pin · Warm"):
+    assert labels[:4] == list(COLS[:4])
+    for label in ("Requests", "Errors / Unsupported", "In / Out tok",
+                  "Queue / TTFT / Latency avg (ms)", "Tok/s avg",
+                  "TTFT / Latency (ms)", "Tok/s (live)", "Pin · Warm"):
         assert label in labels, label
+    # ...and the window in the one place #487 put it: above the table, once per page.
+    for page, html in pages.items():
+        assert "Every windowed column below covers the last <strong>24 h</strong>." in html, page
+        assert html.count("Every windowed column below covers") == 1, page
     # The two measurements that used to be confusable are labelled apart, and the page says so.
     legend = pages["dashboard"][pages["dashboard"].index("</table>"):]
-    for phrase in ("mean of per-request rates", "live estimate over the last few requests",
+    for phrase in ("mean of per-request rates", "exponentially weighted estimate over the last few requests",
                    "fewer than 3 served requests", "Out-of-queue refusals"):
         # The bound keeps these in the opening vocabulary block rather than anywhere on the page.
         # #486 grew the Tok/s sentence to name prefill's uncached basis, which pushes the fourth
@@ -263,8 +268,8 @@ def test_the_same_server_reads_the_same_way_on_every_page():
     assert cells[COLS.index("Tok/s avg")] == SPEED_CELL
     # No runtime state exists for a test server, so the live columns are dashes — and the
     # windowed average is a real number beside them, not a replacement for them.
-    assert cells[COLS.index("TTFT / Latency (EWMA)")] == "— / —"
-    assert cells[COLS.index("Tok/s (EWMA)")] == "—"
+    assert cells[COLS.index("TTFT / Latency (ms)")] == "— / —"
+    assert cells[COLS.index("Tok/s (live)")] == "—"
     # Pin hit rate is over dispatches that *had* a pin (hit/renewed), so the `created` row — a
     # first turn with nothing to hit — does not count against it; warm-ready is over all served.
     assert cells[COLS.index("Pin · Warm")] == "100% / 67%"
