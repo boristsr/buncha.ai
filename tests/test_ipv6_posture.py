@@ -300,6 +300,10 @@ def test_the_catalog_says_what_each_bind_value_answers() -> None:
     meaning = settings_catalog.SETTING_MEANINGS["host"]
     assert "`0.0.0.0`" in meaning and "`::`" in meaning
     assert "empty value is the dual-stack answer" in meaning
-    assert "#365" in meaning, "the catalogue lost the ticket that made the dual-stack bind the default"
+    assert "binds both families on two sockets" in meaning, (
+        "the catalogue lost the fact that the default answers IPv4 and IPv6"
+    )
     assert "IPV6_V6ONLY" in meaning, "the catalogue lost the reason `::` answers one family"
-    assert "#284" in meaning, "the plain-HTTP posture (#284) was dropped from the field's own words"
+    assert "TLS is terminated in front of it" in meaning, (
+        "the plain-HTTP posture was dropped from the field's own words"
+    )

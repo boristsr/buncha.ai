@@ -980,7 +980,12 @@ def test_the_settings_tooltip_says_the_switch_is_a_revocation():
     half that surprises people, and it must not be a caveat bolted onto the other two posture keys.
     """
     tooltip = settings_catalog.POSTURE_HELP[KEY]
-    assert "#277" in tooltip and "#194" in tooltip
+    # What the switch actually rules, in its own words: it is an eviction as well as a save-time rule,
+    # and the servers it evicts are not left in a state an operator has to rediscover. (#277 and #194
+    # are where those two halves were ruled; the tooltip is not the place to cite them, so the guard
+    # quotes the sentences instead of the numbers.)
+    assert "revocation as well as a rule about what may be saved" in tooltip
+    assert "none of them can be switched back on by hand while this is off" in tooltip
     assert "revocation" in tooltip
     assert "puts exactly those servers back and nothing else" in tooltip
     assert "Checked whenever an engine URL is saved" not in tooltip  # the old save-only sentence
