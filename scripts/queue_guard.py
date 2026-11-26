@@ -98,7 +98,11 @@ DEFAULT_MIN_TURNS_PER_SWAP = 2.0     # the corpus floor: a slice is a run of tur
 DEFAULT_MAX_SWAPS_PER_HOUR = 30.0    # 2-3 minute slices, back to back, cannot exceed this
 DEFAULT_COLD_RESUME_MS = 1500.0      # a prefix a chain lost re-prefills; this says "it cost"
 DEFAULT_HOLD_CAP_S = 300.0           # conv_residency_hold_cap_s, when the reader cannot see the router's
-DEFAULT_MODEL_LEASE_S = 180.0         # #478 / SPEC-M1: "a model is loaded for 3 minutes". No setting yet.
+# Both are settings since #478 (`model_lease_s`, `model_lease_idle_release_s`), so these two are a
+# reader fallback, quoted only where the guard cannot see the router's own: the ledger path reads
+# runtime overrides, which is an empty set on a router nobody has tuned, and a build that predates
+# #478 publishes neither name. Every check says which of the two it is reading.
+DEFAULT_MODEL_LEASE_S = 180.0         # #478 / SPEC-M1: "a model is loaded for 3 minutes"
 DEFAULT_MODEL_LEASE_RELEASE_S = 60.0  # …and Y: it may be yielded early after 60 s of nobody asking for it
 DEFAULT_SLICE_REPLIES = 8            # #480 / SPEC-F3: a conversation's run of service ends at 8 replies …
 DEFAULT_SLICE_S = 60.0               # … or 60 s of ownership, whichever comes first …
@@ -358,11 +362,13 @@ _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency
           "conv_residency_slice_replies", "conv_residency_slice_floor_replies",
           "queue_global_depth", "queue_per_server_factor",
           "queue_wait_timeout_s", "fleet_wide_queue_enabled", "backlog_shadow_enabled",
-          "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_lease_idle_release_s",
-          # The #478 lease's own names. `model_lease_s` does not exist yet and `model_lease_idle_release_s`
-          # stops existing when the lease lands, so the guard asks for all three and says which one it
-          # found: a monitor that only knows today's key names goes blind on the day the mechanism ships.
-          "model_lease_s", "model_lease_idle_release_s", "model_swap_cooldown_s")
+          "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_cooldown_s",
+          # #478's lease: the ceiling, and the grace that is now bounded by it. Both are settings, so a
+          # router an operator has tuned is measured against what it actually enforces rather than
+          # against the ruling's numbers. `model_swap_quiet_period_s` is the name #400 shipped the grace
+          # under and #478 retired it — still read from a stored row and the boot environment, no longer
+          # writable — so it is asked for only to tell a pre-#478 router's grace from an absent one.
+          "model_lease_s", "model_lease_idle_release_s", "model_swap_quiet_period_s")
 
 
 async def _api_settings(base: str, token: str) -> dict[str, Any]:
@@ -632,6 +638,40 @@ def _lease_ruling(lease_s: float, release_s: float) -> str:
             f"ping-pong is prevented, not recorded (SPEC-M4).")
 
 
+def _lease_knobs(knobs: dict[str, Any], *, lease_s: float,
+                 release_s: float) -> tuple[float, float, str, str]:
+    """The lease to measure against, and **where each half came from** (#478).
+
+    #478 made both ruling numbers settings, so a router that publishes them is measured against what it
+    actually enforces; what the reader could not see is labelled as assumed, as in `_slice_knobs`. The
+    distinction matters more here than anywhere else in this file: a build that predates #478 has the
+    grace and **no ceiling over it** (#400), so a residence it never re-loaded is not evidence that a
+    180 s bound held. A router reporting the retired `model_swap_quiet_period_s` rather than
+    `model_lease_idle_release_s` says which build it is, which is why the old name is read.
+    """
+    lease_knob = knobs.get("model_lease_s")
+    release_knob = knobs.get("model_lease_idle_release_s")
+    quiet_knob = knobs.get("model_swap_quiet_period_s")
+    lease = float(lease_knob) if lease_knob is not None else lease_s
+    release = float(release_knob if release_knob is not None else quiet_knob if quiet_knob is not None
+                    else release_s)
+    lease_source = (f"the router's own `model_lease_s` ({lease:.0f} s)" if lease_knob is not None
+                    else f"the ruled {lease:.0f} s (#478): this reader cannot see a `model_lease_s`, so "
+                         "the build is either pre-#478, where nothing bounded a residence at all, or an "
+                         "untuned default one whose overrides this path does not read")
+    if release_knob is not None:
+        release_source = (f"the router's own `model_lease_idle_release_s` ({release:.0f} s), the "
+                          f"grace #478 bounds with the {lease:.0f} s lease above it")
+    elif quiet_knob is not None:
+        release_source = (f"the retired `model_swap_quiet_period_s` ({release:.0f} s): this is a "
+                          "pre-#478 build's grace (#400), which restarted on every served turn and had "
+                          "nothing capping it")
+    else:
+        release_source = (f"the ruled {release:.0f} s (#478): this reader cannot see "
+                          "`model_lease_idle_release_s` or its retired name")
+    return lease, release, lease_source, release_source
+
+
 def _model_runs(rows: list[Row]) -> list[dict[str, Any]]:
     """Unbroken runs of one resident model on one machine, in that machine's own service order.
 
@@ -665,14 +705,19 @@ def _lease_shape(runs: list[dict[str, Any]], *, lease_s: float, release_s: float
 
     - `handovers_after_silence` — the machine heard nothing for at least `release_s` before the change.
       That is the ruled release half ("if no requests come in for that model in Y seconds, it can be
-      yielded early"), and it is legitimate: today's `model_lease_idle_release_s` does exactly this.
+      yielded early"), and it is legitimate: `model_lease_idle_release_s` does exactly this, except that
+      since #478 its clock stops renewing once the model's `model_lease_s` of ownership is used up.
     - `handovers_under_lease` — the change happened with traffic still moving, after a residence shorter
-      than `lease_s`. Nothing today bounds this, which is the half the lease is for: a wanted model holds
-      the machine for a **run**, and the other model waits for the lease, not for a gap in the traffic.
-      Read this as an **upper bound**: the ledger's service side sees that the box changed model, not
-      whether the model it dropped still had a caller queued — that is why the corpus measures the same
-      shape with the demand known (`tests/test_design_thrash.py`), and why a live `gap` here names the
-      machines to go and read rather than a final count.
+      than `lease_s`. This is the shape the lease exists to stop: a wanted model holds the machine for a
+      **run**, and the other model waits for the lease, not for a gap in the traffic. Since #478 a claim
+      the swap guard gives ends at `min(lease taken + model_lease_s, last serve + grace)`, so this count
+      reads a live rule on a build that has the lease and reads the absence of one on a build that does
+      not — which is why the report names where the bound came from rather than assuming it.
+      Read this as an **upper bound** either way: the ledger's service side sees that the box changed
+      model, not whether the model it dropped still had a caller queued, nor whether the router was the
+      one that moved it — that is why the corpus measures the same shape with the demand known
+      (`tests/test_design_thrash.py`), and why a live `gap` here names the machines to go and read
+      rather than a final count.
     - `reloads_inside_lease` and `fastest_cycle_s` — `A … B … A`, where `A` came back to the same machine
       less than `lease_s` after it was loaded. The box paid for `A` twice inside the time it was loaded
       for: `SPEC-M4`'s ping-pong, counted from the service side instead of from a refusal. This one needs
@@ -714,26 +759,29 @@ def _lease_evidence(unleased: dict[str, dict[str, Any]], lease_s: float, total_r
                     lease_source: str) -> list[str]:
     """Per-machine lease evidence, or what a window with no ping-pong reads as.
 
-    The second line is the one that keeps a `match` honest: `model_lease_idle_release_s` defers a
-    hand-over only while the resident is being served, and its clock restarts on every served turn
-    (#400), so a quiet window here is not proof of a lease — it is proof there was nothing to lease.
+    The second line is the one that keeps a `match` honest: the lease bounds a residence only where a
+    hand-over is actually being decided, and #478's own corpus read is that the swap guard answered
+    "no swap here to guard" on 39 of 40 admissions on a one-slot box (`docs/routing-spec.md` SPEC-M1,
+    #375). So a quiet window is not proof a lease held — it may only be proof nothing was ever offered
+    one to hold.
     """
     if not (unleased or total_reloads):
         return ["no machine re-loaded a model inside the lease in this window, which is what a slice "
                 "looks like from the ledger",
-                f"{lease_source}. The shipped ancestor `model_lease_idle_release_s` has no ceiling: a "
-                "resident with steady demand holds a machine indefinitely (#386 ruling 4), so nothing "
-                f"here bounded a residence at {lease_s:.0f} s"]
+                f"{lease_source}. Consistent with a {lease_s:.0f} s bound holding, and equally "
+                "consistent with no hand-over ever being offered one: the ledger sees the model a box "
+                "served, never the decision it did not make"]
     return [*(f"{name}: {s['model_changes']} change(s) over {s['served_turns']} turn(s) "
               f"({s['changes_per_hour']}/h, {s['gate_ms_per_turn']} ms of load per turn served), "
               f"residences median {s['residence_s_median']} s, {s['reloads_inside_lease']} reload(s) "
               f"inside the {lease_s:.0f} s lease"
               for name, s in sorted(unleased.items(),
                                     key=lambda kv: -kv[1]["reloads_inside_lease"])[:8]),
-            f"the lease is not a mechanism yet: {lease_source}. Its shipped ancestor "
-            f"`model_lease_idle_release_s` only defers a hand-over while the resident is being served, "
-            f"and its clock restarts on every served turn (#400), so it has no ceiling — which is the "
-            f"half the {lease_s:.0f} s bound is for"]
+            f"a hand-over the lease was ruled to defer was not deferred: {lease_source}. Where the "
+            f"bound acts, a residence ends at `min(lease taken + {lease_s:.0f} s, last serve + the "
+            "grace)`, so this is either a pre-#478 build, where a busy resident renewed its own quiet "
+            "clock forever and nothing capped it (#386 ruling 4), or a change the lease does not "
+            "reach — go and read that machine's ledger"]
 
 
 def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict[str, Any], *,
@@ -748,22 +796,16 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: 
     by silence or happened with traffic still moving, and whether a model came back to the machine it was
     just dropped from inside its own lease.
 
-    The bounds are the **ruled** ones by default. A guard measures the fleet against the design, so it
-    does not follow a Save on the Settings page: it reads `model_lease_s` and `model_lease_idle_release_s`
-    when the router has them (#478 ships them), and otherwise quotes the ruling's 180 s and 60 s and says
-    it did. Today's `model_lease_idle_release_s` is reported as context, never as the bound — its clock
-    restarts on every served turn (#400), so it is a floor under nothing.
+    The bounds are the router's own when it publishes them and the **ruled** ones otherwise, and the
+    report names which (`lease_source`, `release_source`): a guard measures the fleet against the design
+    rather than following a Save on the Settings page, but a retuned router is enforcing a different
+    number, and measuring against the wrong rule is worse than measuring nothing. #478 made both halves
+    settings — `model_lease_s` is the ceiling and `model_lease_idle_release_s` the grace it caps — and
+    the retired `model_swap_quiet_period_s` is read only to name a pre-#478 build's grace, which had
+    nothing above it (#400).
     """
-    lease_knob = knobs.get("model_lease_s")
-    release_knob = knobs.get("model_lease_idle_release_s")
-    lease_s = float(lease_knob or lease_s)
-    release_s = float(release_knob or release_s)
-    lease_source = ("the router's own `model_lease_s`" if lease_knob is not None
-                    else "the ruled 180 s (#478): this router has no `model_lease_s` to read")
-    release_source = ("the router's own `model_lease_idle_release_s`" if release_knob is not None
-                      else f"the ruled 60 s (#478): this router's release is "
-                           f"`model_lease_idle_release_s = {knobs.get('model_lease_idle_release_s', 10.0)}`,"
-                           f" which has no ceiling")
+    lease_s, release_s, lease_source, release_source = _lease_knobs(
+        knobs, lease_s=lease_s, release_s=release_s)
     per_server: dict[int, list[Row]] = {}
     for r in rows:
         if r.served and not r.router_work and r.server_id is not None:
@@ -803,8 +845,9 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: 
                     "run, and a run needs turns"),
                    "`scripts/thrash_report.py` prices the warm-gate loads that do occur, and "
                    "`tests/test_design_thrash.py` (SPEC-M1, SPEC-M4) measures the lease on a simulated "
-                   "one-slot box: 40 loads over 40 turns, fastest hand-over 0.251 s against a lease "
-                   "scaled to 0.60 s",
+                   "one-slot box: 40 turns on 40 loads, the resident model changing every 0.252 s "
+                   "against a lease scaled to 1.80 s (180 s at 1/100); `docs/routing-spec.md` SPEC-M1 "
+                   "records why — the guard answered \"no swap here to guard\" on 39 of 40 admissions",
                    "widen the window, or pass --server to name the machine you care about"],
         )
     servers: dict[str, dict[str, Any]] = {}
