@@ -131,6 +131,12 @@ class QueueEntry:
     # parked anywhere in the fleet's one queue ought to be a candidate for every machine in its allowed
     # set, which is SPEC-Q1's missing half. 0 = never parked (a hand-built test waiter).
     server_id: int = field(compare=False, default=0)
+    # #497: the machine that handed out the slot this waiter won, written by `_dispatch_next` at the
+    # instant of the award. 0 = nothing granted yet (still waiting, or refused). Under SPEC-Q1 the granting
+    # machine need not be the one the caller was admitted against, so this is what lets the `Slot` return
+    # its slot to the machine that really freed it, and lets the proxy send the request there instead of
+    # to the machine the caller happened to walk up to.
+    granted_by: int = field(compare=False, default=0)
 
 
 class WaitQueue:
@@ -454,6 +460,22 @@ class ServerScheduler:
         """The legacy binding: is this waiter parked on **this** machine?"""
         return entry.server_id == self.server_id
 
+    def _unpark(self, entry: QueueEntry) -> None:
+        """Free the queue slot this waiter occupied, on the machine that **parked** it (#497).
+
+        `queued` counts the waiters a machine admitted, and that is what `queue_full()` and #362's
+        `Retry-After` read, so it has to follow the waiter rather than the dispatch. Under SPEC-Q1 a slot
+        freed on machine B can hand out machine A's waiter: decrementing B would leave A holding a depth
+        nothing is waiting on — turning callers away at a cap no one occupies — while B's own count, which
+        never included this waiter, went negative.
+
+        `peek`, not `get`: a machine whose scheduler is gone has no counter left to correct, and building
+        one in order to decrement it would resurrect a machine nothing routes to.
+        """
+        home = self if entry.server_id == self.server_id else scheduler_registry.peek(entry.server_id)
+        if home is not None:
+            home.queued = max(0, home.queued - 1)
+
     def _pop_next(self, exclude: set[str] | None = None) -> QueueEntry | None:
         # Cancelled waiters are skipped. `exclude` (probing models, #103) holds matching waiters back —
         # the stash-and-repush this replaced existed only because a heap cannot be filtered without
@@ -671,7 +693,11 @@ class ServerScheduler:
             if alt is not None:
                 self._note_backlog_shadow(entry, alt, self._pick_reason(entry, head, busy=busy))
             self._occupy(entry.model, entry.family)
-            self.queued -= 1
+            # #497: name the machine that freed the slot before resolving the future, so the winner's
+            # `Slot` and the walk's forward hop can both find the granting machine. Written here rather
+            # than inferred afterwards: this is the only instant that knows which dispatch handed the slot.
+            entry.granted_by = self.server_id
+            self._unpark(entry)
             if not entry.future.done():
                 entry.future.set_result(True)
             # One release normally frees exactly one slot, so the loop guard ends the
@@ -1105,16 +1131,28 @@ class Slot:
     `shadow` is #315's verdict for the wait this slot ended, or None when nothing was weighed: the
     grab was non-blocking (nothing was held up), the shadow is off, or the waiter carried no allowed-
     server rule. It changes nothing about the slot — the caller records it and dispatches identically.
+
+    `granted` (#497) is the scheduler that actually handed the slot out, which under SPEC-Q1 can be a
+    different machine from the one the request was admitted against: the release must go back to whoever
+    freed the capacity, or the granting machine's slot stays spent forever and its own waiters are never
+    dispatched. Defaulting to the admitting scheduler keeps every non-blocking grab, and every caller that
+    knows nothing of the award, behaving exactly as before.
     """
 
     __slots__ = ("_model", "_released", "_sched", "shadow")
 
     def __init__(self, sched: ServerScheduler, model: str = "",
-                 shadow: BacklogShadow | None = None) -> None:
-        self._sched = sched
+                 shadow: BacklogShadow | None = None,
+                 granted: ServerScheduler | None = None) -> None:
+        self._sched = granted if granted is not None else sched
         self._model = model
         self._released = False
         self.shadow = shadow
+
+    @property
+    def server_id(self) -> int:
+        """The machine whose capacity this slot occupies (#497) — the one the request must be sent to."""
+        return self._sched.server_id
 
     def release(self) -> None:
         if not self._released:
@@ -1264,7 +1302,11 @@ async def acquire_slot(
                 503, "Server became unavailable while queued", "server_error",
                 code="server_offline",
             )) from exc
-        return Slot(sched, model, entry.shadow)
+        return Slot(sched, model, entry.shadow,
+                    # #497: the machine that granted it, if it was granted elsewhere. `peek` returns None
+                    # for a machine with no scheduler, and the Slot then falls back to the admitting one —
+                    # the same slot the caller has always held.
+                    granted=scheduler_registry.peek(entry.granted_by))
     finally:
         if poller is not None:
             poller.cancel()

@@ -1542,6 +1542,60 @@ def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
     return ready + [c for c, ok in zip(choices, startable, strict=True) if not ok]
 
 
+def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, raw_body: bytes,
+                      payload: dict | None, endpoint: _Endpoint, path: str,
+                      stream: bool, ignore_prev: bool) -> tuple[bytes, bool]:
+    """The bytes to send to `ch.server`, and whether #159's usage was asked for in them (#497).
+
+    Everything in it is a fact about the *candidate*, not about the request: `resolved` is this
+    candidate's engine model id, #150's stored defaults come from this candidate's model row, and #159's
+    `stream_options` is only offered to engine types this router has seen accept it. The walk built it
+    inline for the candidate it was about to ask; when SPEC-Q1's award comes from a different machine than
+    the one the caller queued on, the same three rules have to be re-applied to the machine that actually
+    holds the slot, which is why this is a function rather than a stretch of the loop. The second value is
+    what `_sse_stream` suppresses on the way back, so it travels out rather than being re-derived.
+
+    Raises the same 400 the walk raised for a multipart form whose `model` field cannot be rewritten.
+    """
+    rewrite_model = requested is not None and resolved != requested
+    defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
+    inject_usage = (
+        stream
+        and payload is not None
+        and path in _USAGE_INJECT_PATHS
+        and ch.server.engine_type in _USAGE_INJECT_ENGINES
+        and "stream_options" not in payload
+    )
+    if not (rewrite_model or ignore_prev or defaults or inject_usage):
+        return raw_body, inject_usage
+    if payload is None:  # multipart: splice the model part, keep the file bytes intact
+        if rewrite_model:
+            rewritten = multipart.rewrite_model(raw_body, resolved)
+            if rewritten is None:
+                raise OpenAIAPIError(
+                    400, "Could not rewrite the 'model' form field: send the model as a "
+                         "plain form field named 'model'", "invalid_request_error", param="model",
+                )
+            return rewritten, inject_usage
+        return raw_body, inject_usage
+    new_payload = dict(payload)
+    if rewrite_model:
+        new_payload["model"] = resolved
+    if ignore_prev:
+        # The chain is dropped: forwarding a foreign previous_response_id would only
+        # make the target engine reject a response it never produced.
+        new_payload.pop("previous_response_id", None)
+    for key, value in defaults.items():
+        # setdefault is the whole #150 contract: stored defaults fill gaps the
+        # requester left, and never touch a field the requester chose to send.
+        new_payload.setdefault(key, value)
+    if inject_usage:
+        # OpenAI's own spelling of "finish the stream with a usage chunk";
+        # _sse_stream strips the resulting event again for this client (#159).
+        new_payload["stream_options"] = {"include_usage": True}
+    return json.dumps(new_payload).encode("utf-8"), inject_usage
+
+
 def _caller_named_server(requested: str | None, profile: object | None,
                          choices: list[Choice]) -> bool:
     """True when the client's own model string named the machine it is being routed to (#340).
@@ -2266,50 +2320,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # excluded from the trace, because the candidate was not declined.
                 log.info("model_swap_quiet_queue", server_id=ch.server.id, server=ch.server.name,
                          model=resolved, retry_after_s=swap_hold)
-        forward_body = raw_body
-        rewrite_model = requested is not None and resolved != requested
-        # #150: generation defaults stored on this candidate's model row. Fill-missing only:
-        # a field the requester sent is never overwritten. Applied only on generation
-        # endpoints; warm probes and multipart bodies never see them.
-        defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
-        # #159: when a verified engine's stream is requested and the requester did not configure
-        # stream_options, ask the engine for its usage so the log records real token counts. The
-        # requester's own stream_options is never touched; an engine outside the live-verified
-        # set never receives a field we have not seen it accept.
-        inject_usage = (
-            stream
-            and payload is not None
-            and path in _USAGE_INJECT_PATHS
-            and ch.server.engine_type in _USAGE_INJECT_ENGINES
-            and "stream_options" not in payload
-        )
-        if rewrite_model or ignore_prev or defaults or inject_usage:
-            if payload is None:  # multipart: splice the model part, keep the file bytes intact
-                if rewrite_model:
-                    rewritten = multipart.rewrite_model(raw_body, resolved)
-                    if rewritten is None:
-                        raise OpenAIAPIError(
-                            400, "Could not rewrite the 'model' form field: send the model as a "
-                                 "plain form field named 'model'", "invalid_request_error", param="model",
-                        )
-                    forward_body = rewritten
-            else:
-                new_payload = dict(payload)
-                if rewrite_model:
-                    new_payload["model"] = resolved
-                if ignore_prev:
-                    # The chain is dropped: forwarding a foreign previous_response_id would only
-                    # make the target engine reject a response it never produced.
-                    new_payload.pop("previous_response_id", None)
-                for key, value in defaults.items():
-                    # setdefault is the whole #150 contract: stored defaults fill gaps the
-                    # requester left, and never touch a field the requester chose to send.
-                    new_payload.setdefault(key, value)
-                if inject_usage:
-                    # OpenAI's own spelling of "finish the stream with a usage chunk";
-                    # _sse_stream strips the resulting event again for this client (#159).
-                    new_payload["stream_options"] = {"include_usage": True}
-                forward_body = json.dumps(new_payload).encode("utf-8")
+        # The bytes to send, built from *this* candidate: its engine model id, its model row's #150
+        # defaults, and whether its engine type is one #159's usage injection has seen accept. Extracted
+        # into `_forward_body_for` because SPEC-Q1 (#497) can hand the request to a different machine than
+        # the one this iteration queued on, and that machine needs the same three rules re-applied.
+        forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body, payload,
+                                                       endpoint, path, stream, ignore_prev)
 
         # #165 Phase 2b: the residency decision evaluated at this dispatch boundary — would
         # letting this request onto the pair interrupt a conversation whose cached prefix is
@@ -2413,6 +2429,32 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # shared backlog would have chosen this request too, otherwise the rule whose removal made
             # the two queues differ. A non-blocking grab carries none: nothing was held up.
             ctx.backlog_shadow = slot.shadow
+            # SPEC-Q1 (#497): the queue is the fleet's, so the slot that ended this wait may belong to a
+            # machine other than the candidate this iteration stepped up to. The slot is the granting
+            # machine's capacity, so the request goes there: swap to the `Choice` the walk already ranked
+            # — every machine the award can pick is in `allowed_ids`, which is built from `choices` — and
+            # rebuild the two things that are per-machine, `resolved` and the forward body. Everything
+            # downstream of here (the #103 warm gate, `build_client`, the residency note, the attempt rows
+            # and the metrics) then describes the machine that actually serves the request.
+            if slot.server_id != ch.server.id:
+                admitted_to = ch.server.id
+                target = next((c for c in choices if c.server.id == slot.server_id), None)
+                if target is None:
+                    # Unreachable by construction: the award only selects a waiter whose allowed set holds
+                    # this request's candidate ids, and `choices` is that set. Releasing rather than
+                    # forwarding is the honest answer to a grant the walk cannot address (#66) — it must not
+                    # spend a slot on a machine it cannot name.
+                    log.warning("fleet_award_unhomed", granted_server_id=slot.server_id,
+                                admitted_to=admitted_to, model=ch.model)
+                    slot.release()
+                    continue
+                ch = target
+                resolved = ch.model if requested is not None else None
+                forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
+                                                               payload, endpoint, path, stream,
+                                                               ignore_prev)
+                log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,
+                         server=ch.server.name, model=ch.model, queue_wait_ms=ctx.queue_wait_ms)
             # #165 Phase 2b: this request now owns the pair's cache — the next arrival on the
             # pair decides against *it*. Nothing about the grab itself changed.
             if conv is not None and ch.model is not None:
