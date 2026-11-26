@@ -7,10 +7,39 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import glob
+import hashlib
 import os
+import re
 import sqlite3
+from pathlib import Path
 
-DATA_DIR = "/tmp/opencode/llm_router_tests"
+BASE_TEST_DIR = "/tmp/opencode/llm_router_tests"
+
+
+def _data_dir() -> str:
+    """One data directory per checkout, so concurrent runs in different worktrees do not queue.
+
+    #148's rule is that a pytest session must not share a database with another: conftest wipes
+    `*.db*` under this directory and recreates the schema per module, so two sessions on one
+    directory delete tables out from under each other and *both* runs fail. That rule is per
+    database, not per machine — and every checkout has its own. Keying the directory on the
+    checkout's resolved path therefore keeps the corruption guard intact while dropping the only
+    reason two worktrees had to take turns.
+
+    The suffix is a hash of that path, not a guess at uniqueness: two worktrees of one repository
+    have different paths but can share a basename, and a collision here would reintroduce exactly
+    the corruption #148 was written against. Override with `LLM_ROUTER_TEST_DATA_DIR` to point the
+    suite somewhere specific.
+    """
+    override = os.environ.get("LLM_ROUTER_TEST_DATA_DIR")
+    if override:
+        return override
+    root = Path(__file__).resolve().parent.parent
+    slug = re.sub(r"[^a-z0-9_.-]+", "-", root.name.lower()).strip("-.") or "checkout"
+    return os.path.join(BASE_TEST_DIR, f"{slug}-{hashlib.sha1(str(root).encode()).hexdigest()[:8]}")
+
+
+DATA_DIR = _data_dir()
 os.environ["LLM_ROUTER_DATA_DIR"] = DATA_DIR
 os.environ["LLM_ROUTER_SESSION_SECRET"] = "test-session-secret-change-me"
 # #247 splits the secrets; the suite runs with both configured, which is also what a production
@@ -40,15 +69,17 @@ os.environ["LLM_ROUTER_LOGIN_IP_LIMIT_PER_MIN"] = "0"
 os.environ["LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN"] = "0"
 
 os.makedirs(DATA_DIR, exist_ok=True)
-# One pytest session at a time (#148): the wipe below and the per-module re-creation target a
-# fixed DB path, so a second concurrent session silently deletes tables out from under the first
-# (two sessions sharing this dir corrupt *both* runs). The flock is held for the process lifetime.
+# One pytest session per data directory (#148): the wipe below and the per-module re-creation target
+# this directory's DB path, so a second concurrent session on the same directory silently deletes
+# tables out from under the first (both runs corrupt). The directory is per checkout, so this blocks
+# only the runs that would really collide. The flock is held for the process lifetime.
 _session_lock = open(os.path.join(DATA_DIR, ".pytest.lock"), "w")  # noqa: SIM115 -- flock handle held for the process lifetime (#148)
 try:
     fcntl.flock(_session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     raise SystemExit(
-        f"another pytest session is using {DATA_DIR}; run test batches sequentially"
+        f"another pytest session is using {DATA_DIR} (this checkout's test data dir); "
+        "run batches in this checkout one at a time, or set LLM_ROUTER_TEST_DATA_DIR"
     ) from None
 
 for _f in glob.glob(os.path.join(DATA_DIR, "*.db*")):

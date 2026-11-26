@@ -283,16 +283,18 @@ the split starts to feel wrong, re-measure with `uv run pytest -q --durations=0`
 table; the numbers above are from the 2026-11-06 run recorded on #354.
 
 - **`conftest.py` sets the environment before the app is imported**: an isolated temp data dir
-  (`/tmp/opencode/llm_router_tests`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
+  (`/tmp/opencode/llm_router_tests/<checkout-slug>-<8-hex>`, one per checkout — override with
+  `LLM_ROUTER_TEST_DATA_DIR`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
   a fixed secret key, disabled email deliverability, a short keep-alive, and `env_file` disabled so a
   developer's real `.env` cannot leak in. It also tombstones leftover active servers after each test
   so reused fixed names never collide. Tests read the bootstrap creds from
   `os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_*"]`.
-- **One pytest session at a time (#148).** conftest takes an exclusive `flock` on
+- **One pytest session per data directory (#148).** conftest takes an exclusive `flock` on
   `.pytest.lock` inside that data dir and holds it for the process lifetime; a second concurrent run
-  exits immediately with `another pytest session is using /tmp/opencode/llm_router_tests`. Run test
-  batches sequentially, and do **not** wrap `pytest` in an outer `flock` on the same file — the lock
-  is already held, so the wrapper conflicts with itself.
+  **on the same directory** exits immediately with `another pytest session is using …`. The directory
+  is keyed on the checkout's path, so two agents working in two worktrees run at the same time and
+  only queue against each other when they are in the same checkout. Do **not** wrap `pytest` in an
+  outer `flock` on the same file — the lock is already held, so the wrapper conflicts with itself.
 - **A fresh world per test module (#148).** Before each module the schema is dropped and recreated
   and every in-memory structure keyed by server id is cleared — scheduler, metrics, last-used,
   conversation, residency, pins, warmth (including its event-loop-bound locks), health failure state —
