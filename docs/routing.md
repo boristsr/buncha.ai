@@ -935,11 +935,14 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   `shadow_lease_age_ms` is the interval between the two swaps. The precedence is the whole point
   of filing it that way: the default fleet refuses a swap back inside `model_swap_cooldown_s`, so
   `cooldown` would have swallowed every interval a rotation ceiling is chosen from, and the shadow
-  would have measured nothing while producing rows. **And no ceiling ships until the hand-over is
-  priced.** The ruling is that a hand-over costs swap time *plus the prefill cache it discards*;
-  the second term is what #413 measures, and #414 asks whether a measured figure may set the
-  ceiling by default or stay advisory. Until that is answered the phase has no number, and a
-  shadow with an invented default is a routing change nobody approved.
+  would have measured nothing while producing rows. **The ceiling has since shipped** (#478,
+  2026-11-26): `model_lease_s` is in the acting guard, which reverses this entry's original clause
+  that no ceiling could ship until the hand-over was priced. The *reason* that clause was written
+  survives — a hand-over costs swap time *plus the prefill cache it discards*, and #413 measures the
+  second term — which is why the authored 180 s is a bound to check rather than a target to tune, and
+  #414's remaining question is whether a measured figure may move it by default. What the lease does
+  not yet do is prevent a rotation on a machine: the half that reaches it is `SPEC-M1`'s measured
+  shape (#375, #470).
 * **SPEC-M2.** A load is paid **because a waiter is standing there**. A load paid for a model with
   no waiters is allowed only on a machine doing nothing else, targets the model the fleet actually
   used most, is priced from that pair's own history, and is **off until an operator asks** (#334,
@@ -1096,15 +1099,16 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
 * **#352's flip and #344's eviction are measurement.** Both are record-only; routing is identical either
   way. Their defaults are on, so the columns fill without anyone turning anything, and the verdicts are
   evidence for a decision that has not been made yet.
-* **#381's rotation lease is measurement, and has no ceiling.** Phase 1 records what a lease rule would
-  say about a machine (§7) and acts on none of it: nothing is held past what #400's quiet period already
-  holds, nothing is reordered, and `lease_shadow_enabled` on and off dispatch identically. What has
-  **not** landed is the half that would act — a per-machine rotation ceiling that ends a burst — and it
-  has no default on purpose. The maintainer's ruling of 2026-11-18 is that a hand-over costs *swap time
-  plus the prefill cache it discards*, and the second term had been measured nowhere at the time the
-  phase was written, so an arithmetic default would have been a guess with a number on it. #413 now
-  measures that term on request and `GET /digest` prints the ping-pong intervals the ceiling has to sit
-  above; whether a measured figure may *set* the ceiling rather than only inform it is **#414**, open.
+* **#381's rotation lease is measurement; the ceiling it measured now acts, elsewhere.** Phase 1
+  records what a lease rule says about a machine (§7) and acts on none of it: nothing is held past what
+  #400's grace already holds, nothing is reordered, and `lease_shadow_enabled` on and off dispatch
+  identically. The acting half is not in this module — `model_lease_s` bounds every claim the swap guard
+  gives in `routing/warmth.py` (#478, 2026-11-26), and needs no switch. That reverses this entry's
+  earlier wording, *"has no ceiling"*, and the ruling behind it, that no ceiling may ship until the
+  hand-over is priced: the maintainer chose the authored numbers over waiting for the second term of the
+  cost (#413 measures swap time *plus* the prefix cache a swap discards). What survives is the reason a
+  number exists — `GET /digest` still prints the ping-pong intervals the bound has to sit above, and
+  whether a measured figure may *move* the authored one rather than only check it is **#414**, open.
   Unlike the two shadows above this one defaults **on**, which is not a change of mind about defaults but
   about who has to act: a measurement nobody switches on is a measurement that never happens on a
   deployment with no shell access.

@@ -8,16 +8,21 @@ hold if we were juggling 4 models"*, which is what makes this a per-machine ques
 pairwise one #344 asks: #344 weighs one candidate against one resident, and the lease asks which of
 the models this machine's traffic moves between gets the machine next.
 
-Half the rule is already live. #400 shipped `model_lease_idle_release_s`: a model this machine has
-served is not pushed out until it has served nothing for that long, the clock restarts on every serve,
-and a caller it holds queues rather than being refused. That is the grace. What does not exist is the
-half that **ends** a burst — the per-machine rotation ceiling — and this phase deliberately does not
-invent one. The maintainer ruled on 2026-11-18 that no ceiling number may ship until the cost of a
-hand-over has been measured, because a hand-over costs *swap time plus the prefill cache it
-discards* and the second term was unmeasured anywhere in the system. That is what #413 now measures on
-demand and #411 calibrates; #414 decides whether a measured figure may set the ceiling by default.
+Half the rule shipped first. #400 gave the grace: a model this machine has served is not pushed out
+until it has served nothing for `model_lease_idle_release_s`, that clock restarting on every serve, and
+a caller it holds queues rather than being refused. The half that **ends** a burst — the per-machine
+rotation ceiling — is `model_lease_s` (`180`), which the maintainer ruled on 2026-11-26 (#478) and put
+in the acting guard: every claim a machine mirrors now ends at
+`min(lease taken + model_lease_s, last serve + the grace)`, so the grace renews on activity and the
+lease does not. That **reverses** the ruling of 2026-11-18 that no ceiling may ship until the cost of a
+hand-over has been measured — a hand-over costs *swap time plus the prefill cache it discards*, and the
+second term was unmeasured anywhere when that was written. The maintainer chose authored numbers over
+waiting for the measurement, so #413's benchmark moved from prerequisite to the instrument that
+*checks* 3 minutes, #411 calibrates it, and #414's question narrowed to whether a measured figure may
+override the authored number by default. What the ceiling does not do yet is prevent a rotation on a
+live machine: that is #375 and #470, and both are measured under `SPEC-M1`.
 
-So Phase 1 measures the four facts a ceiling has to be chosen from, and acts on none of them:
+So Phase 1 measures the four facts the ceiling was chosen from, and acts on none of them:
 
 * **which model the rule keeps the machine on** — its current holder, named by the grace half of the
   rule as it stands;
