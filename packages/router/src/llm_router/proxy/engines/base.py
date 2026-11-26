@@ -287,6 +287,15 @@ class EngineAdapter:
     # True when enrichment fans out one request per model, so discovery bounds the fan-out
     # to the models it has not cached yet instead of the full advertised set (Ollama /api/show).
     enrich_fanout: ClassVar[bool] = False
+    # True for the families the maintainer ruled hold a **residency fact** the router has to infer
+    # itself (#375's answer, comment 13394): "the model this machine last served is resident until
+    # something else loaded". #333's swap guard and #478's lease both bind only where a load requires
+    # eviction, so a family that cannot be asked what it holds is a family whose thrash cannot be
+    # bounded — which is how `7600` booked a 5th swap inside a window capped at 4 (#366). The flag is
+    # stated per family, like `route_knowledge`: `False` is a statement that nothing may be inferred,
+    # and it is the conservative side #333's scope 4 asks for (a guard that imagines a resident model
+    # can refuse a load that evicts nothing).
+    infers_residency: ClassVar[bool] = False
     # What this router ships about this family's routed surfaces (#329). ``None`` means the family has
     # not stated a position at all — which is not the same as stating that nothing is known, and
     # `tests/test_route_knowledge.py` fails an adapter that leaves it unset. A family that knows nothing
@@ -389,6 +398,33 @@ def enrichable_engines() -> set[str]:
 def state_engines() -> set[str]:
     """Engine values whose adapter defines ``load_state``."""
     return {a.engine.value for a in _REGISTRY if publishes_state(a)}
+
+
+def infers_last_served_residency(adapter: EngineAdapter) -> bool:
+    """True when this family's last-served model is a residency fact for this router (#375).
+
+    A stated flag rather than a derived hook: unlike ``enrich`` / ``load_state`` there is no method to
+    override here, because the inference is not a read of the engine — it is what the router concludes
+    about an engine it cannot ask. So the flag is per-family data, and a family that states nothing
+    (no adapter at all, which is every hosted OpenAI-compatible endpoint) infers nothing.
+    """
+    return bool(getattr(type(adapter), "infers_residency", False))
+
+
+def infers_residency_for(engine_value: str | None) -> bool:
+    """Whether residency may be inferred for a stored ``Server.engine_type`` (#375).
+
+    None — a server nobody fingerprinted — infers nothing, which keeps an unmeasured engine on the
+    conservative path the ruling assigned to vLLM and hosted endpoints rather than making detection
+    a precondition for the guard to work.
+    """
+    adapter = adapter_for(engine_value)
+    return adapter is not None and infers_last_served_residency(adapter)
+
+
+def residency_inferring_engines() -> set[str]:
+    """Engine values whose adapter states the #375 inference — derived, never hand-maintained."""
+    return {a.engine.value for a in _REGISTRY if infers_last_served_residency(a)}
 
 
 def states_knowledge(adapter: EngineAdapter) -> bool:

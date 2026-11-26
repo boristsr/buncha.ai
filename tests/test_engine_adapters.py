@@ -30,8 +30,10 @@ from llm_router.proxy.engines import (
     enrichable_engines,
     enriches,
     fallback_adapters,
+    infers_residency_for,
     publishes_state,
     register,
+    residency_inferring_engines,
     state_engines,
     unregister,
 )
@@ -78,6 +80,23 @@ def test_enrichable_and_state_families_are_derived_not_hand_maintained():
         EngineType.ollama.value, EngineType.strata.value,
     }
     assert state_engines() == {EngineType.lmstudio.value, EngineType.ollama.value}
+
+
+def test_the_residency_inferring_families_are_stated_not_hand_maintained():
+    """#375's family-scoped ruling is adapter data, so the set the guard uses is derived from it.
+
+    The two named families and nothing else: oMLX because it publishes no load state on any surface the
+    router reads, LM Studio because its answer is only there while a read succeeds. Every family with no
+    adapter at all — hosted OpenAI-compatible, an unfingerprinted server — is absent, which is the
+    "stays unknown" half of the answer rather than a default.
+    """
+    assert residency_inferring_engines() == {
+        EngineType.omlx.value, EngineType.lmstudio.value,
+    }
+    assert infers_residency_for(EngineType.omlx.value) is True
+    assert infers_residency_for(EngineType.vllm.value) is False  # has an adapter, states no inference
+    assert infers_residency_for(EngineType.openai.value) is False  # no adapter at all
+    assert infers_residency_for(None) is False
 
 
 def test_primary_adapter_wins_for_a_family_with_a_secondary_claim():

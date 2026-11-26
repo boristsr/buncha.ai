@@ -354,7 +354,15 @@ class FakeEngine:
 # --------------------------------------------------------------------------- fleet spec
 @dataclass
 class ServerSpec:
-    """One machine in the simulated fleet, bound to one engine."""
+    """One machine in the simulated fleet, bound to one engine.
+
+    `engine_type` is what the machine is *recorded* as, written after discovery has fingerprinted the
+    FakeEngine (which speaks plain OpenAI, so left alone it stores `openai`). A rig sets it when the box
+    it stands for is a family with a stated family position: the thrash rigs model a one-resident-model
+    engine that cannot be asked what it holds, which is oMLX's shape and the family #375's residency
+    inference is ruled for. Setting it is stating what the rig is, not steering the router: nothing else
+    in the harness reads the field.
+    """
 
     name: str
     engine: str
@@ -363,6 +371,7 @@ class ServerSpec:
     residency_enabled: bool = False
     owner: str = "admin"
     share: ShareScope = ShareScope.all
+    engine_type: str | None = None
 
 
 @dataclass
@@ -606,6 +615,7 @@ async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSp
                 engine_port=engine_ports[spec.engine], max_concurrent=spec.max_concurrent,
                 single_model_mode=spec.single_model_mode,
                 residency_enabled=spec.residency_enabled, share=spec.share,
+                engine_type=spec.engine_type,
             )
             server_engine[spec.name] = spec.engine
             assert await _wait_models(server_ids[spec.name]), f"{spec.name}: no models discovered"
@@ -667,7 +677,7 @@ async def _create_key(user_id: int, priority: KeyPriority, name: str) -> str:
 
 async def _create_server(owner_id: int, name: str, *, engine_port: int, max_concurrent: int,
                          single_model_mode: bool, residency_enabled: bool,
-                         share: ShareScope) -> int:
+                         share: ShareScope, engine_type: str | None = None) -> int:
     from llm_router.proxy.discovery import discover_server
 
     factory = get_session_factory()
@@ -683,6 +693,15 @@ async def _create_server(owner_id: int, name: str, *, engine_port: int, max_conc
         await session.refresh(server)
         server_id = int(server.id)
     await discover_server(server_id)
+    if engine_type is not None:
+        # The rig states the family after discovery, because discovery can only ever report what the
+        # FakeEngine answers with (plain OpenAI). #375's residency inference is keyed on the stored
+        # family, so a box standing in for an oMLX machine has to be recorded as one.
+        async with factory() as session:
+            row = await session.get(Server, server_id)
+            row.engine_type = engine_type
+            session.add(row)
+            await session.commit()
     return server_id
 
 

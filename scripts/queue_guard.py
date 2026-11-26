@@ -787,8 +787,8 @@ def _lease_evidence(unleased: dict[str, dict[str, Any]], lease_s: float, total_r
     The second line is the one that keeps a `match` honest: the lease bounds a residence only where a
     hand-over is actually being decided, and #478's own corpus read is that the swap guard answered
     "no swap here to guard" on 39 of 40 admissions on a one-slot box (`docs/routing-spec.md` SPEC-M1,
-    #375). So a quiet window is not proof a lease held — it may only be proof nothing was ever offered
-    one to hold.
+    before #375's residency inference made the rival nameable there). So a quiet window is not proof a
+    lease held — it may only be proof nothing was ever offered one to hold.
     """
     if not (unleased or total_reloads):
         return ["no machine re-loaded a model inside the lease in this window, which is what a slice "

@@ -172,9 +172,13 @@ until a hand-over is priced".
 resident's lease runs out on the very serve that ends it. What did not change is **whether the question gets
 asked**: `swap_guard_holds` answers "there is no swap here to guard" when the wanted model is believed
 resident on that machine, and on a one-slot box each model is believed resident in its own turn, so across a
-40-turn two-agent run the lease branch was reached **once** while the engine paid **40** loads. Settling what
-a single-model engine's last-served model proves about residency is #375's open decision; this entry does not
-pre-empt it.
+40-turn two-agent run the lease branch was reached **once** while the engine paid **40** loads. The
+inference that answers the residency half has since landed (#375, ruled 2026-11-18: on oMLX and LM Studio the
+model a machine last answered with *is* resident until evidence says otherwise, and on every other family it
+is not), so a rival is now nameable on a machine that cannot be asked what it holds. What is still missing is
+the claim itself at the moment it matters: a `quiet` hold is opened only by a candidate walk asking about that
+pair, so a waiter that reached the queue before any walk asked is handed the freed slot and the engine pays
+the swap. That is the half this entry still reports red, and it is what #478 carries.
 **The sequencing, because getting it backwards is a regression:** a cap of 12 swaps per 300 s permits a swap
 every 25 s, so today's cap is **looser** than a 3-minute lease. It retires when the lease lands, not
 first; #407 (no off value) is a symptom of the same shape.
@@ -562,9 +566,10 @@ amendments that widened this are themselves reversals of #305's narrower boundar
 **Rule.** [SPEC-E4](routing-principles.md).
 **Status:** implemented, guarded as behaviour.
 **Today.** `routing/startability.py`: residency is the union of this process's warm flags, the engine's
-load-state answer, and models in flight on the scheduler, projected one-way into the scheduler with the
-deadline of the claim each mirrors. `unknown` is never `loadable`, and an engine calling a model absent does
-not lift a router's hold (#366, #397).
+load-state answer, models in flight on the scheduler, and — for the two families #375 named — the model this
+machine last served, projected one-way into the scheduler with the deadline of the claim each mirrors.
+`unknown` is never `loadable`, and an engine calling a model absent does not lift a router's hold (#366,
+#397) or an inference (#375).
 **Proves it.** Witness: `tests/test_startability.py::test_no_fact_is_unknown_and_never_loadable`,
 `tests/test_startability.py::test_the_projection_expires_when_the_warm_proof_does`,
 `tests/test_startability.py::test_a_model_in_flight_here_is_resident_whatever_the_mirror_says`.
@@ -592,11 +597,16 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 | #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3. The recommendation on the ticket is to keep the three keys separate and share only the bounded-claim primitive; **no ruling recorded yet** |
 | #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — making it bind turns a refusal the caller could have had into a queue wait |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
-| #375 | Is a single-model engine's last-served model a residency fact, or only a hint? | SPEC-M1, SPEC-H1, SPEC-E4 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |
 | #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered by ruling 3** (yes); needs the answer posted before the ticket closes |
 | #413 | Benchmark at registration; a benchmark button | SPEC-S1, SPEC-M4: a persistent score and a measured score are two answers to the same question |
 | #431, #432, #435, #410 | Queue and admission shaping from earlier runs | SPEC-Q3, SPEC-R1, `routing.md` §6 |
+
+**#375 is no longer on this list** (ruled 2026-11-18, comment 13394): a single-model engine's last-served
+model is a residency **fact** for oMLX and LM Studio, and stays unknown for vLLM and hosted OpenAI-compatible
+endpoints; a wrong guess bounces to the next candidate rather than waiting. #497 shipped the fleet-wide award,
+`warmth.py` the inference. What that ruling did not settle is whether a lease claim may be cut short by a
+waiter that has already waited as long as the claim has left to run — #478 asks it, and `SPEC-M1` measures it.
 
 **#472 is no longer on this list** (it was, until 2026-11-26): all four of its rulings are answered — the
 rotation (SPEC-F1), priority decides (SPEC-F2), no carve-out for a newcomer (SPEC-F4), and the unit of a

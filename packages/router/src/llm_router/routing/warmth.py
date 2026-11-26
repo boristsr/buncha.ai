@@ -111,6 +111,7 @@ from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
 from ..models import ModelStatus, Server
 from ..proxy.engine_state import LOADED, LOADING, NOT_LOADED, load_state_map
+from ..proxy.engines import infers_residency_for
 from ..proxy.protocols import OPENAI
 from ..proxy.transport import build_client
 from .scheduler import scheduler_registry
@@ -205,6 +206,17 @@ _engine_states: dict[int, tuple[float, dict[str, str]]] = {}
 # that left the engine *before* a correction and lands after it must not put back a `LOADED` this
 # process has since proved false (#226), so the correction needs a timestamp of its own.
 _correction: dict[int, float] = {}
+# server_id → whether this machine's engine family is one whose residency this router is allowed to
+# **infer** (#375's ruling, comment 13394): "the model this machine last served is resident until
+# something else loaded". The answer was family-scoped on purpose — oMLX and LM Studio take it as a
+# fact, vLLM and hosted OpenAI-compatible endpoints stay unknown — and the families come from the
+# adapter registry (`EngineAdapter.infers_residency`), so this is a per-machine cache of a stated
+# family position, not a second list to maintain. Absent means "not inferred", which is the conservative
+# side of #333's scope 4: a guard that imagines a resident model can refuse a load that evicts nothing.
+# Recorded wherever warmth is handed the Server row (the guard, the warm gate, a served dispatch),
+# because that is the only place `Server.engine_type` exists; dropped with everything else learned
+# about a machine by `invalidate_server`, and re-derived from the next Server it is asked about.
+_infers_residency: dict[int, bool] = {}
 _locks: dict[int, asyncio.Lock] = {}
 # server_id → asyncio.Lock: the engine-wide probe gate (#180). One warm-up probe per engine
 # may be in flight; arrivals probing other models wait behind it (warm_probe_wait_s).
@@ -236,6 +248,7 @@ def reset() -> None:
     _native.clear()
     _engine_states.clear()
     _correction.clear()
+    _infers_residency.clear()
     _locks.clear()  # locks bind to the loop they were created on; never reuse across tests
     _probe_gates.clear()
     # #397: the dispatcher's mirror of everything above. It is a projection, so it has no independent
@@ -347,6 +360,49 @@ def note_native_residency(server_id: int, states: dict[str, str] | None,
     scheduler_registry.load_states.replace(server_id, _mirror_states(states))
 
 
+def _note_residency_family(server_id: int, engine_type: str | None) -> None:
+    """Remember whether this machine's family licenses the #375 residency inference.
+
+    Written wherever warmth is handed the `Server` row, because `Server.engine_type` exists only there:
+    the guard and the warm gate on the admission path, and a served dispatch. It is a cache of a stated
+    family position (`EngineAdapter.infers_residency`), so a family with no adapter at all — every hosted
+    OpenAI-compatible endpoint, and a server nobody has fingerprinted — reads as "infer nothing", which
+    is the conservative half of #375's answer rather than an accident of detection.
+    """
+    _infers_residency[server_id] = infers_residency_for(engine_type)
+
+
+def _last_served_resident(server_id: int) -> str | None:
+    """The model this machine is inferred to hold because it last answered with it (#375), or None.
+
+    The ruled wording is "resident until evidence says otherwise", so this claim has **no clock**: the
+    gap it exists to close is precisely the one a clock recreates. #366 measured it — after
+    `warm_valid_s` (`120`) of quiet the residency record was empty and `swap_guard_holds()` concluded
+    there was nothing to evict, which is how `7600` booked a 5th swap inside a window capped at 4. A
+    bounded inference would be that same blindness with a different number on it.
+
+    What bounds the harm instead is everything the claim is only ever used for. It makes a rival
+    *visible*, and the holds it can produce are still bounded by the resident's own claim deadline
+    (`min(lease, last serve + grace)`), by #400's starvation floor, and by #333's rate floor — so an
+    inference about a machine that has been idle for an hour names a rival and then declines to hold
+    anything, because the claim it is shortening has already run out.
+
+    Evidence to the contrary wins, in both directions of the #226 rule: a native read that says this
+    model is not loaded (or is still loading) cancels the inference until a served turn re-proves it,
+    and the latest-serve read itself moves the moment any other model is served here.
+    """
+    if not _infers_residency.get(server_id):
+        return None
+    stamps = _served_at.get(server_id)
+    if not stamps:
+        return None
+    model, _served_at_this_machine = max(stamps.items(), key=lambda item: item[1])
+    seen = _engine_states.get(server_id)
+    if seen is not None and seen[1].get(model) in (NOT_LOADED, LOADING):
+        return None  # the engine contradicts the inference; its answer outranks this one (#66)
+    return model
+
+
 def _native_resident_rivals(server_id: int, model: str) -> list[str]:
     """Models the engine itself reported resident besides `model` (#333).
 
@@ -377,6 +433,13 @@ def _resident_rivals(server_id: int, model: str) -> list[str]:
         if key[0] == server_id and until > now and key[1] != model
     }
     rivals.update(_native_resident_rivals(server_id, model))
+    # #375: the third way residency is known, and on an opaque engine the only one. Without it
+    # `swap_guard_holds()` short-circuits on "no rival means this load evicts nothing" for every family
+    # that cannot be asked, which is #366's blind count on an oMLX or LM Studio box that stopped
+    # reporting. With it, `swaps_in_window` counts the churn the guard then has to bound.
+    inferred = _last_served_resident(server_id)
+    if inferred is not None and inferred != model:
+        rivals.add(inferred)
     sched = scheduler_registry.peek(server_id)
     if sched is not None:
         rivals.update(m for m, count in sched.active_by_model.items() if count > 0 and m != model)
@@ -395,7 +458,12 @@ def resident(server_id: int, model: str) -> bool:
     if _warm.get((server_id, model), 0.0) > time.monotonic():
         return True
     seen = _engine_states.get(server_id)
-    return seen is not None and seen[1].get(model) == LOADED
+    if seen is not None and seen[1].get(model) == LOADED:
+        return True
+    # #375: the inferred fact, so the one question "is it already here" has one answer everywhere it is
+    # asked. A model this machine last answered with needs no load, and the guard must not price or defer
+    # an eviction that would throw away the very residency the request could use warm.
+    return _last_served_resident(server_id) == model
 
 
 def resident_rivals(server_id: int, model: str) -> list[str]:
@@ -488,11 +556,23 @@ def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
              swaps_in_window=len(times), cooldown_s=hold, window_s=window)
 
 
-def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
-    """Mark `model` warm; return the models the swap inference evicted."""
+def _confirm(server_id: int, model: str, single_model: bool,
+             engine_type: str | None = None) -> list[str]:
+    """Mark `model` warm; return the models the swap inference evicted.
+
+    `engine_type` is what makes this call also the place the router learns *which kind of machine* it is
+    writing about (#375): a served dispatch is the strongest residency evidence there is, and for the two
+    families the maintainer ruled infer residency it is the write that starts the claim — "the last model
+    this machine answered with is resident until evidence says otherwise". Callers that cannot name the
+    family pass nothing, and the pair stays on the conservative path: `infers_residency_for(None)` is
+    False, so an unnamed engine is treated like vLLM, not like a guess.
+    """
     settings = get_settings()
     now = time.monotonic()
     until = now + max(1.0, settings.warm_valid_s)
+    if engine_type is not None:
+        _note_residency_family(server_id, engine_type)
+    infers = _infers_residency.get(server_id, False)
     _warm[(server_id, model)] = until
     _last_service[server_id] = now  # #333: this machine did work for a caller
     # #400: the per-model stamp, and with it the restart of every quiet clock this machine is holding.
@@ -508,7 +588,14 @@ def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     # #397: the mirror is given the claim **with this module's own deadline attached**, which is the
     # whole mechanism behind its acceptance bar — the dispatcher's copy cannot outlive a warm proof,
     # because the expiry on the proof is what expires the copy.
-    scheduler_registry.load_states.note(server_id, model, START_RESIDENT, until=until)
+    # #375 is the one ruling that says a claim *should* outlive that proof, and only for the families it
+    # names: there the ruled expiry is "until evidence says otherwise", so the mirror carries no deadline
+    # and the evidence that clears it is a native read saying otherwise (`note_native_residency` /
+    # `_forget_native`) or the machine being invalidated. Every other family keeps the bounded claim:
+    # #397's bar that a projection cannot be more optimistic than what it projects is otherwise untouched.
+    scheduler_registry.load_states.note(
+        server_id, model, START_RESIDENT, until=None if infers else until
+    )
     if not single_model:
         return []
     # Swap inference: a single-model engine hosts one model at a time, so serving this one
@@ -572,10 +659,11 @@ async def flush_verdicts() -> None:
         await asyncio.gather(*list(_pending_verdicts), return_exceptions=True)
 
 
-async def _publish_warm(server_id: int, model: str, single_model: bool) -> None:
+async def _publish_warm(server_id: int, model: str, single_model: bool,
+                        engine_type: str | None = None) -> None:
     """Publish a warm observation from an asynchronous site: this model is resident, and on a
     single-model engine every other model the router still flagged warm was swapped out."""
-    evicted = _confirm(server_id, model, single_model)
+    evicted = _confirm(server_id, model, single_model, engine_type)
     # #312: the engine says this model is resident, which is an observation about the engine and
     # therefore exactly what drops a remembered load failure.
     _load_failed.pop((server_id, model), None)
@@ -584,9 +672,13 @@ async def _publish_warm(server_id: int, model: str, single_model: bool) -> None:
         await _write_verdict(server_id, other, ModelStatus.unloaded)
 
 
-def confirm(server_id: int, model: str, single_model: bool) -> None:
-    """Router hook: a dispatch succeeded → the engine is warm for `model`."""
-    evicted = _confirm(server_id, model, single_model)
+def confirm(server_id: int, model: str, single_model: bool,
+            engine_type: str | None = None) -> None:
+    """Router hook: a dispatch succeeded → the engine is warm for `model`.
+
+    `engine_type` (#375) is what lets this write also record which families inference residency from it.
+    """
+    evicted = _confirm(server_id, model, single_model, engine_type)
     # #312: a served request proves the load happened, so the remembered failure for this pair goes
     # with it — the memory ends at the first evidence that the load succeeded, ahead of its window.
     _load_failed.pop((server_id, model), None)
@@ -636,6 +728,13 @@ def invalidate_server(server_id: int) -> None:
     # would refuse a swap over, and it is the same lie #132 cleared the warm flags for.
     residency = _engine_states.pop(server_id, None)
     _correction.pop(server_id, None)
+    # #375: the family *identity* stays, deliberately. What #132 clears is a claim about what the engine
+    # holds; which family an endpoint belongs to is not such a claim, and dropping it would make the
+    # guard blind on exactly the machines this inference exists for until some other caller happened to
+    # hand warmth the Server row. The claim the family licenses is bounded another way: an inferred
+    # resident can only ever hold a swap out to `min(its lease, its last serve + grace)`, so a fact about
+    # a machine that restarted is a hold that has already run out, and `_served_at` — which survives this
+    # call for the same reason #333's swap memories do — is what it decays against.
     # #397: the mirror goes with everything else learned about this machine — a rediscovered server may
     # sit behind a restarted engine holding nothing, and #132's stale warm flag is exactly the lie this
     # call exists to clear. One thing is re-pushed rather than dropped: #333's swap memories deliberately
@@ -960,6 +1059,11 @@ def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
     settings = get_settings()
     if not settings.warm_guard_enabled or not server.single_model_mode:
         return "", 0
+    # #375: the guard is the place the router most needs to know *what kind of machine* this is, and the
+    # candidate walk is where a Server row is in hand on every admission. Recording it here is what makes
+    # the residency inference available on the read side (`resident()`, `resident_rivals()`), which is the
+    # half #366 could not close for a family that cannot be asked what it holds.
+    _note_residency_family(server.id, server.engine_type)
     now = time.monotonic()
     key = (server.id, model)
     # The router's own current fact about residency outranks the memory, exactly as #312's does: a
@@ -1170,7 +1274,7 @@ async def _probe_under_gate(
         return True, "warm"
     states = await _native_map(server)
     if states is not None and states.get(model) == LOADED:
-        await _publish_warm(server.id, model, server.single_model_mode)
+        await _publish_warm(server.id, model, server.single_model_mode, server.engine_type)
         return True, "native_loaded"
     sched = scheduler_registry.get(server)
     sched.begin_probe(model)
@@ -1204,7 +1308,7 @@ async def _probe_under_gate(
     latency_ms = int((time.monotonic() - start) * 1000)
     try:
         if status is not None and status < 400:
-            await _publish_warm(server.id, model, True)
+            await _publish_warm(server.id, model, True, server.engine_type)
             # #397: a probe that answered *is* the load on an opaque engine — the 1-token request carries
             # the engine through the swap — so its latency is this pair's observed load time. Recorded
             # only here and at the native-warm wait, never for a warm hit: an estimate polluted by ~0 ms
@@ -1217,7 +1321,7 @@ async def _probe_under_gate(
             if latency_ms > settings.warm_instant_failure_ms:
                 # The engine spent time on the warmup payload: the model loaded, it only
                 # rejected the synthetic body. Warm enough for real traffic.
-                await _publish_warm(server.id, model, True)
+                await _publish_warm(server.id, model, True, server.engine_type)
                 scheduler_registry.load_states.note_load_ms(server.id, model, latency_ms)
                 log.info("warm_probe_4xx_warm", server_id=server.id, model=model,
                          status=status, latency_ms=latency_ms)
@@ -1284,6 +1388,7 @@ async def ensure_warm(
     settings = get_settings()
     if not settings.warm_guard_enabled:
         return True, "guard_off"
+    _note_residency_family(server.id, server.engine_type)  # #375: see `swap_guard_holds`
     key = (server.id, model)
     now = time.monotonic()
     cd_until = _cooldown.get(key)
@@ -1298,7 +1403,7 @@ async def ensure_warm(
     if states is not None:
         state = states.get(model)
         if state == LOADED:
-            await _publish_warm(server.id, model, server.single_model_mode)
+            await _publish_warm(server.id, model, server.single_model_mode, server.engine_type)
             return True, "native_loaded"
         if state == LOADING:
             # The engine is already swapping (external load, or one we triggered that
@@ -1311,7 +1416,7 @@ async def ensure_warm(
                 await asyncio.sleep(interval)
                 states = await _native_map(server)
                 if states is not None and states.get(model) == LOADED:
-                    await _publish_warm(server.id, model, server.single_model_mode)
+                    await _publish_warm(server.id, model, server.single_model_mode, server.engine_type)
                     # #397: the same price figure as a probe's, measured the same way — the wait this
                     # router spent while the engine brought the model up is what starting it here costs.
                     scheduler_registry.load_states.note_load_ms(

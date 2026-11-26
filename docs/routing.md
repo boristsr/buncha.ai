@@ -372,11 +372,14 @@ Seven states, because a dispatcher acts on them differently:
 | `held` | Not resident, and #333's ping-pong guard currently refuses to reload it; `retry_after_s` is the rest of the hold | `model_swap_cooldown_s` |
 | `quiet` | Not resident, and this machine's resident model still has a claim on the machine — its idle grace has not run out, or its lease has (`model_lease_idle_release_s` / `model_lease_s`, #400 bounded by #478); `retry_after_s` is the rest of the wait, and unlike the two rows around it this wait is a **queue wait**, never a refusal | `model_lease_idle_release_s`, capped by `model_lease_s` |
 | `refused` | This machine failed to bring it up inside #312's window; asking again now repeats the failure | `warm_cooldown_s` |
-| `unknown` | No fact at all — the **permanent** state on an opaque engine (vLLM, oMLX, llama.cpp, hosted) until a probe or a served dispatch | Nothing |
+| `unknown` | No fact at all. On the families #375 left unknown (vLLM, llama.cpp, hosted OpenAI-compatible) this is the **permanent** state until a probe or a served dispatch; on oMLX and LM Studio a served dispatch leaves an inferred resident, so `unknown` there means only "nothing has been served here yet" | Nothing |
 
-`unknown` is never folded into `loadable`. #375 is parked with the maintainer on whether a single-model
-engine's last-served model is a residency fact or only a hint, and treating an unsourced claim as a fact
-is the guess that ticket refuses — #66's rule spoken in this file's own vocabulary. Nor does
+`unknown` is never folded into `loadable`. #375 is answered (maintainer, 2026-11-18, comment 13394): on
+**oMLX and LM Studio** the model this machine last answered with *is* a residency fact — resident until
+evidence says otherwise — because those are the families that cannot be asked what they hold, and #366
+measured what a machine that stops reporting costs (`7600`: a 5th swap booked inside a window capped at
+4). On vLLM and hosted endpoints the same claim stays a guess, which is what #66 refuses. Either way a
+wrong guess costs one bounce to the next candidate, never a wait. Nor does
 `loadable` count as ready: rule 9's wording is that *a load dwarfs generation speed*, so a dispatcher
 that treats "one load away" as "startable now" is the dispatcher #9/#103 were written against. Nor does
 an engine saying the model is **absent** lift a `held` or a `quiet`: both are router decisions ("not
@@ -966,8 +969,9 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   survives — a hand-over costs swap time *plus the prefill cache it discards*, and #413 measures the
   second term — which is why the authored 180 s is a bound to check rather than a target to tune, and
   #414's remaining question is whether a measured figure may move it by default. What the lease does
-  not yet do is prevent a rotation on a machine: the half that reaches it is `SPEC-M1`'s measured
-  shape (#375, #470).
+  not yet do is prevent a rotation on a machine. The half that makes a rotation *visible* on an engine
+  that cannot be asked has landed (#375, `SPEC-M1`); the machine to measure the rotation on is still
+  #470, and `SPEC-M1`'s measured shape reports both.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26).** The EWMAs a ranking decision is made from are the process's knowledge, so a
   boot re-reads each live server's newest `ServerMetrics` row instead of starting the ranking blind;

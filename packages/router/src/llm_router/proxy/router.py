@@ -1054,7 +1054,8 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
         last_used_registry.record(ch.server.id, resolved)  # stickiness signal for virtual pools (#82)
         # Warmth feedback (#103 Tier 3): a completed dispatch proves the engine served
         # this model; on a single-model server the other models just became cold.
-        warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode)
+        warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode,
+                       engine_type=ch.server.engine_type)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class=None,
              latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
@@ -1087,7 +1088,8 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
             if resolved is not None:
                 # Warmth feedback (#103 Tier 3): the first delta arrived, so the engine
                 # served this model — confirm warmth for follow-up admissions.
-                warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode)
+                warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode,
+                       engine_type=ch.server.engine_type)
 
     def on_usage(prompt_tokens: int | None, completion_tokens: int | None,
                  cached_tokens: int | None = None) -> None:
@@ -1125,7 +1127,8 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
             if resolved:
                 last_used_registry.record(ch.server.id, resolved)  # stickiness signal for virtual pools (#82)
                 # Raw (non-SSE) streams never fire on_first_chunk; confirm warmth here too.
-                warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode)
+                warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode,
+                       engine_type=ch.server.engine_type)
             pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
 
     return on_complete, on_first_chunk, on_usage

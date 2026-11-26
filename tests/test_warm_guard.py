@@ -59,6 +59,7 @@ from llm_router.main import app as router_app
 from llm_router.models import (
     ClientKey,
     ConnectMode,
+    EngineType,
     KeyPriority,
     ModelStatus,
     RequestLog,
@@ -73,7 +74,7 @@ from llm_router.proxy.router import _pin_has_capacity
 from llm_router.routing import warmth
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
-from llm_router.routing.startability import START_HELD, START_QUIET
+from llm_router.routing.startability import START_HELD, START_QUIET, START_RESIDENT
 from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 
@@ -1353,15 +1354,18 @@ async def test_the_gate_s_own_failed_attempt_carries_the_window_the_refusal_does
 # (`model_swap_cooldown_s`), and must not make more than `model_swap_cooldown_max_swaps` swaps per
 # `model_swap_cooldown_window_s`. Both bind only where a load evicts something, both are skipped
 # before the slot in #312's shape, and both yield to a caller that is starving.
-def _thrash_server(server_id: int, *, single_model: bool = True) -> Server:
+def _thrash_server(server_id: int, *, single_model: bool = True,
+                   engine_type: str | None = None) -> Server:
     """A server row for the guard's own unit reads — no engine behind it, nothing persisted.
 
-    `swap_guard_holds` reads `id` and `single_model_mode` plus this module's memories and the
-    scheduler's queue, so a row that exists only in memory is the whole truth it can see.
+    `swap_guard_holds` reads `id`, `single_model_mode` and `engine_type` plus this module's memories and
+    the scheduler's queue, so a row that exists only in memory is the whole truth it can see. The family
+    matters from #375 on: it is what decides whether residency may be *inferred* at all.
     """
     return Server(
         id=server_id, owner_id=1, name=f"thrash-{server_id}", connect_mode=ConnectMode.direct,
         engine_url=DEAD_ENGINE, max_concurrent=1, single_model_mode=single_model,
+        engine_type=engine_type,
     )
 
 
@@ -2026,6 +2030,129 @@ def test_a_model_proven_resident_is_never_held_out_by_the_memory():
         assert warmth.swap_guard_holds(server, "a") == ("", 0)
         # The hold is stale rather than protective, and is dropped rather than kept to bite later.
         assert (server.id, "a") not in warmth._swap_hold
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+# --------------------------------------------------------------------------- inferred residency (#375)
+#
+# Ruled 2026-11-18 (comment 13394): for **oMLX and LM Studio**, "the model this machine last served is
+# resident until something else loaded" is a residency **fact**; vLLM and hosted OpenAI-compatible
+# endpoints stay unknown. The gap it closes is #366's measured one — after `warm_valid_s` of quiet, or on
+# a family that cannot be asked at all, `_resident_rivals()` had nothing to report and
+# `swap_guard_holds()` concluded there was no swap to bound, which is how `7600` booked a 5th swap inside
+# a window capped at 4. These four tests are the ruling's four moving parts: the inference binds the
+# guard; a family the ruling did not name infers nothing; the engine's own answer outranks the inference;
+# and the claim the inference licenses outlives the warm proof it came from.
+
+def test_an_engine_that_cannot_be_asked_still_holds_a_residency_fact():
+    """#375's whole point: an opaque single-model machine is not a machine holding nothing.
+
+    The state here is #366's blind one on purpose — the served dispatch has proven `a` resident, and then
+    the machine is invalidated (a flap, a rediscovery), which is exactly the moment `warm_valid_s` of
+    quiet used to erase: warm flags gone, no native read possible, only the fact that this machine last
+    answered with `a`. The guard must still name a rival and defer the eviction, because a swap it cannot
+    see is a swap it cannot count, and #333's cap is calibrated on that count.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    box = _thrash_server(971, engine_type=EngineType.omlx.value)
+    try:
+        with _settings(model_lease_idle_release_s=10.0, model_swap_cooldown_s=0.0):
+            warmth._confirm(box.id, "resident-a", True, engine_type=box.engine_type)
+            warmth.invalidate_server(box.id)  # the blind state #366 measured
+
+            assert warmth.resident(box.id, "resident-a") is True, \
+                "the model this machine last answered with is resident for the families #375 named"
+            assert warmth.resident_rivals(box.id, "wanted-b") == ["resident-a"]
+
+            reason, wait_s = warmth.swap_guard_holds(box, "wanted-b")
+            assert reason == warmth.QUIET_REASON and wait_s >= 1, (
+                "the inference feeds the lease, which is a wait and not a refusal (#400's ruling is "
+                "untouched by #375: an inference may make a swap visible, not turn a defer into a 503)")
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_a_family_the_ruling_did_not_name_infers_no_residency():
+    """The other half of the answer: vLLM and hosted endpoints stay unknown, on the conservative path.
+
+    #333's scope 4 is the reason this control matters as much as the inference: a guard that imagines a
+    resident model refuses a load that evicts nothing. On a family the ruling left unknown, an idle
+    machine must keep reading as a machine holding nothing.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    vllm = _thrash_server(972, engine_type=EngineType.vllm.value)
+    unfingerprinted = _thrash_server(973, engine_type=None)  # hosted OpenAI-compatible: no adapter at all
+    try:
+        with _settings(model_lease_idle_release_s=10.0, model_swap_cooldown_s=0.0):
+            for box in (vllm, unfingerprinted):
+                warmth._confirm(box.id, "resident-a", True, engine_type=box.engine_type)
+                warmth.invalidate_server(box.id)
+                assert warmth.resident(box.id, "resident-a") is False
+                assert warmth.resident_rivals(box.id, "wanted-b") == []
+                assert warmth.swap_guard_holds(box, "wanted-b") == ("", 0)
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_the_engines_own_answer_outranks_the_inferred_residency():
+    """Written by serving, corrected by evidence: the inference is self-correcting, not optimistic.
+
+    LM Studio publishes load state, so this is the case where the router's inference and the engine's
+    answer can disagree — and the ruling's rule is the one #66 already states for every other residency
+    read: the engine wins, including when it contradicts a model this process served.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    box = _thrash_server(974, engine_type=EngineType.lmstudio.value)
+    try:
+        with _settings(model_lease_idle_release_s=10.0, model_swap_cooldown_s=0.0):
+            warmth._confirm(box.id, "resident-a", True, engine_type=box.engine_type)
+            warmth.invalidate_server(box.id)
+            assert warmth.resident(box.id, "resident-a") is True
+
+            warmth.note_native_residency(box.id, {"resident-a": NOT_LOADED, "wanted-b": LOADED})
+            assert warmth.resident(box.id, "resident-a") is False
+            assert warmth.resident_rivals(box.id, "wanted-b") == []
+            assert warmth.swap_guard_holds(box, "wanted-b") == ("", 0), \
+                "a load that evicts nothing pays no swap tax (#333 scope 4), inference included"
+
+            # And the inference is not gone forever: serving moves the fact to what was just served.
+            warmth._confirm(box.id, "resident-a", True, engine_type=box.engine_type)
+            assert warmth.resident(box.id, "resident-a") is True
+            assert warmth.resident_rivals(box.id, "wanted-b") == ["resident-a"]
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_an_inferred_resident_claim_outlives_the_warm_proof_it_came_from():
+    """#397's mirror carries the ruled expiry — "until evidence says otherwise" — and only there.
+
+    Every other family's mirrored claim dies with the warm proof that wrote it, which is #397's bar that
+    a projection must not be more optimistic than what it projects. For the two named families the ruling
+    *is* an unbounded claim, so the mirror carries no deadline and the evidence that clears it is a native
+    read saying otherwise or the machine going away. Left unbounded on a family the ruling did not name,
+    #497's fleet-wide award would hand a machine's next request to whichever model it happened to serve
+    longest ago.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    inferred = _thrash_server(975, engine_type=EngineType.omlx.value)
+    unknown = _thrash_server(976, engine_type=EngineType.vllm.value)
+    try:
+        warmth._confirm(inferred.id, "a", True, engine_type=inferred.engine_type)
+        warmth._confirm(unknown.id, "a", True, engine_type=unknown.engine_type)
+        for box in (inferred, unknown):
+            fact = scheduler_registry.load_states.claim(box.id, "a")
+            assert fact is not None and fact.state == START_RESIDENT
+        assert scheduler_registry.load_states.claim(inferred.id, "a").until is None
+        assert scheduler_registry.load_states.claim(unknown.id, "a").until is not None
     finally:
         warmth.reset()
         scheduler_registry.clear()

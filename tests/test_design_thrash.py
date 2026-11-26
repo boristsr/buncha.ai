@@ -32,6 +32,7 @@ import itertools
 
 import pytest
 
+from llm_router.models import EngineType
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 pytestmark = pytest.mark.slow
@@ -64,7 +65,7 @@ def _one_box_fleet() -> dict:
     return {
         "engines": [EngineSpec(name="onebox", models=AGENTS, turn_ms=60, swap_ms=300)],
         "servers": [ServerSpec(name="onebox", engine="onebox", max_concurrent=1,
-                               single_model_mode=True)],
+                               single_model_mode=True, engine_type=EngineType.omlx.value)],
         "keys": [KeySpec(label="agent")],
         "settings": dict(SLICE_KNOBS),
     }
@@ -207,7 +208,7 @@ def _lease_box() -> dict:
     return {
         "engines": [EngineSpec(name="leasebox", models=("m1", "m2"), turn_ms=40, swap_ms=150)],
         "servers": [ServerSpec(name="leasebox", engine="leasebox", max_concurrent=1,
-                               single_model_mode=True)],
+                               single_model_mode=True, engine_type=EngineType.omlx.value)],
         "keys": [KeySpec(label="caller")],
         "settings": dict(LEASE_KNOBS),
     }

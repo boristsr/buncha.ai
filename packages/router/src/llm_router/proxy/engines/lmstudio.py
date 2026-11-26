@@ -67,6 +67,14 @@ class LMStudioAdapter(EngineAdapter):
         "publishes no version on any surface the router reads (#358), so no band can be scoped to a "
         "version — and #330's authority rule refuses an unscoped family claim"
     ))
+    # #375's ruling, named family. LM Studio does publish load state, but only while a read answers:
+    # a transport failure, an engine key it cannot read, or the `warm_state_cache_s` gap between reads
+    # all leave the residency record empty, and a machine that stops reporting is exactly the machine
+    # #366 found churning (`7600`: four swaps booked, 170 s of quiet, a 5th swap inside a window capped
+    # at 4). The ruled fact is the same one — the last model this machine answered with is resident
+    # until evidence says otherwise — and a fresh native read contradicts it, so the inference is what
+    # fills the gaps rather than what replaces the engine's answer.
+    infers_residency = True
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         # LM Studio: /api/v0/models returns rich objects (max_context_length / capabilities / state).

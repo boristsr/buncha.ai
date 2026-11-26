@@ -56,12 +56,12 @@ decided once, for N seconds". It is the one state here whose wait is *not* a ref
 `quiet` is queued on that machine, and the dispatcher declines the pair until the deadline passes.
 `refused` — #312's load-failure memory: this machine failed to bring this model up inside its window,
 and a queue must not pay the same doomed attempt twice.
-`unknown` — no fact at all, which on an **opaque** engine (vLLM, oMLX, llama.cpp, hosted
-OpenAI-compatible: the families that publish no load state) is the permanent state until a probe or a
-served dispatch. `unknown` is deliberately not folded into `loadable`: #375 (*is a single-model engine's
-last-served model a residency fact, or only a hint?*) is parked with the maintainer, and treating a
-claim we cannot source as if it were a fact is the guess that ticket refuses. #66's rule in this file's
-own vocabulary: absence is a state, not a zero.
+`unknown` — no fact at all. On an **opaque** engine that #375 left unknown (vLLM, llama.cpp, hosted
+OpenAI-compatible: no load state to read, and no ruled licence to infer one) this is the permanent state
+until a probe or a served dispatch. For oMLX and LM Studio a served dispatch leaves an inferred resident
+(#375's answer: "the model this machine last served is resident until something else loaded"), so `unknown`
+there means nothing has been served here yet. `unknown` is deliberately not folded into `loadable`: a load
+is the expensive answer, and #66's rule holds in this file's own vocabulary — absence is a state, not a zero.
 
 What it deliberately does not carry
 -----------------------------------

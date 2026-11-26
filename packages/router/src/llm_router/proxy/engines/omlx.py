@@ -42,6 +42,13 @@ class OmlxAdapter(EngineAdapter):
     owned_by = ("omlx",)  # oMLX labels its /v1/models entries owned_by "omlx"
     fallback_priority = 40  # old hint chain tail: vllm, ollama, llama.cpp, omlx
     route_knowledge = RouteKnowledge(bands=(OMLX_0_7_2,))
+    # #375's ruling, named family: oMLX publishes no load state on any surface (`load_state` is
+    # deliberately absent above, which is what keeps it out of `state_engines()`), so its residency is
+    # unknowable by asking. The maintainer ruled the router's own serving record is a fact there:
+    # "the last model this machine answered with is resident until evidence says otherwise". oMLX is
+    # also the family the live fleet actually has on a single-model box — `box-anon` (server 11) —
+    # which is why this inference is the half that closes #366's measured case for the whole class.
+    infers_residency = True
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         data = await probe.json("/health")

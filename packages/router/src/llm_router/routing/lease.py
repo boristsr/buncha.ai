@@ -20,7 +20,8 @@ second term was unmeasured anywhere when that was written. The maintainer chose 
 waiting for the measurement, so #413's benchmark moved from prerequisite to the instrument that
 *checks* 3 minutes, #411 calibrates it, and #414's question narrowed to whether a measured figure may
 override the authored number by default. What the ceiling does not do yet is prevent a rotation on a
-live machine: that is #375 and #470, and both are measured under `SPEC-M1`.
+live machine: the residency inference that makes a rotation visible on an engine that cannot be asked has
+shipped (#375), and the machine to measure the rotation on is still #470; both are read under `SPEC-M1`.
 
 So Phase 1 measures the four facts the ceiling was chosen from, and acts on none of them:
 
