@@ -135,7 +135,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 222 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
+    "/settings": 226 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
     # posts through, the sentence naming its four answers, the warning line a mis-pointed Gotify URL
     # earns, and a longer tooltip on `notify_gotify_url` saying why a trailing fragment delivers
     # nothing. 198,272 bytes with all of that on the fixture, against the 192 KB this line used to
@@ -172,6 +172,20 @@ REVIEW_BUDGETS: dict[str, int] = {
     # would have held a machine that retains no prefix), that the old fixed 2.0 was unreachable on turns
     # costing tens of seconds, and that the horizon charges more turns than the saving claims. Nothing was
     # shortened to fit.
+    #
+    # The ceiling then sat crossed by #480, and #493 exists because nobody wanted a budget raise written
+    # into somebody else's commit. #480 puts two slice knobs on that same residency card —
+    # `conv_residency_slice_replies` (how many replies one conversation may take before its slice ends)
+    # and `conv_residency_slice_floor_replies` (the fewest replies it is given before a slice may take
+    # the machine away at all) — each its label, its control and the tooltip that says what it bounds:
+    # 232,018 bytes on plain `origin/devnext` against the 227,328 this line carried, where 221,589 was
+    # the last figure anyone measured. #488 then took 1,219 back off, for 230,799 here — the sweep that
+    # removed ticket references from the catalogue copy these tooltips render. That is the only text on
+    # this page that got shorter, and it got shorter because a `(#439)` is not an explanation to the
+    # person reading a tooltip, not to make a number fit; the two knobs and both explanations are intact.
+    # Raised to 226 KB, the nearest ceiling above what was measured, which is the convention every raise
+    # above follows. It leaves 625 bytes of headroom, so the next control on this page moves it again —
+    # as it should.
     "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about
