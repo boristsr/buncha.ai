@@ -49,7 +49,7 @@
       {# `{%+` because this message follows the closing tag of the message above it on the next line,
          and `trim_blocks`/`lstrip_blocks` remove that whole line's whitespace: a plain `{% trans %}`
          here welds the two sentences together. #}
-      {%+ trans trimmed %}The Name box arrives pre-filled with a generated name; 🎲 <em>Regenerate name</em> rolls another before you submit, and leaving the box blank registers with a fresh one (#207).{% endtrans %}
+      {%+ trans trimmed %}The Name box arrives pre-filled with a generated name; 🎲 <em>Regenerate name</em> rolls another before you submit, and leaving the box blank registers with a fresh one.{% endtrans %}
     </p>
     <form method="post" action="/servers" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -58,7 +58,7 @@
            blank registers with a generated name (a fresh one if this suggestion got taken). #}
         <input id="register-server-name" name="name" value="{{ suggested_name }}"
                placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
-        <small class="hint">{{ SLUG_HINT }} {% trans name=suggested_name %}Leave it blank to register with a generated name. This name is the server's <strong>public-id prefix</strong>: every model it serves is advertised as <code>{{ name }}/&lt;model&gt;</code>, so it appears in client configs and in request-log rows. You may rename it later — on this form, or with 🎲 <em>Regenerate name</em> on the server's card, which rolls a fresh generated name at any time (#346) — but that prefix is what clients address, so renaming changes every model id they already point at here.{% endtrans %}</small>
+        <small class="hint">{{ SLUG_HINT }} {% trans name=suggested_name %}Leave it blank to register with a generated name. This name is the server's <strong>public-id prefix</strong>: every model it serves is advertised as <code>{{ name }}/&lt;model&gt;</code>, so it appears in client configs and in request-log rows. You may rename it later — on this form, or with 🎲 <em>Regenerate name</em> on the server's card, which rolls a fresh generated name at any time — but that prefix is what clients address, so renaming changes every model id they already point at here.{% endtrans %}</small>
       </label>
       {# #220: the dice re-rolls the pre-filled suggestion before anything is committed. It starts
          `hidden` because it is a JavaScript control: without JS this box already has the #207
@@ -99,7 +99,7 @@
         <small class="hint">{% trans %}Stored encrypted in the router and decrypted per request, then sent to the engine as <code>Authorization: Bearer …</code>; an Anthropic-style engine gets the same key in the header that API expects too. Direct mode: the router sends it itself. Tunnel mode: it travels with the request and the agent relays it, so the agent never stores it — rotate the key here without redeploying the agent.{% endtrans %}</small>
       </label>
       <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"> {% trans %}Allow nested router{% endtrans %}
-        <small class="hint">{% trans %}Accept an engine URL that is another LLM Router (#139). Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.{% endtrans %}</small>
+        <small class="hint">{% trans %}Accept an engine URL that is another LLM Router. Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.{% endtrans %}</small>
       </label>
       <button type="submit">{% trans %}Register{% endtrans %}</button>
     </form>
@@ -205,13 +205,13 @@
              the page explains the 403 a request here now answers, and the owner has nothing to tell a
              suspension apart from a broken engine. Named to its owner and to an admin only (#206's
              read rule): a grantee needs the fact that the route is parked, not somebody's username. #}
-          {% if parked_owners.get(s.id) %}<span class="status status-offline" title="{% if mine or user.is_admin %}{% trans name=parked_owners.get(s.id) %}the account that owns this server is deactivated (#292), so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account, and it is theirs: '{{ name }}'.{% endtrans %}{% else %}{% trans %}the account that owns this server is deactivated (#292), so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account.{% endtrans %}{% endif %}">{% trans %}owner deactivated{% endtrans %}</span>{% endif %}
+          {% if parked_owners.get(s.id) %}<span class="status status-offline" title="{% if mine or user.is_admin %}{% trans name=parked_owners.get(s.id) %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account, and it is theirs: '{{ name }}'.{% endtrans %}{% else %}{% trans %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account.{% endtrans %}{% endif %}">{% trans %}owner deactivated{% endtrans %}</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}
-          {% if owned and s.single_model_mode %}<span class="tag" title="{% trans trimmed %}Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
+          {% if owned and s.single_model_mode %}<span class="tag" title="{% trans trimmed %}Single-model mode: this server only runs concurrent requests for one model; requests for other models queue until the served model drains.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
           {# #439: residency spends other callers' waiting time, so a fleet view that let you miss which machines run it would be worse than having it off. The tooltip carries the second half of the condition, because a box ticked here holds nothing until the Settings switch is on too. #}
-          {% if owned and s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency (#439, bounded by #441): a long conversation keeps this server's model pair while its reply runs, briefly after it, and only up to the residency window; a request from another conversation waits for that, never past the hold cap. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
+          {% if owned and s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency: a long conversation keeps this server's model pair while its reply runs, briefly after it, and only up to the residency window; a request from another conversation waits for that, never past the hold cap. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="{% if s.engine_version %}{% trans when=s.engine_detected_at | iso_utc, ver=s.engine_version %}Engine family detected {{ when }} · version {{ ver }}{% endtrans %}{% else %}{% trans when=s.engine_detected_at | iso_utc %}Engine family detected {{ when }}{% endtrans %}{% endif %}">{% trans label=s.engine_type | engine_label %}engine: {{ label }}{% endtrans %}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {# #192: a protocol tag beyond the OpenAI floor — the server shows it once a probe has
@@ -226,11 +226,11 @@
              than inside the `<span>` because `test_protocol_discovery` pins `>anthropic</span>`, and
              a comment inside the tag would push the word behind whitespace — proof that the pin is
              worth keeping, since it is the only guard that notices markup moved *inside* an element. #}
-          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="{% trans trimmed %}Wire protocols (#192): a probe found this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two, and nothing pins this (#239).{% endtrans %}">anthropic</span>{% endif %}
+          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="{% trans trimmed %}Wire protocols: a probe found this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two, and nothing pins this.{% endtrans %}">anthropic</span>{% endif %}
           {# #139: a nesting verdict is a state, not just a family — the tag names which way the
              gate went, so a refused server's zero models is self-explaining. #}
           {% if s.engine_type == 'llm_router' %}
-            <span class="tag" title="{% if s.allow_nested_router %}{% trans trimmed %}nested router: allowed (#139) — you have told the router this server's engine may be another LLM Router, so the ids that router advertises are routed as they come{% endtrans %}{% else %}{% trans trimmed %}nested router: refused (#139) — engine_url points at another LLM Router, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endtrans %}{% endif %}">{% if s.allow_nested_router %}{% trans %}nested router: allowed{% endtrans %}{% else %}{% trans %}nested router: refused{% endtrans %}{% endif %}</span>
+            <span class="tag" title="{% if s.allow_nested_router %}{% trans trimmed %}nested router: allowed — you have told the router this server's engine may be another LLM Router, so the ids that router advertises are routed as they come{% endtrans %}{% else %}{% trans trimmed %}nested router: refused — engine_url points at another LLM Router, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endtrans %}{% endif %}">{% if s.allow_nested_router %}{% trans %}nested router: allowed{% endtrans %}{% else %}{% trans %}nested router: refused{% endtrans %}{% endif %}</span>
           {% endif %}
           {# #197: the route matrix, read from the stored blob once per card so the header badges and the
              settings paragraph underneath cannot disagree. #}
@@ -267,7 +267,7 @@
                normally, and an operator who terminates TLS on their own leg has chosen this. Only the
                owner and an admin see it — a grantee is not told how someone else's machine is wired
                (#194), and the exposure is the owner's to fix. #}
-            {% if s.insecure_transport %}<span class="tag tag-warn" title="{% if s.engine_api_key_enc %}{% trans %}Direct engine URL over plain HTTP (#284): the prompt, the answer and this server's engine API key travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% else %}{% trans %}Direct engine URL over plain HTTP (#284): the prompt, the answer travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% endif %}">{% trans %}insecure transport{% endtrans %}</span>{% endif %}
+            {% if s.insecure_transport %}<span class="tag tag-warn" title="{% if s.engine_api_key_enc %}{% trans %}Direct engine URL over plain HTTP: the prompt, the answer and this server's engine API key travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% else %}{% trans %}Direct engine URL over plain HTTP: the prompt, the answer travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% endif %}">{% trans %}insecure transport{% endtrans %}</span>{% endif %}
           {% else %}
             {# #489 reversed #206's clause about the owner's name on this branch as well: a grantee
                may know whose machine they are routing to, and an account that would rather not be
@@ -295,7 +295,7 @@
                  card reading online while disabled is otherwise indistinguishable from a bug. #}
               <button type="submit" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}"
                       class="switch {{ 'switch-on' if s.enabled }}"
-                      title="{{ _('Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what cuts them.') if s.enabled else (_('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target (#289). Re-point the engine URL at the real address of the engine, then enable this server.') if s.disabled_by_guard == 'engine_address' else (_('Enable is refused while the private-engine URL switch is off (#277): the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.') if s.disabled_by_guard else _('Enable: routable again; its pins and discovered models are unchanged.'))) }}">
+                      title="{{ _('Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what cuts them.') if s.enabled else (_('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target. Re-point the engine URL at the real address of the engine, then enable this server.') if s.disabled_by_guard == 'engine_address' else (_('Enable is refused while the private-engine URL switch is off: the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.') if s.disabled_by_guard else _('Enable: routable again; its pins and discovered models are unchanged.'))) }}">
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
                 <span class="switch-state">{{ _('Enabled') if s.enabled else _('Disabled') }}</span>
               </button>
@@ -317,7 +317,7 @@
             {% if admin_edit.source %} {{ admin_edit.source_label }}{% endif %}
             <time class="ts" datetime="{{ admin_edit.at | iso_utc }}">{{ admin_edit.at.strftime('%Y-%m-%d %H:%M') }}</time>:
             {{ admin_edit.changes | join('; ') }}.
-            {% if mine %}{% trans %}You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token (#243).{% endtrans %}{% endif %}
+            {% if mine %}{% trans %}You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token.{% endtrans %}{% endif %}
             {# #285: the card shows one row, so it has to point at the rest. The owner's own trail is
                theirs to read in the panel, without a script or an administrator to ask. #}
             <a href="/servers/{{ s.id }}/edits">{% trans %}Full edit history{% endtrans %}</a>.
@@ -397,7 +397,7 @@
                        The fields below that re-point or re-credential the engine are not rendered at
                        all, and anything that would ask *more* of the hardware is refused on submit. #}
                     <small class="muted picker-more">
-                      {% trans trimmed %}This server belongs to another user. You may reduce what the cluster asks of it — lower its concurrency, make it a less preferred node, hide its models, disable it — and rename it. Its engine URL, engine key, protocol pin and tunnel token stay theirs: to stop the server without taking it over, disable it or revoke its token. Every change you do make is recorded on this card and notified to its owner (#243).{% endtrans %}
+                      {% trans trimmed %}This server belongs to another user. You may reduce what the cluster asks of it — lower its concurrency, make it a less preferred node, hide its models, disable it — and rename it. Its engine URL, engine key, protocol pin and tunnel token stay theirs: to stop the server without taking it over, disable it or revoke its token. Every change you do make is recorded on this card and notified to its owner.{% endtrans %}
                     </small>
                   {% endif %}
                   {% if mine %}
@@ -409,13 +409,13 @@
                        informs rather than refuses. Only `mine` renders this field at all (#243). #}
                     {% if s.insecure_transport %}
                       <small class="hint"><span class="tag tag-warn">{% trans %}insecure transport{% endtrans %}</span>
-                        {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally (#283). An engine on <code>localhost</code> or your LAN is never warned about (#284) — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally (#283). An engine on <code>localhost</code> or your LAN is never warned about (#284) — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% endif %}</small>
+                        {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% endif %}</small>
                     {% endif %}
                   {% endif %}
                   <label>{% trans %}Max concurrent{% endtrans %}
                     <input type="number" name="max_concurrent" min="1"
                            max="{{ s.max_concurrent if not mine else 64 }}" value="{{ s.max_concurrent }}">
-                    {% if not mine %}<small class="hint">{% trans %}You may lower this, never raise it (#243).{% endtrans %}</small>{% endif %}
+                    {% if not mine %}<small class="hint">{% trans %}You may lower this, never raise it.{% endtrans %}</small>{% endif %}
                   </label>
                   <label>{% trans %}Node type{% endtrans %}
                     <select name="node_type">
@@ -445,27 +445,27 @@
                         {% trans %}Single-model mode{% endtrans %}
                       </label>
                       <button type="button" class="tip"
-                              data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98). Saving with the box moved makes the value yours for good (#255): the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed.{% endtrans %}"
-                              title="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98). Moving this box retires the router's inference for good (#255).{% endtrans %}">?</button>
+                              data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority. Saving with the box moved makes the value yours for good: the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed.{% endtrans %}"
+                              title="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains. Moving this box retires the router's inference for good.{% endtrans %}">?</button>
                     </div>
                     {% if s.single_model_human_set_at %}
-                      <p class="hint">{% trans %}Your setting — the router inferred this flag once at registration and stopped asking when you moved it (#255).{% endtrans %}</p>
+                      <p class="hint">{% trans %}Your setting — the router inferred this flag once at registration and stopped asking when you moved it.{% endtrans %}</p>
                     {% elif s.single_model_evidence %}
                       <p class="hint">
                         {% if s.single_model_mode %}
-                          {% if s.single_model_inferred_at %}{% trans ev=s.single_model_evidence %}The router turned this on from what your engine reported at its last fingerprint (#255): {{ ev }}.{% endtrans %}{% else %}{% trans ev=s.single_model_evidence %}The router turned this on from what your engine reported (#255): {{ ev }}.{% endtrans %}{% endif %}
+                          {% if s.single_model_inferred_at %}{% trans ev=s.single_model_evidence %}The router turned this on from what your engine reported at its last fingerprint: {{ ev }}.{% endtrans %}{% else %}{% trans ev=s.single_model_evidence %}The router turned this on from what your engine reported: {{ ev }}.{% endtrans %}{% endif %}
                         {% else %}
-                          {% trans ev=s.single_model_evidence %}Nothing was inferred, so the flag is off (#255): {{ ev }}.{% endtrans %}
+                          {% trans ev=s.single_model_evidence %}Nothing was inferred, so the flag is off: {{ ev }}.{% endtrans %}
                         {% endif %}
                       </p>
                     {% endif %}
                   {% else %}
-                    <p class="hint">{% if s.single_model_mode %}{% trans %}Single-model mode: <strong>on</strong> — its owner's setting (#243).{% endtrans %}{% else %}{% trans %}Single-model mode: <strong>off</strong> — its owner's setting (#243).{% endtrans %}{% endif %}</p>
+                    <p class="hint">{% if s.single_model_mode %}{% trans %}Single-model mode: <strong>on</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Single-model mode: <strong>off</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
                     {% if s.single_model_evidence and not s.single_model_human_set_at %}
                       {# #255: the inference is the router's act, not the owner's, so a viewer who
                          is not the owner is told which it was — otherwise "on" reads as a choice
                          somebody made, and they go looking for who. #}
-                      <p class="hint">{% trans %}Not the owner's choice: the router inferred it from what the engine reported (#255), and only the owner can change it.{% endtrans %}</p>
+                      <p class="hint">{% trans %}Not the owner's choice: the router inferred it from what the engine reported, and only the owner can change it.{% endtrans %}</p>
                     {% endif %}
                   {% endif %}
                   {# #439: conversation residency — the acting half of #165's residency rule, and
@@ -482,12 +482,12 @@
                         {% trans %}Hold conversations here{% endtrans %}
                       </label>
                       <button type="button" class="tip"
-                              data-tip="{% trans trimmed %}Let a long conversation keep this machine's model pair while its reply is in flight, for a short grace while it thinks between calls, and up to the residency window in one unbroken run. A request from another conversation waits for that before it may take a slot — never while holding one, and never past the residency hold cap (#439, bounded by #441). Applies only while Residency enforcement is on in Settings, so this box alone changes nothing. Worth having on an engine that keeps a warm prefix and loses it under contention; on one that retains no prefix it only adds waiting (#438 measured both).{% endtrans %}"
-                              title="{% trans trimmed %}A long conversation keeps this machine's model pair while it is answering and briefly after; other conversations wait for that, up to a ceiling (#439, #441). Needs Residency enforcement on in Settings too.{% endtrans %}">?</button>
+                              data-tip="{% trans trimmed %}Let a long conversation keep this machine's model pair while its reply is in flight, for a short grace while it thinks between calls, and up to the residency window in one unbroken run. A request from another conversation waits for that before it may take a slot — never while holding one, and never past the residency hold cap. Applies only while Residency enforcement is on in Settings, so this box alone changes nothing. Worth having on an engine that keeps a warm prefix and loses it under contention; on one that retains no prefix it only adds waiting.{% endtrans %}"
+                              title="{% trans trimmed %}A long conversation keeps this machine's model pair while it is answering and briefly after; other conversations wait for that, up to a ceiling. Needs Residency enforcement on in Settings too.{% endtrans %}">?</button>
                     </div>
                     <p class="hint">{% trans %}Also needs <strong>Settings → Conversation residency → Residency enforcement</strong> on; this box alone holds nothing.{% endtrans %}</p>
                   {% else %}
-                    <p class="hint">{% if s.residency_enabled %}{% trans %}Conversation residency: <strong>on</strong> — its owner's setting (#439).{% endtrans %}{% else %}{% trans %}Conversation residency: <strong>off</strong> — its owner's setting (#439).{% endtrans %}{% endif %}</p>
+                    <p class="hint">{% if s.residency_enabled %}{% trans %}Conversation residency: <strong>on</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Conversation residency: <strong>off</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
                   {% endif %}
                   {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
                      on the card says when the detection fired, and this box decides its verdict. #}
@@ -499,11 +499,11 @@
                         {% trans %}Allow nested router{% endtrans %}
                       </label>
                       <button type="button" class="tip"
-                              data-tip="{% trans trimmed %}Let this server route even when discovery detects its engine URL is another LLM Router (#139). Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine.{% endtrans %}"
-                              title="{% trans trimmed %}Route this server even if its engine is another LLM Router (#139); by default that nesting is refused.{% endtrans %}">?</button>
+                              data-tip="{% trans trimmed %}Let this server route even when discovery detects its engine URL is another LLM Router. Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine.{% endtrans %}"
+                              title="{% trans trimmed %}Route this server even if its engine is another LLM Router; by default that nesting is refused.{% endtrans %}">?</button>
                     </div>
                   {% else %}
-                    <p class="hint">{% if s.allow_nested_router %}{% trans %}Nested-router gate: <strong>open</strong> — its owner's setting (#243).{% endtrans %}{% else %}{% trans %}Nested-router gate: <strong>closed</strong> — its owner's setting (#243).{% endtrans %}{% endif %}</p>
+                    <p class="hint">{% if s.allow_nested_router %}{% trans %}Nested-router gate: <strong>open</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Nested-router gate: <strong>closed</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
                   {% endif %}
                   {# #192/#239: the wire protocols are reported here, never set. The boxes used to be
                      tickable, and that was the bug this ticket removed: a ticked dialect was a pin
@@ -512,7 +512,7 @@
                      unknown. Discovery's fingerprint cycle is the only writer now, so a server says
                      what its engine was actually observed to answer, and an engine nobody has asked
                      yet says *not probed* rather than implying it cannot speak the Anthropic door. #}
-                  <p class="hint">{% if protocols_map.get(s.id) %}{% trans labels=protocols_map.get(s.id, []) | map('protocol_label') | join(', ') %}Wire protocols: <strong>{{ labels }}</strong> — what the engine's own probe answered the last time it ran; 'Refresh models' asks it again. Nothing pins this (#192, #239).{% endtrans %}{% else %}{% trans %}Wire protocols: <strong>not probed yet</strong> — the protocol probe has never run on this engine, so nothing is known about what it speaks. Routing still sends it OpenAI /v1 traffic — that floor is an assumption, not a finding — and 'Refresh models' is what asks the engine, inference-free, whether it also answers /v1/messages (#192, #239).{% endtrans %}{% endif %}</p>
+                  <p class="hint">{% if protocols_map.get(s.id) %}{% trans labels=protocols_map.get(s.id, []) | map('protocol_label') | join(', ') %}Wire protocols: <strong>{{ labels }}</strong> — what the engine's own probe answered the last time it ran; 'Refresh models' asks it again. Nothing pins this.{% endtrans %}{% else %}{% trans %}Wire protocols: <strong>not probed yet</strong> — the protocol probe has never run on this engine, so nothing is known about what it speaks. Routing still sends it OpenAI /v1 traffic — that floor is an assumption, not a finding — and 'Refresh models' is what asks the engine, inference-free, whether it also answers /v1/messages.{% endtrans %}{% endif %}</p>
                   {# #197: the route matrix, one dimension wider than the line above it and under the same
                      no-pin rule: discovery's probe is the only writer, so this paragraph reports an answer
                      and offers no control. It carries the counts, the probe stamp and whether the battery
@@ -535,7 +535,7 @@
                     <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> {% trans %}Clear stored key{% endtrans %}</label>
                   </div>
                   {% else %}
-                    <p class="hint">{% if s.engine_api_key_enc %}{% trans %}Engine API key: <strong>stored</strong> — only its owner can set or clear it (#243).{% endtrans %}{% else %}{% trans %}Engine API key: <strong>none set</strong> — only its owner can set or clear it (#243).{% endtrans %}{% endif %}</p>
+                    <p class="hint">{% if s.engine_api_key_enc %}{% trans %}Engine API key: <strong>stored</strong> — only its owner can set or clear it.{% endtrans %}{% else %}{% trans %}Engine API key: <strong>none set</strong> — only its owner can set or clear it.{% endtrans %}{% endif %}</p>
                   {% endif %}
                 </fieldset>
               </details>
@@ -632,7 +632,7 @@
                 <fieldset class="settings-group">
                   <legend>{% trans %}Model availability{% endtrans %}</legend>
                   <label>{% trans %}Mode{% endtrans %}
-                    <select name="model_access_mode" title="{% trans trimmed %}Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.{% endtrans %}">
+                    <select name="model_access_mode" title="{% trans trimmed %}Which of this server's models the router advertises and routes. The server and its models stay on the engine either way.{% endtrans %}">
                       <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>{% trans %}all except selected (blocklist){% endtrans %}</option>
                       <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>{% trans %}only selected (allowlist){% endtrans %}</option>
                       <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>{% trans %}all disabled{% endtrans %}</option>
@@ -675,7 +675,7 @@
             <div class="server-actions">
               <form method="post" action="/servers/{{ s.id }}/refresh" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="btn-secondary" title="{% trans trimmed %}Re-probe the engine now: re-detect its engine family, re-read context and capabilities for every advertised model, re-run the protocol probe — its answer replaces the wire protocols this card reports (#239) — and re-run the route probe, which replaces the route matrix badges on this card whole, including any route the engine has since mounted or dropped (#197). Each model's probed 'embeddings' observation is re-derived too, and withdrawn for a door the probe cannot decide. Your declared tags, model params and prices are left alone.{% endtrans %}">{% trans %}Refresh models{% endtrans %}</button>
+                <button type="submit" class="btn-secondary" title="{% trans trimmed %}Re-probe the engine now: re-detect its engine family, re-read context and capabilities for every advertised model, re-run the protocol probe — its answer replaces the wire protocols this card reports — and re-run the route probe, which replaces the route matrix badges on this card whole, including any route the engine has since mounted or dropped. Each model's probed 'embeddings' observation is re-derived too, and withdrawn for a door the probe cannot decide. Your declared tags, model params and prices are left alone.{% endtrans %}">{% trans %}Refresh models{% endtrans %}</button>
               </form>
               {% if s.connect_mode.value == 'tunnel' and mine %}
                 {# #243 A: minting a token is the owner's lever — it re-credentials the machine and
@@ -716,17 +716,17 @@
             <h3>{{ _('Models') if owned else _('Models you can route to') }}</h3>
           </div>
           {% if owned %}
-            <p class="muted models-cadence">{% trans hours=speed_hours, samples=speed_min_samples, tokens=speed_min_text_tokens %}Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe, and so does saving a setting the engine can answer differently — its URL, its key, its concurrency, its model set, its nested gate, or switching it back on (#328). <em>Tok/s avg</em> is the mean of per-request rates over the last {{ hours }} h (prefill / decode); <em>cold</em> means fewer than {{ samples }} served requests for that model here, and <em>no text</em> means fewer than that many of them generated at least {{ tokens }} tokens — a shorter reply measures scheduling rather than generation (#216). Neither is a zero.{% endtrans %}</p>
+            <p class="muted models-cadence">{% trans hours=speed_hours, samples=speed_min_samples, tokens=speed_min_text_tokens %}Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe, and so does saving a setting the engine can answer differently — its URL, its key, its concurrency, its model set, its nested gate, or switching it back on. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ hours }} h (prefill / decode); <em>cold</em> means fewer than {{ samples }} served requests for that model here, and <em>no text</em> means fewer than that many of them generated at least {{ tokens }} tokens — a shorter reply measures scheduling rather than generation. Neither is a zero.{% endtrans %}</p>
             {% if server_models %}
               <table class="data">
                 <thead>
                   <tr>
-                    <th title="{% trans trimmed %}The model id as the engine advertises it; a client addresses it as this server's name, a slash, then this id. A struck-through row is one the engine stopped advertising (#88) — kept so its history stays readable, never routed to.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
-                    <th title="{% trans trimmed %}How the engine reported this model's state: `ready`, `loading` or `unloaded`. That is warmth, not availability — the Routing column beside it is the second question, and a load the engine is still carrying is what the warm gate holds a slot through (#103, #211).{% endtrans %}">{% trans %}Load state{% endtrans %}</th>
-                    <th title="{% trans trimmed %}Whether the router advertises this model and dispatches to it (#99). The server's availability control can hide a model the engine has loaded and is happy to serve; hiding never removes it from the engine.{% endtrans %}">{% trans %}Routing{% endtrans %}</th>
+                    <th title="{% trans trimmed %}The model id as the engine advertises it; a client addresses it as this server's name, a slash, then this id. A struck-through row is one the engine stopped advertising — kept so its history stays readable, never routed to.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+                    <th title="{% trans trimmed %}How the engine reported this model's state: `ready`, `loading` or `unloaded`. That is warmth, not availability — the Routing column beside it is the second question, and a load the engine is still carrying is what the warm gate holds a slot through.{% endtrans %}">{% trans %}Load state{% endtrans %}</th>
+                    <th title="{% trans trimmed %}Whether the router advertises this model and dispatches to it. The server's availability control can hide a model the engine has loaded and is happy to serve; hiding never removes it from the engine.{% endtrans %}">{% trans %}Routing{% endtrans %}</th>
                     <th title="{% trans trimmed %}The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.{% endtrans %}">{% trans %}Context{% endtrans %}</th>
-                    <th title="{% trans trimmed %}What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
-                    <th title="{% trans trimmed %}How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
+                    <th title="{% trans trimmed %}What the engine itself says this model can do. An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
+                    <th title="{% trans trimmed %}How this row answers a capability question: what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
                     <th class="num" title="{% trans trimmed %}Dollars per million prompt tokens and per million completion tokens, as priced for this model on this server. Each cell's own tooltip keeps the exact stored value: rounding the printed money is a display choice, not a re-pricing. An unpriced model reads an em dash, and cost analytics then calls it unpriced rather than free.{% endtrans %}">{% trans %}Cost in / out ($/Mtok){% endtrans %}</th>
                     <th class="num" title="{% trans trimmed %}The mean of each served request's own rate, written prefill / decode. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number. The prose above this table states the window this column covers and the gates it used.{% endtrans %}">{% trans %}Tok/s avg{% endtrans %}</th>
                      {# #413: the column beside `Tok/s avg` is a *measured* figure, and the two must never
@@ -734,7 +734,7 @@
                         depth and with whatever else resident; this is what the machine said about one fixed
                         job with nothing waiting. Separate columns, never averaged — which is also why the
                         digest prints its load windows and its measured block apart. #}
-                     <th class="num" title="{% trans trimmed %}What a benchmark measured on this machine for this model, as three figures: `first answer` (a fixed prompt asked once, so it pays any model load plus a cold prefix), `prefill` (that cost per thousand prompt characters) and `decode` (tokens per second over a fixed output size). Three em dashes means nobody has ever benchmarked this pair. A benchmark is a deliberate ask, taken with the machine held and nothing waiting, so these figures are never averaged with the `Tok/s avg` beside them, which is what traffic happened to pay (#413). Press Benchmark in the cell to ask for one: it is refused while this machine has anything in flight or queued, and presses per machine per day are bounded.{% endtrans %}">{% trans %}Measured{% endtrans %}</th>
+                     <th class="num" title="{% trans trimmed %}What a benchmark measured on this machine for this model, as three figures: `first answer` (a fixed prompt asked once, so it pays any model load plus a cold prefix), `prefill` (that cost per thousand prompt characters) and `decode` (tokens per second over a fixed output size). Three em dashes means nobody has ever benchmarked this pair. A benchmark is a deliberate ask, taken with the machine held and nothing waiting, so these figures are never averaged with the `Tok/s avg` beside them, which is what traffic happened to pay. Press Benchmark in the cell to ask for one: it is refused while this machine has anything in flight or queued, and presses per machine per day are bounded.{% endtrans %}">{% trans %}Measured{% endtrans %}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -777,7 +777,7 @@
                       <td class="num measured-cell">
                         {% if bm %}
                           {% if bm.ok %}
-                            <span title="{% trans first=(bm.first_answer_ms | dur_ms), prefill=(bm.prefill_ms_per_kchar | nsep), decode=(bm.decode_tps | nsep), observed=(bm.observed_load_ms | dur_ms), at=(bm.at | iso_utc) %}First answer {{ first }}; prefill {{ prefill }} ms per thousand characters; decode {{ decode }} tok/s. Traffic's own median load for this pair, as it stood when this ran: {{ observed }}. Measured at {{ at }} — with nothing waiting, so read it beside `Tok/s avg`, never merged with it (#413).{% endtrans %}">
+                            <span title="{% trans first=(bm.first_answer_ms | dur_ms), prefill=(bm.prefill_ms_per_kchar | nsep), decode=(bm.decode_tps | nsep), observed=(bm.observed_load_ms | dur_ms), at=(bm.at | iso_utc) %}First answer {{ first }}; prefill {{ prefill }} ms per thousand characters; decode {{ decode }} tok/s. Traffic's own median load for this pair, as it stood when this ran: {{ observed }}. Measured at {{ at }} — with nothing waiting, so read it beside `Tok/s avg`, never merged with it.{% endtrans %}">
                               {{ bm.first_answer_ms | dur_ms }} · {{ bm.prefill_ms_per_kchar | nsep }} · {{ bm.decode_tps | nsep }}
                             </span>
                           {% else %}
@@ -793,7 +793,7 @@
                           <form method="post" action="/servers/{{ s.id }}/benchmark">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <input type="hidden" name="model" value="{{ m.model_id }}">
-                            <button type="submit" class="btn-secondary" title="{% trans name=m.model_id %}Measure what {{ name }} costs on this machine now: load, prefill and decode, from one fixed prompt asked three times. Refused while this server has anything in flight or queued (#413).{% endtrans %}">{% trans %}Benchmark{% endtrans %}</button>
+                            <button type="submit" class="btn-secondary" title="{% trans name=m.model_id %}Measure what {{ name }} costs on this machine now: load, prefill and decode, from one fixed prompt asked three times. Refused while this server has anything in flight or queued.{% endtrans %}">{% trans %}Benchmark{% endtrans %}</button>
                           </form>
                         {% endif %}
                       </td>
@@ -811,13 +811,13 @@
                and priced their engine; `GET /admin/api/v1/models` deliberately withholds them for
                a server the caller does not own (`models_catalog` scopes by `owner_id`), and the
                tombstoned rows are the owner's discovery history rather than a routing option. #}
-            <p class="muted models-cadence">{% trans %}The ids this server offers you, and whether the router will dispatch them. Its load state, context, capabilities, cost and speed are its owner's, and so is its error log (#206).{% endtrans %}</p>
+            <p class="muted models-cadence">{% trans %}The ids this server offers you, and whether the router will dispatch them. Its load state, context, capabilities, cost and speed are its owner's, and so is its error log.{% endtrans %}</p>
             {% if live_models %}
               <table class="data">
                 <thead>
                   <tr>
                     <th title="{% trans trimmed %}The model id on this engine, as the engine advertises it — not the public id a client pastes, which puts the server's name and a slash in front of it.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
-                    <th title="{% trans trimmed %}Whether a request carrying this id reaches the engine: `routable`, or `hidden` by the server's own model availability control (#99). A hidden model is still loaded on the engine; only its owner can put it back.{% endtrans %}">{% trans %}Routing{% endtrans %}</th>
+                    <th title="{% trans trimmed %}Whether a request carrying this id reaches the engine: `routable`, or `hidden` by the server's own model availability control. A hidden model is still loaded on the engine; only its owner can put it back.{% endtrans %}">{% trans %}Routing{% endtrans %}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -829,7 +829,7 @@
                         {% if available %}
                           <span class="status status-online">{% trans %}routable{% endtrans %}</span>
                         {% else %}
-                          <span class="status status-offline" title="{% trans trimmed %}Hidden by this server's model availability control (#99). The model stays on the engine; only its owner can make it routable.{% endtrans %}">{% trans %}hidden{% endtrans %}</span>
+                          <span class="status status-offline" title="{% trans trimmed %}Hidden by this server's model availability control. The model stays on the engine; only its owner can make it routable.{% endtrans %}">{% trans %}hidden{% endtrans %}</span>
                         {% endif %}
                       </td>
                     </tr>
@@ -852,10 +852,10 @@
             <table class="data server-errors">
               <thead>
                 <tr>
-                  <th title="{% trans trimmed %}When the attempt was logged, in UTC; your browser shows local time once JavaScript runs (#40).{% endtrans %}">{% trans %}Time{% endtrans %}</th>
+                  <th title="{% trans trimmed %}When the attempt was logged, in UTC; your browser shows local time once JavaScript runs.{% endtrans %}">{% trans %}Time{% endtrans %}</th>
                   <th title="{% trans trimmed %}The model id this failed attempt was attributed to, on this server.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
-                  <th title="{% trans trimmed %}The HTTP status the attempt ended with. A `0` means the engine never answered at all — a transport failure — rather than a status a client saw (#125).{% endtrans %}">{% trans %}Status{% endtrans %}</th>
-                  <th title="{% trans trimmed %}Why it failed, in the router's terms (#125): `upstream_5xx` the engine answered 5xx, `upstream_4xx` the engine rejected the request, `transport_error` the engine never answered, `warm_probe_failed` the warm-up probe was aborted because the model load was failing, `other` an abort before dispatch.{% endtrans %}">{% trans %}Error class{% endtrans %}</th>
+                  <th title="{% trans trimmed %}The HTTP status the attempt ended with. A `0` means the engine never answered at all — a transport failure — rather than a status a client saw.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+                  <th title="{% trans trimmed %}Why it failed, in the router's terms: `upstream_5xx` the engine answered 5xx, `upstream_4xx` the engine rejected the request, `transport_error` the engine never answered, `warm_probe_failed` the warm-up probe was aborted because the model load was failing, `other` an abort before dispatch.{% endtrans %}">{% trans %}Error class{% endtrans %}</th>
                 </tr>
               </thead>
               <tbody>
