@@ -691,8 +691,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # knobs that price a hold to (131, 108), and #441's grace boundary to (132, 109): enforcement is
     # default-off both fleet-wide and per server, so those fields add a behaviour only where an
     # operator switches them on.
+    # #478 renamed #400's `model_swap_quiet_period_s` as `model_lease_idle_release_s` and added
+    # `model_lease_s`, its ceiling, to (134, 110): the retired name stayed a field so a stored value is
+    # still read, but left the runtime set, which gains the two ruled knobs instead.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (132, 109)
+    assert (fields, runtime) == (134, 110)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

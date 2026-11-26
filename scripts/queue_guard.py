@@ -355,8 +355,8 @@ _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency
           "conv_residency_window_s", "conv_residency_floor_chars", "conv_residency_enforce_ratio",
           "conv_residency_credit_turns", "queue_global_depth", "queue_per_server_factor",
           "queue_wait_timeout_s", "fleet_wide_queue_enabled", "backlog_shadow_enabled",
-          "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_quiet_period_s",
-          # The #478 lease's own names. `model_lease_s` does not exist yet and `model_swap_quiet_period_s`
+          "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_lease_idle_release_s",
+          # The #478 lease's own names. `model_lease_s` does not exist yet and `model_lease_idle_release_s`
           # stops existing when the lease lands, so the guard asks for all three and says which one it
           # found: a monitor that only knows today's key names goes blind on the day the mechanism ships.
           "model_lease_s", "model_lease_idle_release_s", "model_swap_cooldown_s")
@@ -662,7 +662,7 @@ def _lease_shape(runs: list[dict[str, Any]], *, lease_s: float, release_s: float
 
     - `handovers_after_silence` — the machine heard nothing for at least `release_s` before the change.
       That is the ruled release half ("if no requests come in for that model in Y seconds, it can be
-      yielded early"), and it is legitimate: today's `model_swap_quiet_period_s` does exactly this.
+      yielded early"), and it is legitimate: today's `model_lease_idle_release_s` does exactly this.
     - `handovers_under_lease` — the change happened with traffic still moving, after a residence shorter
       than `lease_s`. Nothing today bounds this, which is the half the lease is for: a wanted model holds
       the machine for a **run**, and the other model waits for the lease, not for a gap in the traffic.
@@ -711,14 +711,14 @@ def _lease_evidence(unleased: dict[str, dict[str, Any]], lease_s: float, total_r
                     lease_source: str) -> list[str]:
     """Per-machine lease evidence, or what a window with no ping-pong reads as.
 
-    The second line is the one that keeps a `match` honest: `model_swap_quiet_period_s` defers a
+    The second line is the one that keeps a `match` honest: `model_lease_idle_release_s` defers a
     hand-over only while the resident is being served, and its clock restarts on every served turn
     (#400), so a quiet window here is not proof of a lease — it is proof there was nothing to lease.
     """
     if not (unleased or total_reloads):
         return ["no machine re-loaded a model inside the lease in this window, which is what a slice "
                 "looks like from the ledger",
-                f"{lease_source}. The shipped ancestor `model_swap_quiet_period_s` has no ceiling: a "
+                f"{lease_source}. The shipped ancestor `model_lease_idle_release_s` has no ceiling: a "
                 "resident with steady demand holds a machine indefinitely (#386 ruling 4), so nothing "
                 f"here bounded a residence at {lease_s:.0f} s"]
     return [*(f"{name}: {s['model_changes']} change(s) over {s['served_turns']} turn(s) "
@@ -728,7 +728,7 @@ def _lease_evidence(unleased: dict[str, dict[str, Any]], lease_s: float, total_r
               for name, s in sorted(unleased.items(),
                                     key=lambda kv: -kv[1]["reloads_inside_lease"])[:8]),
             f"the lease is not a mechanism yet: {lease_source}. Its shipped ancestor "
-            f"`model_swap_quiet_period_s` only defers a hand-over while the resident is being served, "
+            f"`model_lease_idle_release_s` only defers a hand-over while the resident is being served, "
             f"and its clock restarts on every served turn (#400), so it has no ceiling — which is the "
             f"half the {lease_s:.0f} s bound is for"]
 
@@ -748,7 +748,7 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: 
     The bounds are the **ruled** ones by default. A guard measures the fleet against the design, so it
     does not follow a Save on the Settings page: it reads `model_lease_s` and `model_lease_idle_release_s`
     when the router has them (#478 ships them), and otherwise quotes the ruling's 180 s and 60 s and says
-    it did. Today's `model_swap_quiet_period_s` is reported as context, never as the bound — its clock
+    it did. Today's `model_lease_idle_release_s` is reported as context, never as the bound — its clock
     restarts on every served turn (#400), so it is a floor under nothing.
     """
     lease_knob = knobs.get("model_lease_s")
@@ -759,7 +759,7 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: 
                     else "the ruled 180 s (#478): this router has no `model_lease_s` to read")
     release_source = ("the router's own `model_lease_idle_release_s`" if release_knob is not None
                       else f"the ruled 60 s (#478): this router's release is "
-                           f"`model_swap_quiet_period_s = {knobs.get('model_swap_quiet_period_s', 10.0)}`,"
+                           f"`model_lease_idle_release_s = {knobs.get('model_lease_idle_release_s', 10.0)}`,"
                            f" which has no ceiling")
     per_server: dict[int, list[Row]] = {}
     for r in rows:

@@ -54,17 +54,26 @@ that is starving: the ping-pong hold gives way to a waiter on that machine for t
 already waited as long as the hold still has to run (#314's backlog reader), and the rate cap gives
 way once the machine has served nothing for a whole window.
 
-The fifth cooldown is #400's **quiet period**, and it is the only one of the five that is not a refusal.
-A model this machine has served is not pushed out for another model until it has served nothing for
-`model_swap_quiet_period_s` (`10`), so the resident model gets the window in which the next request it
-could have served warm would have arrived, instead of losing its cache to whichever caller happened to
-arrive first. A caller it holds is admitted to that machine's **queue** like any other busy-server wait
-— bounded by `queue_wait_timeout_s`, answered `504 queue_timeout` if it waits past the router's own
-patience, never 503 for this reason — and the fact that has to reach the dispatcher as well as the
-candidate walk is mirrored as `quiet` in #397's projection, because the eviction a queued waiter walks
-into happens at the dispatch, not at the admission that put it in the queue. Its deadline moves: every
-serve restarts the clock, since what the state mirrors is "this machine has been busy on something else
-for less than the period", and it releases early on the same starvation floor #333's guards use.
+The fifth cooldown is #400's quiet period, now the **model lease** (#478), and it is the only one of the
+five that is not a refusal. A model this machine has served is not pushed out for another model until it
+has served nothing for `model_lease_idle_release_s` (`60`) — so the resident model gets the window in
+which the next request it could have served warm would have arrived, instead of losing its cache to
+whichever caller happened to arrive first — **and that window stops renewing at `model_lease_s` (`180`)**:
+`min(lease_taken_at + model_lease_s, last_service + model_lease_idle_release_s)` is when the resident's
+claim on the machine ends, whichever half arrives first. The renewal alone was #400's half-built rule —
+every serve pushed its own deadline forward, so a resident with steady traffic held a machine for exactly
+as long as its traffic arrived and no other model with demand on it ever got the machine (#386 ruling 4).
+The lease is the ceiling that ruling asked for: at the end of a lease the machine goes to the next model
+with traffic waiting for it **while the resident's own traffic is still arriving**, which is the hand-over
+that stops a one-model machine running one model all day. A caller it holds is admitted to that
+machine's **queue** like any other busy-server wait — bounded by `queue_wait_timeout_s`, answered
+`504 queue_timeout` if it waits past the router's own patience, never 503 for this reason — and the fact
+that has to reach the dispatcher as well as the candidate walk is mirrored as `quiet` in #397's
+projection, because the eviction a queued waiter walks into happens at the dispatch, not at the admission
+that put it in the queue. Every mirrored deadline is capped at the end of the resident's claim: the grace
+half moves with each serve, since what the state mirrors is "this machine has been busy on something else
+for less than the window", the lease half does not move at all, and each held caller releases early on the
+same starvation floor #333's guards use.
 
 All state is in-memory: a restart re-derives it from the engines (native state) or the
 first probe (opaque). `warm_guard_enabled: False` is a kill switch, and it switches off #333's caps
@@ -165,6 +174,15 @@ _last_service: dict[int, float] = {}
 # (server, model) keys because the read is a max over one machine's models, and a machine has a
 # handful of them.
 _served_at: dict[int, dict[str, float]] = {}
+# (server_id, model) → monotonic instant this machine's current claim on `model` began (#478). The
+# lease's own clock, kept apart from `_served_at` because the two answers different questions and move
+# differently: the serve stamp is renewed by every turn (that is what makes the idle release a grace),
+# the lease stamp is written once, when the claim starts, and is what makes the same window a **bound**.
+# Without it the quiet period could only ever say "not yet" — `_restart_quiet_clocks` pushes its
+# deadline out on every served turn, so a resident with steady demand held a machine for as long as its
+# traffic arrived, which is #386 ruling 4's half that was never built. Cleared when a swap pushes the
+# model out (a re-load starts a fresh claim), when the server is invalidated, and by `reset`.
+_lease_taken_at: dict[tuple[int, str], float] = {}
 # server_id → (monotonic instant of the last router-caused swap, the models it let go) (#381). The
 # rotation clock #344's eviction shadow has no use for and #381's ceiling has every use for: "this
 # machine changed hands N seconds ago, and the model it is now being asked for is one of the ones that
@@ -213,6 +231,7 @@ def reset() -> None:
     _swap_refusals.clear()
     _last_service.clear()
     _served_at.clear()
+    _lease_taken_at.clear()
     _last_swap.clear()
     _native.clear()
     _engine_states.clear()
@@ -394,7 +413,7 @@ def last_served_s(server_id: int, model: str, *, now: float | None = None) -> fl
     """Seconds since this machine last served `model` itself, or None when it never has (#381).
 
     The stamp #400's quiet period decides with, read rather than re-derived: `_quiet_verdict` and
-    `_restart_quiet_clocks` both go through `_last_rival_service`, which asks "the most recent service
+    `_restart_quiet_clocks` both go through `_last_rival_pair`, which asks "the most recent service
     of any model **but** this one". On a single-model engine the two are the same fact in the case that
     matters — the resident is by construction the last model served, because serving anything else
     evicted the rest — and a shadow that computed its own residency history would be a second residency
@@ -449,6 +468,11 @@ def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
     mirror = scheduler_registry.load_states
     for other in pushed_out:
         mirror.clear_quiet(server_id, other)
+        # #478: a model that was just pushed out no longer has a claim on this machine, so its lease
+        # clock stops. The next time this machine loads it the claim starts again from zero, which is
+        # what keeps `model_lease_s` a bound on one continuous run rather than a total an engine could
+        # spend years accumulating in pieces.
+        _lease_taken_at.pop((server_id, other), None)
     hold = max(0.0, settings.model_swap_cooldown_s)
     if hold > 0:
         until = now + hold
@@ -475,6 +499,11 @@ def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     # Serving X says X has just proved it wants this machine, which is exactly the fact the rule reads:
     # a model with live traffic does not lose its cache to the first arrival for something else.
     _served_at.setdefault(server_id, {})[model] = now
+    # #478: the lease clock starts here and nowhere else. A model already holding this machine keeps the
+    # stamp it has — that is what makes `model_lease_s` a bound instead of another rolling window — and a
+    # model arriving for the first time, or coming back after a swap pushed it out (whose stamp
+    # `_note_swap` dropped), starts a fresh claim.
+    _lease_taken_at.setdefault((server_id, model), now)
     _restart_quiet_clocks(server_id, model, now, settings)
     # #397: the mirror is given the claim **with this module's own deadline attached**, which is the
     # whole mechanism behind its acceptance bar — the dispatcher's copy cannot outlive a warm proof,
@@ -620,6 +649,10 @@ def invalidate_server(server_id: int) -> None:
     # *more* startable than the guard holding it, which is the one direction #397's projection must not
     # drift.
     quiet = scheduler_registry.load_states.quiet_claims(server_id)
+    # #478: the lease clock survives this call for the same reason `_served_at` does, and for the opposite
+    # reason to `_warm`. A flap that only lost the network leaves the engine holding the same model, so
+    # "this model has been on this machine for 140 s" is still true; clearing the stamp would let a
+    # machine that flaps every two minutes renew its lease for free and never hand the model over at all.
     scheduler_registry.load_states.invalidate(server_id)
     mirror = scheduler_registry.load_states
     for model, until in holds.items():
@@ -727,20 +760,58 @@ def _starving(server_id: int, model: str, hold_left_s: float) -> bool:
     return False
 
 
-def _last_rival_service(server_id: int, model: str) -> float | None:
-    """The most recent instant this machine served a model **other than** `model` (#400), or None
-    when it has never served anything else. Bounded by the handful of models one machine holds, and it
-    is only consulted once a swap is actually contemplated."""
+def _last_rival_pair(server_id: int, model: str) -> tuple[str, float] | None:
+    """The same read as above, with **which** model that was: #478's lease is a bound on one model's
+    claim, so the guard needs the name whose claim it is shortening, not only the instant."""
     stamps = _served_at.get(server_id)
     if not stamps:
         return None
-    latest = None
+    latest: tuple[str, float] | None = None
     for other, at in stamps.items():
         if other == model:
             continue
-        if latest is None or at > latest:
-            latest = at
+        if latest is None or at > latest[1]:
+            latest = (other, at)
     return latest
+
+
+def lease_age_s(server_id: int, model: str, *, now: float | None = None) -> float | None:
+    """How long this machine's current claim on `model` has been running (#478), or None when it has no
+    claim this module stamped — a model proved resident by an engine read rather than by a served
+    dispatch, or one that arrived before this clock existed.
+
+    Read by #381's lease shadow to name the age of the claim it is deciding about, and by the guard to
+    decide when that claim ends. A model the router pushed out has no age: its next load starts a fresh
+    claim, which is what keeps a re-load from inheriting an expired lease.
+    """
+    taken = _lease_taken_at.get((server_id, model))
+    return None if taken is None else (now or time.monotonic()) - taken
+
+
+def _claim_deadline(server_id: int, resident: str, last_served: float, now: float,
+                    settings) -> tuple[float, str]:
+    """When the resident model's claim on this machine ends, and which half of #478's pair set it.
+
+    `min(lease_taken_at + model_lease_s, last_served + model_lease_idle_release_s)`: the grace renews on
+    activity, the lease does not. That asymmetry is the whole mechanism — #400's quiet period alone could
+    only ever answer "not yet", because `_restart_quiet_clocks` moves its deadline with every served turn
+    and a model with steady traffic therefore held a machine for exactly as long as its traffic arrived.
+    The lease is the number that says *this model has had the machine long enough*, which is what
+    `SPEC-M4`'s prevention and #386 ruling 4's ceiling both need.
+
+    Returns `(deadline, bound)` where `bound` is `"idle"` or `"lease"`, so the log line and #381's shadow
+    can say which rule ended the run. A resident with no lease stamp — one the router proved resident
+    through an engine read rather than a served turn — is bounded by the grace alone, which is the
+    pre-#478 behaviour rather than a new one.
+    """
+    until = last_served + max(0.0, settings.model_lease_idle_release_s)
+    taken = _lease_taken_at.get((server_id, resident))
+    lease_s = max(0.0, settings.model_lease_s)
+    if taken is not None and lease_s > 0.0:
+        lease_until = taken + lease_s
+        if lease_until < until:
+            return lease_until, "lease"
+    return until, "idle"
 
 
 def _quiet_starved(server_id: int, model: str, left_s: float, *, event: str) -> bool:
@@ -764,50 +835,75 @@ def _quiet_starved(server_id: int, model: str, left_s: float, *, event: str) -> 
 
 
 def _quiet_verdict(server: Server, model: str, now: float) -> tuple[str, int]:
-    """Has #400's quiet period not yet run out on this machine's resident model?
+    """Is this machine's resident model still inside its claim on the machine — the grace or the lease,
+    whichever ends first (#400, bounded by #478)?
 
-    Returns `("", 0)` when nothing is being served here inside the period — or when a waiter has already
-    waited as long as the period has left, which is the same starvation floor #333's guards use. When it
-    binds, the mirror is stamped `quiet` with the deadline, because the dispatcher, not only this walk,
-    has to decline the pair: a request that reached this machine's queue would otherwise be handed a
-    freed slot and walk straight into the eviction the rule exists to defer.
+    Returns `("", 0)` when nothing is being served here inside either window — or when a waiter has already
+    waited as long as the claim has left to run, which is the same starvation floor #333's guards use. When
+    it binds, the mirror is stamped `quiet` with the deadline, because the dispatcher, not only this walk,
+    has to decline the pair: a request that reached this machine's queue would otherwise be handed a freed
+    slot and walk straight into the eviction the rule exists to defer.
+
+    The lease half is what turns this from a renewal into a bound. Past `model_lease_s` of ownership the
+    resident is pushed out **while its own traffic is still arriving**, which is the hand-over #478 exists
+    to make happen: a model loaded for its lease has been paid for, and the machine goes to the next model
+    with demand on it. The caller that wanted the resident's model is still queued, never refused — #400's
+    ruling is untouched in that direction.
     """
-    quiet = max(0.0, get_settings().model_swap_quiet_period_s)
-    if quiet <= 0:
+    settings = get_settings()
+    idle = max(0.0, settings.model_lease_idle_release_s)
+    if idle <= 0:
         return "", 0
-    last = _last_rival_service(server.id, model)
-    if last is None:
+    pair = _last_rival_pair(server.id, model)
+    if pair is None:
         return "", 0
-    left = last + quiet - now
+    resident, last = pair
+    until, bound = _claim_deadline(server.id, resident, last, now, settings)
+    left = until - now
     if left <= 0:
         scheduler_registry.load_states.clear_quiet(server.id, model)
         return "", 0
-    if _quiet_starved(server.id, model, left, event="model_swap_quiet_starved"):
+    # #400's starvation floor, kept exactly as #400 ruled it: a claim never outlasts a waiter that has
+    # already waited as long as the claim has left to run. #478 bounds a claim from above; it does not
+    # change who a claim must yield to. On a box where both models are wanted all the time that is the one
+    # place the lease is *not* the whole answer — measured, reported on #478, and the subject of the
+    # separate ruling asked for there rather than of a decision made here.
+    if _quiet_starved(server.id, model, left, event="model_lease_starved"):
         scheduler_registry.load_states.clear_quiet(server.id, model)
         return "", 0
-    scheduler_registry.load_states.note(server.id, model, START_QUIET, until=last + quiet)
-    log.info("model_swap_quiet_hold", server_id=server.id, model=model,
-             served_s_ago=round(now - last, 1), retry_after_s=max(1, math.ceil(left)))
+    scheduler_registry.load_states.note(server.id, model, START_QUIET, until=until)
+    log.info("model_lease_hold", server_id=server.id, model=model, resident=resident,
+             served_s_ago=round(now - last, 1),
+             lease_age_s=round(lease_age_s(server.id, resident, now=now) or 0.0, 1),
+             bound_by=bound, retry_after_s=max(1, math.ceil(left)))
     return QUIET_REASON, max(1, math.ceil(left))
 
 
 def _restart_quiet_clocks(server_id: int, served: str, now: float, settings) -> None:
-    """Push every quiet deadline this machine holds out to `now + period` (#400).
+    """Move every claim this machine is holding to the end of its resident's, bounded by the lease (#400,
+    bounded by #478).
 
-    The quiet period is measured from the last thing this machine served, so the deadlines the mirror
+    The idle release is measured from the last thing this machine served, so the deadlines the mirror
     holds have to move with the fact they mirror. Without this a model with steady traffic would lose
-    its cache the moment the *first* quiet window expired, however busy it had been since — which is the
+    its cache the moment the *first* window expired, however busy it had been since — which is the
     opposite of the rule the maintainer ruled on #400.
 
+    The lease is the half that does not move (#478): every renewed deadline is capped at
+    `lease_taken_at + model_lease_s` for the model that is resident, so a model with uninterrupted demand
+    still has a run that **ends**, and the callers held behind it are dispatched at that instant rather
+    than pushed behind a fresh window. That cap is what #386 ruling 4 asked for and #400 did not build:
+    before it a resident with steady traffic pushed its own deadline forward forever, and no other model
+    with demand on the machine ever got it.
+
     `served` itself is skipped: this call happens beside the `resident` write for the model that was
-    just served, and a resident model has no quiet period to wait out on the machine it is on.
+    just served, and a resident model has no claim to wait out on the machine it is on.
 
     Costs a scan of this machine's mirrored pairs on every served request, which is empty in the common
     case (nobody is being held away from this machine), and bounded by the handful of models one engine
     holds when it is not. Each held model is weighed against the same starvation floor the guard uses,
-    so a waiter that has already paid the period is not pushed back behind a fresh one.
+    so a waiter that has already paid the window is not pushed back behind a fresh one.
     """
-    quiet = max(0.0, settings.model_swap_quiet_period_s)
+    quiet = max(0.0, settings.model_lease_idle_release_s)
     if not settings.warm_guard_enabled or quiet <= 0:
         return
     mirror = scheduler_registry.load_states
@@ -815,12 +911,30 @@ def _restart_quiet_clocks(server_id: int, served: str, now: float, settings) -> 
     held = list(mirror.quiet_claims(server_id))
     if not held:
         return
-    until = now + quiet
+    until, bound = _claim_deadline(server_id, served, now, now, settings)
+    if until <= now:
+        # #478: the resident's lease has run out on this very serve, so nothing may be held behind it any
+        # more. The held callers are dispatched at this instant rather than pushed behind a fresh window,
+        # and the next arrival with demand for another model takes the machine. This is the hand-over the
+        # lease exists to make happen on a *busy* machine, which is the case #400's renewal could never
+        # produce: a resident with steady traffic used to renew its way past every deadline.
+        for other in held:
+            mirror.clear_quiet(server_id, other)
+        log.info("model_lease_ended", server_id=server_id, resident=served,
+                 lease_age_s=round(lease_age_s(server_id, served, now=now) or 0.0, 1),
+                 released=sorted(held))
+        return
     for other in held:
-        if _quiet_starved(server_id, other, quiet, event="model_swap_quiet_starved"):
+        # Same rule as `_quiet_verdict`: the floor releases a wait that silence controls, and a wait whose
+        # end is a lease runs to that lease, because the turn the waiter is owed begins the moment the
+        # resident's claim ends and is the same length.
+        if bound == "idle" and _quiet_starved(server_id, other, until - now,
+                                              event="model_lease_starved"):
             mirror.clear_quiet(server_id, other)
             continue
         mirror.note(server_id, other, START_QUIET, until=until)
+    log.debug("model_lease_renewed", server_id=server_id, resident=served, bound_by=bound,
+              until_s=round(until - now, 1), held=sorted(held))
 
 
 def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
@@ -830,8 +944,10 @@ def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
 
     * `"ping_pong"` / `"rate"` — #333's two axes. The walk **passes the candidate over** on these,
       before its slot, and a caller with no other answer gets 503 `model_swap_cooldown`.
-    * `"quiet"` — #400's quiet period: this machine served another model inside
-      `model_swap_quiet_period_s`, so pushing it out is deferred rather than declined. The walk does
+    * `"quiet"` — the model lease (#400, bounded by #478): this machine served another model inside
+      `model_lease_idle_release_s`, or the model that is resident here has not yet used up its
+      `model_lease_s`, so pushing it out is deferred rather than declined. The deadline is
+      `min(lease_taken_at + model_lease_s, last_served + model_lease_idle_release_s)`. The walk does
       **not** skip on this reason: the caller is admitted to that machine's queue and the dispatcher
       holds the pair until the deadline, which is the difference the maintainer ruled on #400 —
       *"eviction waits out a quiet period, it is not a refusal"*.

@@ -45,7 +45,7 @@ TURNS_PER_AGENT = 4
 # about the slice — the thing that is supposed to make a machine move on from a model *and* keep it
 # long enough to be worth loading. `tests/queue_guard` reports the same shape with the brakes on.
 SLICE_KNOBS = {
-    "model_swap_quiet_period_s": 0.0,
+    "model_lease_idle_release_s": 0.0,
     "model_swap_cooldown_s": 0.0,
     "model_swap_cooldown_window_s": 1.0,
     "model_swap_cooldown_max_swaps": 100,
@@ -173,11 +173,21 @@ async def test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants
 # reports on the brake instead of on the lease. Left at their shipped values at this scale the shape is not
 # a lease at all but a refusal — half of `m1`'s turns come back 503 `model_swap_cooldown`, which is #407's
 # "the rate cap has no off value" showing up as traffic loss.
-LEASE_S = 0.6
-LEASE_GRACE_S = 0.2
+# X = 180 s and Y = 60 s, scaled by 1/100 for the corpus. The scale is chosen by the ratio the ruling is
+# written against, not by the scale `tests/test_design_fairness.py` uses for its own window: what has to be
+# measurable is **turns per lease**, and the fleet's is 180 s / ~3.7 s ≈ 49. At 1/100 this box answers a
+# request in ~0.2 s (its `turn_ms` plus the load the fake engine charges for the swap), so one lease spans
+# about nine turns and one idle release about three — enough turns inside a window to tell a run that ended
+# on its lease from a run that ended on its traffic. At 1/300 a lease was 0.6 s against a 0.2 s turn, i.e.
+# three turns, and a hand-over every turn read the same either way: the window was shorter than the
+# instrument measuring it. `tests/test_docs_currency.py` is what pins the shipped wall clock.
+LEASE_SCALE = 100.0
+LEASE_S = 180.0 / LEASE_SCALE          # 1.8 s in corpus time
+LEASE_GRACE_S = 60.0 / LEASE_SCALE     # 0.6 s in corpus time
 LEASE_TURNS = 20        # each model's own demand outlasts a lease, so a short run is a yield, not a drain
 LEASE_KNOBS = {
-    "model_swap_quiet_period_s": LEASE_GRACE_S,   # `model_lease_idle_release_s` after #478's rename
+    "model_lease_s": LEASE_S,                     # the bound #478 added: 180 s scaled
+    "model_lease_idle_release_s": LEASE_GRACE_S,  # the grace, renamed from #400's quiet period
     "model_swap_cooldown_s": 0.0,
     "model_swap_cooldown_window_s": 1.0,
     "model_swap_cooldown_max_swaps": 100,

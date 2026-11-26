@@ -651,16 +651,19 @@ waited as long as the hold still has to run (read through #314's backlog reader)
 way once the machine has served nothing for a whole window. `warm_guard_enabled: false` switches this
 off with the rest of the gate — that switch means "route exactly as before #103", which is not a
 sentence that includes a new refusal class.
-The fifth rule about a swap does not refuse one (#400, `model_swap_quiet_period_s`, `10`). A model this
-machine has served is not pushed out for a different model until it has served nothing for that long, so
-the resident model gets the window in which the next request it could have served warm would have
-arrived. A caller it holds is **queued on that machine** like any other busy-server wait: it pays
+The fifth rule about a swap does not refuse one (#400, bounded by #478). A model this machine has served
+is not pushed out for a different model until it has served nothing for `model_lease_idle_release_s`
+(`60`), so the resident model gets the window in which the next request it could have served warm would have
+arrived — and that window stops renewing at `model_lease_s` (`180`), so a model that has been loaded for its
+lease is handed over to the next model with traffic waiting for it even while its own traffic is still
+arriving. A caller it holds is **queued on that machine** like any other busy-server wait: it pays
 `queue_wait_ms`, it is answered `504 queue_timeout` only if it waits past `queue_wait_timeout_s`, and it
 is never answered `503 model_swap_cooldown` for this reason. The hold releases early on the same
-starvation floor the two guards above use, its clock restarts every time the resident model serves, and
-`0` switches it off with `warm_guard_enabled`. `model_swap_cooldown_max_swaps`'s default moved from `4`
-to `12` in the same change: the quiet period is what protects a resident model's cache now, so the cap is
-the backstop for pathological churn rather than the line of defence.
+starvation floor the two guards above use, its idle window restarts every time the resident model serves
+while its lease does not, and `model_lease_idle_release_s: 0` switches it off with `warm_guard_enabled`.
+`model_swap_cooldown_max_swaps`'s default moved from `4` to `12` on #400: the quiet period was what
+protected a resident model's cache then, so the cap is the backstop for pathological churn rather than the
+line of defence.
 The same probe runs in a fourth shape, on the **router's own initiative** (#334, `prewarm_enabled`,
 off by default): on a cadence (`prewarm_interval_s`) it looks for a single-model machine that is doing
 nothing else — nothing in flight, nothing queued, no warm-up running, no load cooling off — and asks it

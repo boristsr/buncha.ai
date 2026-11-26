@@ -99,10 +99,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "backlog_shadow_enabled": (bool, None, None),  # #315 shadow kill switch, read per dispatch
     # Rotation-lease shadow (#381 Phase 1): read per candidate beside #344's, records-only like the four
     # shadows above. Off means the lease question is never asked and the six `shadow_lease_*` columns
-    # stay NULL. There is no tuning knob beside it either, and deliberately so: the grace it measures is
-    # `model_swap_quiet_period_s`, which #400 shipped as an acting knob, and a shadow does not get to
-    # invent a second grace beside the one the router enforces. Its ceiling — the number that would end
-    # a burst — is #381's acting commit, and it has to come from a measured hand-over cost (#413).
+    # stay NULL. There is no tuning knob beside it either, and deliberately so: a shadow does not get to
+    # invent a second grace beside the one the router enforces, which is why it reads the card's
+    # `model_lease_idle_release_s` and `model_lease_s` rather than its own pair. The ceiling #381 asked for
+    # is now #478's `model_lease_s` in the acting guard, so the shadow measures the rule that is live; what
+    # prices that ceiling is #413's benchmark.
     "lease_shadow_enabled": (bool, None, None),  # #381 shadow kill switch, read per candidate
     # Pin displacement shadow (#352): also read per dispatch, and also records-only. The switch off
     # means the planner asks nothing and the three flip columns stay NULL; the window is the
@@ -155,9 +156,14 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "model_swap_cooldown_s": (float, 0.0, 3600.0),
     "model_swap_cooldown_window_s": (float, 1.0, 3600.0),
     "model_swap_cooldown_max_swaps": (int, 1, 1000),
-    # #400: the quiet period before a resident model is pushed out. Read per admission and per serve
-    # like the two above, so a Settings edit applies to the next request; 0 turns the rule off.
-    "model_swap_quiet_period_s": (float, 0.0, 3600.0),
+    # #400 / #478: the idle release half of the model lease — how long a machine must have served
+    # nothing of a model before that model's claim on it can be yielded. Read per admission and per
+    # serve like the two above, so a Settings edit applies to the next request; 0 turns the rule off.
+    "model_lease_idle_release_s": (float, 0.0, 3600.0),
+    # #478: the lease half — how long a loaded model is loaded *for*. The bound the quiet period never
+    # had: `warmth` renews the grace on every served turn, so this is the only number that ends a run
+    # of a model that is still wanted. Read per admission, like the release.
+    "model_lease_s": (float, 0.0, 3600.0),
     # Idle-time pre-warm (#334), read per pass of the background loop rather than per request: an edit
     # takes effect on the next wake-up, and `prewarm_enabled` off means the loop asks nothing at all.
     # The window's lower bound is a minute because the count below is a *window*, not a rate: a
@@ -795,7 +801,11 @@ async def _read_rows() -> dict[str, Any]:
         rows = (await session.exec(select(Setting))).all()
     out: dict[str, Any] = {}
     for row in rows:
-        if row.key in RUNTIME_SETTINGS:
+        # #478 renamed `model_swap_quiet_period_s` to `model_lease_idle_release_s`, so the old name is no
+        # longer a key a write may name — but a row a previous release stored is still that deployment's
+        # chosen window, and dropping it here would boot the instance on the new default instead.
+        # `load_runtime_settings` folds it into the live field and logs the rename.
+        if row.key in RUNTIME_SETTINGS or row.key == RETIRED_QUIET_NAME:
             try:
                 out[row.key] = json.loads(row.value_json)
             except json.JSONDecodeError:
@@ -861,10 +871,19 @@ async def _reconcile_engine_guard(
         reports.append(report)
 
 
+# #478 renamed `model_swap_quiet_period_s` to `model_lease_idle_release_s`. The old name is not a
+# setting any more — it has no card, and writing it is refused like any unknown key — but a deployment
+# that saved a value under it must not boot with 60 s where it had chosen 30. A row on the retired name
+# is read at startup and folded into the live field, with the rename said out loud.
+RETIRED_QUIET_NAME = "model_swap_quiet_period_s"
+QUIET_NAME_LIVE = "model_lease_idle_release_s"
+
+
 async def load_runtime_settings() -> dict[str, Any]:
     """Apply every persisted override to the cached Settings instance; returns them."""
     log = get_logger("settings")
     overrides = await _read_rows()
+    retired = overrides.pop(RETIRED_QUIET_NAME, None)
     settings = get_settings()
     applied: dict[str, Any] = {}
     for key, value in overrides.items():
@@ -875,6 +894,26 @@ async def load_runtime_settings() -> dict[str, Any]:
             continue
         setattr(settings, key, value)
         applied[key] = value
+    if retired is not None and QUIET_NAME_LIVE not in applied:
+        # Only when the live name has no row of its own: an operator who has already saved the new knob
+        # has answered the question, and the retired row must not answer it again underneath them.
+        try:
+            folded = _coerce(QUIET_NAME_LIVE, retired)
+        except (ValueError, TypeError):
+            log.warning("runtime_setting_invalid", key=RETIRED_QUIET_NAME)
+        else:
+            setattr(settings, QUIET_NAME_LIVE, folded)
+            log.info("setting_name_retired", key=RETIRED_QUIET_NAME, renamed_to=QUIET_NAME_LIVE,
+                     value=folded, source="stored setting",
+                     note="rename the stored key; the retired name is no longer writable")
+    elif getattr(settings, RETIRED_QUIET_NAME, None) is not None and QUIET_NAME_LIVE not in applied:
+        # No stored row, but `config.get_settings` folded an environment variable of the retired name
+        # into the live field. The same notice from the other path, so a deployment that tuned the window
+        # under the old name learns the name moved whichever way it tuned it.
+        log.info("setting_name_retired", key=RETIRED_QUIET_NAME, renamed_to=QUIET_NAME_LIVE,
+                 value=getattr(settings, RETIRED_QUIET_NAME), source="boot environment",
+                 note=f"rename LLM_ROUTER_{RETIRED_QUIET_NAME.upper()} to "
+                      f"LLM_ROUTER_{QUIET_NAME_LIVE.upper()}")
     if overrides.get(ANON_KEY) and not anonymous_access_allowed(settings):
         # The pair rule applied to a persisted pair (#208): a database written by an older release,
         # a direct edit, or a partial config import can hold "on" beside an uncapped bucket. The

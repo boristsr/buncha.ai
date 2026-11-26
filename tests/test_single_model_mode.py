@@ -229,7 +229,7 @@ def _quiet_hold(server_id: int, model: str, left_s: float):
 
     The scheduler's whole contract is "read the projection and decline", so that is what the fixture
     supplies. The rule that *produces* a quiet claim belongs to `routing/warmth` — serving a model
-    within `model_swap_quiet_period_s` — and has its own tests there.
+    within `model_lease_idle_release_s` — and has its own tests there.
     """
     scheduler_registry.load_states.note(
         server_id, model, START_QUIET, until=time.monotonic() + left_s)

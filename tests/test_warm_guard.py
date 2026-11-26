@@ -473,10 +473,10 @@ async def test_native_cold_model_is_probed_real_traffic_never_hits_swap_window()
     engine_app = _make_jit_engine({m_a: 0.4, m_b: 0.45}, events, kind="lmstudio")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        # `model_swap_quiet_period_s: 0` because #400 would hold the second request in the queue for the
+        # `model_lease_idle_release_s: 0` because #400 would hold the second request in the queue for the
         # quiet period before it ever reached the gate — and what this test pins is the probe carrying
         # each load, which is the guard's own downstream path, not the guard.
-        with _settings(model_swap_quiet_period_s=0.0):
+        with _settings(model_lease_idle_release_s=0.0):
             r_b = await _chat(client, key, m_b)
             r_a = await _chat(client, key, m_a)
             assert r_b.status_code == 200 and r_a.status_code == 200, (r_b.text, r_a.text)
@@ -576,7 +576,7 @@ async def test_ollama_residency_is_read_from_api_ps():
         # #400's quiet period is off here for the same reason as the native-cold test above: this one
         # pins which read answers "is it resident", and a second-model arrival would otherwise queue
         # behind the quiet clock before the router ever asked the engine.
-        with _settings(model_swap_quiet_period_s=0.0):
+        with _settings(model_lease_idle_release_s=0.0):
             r1 = await _chat(client, key, m_1)
             r2 = await _chat(client, key, m_2)
             assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
@@ -595,7 +595,7 @@ async def test_opaque_engine_probes_then_reprobes_after_a_model_swap():
     the previous warm verdict (a single-model engine swapped away from it) → re-probe.
 
     `model_swap_cooldown_s: 0` here because #333 turns this test's own shape — coming back to the
-    model that was just evicted — into a refusal before the slot, and `model_swap_quiet_period_s: 0`
+    model that was just evicted — into a refusal before the slot, and `model_lease_idle_release_s: 0`
     because #400 would queue each swap for the quiet period before the probe that carries it. The
     re-probe path below is the demotion behaviour this test exists to pin; the guards on that path are
     `test_a_model_the_router_just_evicted_is_not_loaded_back` and the quiet-period tests.
@@ -606,7 +606,7 @@ async def test_opaque_engine_probes_then_reprobes_after_a_model_swap():
     engine_app = _make_jit_engine({m_a: 0.3, m_b: 0.3}, events, kind="opaque")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        with _settings(model_swap_cooldown_s=0.0, model_swap_quiet_period_s=0.0):
+        with _settings(model_swap_cooldown_s=0.0, model_lease_idle_release_s=0.0):
             for model in (m_a, m_a, m_b, m_a):
                 r = await _chat(client, key, model)
                 assert r.status_code == 200, r.text
@@ -629,7 +629,7 @@ async def test_embedding_requests_also_pass_the_warm_gate():
     instant 500/502 embedding rows were landing unprotected in exactly this window.
 
     As on the chat re-probe test, `model_swap_cooldown_s: 0` keeps #333's ping-pong guard out of
-    the way, and `model_swap_quiet_period_s: 0` keeps #400's quiet clock out of it too: the returning
+    the way, and `model_lease_idle_release_s: 0` keeps #400's quiet clock out of it too: the returning
     embedding model is what this test is about, and both guards act on exactly that arrival — #333
     refuses it when its hold is open, #400 queues it for the period.
     """
@@ -639,7 +639,7 @@ async def test_embedding_requests_also_pass_the_warm_gate():
     engine_app = _make_jit_engine({m_e: 0.3, m_c: 0.3}, events, kind="opaque")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        with _settings(model_swap_cooldown_s=0.0, model_swap_quiet_period_s=0.0):
+        with _settings(model_swap_cooldown_s=0.0, model_lease_idle_release_s=0.0):
             r = await _embed(client, key, m_e)
             assert r.status_code == 200, r.text
             assert r.json()["data"][0]["embedding"] == [0.1, 0.2, 0.3]
@@ -790,7 +790,7 @@ async def test_warm_traffic_queues_behind_a_load_and_rechecks_on_the_drain():
         # traffic queued behind it, drain re-verifies — is the shape it exists to pin, and a cold
         # arrival one request after a serve would now wait out the quiet period before the parked load
         # was even offered to the engine.
-        with _settings(model_swap_quiet_period_s=0.0):
+        with _settings(model_lease_idle_release_s=0.0):
             r0 = await _chat(client, key, warm)   # resident model: served, verdict learned
             assert r0.status_code == 200, r0.text
             task_cold = asyncio.create_task(_chat(client, key, cold))
@@ -1402,7 +1402,7 @@ async def test_a_model_the_router_just_evicted_is_not_loaded_back():
         # clock is off while it is set up: without it the second request waits out the period in the
         # queue before evicting anything, and there is no eviction left to hold. The refusal below is
         # #333's ping-pong hold, which binds before the quiet period does.
-        with _settings(model_swap_quiet_period_s=0.0):
+        with _settings(model_lease_idle_release_s=0.0):
             assert (await _chat(client, key, keep)).status_code == 200
             # A first load onto an idle engine evicts nothing, so it is not a swap and pays no cap.
             assert warmth.swap_counters(sid)["swaps_in_window"] == 0
@@ -1459,7 +1459,7 @@ async def test_a_request_the_quiet_period_holds_is_queued_then_served_not_refuse
     engine_app = _make_jit_engine({keep: 0.3, wanted: 0.3}, events, kind="opaque")
     engine, router, key, sid, client = await _boot(engine_app)
     try:
-        with _settings(model_swap_quiet_period_s=1.5):
+        with _settings(model_lease_idle_release_s=1.5):
             assert (await _chat(client, key, keep)).status_code == 200
             assert warmth.swap_counters(sid)["swaps_in_window"] == 0
             r = await _chat(client, key, wanted)
@@ -1479,7 +1479,7 @@ async def test_a_request_the_quiet_period_holds_is_queued_then_served_not_refuse
 async def test_the_ping_pong_hold_ends_and_the_model_answers_again():
     """A clock, not a grudge (#333's own wording): past the window the same request is served.
 
-    `model_swap_quiet_period_s: 0` keeps #400 out of the way: every arrival for the other model in this
+    `model_lease_idle_release_s: 0` keeps #400 out of the way: every arrival for the other model in this
     sequence is one request after a serve, so the quiet clock would hold each of them in the queue for
     its period — and the hold this test expires by hand is #333's, the one with a deadline that does not
     move.
@@ -1491,7 +1491,7 @@ async def test_the_ping_pong_hold_ends_and_the_model_answers_again():
     engine_app = _make_jit_engine({keep: 0.3, swap: 0.3}, events, kind="opaque")
     engine, router, key, sid, client = await _boot(engine_app)
     try:
-        with _settings(model_swap_quiet_period_s=0.0):
+        with _settings(model_lease_idle_release_s=0.0):
             assert (await _chat(client, key, keep)).status_code == 200
             assert (await _chat(client, key, swap)).status_code == 200
             assert (await _chat(client, key, keep)).status_code == 503
@@ -1542,11 +1542,11 @@ def test_the_swap_rate_cap_bites_only_past_the_limit():
     scheduler_registry.clear()
     server = _thrash_server(942)
     try:
-        # `model_swap_quiet_period_s=0` because this test measures the *rate* axis alone. #400's quiet
+        # `model_lease_idle_release_s=0` because this test measures the *rate* axis alone. #400's quiet
         # period defers a swap immediately after a serve — which is the state between two of these
         # confirms — so leaving it on would report the quiet hold where the cap is being measured.
         with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=2,
-                       model_swap_cooldown_window_s=300.0, model_swap_quiet_period_s=0.0):
+                       model_swap_cooldown_window_s=300.0, model_lease_idle_release_s=0.0):
             warmth._warm[(server.id, "m1")] = time.monotonic() + 120
             assert warmth.swap_guard_holds(server, "m2") == ("", 0)
             warmth._confirm(server.id, "m2", True)          # swap 1
@@ -1569,7 +1569,7 @@ def test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for():
         # Quiet period off for the same reason as the test above: this one is about the rate cap's own
         # starvation floor, and #400's clock would bind between the swap and the assertion.
         with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=1,
-                       model_swap_cooldown_window_s=300.0, model_swap_quiet_period_s=0.0):
+                       model_swap_cooldown_window_s=300.0, model_lease_idle_release_s=0.0):
             warmth._warm[(server.id, "m1")] = time.monotonic() + 120
             warmth._confirm(server.id, "m2", True)          # swap 1 — cap reached
             assert warmth.swap_guard_holds(server, "m3")[0] == "rate"
@@ -1597,7 +1597,7 @@ def test_a_model_this_machine_just_served_is_not_pushed_out_for_another():
     scheduler_registry.clear()
     server = _thrash_server(951)
     try:
-        with _settings(model_swap_quiet_period_s=10.0):
+        with _settings(model_lease_idle_release_s=10.0):
             warmth._confirm(server.id, "m1", True)   # a real serve of m1: resident, and stamped
             reason, wait_s = warmth.swap_guard_holds(server, "m2")
             assert reason == warmth.QUIET_REASON
@@ -1622,7 +1622,7 @@ def test_the_quiet_period_binds_only_when_a_swap_would_evict_something():
     idle = _thrash_server(952)
     multi = _thrash_server(953, single_model=False)
     try:
-        with _settings(model_swap_quiet_period_s=10.0):
+        with _settings(model_lease_idle_release_s=10.0):
             assert warmth.swap_guard_holds(idle, "m1") == ("", 0), "nothing resident: nothing to protect"
             warmth._warm[(multi.id, "m1")] = time.monotonic() + 120
             assert warmth.swap_guard_holds(multi, "m2") == ("", 0), "multi-model: a load evicts nothing"
@@ -1641,7 +1641,7 @@ def test_the_quiet_clock_restarts_while_the_resident_model_keeps_serving():
     scheduler_registry.clear()
     server = _thrash_server(954)
     try:
-        with _settings(model_swap_quiet_period_s=10.0):
+        with _settings(model_lease_idle_release_s=10.0):
             warmth._confirm(server.id, "m1", True)   # a real serve: resident, and stamped for the clock
             assert warmth.swap_guard_holds(server, "m2") == (warmth.QUIET_REASON, 10)
             # Most of the period ago, m1 served again — the wait is now nearly over.
@@ -1666,7 +1666,7 @@ def test_an_expired_quiet_period_is_released_from_the_mirror_as_well_as_the_walk
     scheduler_registry.clear()
     server = _thrash_server(955)
     try:
-        with _settings(model_swap_quiet_period_s=10.0):
+        with _settings(model_lease_idle_release_s=10.0):
             warmth._confirm(server.id, "m1", True)   # a real serve: resident, and stamped for the clock
             assert warmth.swap_guard_holds(server, "m2")[0] == warmth.QUIET_REASON
             assert scheduler_registry.load_states.claim(server.id, "m2") is not None
@@ -1690,12 +1690,12 @@ def test_the_quiet_period_never_replaces_what_the_swap_guards_were_already_refus
     scheduler_registry.clear()
     server = _thrash_server(956)
     try:
-        with _settings(model_swap_quiet_period_s=10.0, model_swap_cooldown_s=60.0):
+        with _settings(model_lease_idle_release_s=10.0, model_swap_cooldown_s=60.0):
             warmth._warm[(server.id, "a")] = time.monotonic() + 120
             warmth._confirm(server.id, "b", True)              # a pushed out; both guards now apply to a
             assert warmth.swap_guard_holds(server, "a")[0] == "ping_pong", \
                 "a model the router itself just evicted is refused for the older, harder reason"
-        with _settings(model_swap_quiet_period_s=10.0, model_swap_cooldown_s=0.0,
+        with _settings(model_lease_idle_release_s=10.0, model_swap_cooldown_s=0.0,
                        model_swap_cooldown_max_swaps=1, model_swap_cooldown_window_s=300.0):
             # Fresh machine: one swap booked, so the cap binds — and it keeps the reason.
             server2 = _thrash_server(957)
@@ -1717,7 +1717,7 @@ def test_a_swap_that_happened_leaves_the_pushed_out_model_on_a_fixed_hold_not_a_
     scheduler_registry.clear()
     server = _thrash_server(958)
     try:
-        with _settings(model_swap_quiet_period_s=10.0, model_swap_cooldown_s=60.0):
+        with _settings(model_lease_idle_release_s=10.0, model_swap_cooldown_s=60.0):
             warmth._warm[(server.id, "a")] = time.monotonic() + 120
             warmth._confirm(server.id, "b", True)              # swap: a out, b in
             assert warmth.swap_guard_holds(server, "a")[0] == "ping_pong"
@@ -1742,9 +1742,9 @@ def test_the_quiet_period_is_off_at_zero_and_with_the_warm_guard():
     server = _thrash_server(959)
     try:
         warmth._warm[(server.id, "m1")] = time.monotonic() + 120
-        with _settings(model_swap_quiet_period_s=0.0):
+        with _settings(model_lease_idle_release_s=0.0):
             assert warmth.swap_guard_holds(server, "m2") == ("", 0)
-        with _settings(model_swap_quiet_period_s=10.0, warm_guard_enabled=False):
+        with _settings(model_lease_idle_release_s=10.0, warm_guard_enabled=False):
             assert warmth.swap_guard_holds(server, "m2") == ("", 0)
     finally:
         warmth.reset()
@@ -1761,7 +1761,7 @@ async def test_the_quiet_period_yields_to_a_waiter_that_has_already_paid_it():
     scheduler_registry.clear()
     server = _thrash_server(960)
     try:
-        with _settings(model_swap_quiet_period_s=10.0):
+        with _settings(model_lease_idle_release_s=10.0):
             warmth._confirm(server.id, "m1", True)   # a real serve: resident, and stamped for the clock
             assert warmth.swap_guard_holds(server, "m2")[0] == warmth.QUIET_REASON
             # Younger than the wait has left to run: the period still protects something.
@@ -1851,7 +1851,7 @@ async def test_the_swap_counters_reach_the_owner_only_live_rows():
     try:
         # #400's quiet clock is off: which account may read the counters is the whole of this test, and
         # the second request would otherwise sit in the queue for the period before the swap was booked.
-        with _settings(model_swap_quiet_period_s=0.0):
+        with _settings(model_lease_idle_release_s=0.0):
             assert (await _chat(client, key, keep)).status_code == 200
             assert (await _chat(client, key, swap)).status_code == 200
 
@@ -1891,7 +1891,7 @@ def test_the_swap_settings_are_runtime_knobs_on_the_warm_card():
     `model_swap_quiet_queue` has to find it on the same card as the two guards that produced it.
     """
     for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
-                "model_swap_cooldown_max_swaps", "model_swap_quiet_period_s"):
+                "model_swap_cooldown_max_swaps", "model_lease_idle_release_s"):
         assert key in RUNTIME_SETTINGS, key
         assert key in settings_catalog.SETTING_LABELS, key
         assert key in settings_catalog.SETTING_MEANINGS, key
@@ -1901,7 +1901,7 @@ def test_the_swap_settings_are_runtime_knobs_on_the_warm_card():
         assert key not in settings_catalog.TUNING_DEFAULTS, key
     warm_keys = {name: keys for name, _title, _blurb, keys in settings_catalog.ROUTING_GROUPS}["warm"]
     for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
-                "model_swap_cooldown_max_swaps", "model_swap_quiet_period_s"):
+                "model_swap_cooldown_max_swaps", "model_lease_idle_release_s"):
         assert key in warm_keys, key
 
 

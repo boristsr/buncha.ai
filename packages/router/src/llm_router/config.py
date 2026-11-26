@@ -487,10 +487,12 @@ class Settings(BaseSettings):
     # On by default, and deliberately not behind a Settings click: the box being deployed is a container
     # nobody can shell into, and a measurement that depends on someone remembering to turn it on in a UI
     # they have never opened is a measurement that does not happen (#381's ruling, 2026-11-18). This
-    # ships **no ceiling** and no grace of its own — #400's `model_swap_quiet_period_s` is the grace it
-    # reads — because the maintainer ruled that a hand-over costs swap time *plus* the prefill cache it
-    # discards, and the acting default has to come from #413's measured figures and #411's calibration
-    # rather than from arithmetic. Off asks nothing and leaves the six columns NULL, which reads "not
+    # ships **no ceiling of its own**, because the acting ceiling had not been priced when it was written:
+    # the grace it reads is #400's, and a hand-over costs swap time *plus* the prefill cache it discards, so
+    # the number had to come from #413's measured figures and #411's calibration rather than from
+    # arithmetic. #478 has since ruled that number (`model_lease_s`, `model_lease_idle_release_s`) and put it
+    # in the acting guard, so the shadow reads the same deadline the guard defers to and its rows are the
+    # measurement of a rule that is live rather than of a rule being weighed. Off asks nothing and leaves the six columns NULL, which reads "not
     # evaluated" (#66), and costs nothing.
     lease_shadow_enabled: bool = True
     keepalive_interval_s: float = 15.0
@@ -623,9 +625,37 @@ class Settings(BaseSettings):
     # refusal"*. So a request held here queues, in the router's own queue, bounded by
     # `queue_wait_timeout_s` like every other wait — it is never answered 503 for this reason, and the
     # hold releases early when a waiter has already waited as long as the hold has left to run.
-    # 10 s rather than the 5 s end of the ruled range because it is the safer half and the setting
-    # exists, so 5 is a Save on the Settings page rather than a build. 0 turns the rule off.
-    model_swap_quiet_period_s: float = 10.0
+    # 0 turns the rule off.
+    #
+    # #478 renamed this knob `model_lease_idle_release_s` and gave it a partner, because the quiet
+    # period on its own only ever *renews*: `warmth._restart_quiet_clocks` pushes the deadline out on
+    # every served turn, so a resident with steady demand holds a machine for as long as its traffic
+    # arrives (#386 ruling 4's half that was built) and there was no number that ever said "this model
+    # has had the machine long enough". The ruled pair, from the maintainer on 2026-11-26:
+    #
+    #     "When a model is loaded, it is loaded for X minutes. IF no requests come in for that model in
+    #     Y seconds, it can be yielded early. A starting value could be 3 minutes, and 60 seconds grace
+    #     period."
+    #
+    # A model's claim on a single-model machine now ends at
+    # `min(lease_taken_at + model_lease_s, last_service + model_lease_idle_release_s)`: the grace renews
+    # on activity, the lease does not. `model_lease_s = 180` is the ruling's 3 minutes and it is the
+    # first absolute bound on how long one model may hold a machine while others wait; the idle release
+    # is the release half #400 already was, with the ruling's 60 s as its default instead of the 10 s
+    # that stood in for it while the shape was unproven. Both are settings, not policy, and the lease
+    # half becomes real behaviour in the commit that puts the deadline in `routing/warmth` (#478).
+    #
+    # This reverses #414's "no acting default until a hand-over is priced": #386 ruling 4 asked for a
+    # ceiling, #413's benchmark is what prices it, and #411's calibration is what tunes it. #478's
+    # measured case is the swap that happens inside a lease, not the swap that is refused.
+    model_lease_s: float = 180.0
+    model_lease_idle_release_s: float = 60.0
+    # Retired name of `model_lease_idle_release_s` (#478). Still read, so a value an operator saved
+    # before the rename keeps its meaning instead of silently becoming 60: `settings_runtime` folds it
+    # into the new field unless the new field has an override of its own, and logs
+    # `setting_name_retired`. It has no card on the Settings page, so the retirement is visible rather
+    # than a second knob to save.
+    model_swap_quiet_period_s: float | None = None
     # Rate axis: at most `model_swap_cooldown_max_swaps` router-caused swaps per machine per window.
     # Both defaults come from the measured healthy rate rather than from a guess — the 2026-11-04
     # 30-minute run averaged one switch per ~225 s and served 182 of 199 — so these caps bind the
@@ -792,6 +822,18 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     settings = Settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    if settings.model_swap_quiet_period_s is not None and (
+        "model_lease_idle_release_s" not in settings.model_fields_set
+    ):
+        # #478 renamed `model_swap_quiet_period_s` to `model_lease_idle_release_s`. pydantic-settings
+        # ignores a misspelled or retired variable silently, so an upgrade still setting
+        # LLM_ROUTER_MODEL_SWAP_QUIET_PERIOD_S would boot on the new default and lose the window someone
+        # tuned. Fold the old value into the new field; `settings_runtime` does the same for a stored
+        # row, and the retired name is no longer writable.
+        settings.model_lease_idle_release_s = settings.model_swap_quiet_period_s
+        # The notice belongs to startup, not here: `get_settings` runs before `configure_logging`, so a
+        # line from this module would render before the log format exists.
+        # `settings_runtime.load_runtime_settings` logs `setting_name_retired` for both paths.
     if not settings.session_secret and settings.secret_key:
         # #247 retired `secret_key` in favour of `session_secret` + `engine_secret`. A misspelled
         # or renamed env variable is ignored silently by pydantic-settings, so an upgrade that

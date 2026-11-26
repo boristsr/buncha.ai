@@ -2,7 +2,7 @@
 
 #381 asks a question about a **machine** rather than about a request: when one engine's traffic
 interleaves across models, which of those models the machine is being kept on, and who waits while it is.
-Half of the rule is already live — #400's `model_swap_quiet_period_s` is the grace, and it restarts on
+Half of the rule is already live — #400's `model_lease_idle_release_s` is the grace, and it restarts on
 every serve — and the half that is missing is the half that *ends* a burst: a per-machine rotation
 ceiling. This phase ships no ceiling, because the maintainer ruled on 2026-11-18 that a hand-over costs
 *swap time plus the prefill cache it discards* and the second term had never been measured anywhere. So
@@ -45,7 +45,7 @@ _seq = itertools.count(1)
 LEASE = {
     "lease_shadow_enabled": True,
     "warm_guard_enabled": True,
-    "model_swap_quiet_period_s": 10.0,
+    "model_lease_idle_release_s": 10.0,
     "model_swap_cooldown_s": 60.0,
     "model_swap_cooldown_window_s": 300,
     "model_swap_cooldown_max_swaps": 4,
@@ -118,7 +118,7 @@ def test_the_lease_switch_is_runtime_editable_and_lives_on_the_warm_card():
     assert "lease_shadow_enabled" in settings_catalog.ADVANCED_KEYS
     warm = next(g for g in settings_catalog.ROUTING_GROUPS if g[0] == "warm")
     assert "lease_shadow_enabled" in warm[3]
-    assert "model_swap_quiet_period_s" in warm[3], (
+    assert "model_lease_idle_release_s" in warm[3], (
         "the grace and the shadow that measures it share a card, which is the whole point"
     )
     assert settings_catalog.SETTING_MEANINGS["lease_shadow_enabled"], (
@@ -248,7 +248,7 @@ def test_a_quiet_period_of_zero_still_hands_over():
     """The fleet that turns the grace off has no burst open or closed, and the rule says `granted`
     rather than inventing one. This is also the shape the tests in `test_warm_guard.py` run with, so
     the verdict on those machines has to be the honest one."""
-    with _lease(model_swap_quiet_period_s=0.0):
+    with _lease(model_lease_idle_release_s=0.0):
         _served(21, "resident-a")
         d = lease.lease_verdict(_server_row(21), "wanted-b", "")
         assert d is not None and d.verdict == lease.VERDICT_GRANTED

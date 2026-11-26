@@ -8,7 +8,7 @@ hold if we were juggling 4 models"*, which is what makes this a per-machine ques
 pairwise one #344 asks: #344 weighs one candidate against one resident, and the lease asks which of
 the models this machine's traffic moves between gets the machine next.
 
-Half the rule is already live. #400 shipped `model_swap_quiet_period_s`: a model this machine has
+Half the rule is already live. #400 shipped `model_lease_idle_release_s`: a model this machine has
 served is not pushed out until it has served nothing for that long, the clock restarts on every serve,
 and a caller it holds queues rather than being refused. That is the grace. What does not exist is the
 half that **ends** a burst — the per-machine rotation ceiling — and this phase deliberately does not
@@ -63,7 +63,7 @@ from .scheduler import scheduler_registry
 
 VERDICT_BURST = "burst"
 """The grace half of the rule would keep the machine on the model it holds: that model served inside
-`model_swap_quiet_period_s`, so its burst is still arriving and this caller waits. Today's guard agrees
+`model_lease_idle_release_s`, so its burst is still arriving and this caller waits. Today's guard agrees
 in the ordinary case — it is holding this very swap for the same reason — which makes this the baseline
 every other verdict is measured against. It also carries the one disagreement between the two reads: a
 guard that says `quiet` while this shadow says the burst has closed is honouring a quiet clock #400
@@ -183,10 +183,23 @@ def lease_verdict(server: Server, wanted: str, swap_reason: str,
     # reading the owner's own stamp and reading "the most recent service of any model but this one" are
     # the same fact, which is what keeps this shadow and the acting guard from disagreeing about whether
     # a burst is open.
-    quiet = max(0.0, settings.model_swap_quiet_period_s)
+    quiet = max(0.0, settings.model_lease_idle_release_s)
     since_owner_serve = warmth.last_served_s(server.id, owner, now=clock)
     burst_open = since_owner_serve is not None and 0.0 < quiet > since_owner_serve
     burst_left = quiet - since_owner_serve if burst_open else None
+    # #478 put the ceiling this shadow was written to measure into the acting guard, so the shadow reads
+    # it too: a burst is open only while the owner's lease has time left on it. Past `model_lease_s` of
+    # ownership the machine is handed over **with the owner's traffic still arriving**, and a shadow that
+    # kept reporting `burst` there would be measuring a claim the rule no longer grants. `hold_ms` is the
+    # same minimum the guard defers to, so the two of them still answer from one clock.
+    lease_s = max(0.0, settings.model_lease_s)
+    lease_age = warmth.lease_age_s(server.id, owner, now=clock)
+    lease_left = None if lease_age is None or lease_s <= 0.0 else lease_s - lease_age
+    if burst_open and lease_left is not None and lease_left <= 0.0:
+        burst_open = False
+        burst_left = None
+    elif burst_open and lease_left is not None:
+        burst_left = min(burst_left, lease_left) if burst_left is not None else lease_left
     # The rotation clock comes first, and ahead of everything below it. The machine is being asked to go
     # back to a model its *own last swap* let go: no authored interval is needed to recognise that,
     # because "was this model dropped by the most recent swap" is a fact about the machine, and the
@@ -194,7 +207,7 @@ def lease_verdict(server: Server, wanted: str, swap_reason: str,
     # — on the default fleet a swap back inside 60 s is refused by the ping-pong hold, so recording those
     # rows as `cooldown` would hide exactly the intervals the ceiling has to be chosen from inside a
     # verdict about something else — and it outranks the burst as well, because a fleet that has set
-    # `model_swap_quiet_period_s: 0` has no burst open or closed and is still ping-ponging.
+    # `model_lease_idle_release_s: 0` has no burst open or closed and is still ping-ponging.
     if warmth.swap_back_s(server.id, wanted, now=clock) is not None:
         verdict = VERDICT_ROTATION
     elif since_owner_serve is None:

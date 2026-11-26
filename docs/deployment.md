@@ -54,7 +54,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 132 settings fields, 109 are runtime-editable — settable on the Settings page or through
+Of the 134 settings fields, 110 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -74,11 +74,11 @@ outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-0
 process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
 template edit visible without a restart during development.
 
-The Settings page shows all 109 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 110 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
 pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence,
 `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more (#251) —
-inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 109 stay
+inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 110 stay
 runtime-editable, stay
 listed by `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below,
 whether
@@ -119,6 +119,7 @@ Key variables:
 | `LLM_ROUTER_SESSION_EPOCH` | unset | Sign every browser out at startup (#247). Any value **different from the one last applied** bumps the stored epoch, which refuses every cookie browsers hold — including cookies still signed by a secret this router accepts. An unchanged environment is a no-op, so the variable can stay in the file. Browsers only: client keys, admin API tokens and tunnel agents keep working. |
 | `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
 | `LLM_ROUTER_SECRET_KEY` | — | **Retired name of `LLM_ROUTER_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
+| `LLM_ROUTER_MODEL_SWAP_QUIET_PERIOD_S` | — | **Retired name of `LLM_ROUTER_MODEL_LEASE_IDLE_RELEASE_S`** (#478, and #400 before it). The key is no longer runtime-editable and no longer has a card on the Settings page, but a value set under the old name is still honoured: startup folds it into `model_lease_idle_release_s` and logs `setting_name_retired`, for the environment and for a stored row alike. Writing the old key through `PUT /admin/api/v1/settings` is refused like any unknown key. Rename it at your next deploy. |
 | `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
 | `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |

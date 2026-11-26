@@ -448,12 +448,18 @@ def test_the_swap_it_made_is_priced_on_the_row():
     async def _go() -> tuple[list, list]:
         engine, router, key, sid, client = await _boot_jit({keep: 0.3, swap: 0.3}, events)
         try:
-            assert (await wg._chat(client, key, keep)).status_code == 200
-            # Pins are a preference (§6.4), and an hour of TTL is what makes them absent; clearing
-            # them is how this test gets to the case the price is meant to be read on.
-            pin_table.clear()
-            _park_waiter(_live_scheduler(sid), swap, 10.0)
-            assert (await wg._chat(client, key, swap)).status_code == 200
+            # #478 raised #400's window to the ruled 60 s, which would hold this second request in the
+            # queue past the client's patience and leave the row this test reads unwritten: the case here
+            # is a swap that *happened*, so the grace is set to 1 s — short enough that the starvation
+            # floor (#333's rule, same one this hold yields to) releases it. The shipped default is what
+            # `tests/test_docs_currency.py` pins, not this test.
+            with wg._settings(model_lease_idle_release_s=1.0):
+                assert (await wg._chat(client, key, keep)).status_code == 200
+                # Pins are a preference (§6.4), and an hour of TTL is what makes them absent; clearing
+                # them is how this test gets to the case the price is meant to be read on.
+                pin_table.clear()
+                _park_waiter(_live_scheduler(sid), swap, 10.0)
+                assert (await wg._chat(client, key, swap)).status_code == 200
             rows = await wg._log_rows(swap)
             factory = get_session_factory()
             async with factory() as session:
@@ -496,7 +502,7 @@ def test_the_swap_the_cooldown_refused_is_priced_on_the_refusal():
             # The hold this test prices is armed by a swap, so the swap has to happen now: #400's quiet
             # clock would hold this second request in the queue for its period first. The refusal below
             # is #333's ping-pong hold, which the guard reports ahead of the quiet period either way.
-            with wg._settings(model_swap_quiet_period_s=0.0):
+            with wg._settings(model_lease_idle_release_s=0.0):
                 assert (await wg._chat(client, key, keep)).status_code == 200
                 assert (await wg._chat(client, key, swap)).status_code == 200  # the swap that arms it
             pin_table.clear()
@@ -539,7 +545,7 @@ def test_a_swap_the_quiet_period_deferred_is_priced_not_labelled_a_refusal():
             # `model_swap_cooldown_s: 0` so nothing else in #333 has a say: the only guard that may
             # act on this second request is the quiet period, which is 1 s rather than the shipped 10
             # so the test states the rule without paying it.
-            with wg._settings(model_swap_quiet_period_s=1.0, model_swap_cooldown_s=0.0):
+            with wg._settings(model_lease_idle_release_s=1.0, model_swap_cooldown_s=0.0):
                 assert (await wg._chat(client, key, keep)).status_code == 200
                 pin_table.clear()
                 assert (await wg._chat(client, key, swap)).status_code == 200
@@ -567,11 +573,11 @@ def test_the_swap_with_nothing_measured_reports_unknown_not_a_guess():
     async def _go() -> list:
         engine, router, key, _sid, client = await _boot_jit({keep: 0.3, swap: 0.3}, events)
         try:
-            # `model_swap_quiet_period_s=0`: this test is about the price being unknown, and #400's
+            # `model_lease_idle_release_s=0`: this test is about the price being unknown, and #400's
             # clock would defer this immediately-successive swap before any price is taken — the row
             # would then say `cooldown`, which is true but is not the fact under test. The quiet case
             # has its own test.
-            with wg._settings(conv_telemetry_enabled=False, model_swap_quiet_period_s=0.0):
+            with wg._settings(conv_telemetry_enabled=False, model_lease_idle_release_s=0.0):
                 assert (await wg._chat(client, key, keep)).status_code == 200
                 pin_table.clear()
                 assert (await wg._chat(client, key, swap)).status_code == 200
@@ -598,10 +604,10 @@ def test_the_switch_off_leaves_the_five_columns_empty_and_the_answer_identical()
     async def _go() -> list:
         engine, router, key, _sid, client = await _boot_jit({keep: 0.3, swap: 0.3}, events)
         try:
-            # `model_swap_quiet_period_s: 0` for the same reason as the test above: "served exactly as
+            # `model_lease_idle_release_s: 0` for the same reason as the test above: "served exactly as
             # before" is the claim, and #400 would make the second request wait out its period first —
             # still a 200, but not the before-answer this row is being compared against.
-            with wg._settings(model_evict_shadow_enabled=False, model_swap_quiet_period_s=0.0):
+            with wg._settings(model_evict_shadow_enabled=False, model_lease_idle_release_s=0.0):
                 assert (await wg._chat(client, key, keep)).status_code == 200
                 assert (await wg._chat(client, key, swap)).status_code == 200
             return await wg._log_rows(swap)

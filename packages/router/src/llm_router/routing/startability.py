@@ -49,7 +49,7 @@ swap pushed it out. A load is possible; `est_load_ms` says roughly what it costs
 `held` — not resident, and #333's ping-pong guard currently refuses to load it back; `retry_after_s` is
 the rest of the hold. Distinct from a refusal on evidence, because the two end for different reasons.
 `quiet` — not resident, and this machine's resident model has served something inside
-`model_swap_quiet_period_s`, so the router will not push it out yet (#400). Unlike `held` the deadline
+`model_lease_idle_release_s`, so the router will not push it out yet (#400). Unlike `held` the deadline
 moves: every time the resident model serves, the quiet period restarts, because the fact the state
 mirrors is "this machine has been busy on something else for less than the period", not "the router
 decided once, for N seconds". It is the one state here whose wait is *not* a refusal — a caller held by
@@ -97,12 +97,13 @@ START_LOADABLE = "loadable"
 START_HELD = "held"
 """Not resident, and #333's ping-pong guard refuses to load it back until `retry_after_s` runs out."""
 START_QUIET = "quiet"
-"""Not resident, and this machine's resident model has served something inside
-`model_swap_quiet_period_s`, so the router will not push it out for this model yet (#400). The wait is a
-queue wait rather than a refusal, which is why it is its own state and not folded into `held`: the two
-end for different reasons — `held` expires on a cooldown the router chose once at the swap, `quiet` runs
-out when this machine's resident model has served nothing for the period, and it is pushed **back** every
-time that model serves again."""
+"""Not resident, and this machine's resident model is still inside its claim on this box — it served
+something inside `model_lease_idle_release_s`, or its `model_lease_s` has not run out — so the router will
+not push it out for this model yet (#400, bounded by #478). The wait is a queue wait rather than a refusal,
+which is why it is its own state and not folded into `held`: the two end for different reasons — `held`
+expires on a cooldown the router chose once at the swap, `quiet` runs out at
+`min(lease taken + model_lease_s, the resident's last serve + model_lease_idle_release_s)`. Serving the
+resident pushes that deadline back, but only up to the lease: the grace renews, the lease does not."""
 START_REFUSED = "refused"
 """#312: this machine failed to load this model inside its window; asking again now repeats the failure."""
 START_UNKNOWN = "unknown"

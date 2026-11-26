@@ -78,7 +78,7 @@ BASE = {
     # the shipped one: these tests are about #334's decision to pre-warm, and a fixture that serves a
     # model and immediately asks for another would otherwise be deferred by a guard that is not under
     # test. The interaction with that guard has its own test below.
-    "model_swap_quiet_period_s": 0.0,
+    "model_lease_idle_release_s": 0.0,
 }
 
 
@@ -632,7 +632,7 @@ async def test_a_resident_this_machine_just_served_is_not_pre_warmed_over():
     sid = await _machine(["popular", "other"])
     await _served(sid, "popular", count=4, warm_gate_ms=600)
     warmth.confirm(sid, "other", True)          # `other` served *now*, inside the period
-    with _settings(model_swap_quiet_period_s=10.0), _engine() as calls:
+    with _settings(model_lease_idle_release_s=10.0), _engine() as calls:
         assert await prewarm.prewarm_once() == 0
     assert calls == [], "the resident model keeps its machine until it has been quiet"
 

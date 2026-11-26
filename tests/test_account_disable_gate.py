@@ -1041,8 +1041,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # default-off fleet-wide and per server, so the fields add a behaviour only where an operator
     # switches both on — which is exactly the rule that lets this pair move without an operator
     # getting anything new by default.
+    # #478 renamed #400's `model_swap_quiet_period_s` as `model_lease_idle_release_s` and added the
+    # ceiling it never had, `model_lease_s`, taking it to (134, 110): two fields, and the runtime set
+    # grows by one because the retired name left it (it is read at startup, never written) while the two
+    # ruled knobs joined it.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (132, 109)
+    assert (fields, runtime) == (134, 110)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

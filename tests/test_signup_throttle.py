@@ -531,9 +531,10 @@ def test_the_documented_rules_match_the_code():
     # kill switch to (121, 98), #400's model-swap quiet period to (123, 100), and #413's three
     # benchmark-job knobs to (126, 103), and #381 Phase 1's rotation-lease kill switch to (127, 104),
     # and #432's tunneled head-wait knob to (128, 105), and #439's enforcement switch with the two
-    # knobs that price a hold to (131, 108), and #441's residency grace to (132, 109) — which is what
+    # knobs that price a hold to (131, 108), and #441's residency grace to (132, 109), and #478's model
+    # lease — the rename plus the ceiling it never had — to (134, 110) — which is what
     # `test_docs_currency.py` derives).
-    assert "Of the 132 settings fields, 109 are runtime-editable" in deployment
+    assert "Of the 134 settings fields, 110 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

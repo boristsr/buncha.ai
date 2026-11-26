@@ -415,7 +415,7 @@ def test_a_quiet_hold_arrives_as_quiet_with_the_rest_of_the_wait():
     rest of that wait, so #393's award order and the shadow row can tell "free to load" from "loadable
     but the router is not asking yet" — which is the whole difference between filling a slot and paying a
     swap into a machine someone else is using."""
-    with _clean(), _settings(model_swap_quiet_period_s=10.0):
+    with _clean(), _settings(model_lease_idle_release_s=10.0):
         server = _server_row(741, single_model=True)
         warmth._confirm(741, "a", True)
         assert warmth.swap_guard_holds(server, "b") == (warmth.QUIET_REASON, 10)
@@ -494,7 +494,7 @@ def test_the_mirror_is_never_more_optimistic_than_the_quiet_rule_it_mirrors():
     """`invalidate_server` keeps #333's swap memories across a reconnect, and #400's `_served_at` with
     them: a machine that only lost the network is still the machine that was busy seconds ago. So the
     projection has to keep the quiet claim too, or it would offer the swap the guard still refuses."""
-    with _clean(), _settings(model_swap_quiet_period_s=10.0):
+    with _clean(), _settings(model_lease_idle_release_s=10.0):
         server = _server_row(745, single_model=True)
         warmth._confirm(745, "a", True)
         assert warmth.swap_guard_holds(server, "b") == (warmth.QUIET_REASON, 10)

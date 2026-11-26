@@ -130,13 +130,27 @@ removes its pins (`routing/pins.py`) and its conversation identity (`routing/con
 ## SPEC-M1 — model time-slices: run a model long enough for its load to pay
 
 **Rule.** [SPEC-M1](routing-principles.md).
-**Status:** not built (the lease), with a rate axis ruled for retirement.
-**Today.** No lease. What exists is #400's machinery around the idea: `model_swap_quiet_period_s = 10.0` is
-the shipped ancestor of the ruled 60 s silence release, `model_swap_cooldown_s = 60.0` holds the return leg,
-and `model_swap_cooldown_max_swaps = 12` per `model_swap_cooldown_window_s = 300` is the rate backstop. The
-ruling lands as `model_lease_s = 180` plus a rename of the quiet period to `model_lease_idle_release_s = 60`
-— the maintainer chose the named pair over the smaller migration, so a settings migration and its
-doc-currency work come with it.
+**Status:** partial — the lease is built and bounds every hold the guard gives; the rotation that replaces
+the rate cap is not yet visible on a machine, and why is measured below.
+**Today.** `routing/warmth.py` keeps a lease clock per (machine, model): the instant a machine takes a model
+into its slot, `model_lease_s` (**180**) starts, and every claim that machine holds on that model's behalf —
+#400's quiet period, now named `model_lease_idle_release_s` (**60**) — ends at
+`min(lease taken + model_lease_s, the model's last serve + model_lease_idle_release_s)`. The two clocks renew
+differently by design: the grace moves when the model is served, the lease does not, and the lease starts only
+on a fresh claim rather than on a re-confirm of what is already resident. Before this, the quiet period had
+**no ceiling at all** — every served turn pushed its own deadline, which is how a busy resident held a machine
+indefinitely (#386 ruling 4's unbuilt half). `model_swap_cooldown_s` (60) still holds the return leg and
+`model_swap_cooldown_max_swaps` (12 per 300 s) is still the backstop; the maintainer ruled that the authored
+numbers ship now rather than waiting for #413's benchmark to price them, which reverses #414's "no ceiling
+until a hand-over is priced".
+**The half #478 shipped, and the half it did not, measured.** A claim that *is* asked about is now bounded —
+`tests/test_warm_guard.py` holds stay within the lease and `model_lease_ended` releases held waiters when a
+resident's lease runs out on the very serve that ends it. What did not change is **whether the question gets
+asked**: `swap_guard_holds` answers "there is no swap here to guard" when the wanted model is believed
+resident on that machine, and on a one-slot box each model is believed resident in its own turn, so across a
+40-turn two-agent run the lease branch was reached **once** while the engine paid **40** loads. Settling what
+a single-model engine's last-served model proves about residency is #375's open decision; this entry does not
+pre-empt it.
 **The sequencing, because getting it backwards is a regression:** a cap of 12 swaps per 300 s permits a swap
 every 25 s, so today's cap is **looser** than a 3-minute lease. It retires when the lease lands, not
 first; #407 (no off value) is a symptom of the same shape.
@@ -145,7 +159,7 @@ slices it by **conversation** on replies-or-clock. They are the same bounded cla
 window, grace, in-flight exemption, release to a waiter who has waited as long as the claim has left — so
 the implementation is one primitive, built once (#478, #480). The numbers are the maintainer's, not an
 implementation's.
-**Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **xfail (residence half)**; `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **xfail (fairness half)**; `test_a_wanted_model_is_not_handed_over_inside_its_lease` — **xfail (the floor the lease adds)**: on a one-slot box with two continuously-wanted models the router changes resident model every **0.251 s** against a 0.60 s lease scaled from 180 s, at **1.00 turns per load**; `test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends` — **green control** (the silence release must stay a release: a lease bounds a *wanted* model and must not become a floor under a quiet one). Live: `scripts/queue_guard.py` SPEC-M1 reads each residence's wall clock and each hand-over's justification — `handovers_after_silence` against `handovers_under_lease` — plus `warm_gate_ms` as the price of the changes (#211).
+**Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **xfail (residence half)**: 12 agent turns on one box took **12** model loads, **1.00 turns per load**, and **3.60 s of the 5.10 s** the box was busy went to loading; `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **xfail (fairness half)**; `test_a_wanted_model_is_not_handed_over_inside_its_lease` — **xfail (the floor the lease adds)**: on a one-slot box with two continuously-wanted models the resident model still changes every **0.252 s** against a lease scaled to **1.80 s** (180 s at 1/100), at **1.00 turns per load** and **6.00 s** spent re-loading models the box already had; `test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends` — **green control** (the silence release must stay a release: a lease bounds a *wanted* model and must not become a floor under a quiet one). Live: `scripts/queue_guard.py` SPEC-M1 reads each residence's wall clock and each hand-over's justification — `handovers_after_silence` against `handovers_under_lease` — plus `warm_gate_ms` as the price of the changes (#211).
 **Measured:** **nodata** (24 h to 2026-11-26 04:50 UTC, this instance, 4,174 rows, 8 machines with traffic) — only `box-anon` runs in the ruled shape, and it served 4 turns in the window, below the guard's 5-turn floor; the seven machines carrying real traffic have `single_model_mode` off (`discovery_single_model_verdict`, #255), which is #470. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur — `box-anon` changed resident model **104** times in those 24 h, and the guard does not read it: it is not a single-model machine, so it is not the shape the ruling is about.
 
 ## SPEC-M2 — a load is paid because a waiter is standing there
@@ -171,19 +185,22 @@ the walk only, so a parked waiter is granted the swap the walk would have refuse
 ## SPEC-M4 — a model's lease beats the ping-pong
 
 **Rule.** [SPEC-M4](routing-principles.md).
-**Status:** partial — the record is built, the lease that prevents is not (#478).
+**Status:** partial — the record is built, and the lease that was ruled to prevent now exists and bounds the
+recorded rotation; it does not yet prevent one on a machine (measured under `SPEC-M1`).
 **Today.** `routing/lease.py`: a machine asked straight back to the model its last swap dropped is recorded
 as `rotation` ahead of the guard's own reason, with `shadow_lease_age_ms` carrying the interval between the
 two swaps; the precedence exists so `cooldown` does not swallow the intervals a number has to be chosen
-from. The other half of the prevention is already shipped and points the wrong way for the ruling:
+from. `lease_verdict` now reads the same lease clock `swap_guard_holds` decides with, so the shadow's
+`rotation` age and the live hold are measured against one clock rather than two. The other half of the
+prevention is already shipped and points the wrong way for the ruling:
 `model_swap_cooldown_s` (60) refuses to load back a model this machine *dropped*, which is the return leg;
 what the ruling asks for is the forward lease that keeps the *resident* model where it is. A hand-over is
 priced as swap time **plus** the prefix cache it discards, and the maintainer ruled on 2026-11-26 to ship
 authored defaults rather than wait for the second term — so #413's benchmark moves from prerequisite to
 the instrument that checks 3 minutes, and #414's question narrows to whether a benchmark may override the
 authored number by default.
-**Proves it.** Witness: `tests/test_lease_shadow.py::test_being_asked_back_to_what_the_last_swap_dropped_is_rotation`, `tests/test_lease_shadow.py::test_rotation_outranks_the_guards_own_reason` — both measure the **record**. Simulated: `tests/test_design_thrash.py::test_a_model_is_not_dropped_and_brought_back_inside_its_lease` — **xfail (prevention half)**: 38 ping-pong cycles on a one-slot box, shortest **0.505 s** against a 0.60 s lease scaled from 180 s (a model dropped 0.254 s after being loaded, re-loaded 0.505 s after that load), and one model loaded 20 times in 9.98 s of busy time, where 17.6 leases fit. Live: `scripts/queue_guard.py` SPEC-M1 also counts this id's cycle from the service side — `reloads_inside_lease` and `fastest_reload_cycle_s`, a model coming back to a machine less than a lease after it was loaded there.
-**Measured:** live **nodata** (the same fleet shape as SPEC-M1: no machine holds one model while another is wanted, #470); simulated **gap** — the 0.505 s cycle above, against a lease scaled to 0.60 s.
+**Proves it.** Witness: `tests/test_lease_shadow.py::test_being_asked_back_to_what_the_last_swap_dropped_is_rotation`, `tests/test_lease_shadow.py::test_rotation_outranks_the_guards_own_reason` — both measure the **record**. Simulated: `tests/test_design_thrash.py::test_a_model_is_not_dropped_and_brought_back_inside_its_lease` — **xfail (prevention half)**: 38 ping-pong cycles on a one-slot box, shortest **0.506 s** against a lease scaled to **1.80 s** (a model dropped 0.253 s after being loaded, re-loaded 0.506 s after that load), and one model loaded 20 times in 9.98 s of busy time, where **6.5** leases fit. Live: `scripts/queue_guard.py` SPEC-M1 also counts this id's cycle from the service side — `reloads_inside_lease` and `fastest_reload_cycle_s`, a model coming back to a machine less than a lease after it was loaded there.
+**Measured:** live **nodata** (the same fleet shape as SPEC-M1: no machine holds one model while another is wanted, #470); simulated **gap** — the 0.506 s cycle above, against a lease scaled to 1.80 s.
 
 ## SPEC-C1 — prefill thrash, and chains that outlive the machine that built them
 

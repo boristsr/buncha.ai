@@ -345,7 +345,7 @@ Seven states, because a dispatcher acts on them differently:
 | `loading` | Being brought up; grants nothing, not even a free slot | The engine's `loading`, or #103's warm probe in flight (rule 16) |
 | `loadable` | Positively known not resident, and nothing refuses the load; `est_load_ms` prices it | The engine's `not-loaded`, or a single-model swap the router observed push it out (#226) |
 | `held` | Not resident, and #333's ping-pong guard currently refuses to reload it; `retry_after_s` is the rest of the hold | `model_swap_cooldown_s` |
-| `quiet` | Not resident, and this machine's resident model has served something inside the quiet period, so the router will not push it out yet (#400); `retry_after_s` is the rest of the wait, and unlike the two rows around it this wait is a **queue wait**, never a refusal | `model_swap_quiet_period_s` |
+| `quiet` | Not resident, and this machine's resident model still has a claim on the machine — its idle grace has not run out, or its lease has (`model_lease_idle_release_s` / `model_lease_s`, #400 bounded by #478); `retry_after_s` is the rest of the wait, and unlike the two rows around it this wait is a **queue wait**, never a refusal | `model_lease_idle_release_s`, capped by `model_lease_s` |
 | `refused` | This machine failed to bring it up inside #312's window; asking again now repeats the failure | `warm_cooldown_s` |
 | `unknown` | No fact at all — the **permanent** state on an opaque engine (vLLM, oMLX, llama.cpp, hosted) until a probe or a served dispatch | Nothing |
 
@@ -507,16 +507,16 @@ time, no probe, no engine round trip and no attempt row:
    directions, or the guard refuses a load over a model that is already gone.
 4. **A proven-absent route** (#327/#330) — excluded at eligibility (§4), so it never reaches the walk.
 
-**The fifth rule about a swap defers it instead of declining it (#400).** A model this machine has
-served is not pushed out for another model until it has served nothing for `model_swap_quiet_period_s`
-(`10`), so the resident model gets the window in which the next request it could have served warm would
-have arrived, rather than losing its cache to whichever caller happened to arrive first. Placement is
-measured, not inferred: three days of #344's eviction shadow on this fleet weighed about a thousand
-candidate swaps and found **629 that should not have happened** — 338 of them because the resident model
-was serving at that very moment, 178 already held by #333, 99 whose price was too high, 14 wanted by a
-waiter still on that machine — against **335 worth paying**, and the remainder with no measurement to
-price them on. The largest single reason not to evict was that the resident was *busy now*, which is the
-fact this rule turns into a wait instead of a veto.
+**The fifth rule about a swap defers it instead of declining it (#400), and now also bounds it
+(#478).** A model this machine has served is not pushed out for another model until it has served
+nothing for `model_lease_idle_release_s` (`60`), so the resident model gets the window in which the next
+request it could have served warm would have arrived, rather than losing its cache to whichever caller
+happened to arrive first. Placement is measured, not inferred: three days of #344's eviction shadow on
+this fleet weighed about a thousand candidate swaps and found **629 that should not have happened** — 338
+of them because the resident model was serving at that very moment, 178 already held by #333, 99 whose
+price was too high, 14 wanted by a waiter still on that machine — against **335 worth paying**, and the
+remainder with no measurement to price them on. The largest single reason not to evict was that the
+resident was *busy now*, which is the fact this rule turns into a wait instead of a veto.
 
 Unlike the four above, a quiet period passes no machine over and produces no refusal. The request is
 admitted to that machine's **queue** like any other busy-server wait — `queue_wait_ms` on its row, and
@@ -529,16 +529,26 @@ would, since an idle machine has no release coming and no arrival may be assumed
 keeps its meaning through this: a swap the quiet period defers is **priced**, never written as #333's
 `cooldown` veto, because the eviction is what the row goes on to pay.
 
-Two details keep the guard from becoming the thing it protects against. Its clock **restarts** on every
-serve, so a resident model with steady traffic is not evicted the moment the *first* window expires; and
-it releases early when a waiter on that machine has already waited as long as the hold has left to run —
-#333's starvation floor, read from this machine's own queue. It is consulted **last**, only after both
-#333 axes would allow the swap, so a pair already refused on its cooldown or its rate cap keeps the
-reason, the hint and the `503` shape it had before this rule existed. `0` turns it off, and so does
-`warm_guard_enabled`. The swap-rate cap's own default moved from `4` to `12` in the same change: the
-quiet period is now what protects a resident model's cache, so the cap is the backstop for pathological
-churn only (the 2026-11-05 run that made 99 swaps in 1 200 s is ~25 per window; the run this fleet calls
-healthy is ~1.3).
+Two numbers keep the guard from becoming the thing it protects against. The idle grace **restarts** on
+every serve, so a resident model with steady traffic is not evicted the moment the *first* window expires;
+and the hold releases early when a waiter on that machine has already waited as long as the hold has left
+to run — #333's starvation floor, read from this machine's own queue. The lease is the half that does not
+restart (#478): every claim this machine mirrors is capped at `lease_taken_at + model_lease_s`, so a model
+that has been loaded for its lease is pushed out **while its own traffic is still arriving** and the
+machine goes to the next model with demand on it. That cap is the ceiling #386 ruling 4 asked for and
+#400 did not build — before it, the renewal meant a resident with uninterrupted demand held a machine for
+exactly as long as its traffic arrived, and `SPEC-M1`'s "a model runs for a bounded slice" had only its
+draining half. The lease clock starts when a model's claim starts (a served dispatch that finds the model
+already resident does not renew it) and stops when a swap pushes the model out, so a re-load starts a fresh
+claim instead of inheriting an expired one. The guard is consulted **last**, only after both #333 axes
+would allow the swap, so a pair already refused on its cooldown or its rate cap keeps the reason, the hint
+and the `503` shape it had before this rule existed. `model_lease_idle_release_s: 0` turns the hold off, and
+so does `warm_guard_enabled`; `model_lease_s: 0` leaves the grace as the only bound. The swap-rate cap's own
+default moved from `4` to `12` in the same change (#400): the quiet period was what protected a resident
+model's cache, so the cap became the backstop for pathological churn only (the 2026-11-05 run that made 99
+swaps in 1 200 s is ~25 per window; the run this fleet calls healthy is ~1.3). A 12-per-300 s cap permits a
+swap every 25 s, which is looser than a 180 s lease, so the lease is what `SPEC-M4`'s prevention now rests
+on and the cap stays where it is as the backstop.
 
 **The rotation-lease shadow (#381 Phase 1) measures that grace, and changes nothing.** `routing/lease.py`,
 `lease_shadow_enabled` (`true`) — the one shadow in this fleet that defaults on, because the deployment
@@ -546,8 +556,8 @@ producing these intervals is a container nobody can shell into and a measurement
 to open a Settings page is a measurement that does not happen. At the same instant the guard above decides,
 the shadow records what a **lease** rule would have said: of the models this machine's traffic moves
 between, which one it holds now and would be kept on or released from (`shadow_lease_owner`), how much of
-the grace period was still running
-when this caller asked for the other one (`shadow_lease_hold_ms`), the waiting on this machine that answer
+its claim was still running when this caller asked for the other one — the shorter of the idle grace and the
+lease (#478) (`shadow_lease_hold_ms`), the waiting on this machine that answer
 would spend (`shadow_lease_wait_ms`, `shadow_lease_waiters`), and how long the machine has been on its
 current owner (`shadow_lease_age_ms`).
 
@@ -559,22 +569,26 @@ and it **outranks #333's own reason**: on the shipped defaults a swap back insid
 is refused by the ping-pong hold, so filing those rows under `cooldown` would hide every interval a ceiling
 has to be chosen from inside a verdict about a different mechanism.
 
-**This phase ships no ceiling and no grace of its own.** The grace is `model_swap_quiet_period_s` above,
-which is an acting knob; the missing half is the half that *ends* a burst — a per-machine ceiling past
-which a machine is not allowed to keep holding. It has no default because a hand-over costs **swap time
-plus the prefill cache it discards**, and the maintainer declined to pick that second term by arithmetic
-from one observed warm-gate figure. So the shadow records, `GET /digest` prints the intervals as exact
-quantiles with the per-machine held and rotation counts beside them, and the acting default comes from
-rows a live fleet produced — the discarded-prefix figure #413 measures being the input #414 asks whether
-it may set.
+**The ceiling this shadow was written to choose has now been chosen, and it is acting (#478).** #414's
+clause — no acting default until a hand-over is priced, because a hand-over costs **swap time plus the
+prefill cache it discards** — is reversed by the maintainer's ruling of 2026-11-26, quoted in
+`docs/routing-principles.md` (`SPEC-M1`): *"When a model is loaded, it is loaded for X minutes. IF no
+requests come in for that model in Y seconds, it can be yielded early. A starting value could be 3
+minutes, and 60 seconds grace period."* `model_lease_s` (`180`) and `model_lease_idle_release_s` (`60`)
+are those two numbers, and `shadow_lease_hold_ms` is the same `min(...)` the guard defers to, so the
+shadow and the acting rule answer from one clock rather than from two. #413's on-demand benchmark is what
+prices the lease against a real prefill, #411's calibration is what tunes it, and `scripts/queue_guard.py`
+reports the hand-overs a lease produces on the live fleet — the measurement #414 wanted before a number was
+authoritative is now the measurement of the number that is.
 
-Routing is identical with the switch on and off: nothing is held, delayed, reordered or dispatched
+Routing is identical with the shadow on and off: nothing is held, delayed, reordered or dispatched
 differently, and off leaves all six columns NULL rather than showing a rule that declined. The verdict
-vocabulary distinguishes which side of the trade a row is on — `burst` (the grace is still running, so the
-machine is kept), `rotation` (kept, and asked straight back), `released` (the grace would have kept it and
-#400's starvation floor let it go anyway), `granted` (the grace ran out, and the guard agrees), `cooldown`
-(#333 refused for its own reason, which is not evidence about the grace), `unknown` (this process has
-never seen this machine serve its own resident — a restarted router, or residency from an engine read).
+vocabulary distinguishes which side of the trade a row is on — `burst` (the claim is still running, so the
+machine is kept), `rotation` (kept, and asked straight back), `released` (the claim would have kept it and
+#400's starvation floor let it go anyway), `granted` (the claim ran out, and the guard agrees — since #478
+this is what a row reads when the **lease** expired while the owner's traffic was still arriving),
+`cooldown` (#333 refused for its own reason, which is not evidence about the claim), `unknown` (this process
+has never seen this machine serve its own resident — a restarted router, or residency from an engine read).
 
 The gate itself runs **after** the slot is granted, and its window is `warm_gate_ms` on the row
 (#211): `queue_wait_ms + warm_gate_ms + latency_ms` is the client's wall time. A candidate the gate
@@ -897,16 +911,24 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   reach a request already queued on that machine** — the guard is consulted in the candidate walk
   only, so a parked waiter is granted the swap the walk would have refused (#403, open as a
   decision: making it bind means turning a refusal the caller could have had into a queue wait).
-* **SPEC-M1 — a model this machine has just served gets a quiet period before it is pushed out
-  (#400, ruled by the maintainer and landed 2026-11-13):** `model_swap_quiet_period_s` (`10`).
-  Unlike every other swap rule this one **defers rather than declines** — *"eviction waits out a
-  quiet period, it is not a refusal"* — so the caller that wanted the other model is admitted to
-  that machine's queue, pays `queue_wait_ms`, and is answered `504 queue_timeout` only past the
-  router's own patience. Its clock restarts on every serve, it releases early on the same
-  starvation floor, it is consulted last, and because the eviction happens at the dispatch it is
-  mirrored into the dispatch predicate as the `quiet` state. The swap-rate cap moved from `4` to
-  `12` in the same change and is now the backstop for pathological churn, since the quiet period
-  is what protects a resident model's cache.
+* **SPEC-M1 — a loaded model is loaded *for* a bounded slice, and a model with no traffic for it yields
+  early (#400 landed 2026-11-13; bounded by the maintainer's ruling of 2026-11-26, #478):**
+  `model_lease_s` (`180`) and `model_lease_idle_release_s` (`60`) — *"When a model is loaded, it is loaded
+  for X minutes. IF no requests come in for that model in Y seconds, it can be yielded early. A starting
+  value could be 3 minutes, and 60 seconds grace period."* A resident's claim on the machine ends at
+  `min(lease_taken_at + model_lease_s, last_service + model_lease_idle_release_s)`: **the grace renews on
+  activity, the lease does not**, and that asymmetry is the rule. Unlike every other swap rule this one
+  **defers rather than declines** — *"eviction waits out a quiet period, it is not a refusal"* — so the
+  caller that wanted the other model is admitted to that machine's queue, pays `queue_wait_ms`, and is
+  answered `504 queue_timeout` only past the router's own patience; the hold releases early on #333's
+  starvation floor, the guard is consulted last, and because the eviction happens at the dispatch the claim
+  is mirrored into the dispatch predicate as the `quiet` state. The lease is the half #400 did not build,
+  and it is what #386 ruling 4's ceiling and `SPEC-M4`'s prevention both need: before it a resident with
+  steady traffic renewed its own deadline on every turn and no other model with demand on that machine ever
+  got it. #414's "no acting default until a hand-over is priced" is reversed by this ruling — #413's
+  benchmark prices it and `scripts/queue_guard.py` measures it. The swap-rate cap moved from `4` to `12` on
+  #400 and stays as the backstop for pathological churn; a 12-per-`300 s` cap permits a swap every 25 s, so
+  it is looser than the lease and no longer what prevents a rotation.
 * **SPEC-M4 — a machine being asked straight back to the model its last swap dropped is recorded
   as the rotation it is, ahead of whatever else refused it (#381 Phase 1, 2026-11-18).** #333's
   own reason still rides the log line, but the request-log verdict is `rotation` and its
@@ -1135,7 +1157,8 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `model_swap_cooldown_s` | `60` | §7 — #333's ping-pong hold |
 | `model_swap_cooldown_window_s` | `300` | §7 — #333's rate window |
 | `model_swap_cooldown_max_swaps` | `12` | §7 — #333's router-caused swaps per window, now the pathological-churn backstop (#400) |
-| `model_swap_quiet_period_s` | `10` | §7 — #400's wait before a resident model is pushed out; `0` off |
+| `model_lease_idle_release_s` | `60` | §7 — the idle grace before a resident model is yielded; `0` off (#400, renamed by #478) |
+| `model_lease_s` | `180` | §7 — how long a loaded model is loaded *for*: the bound the grace never had (#478); `0` leaves the grace as the only bound |
 | `lease_shadow_enabled` | `true` | §7 — #381 Phase 1's rotation-lease verdict, record-only, and the only shadow that defaults on: the intervals a future ceiling is chosen from have to be produced by the fleet that is running, not by an operator who remembered to click (§12) |
 | `prewarm_enabled` | `false` | §7 — off until an operator asks (#334) |
 | `prewarm_interval_s` | `30` | §7 — the cadence |
