@@ -88,6 +88,9 @@ def test_pirate_replaces_the_english_copy_on_every_wrapped_page():
 
 _PLACEHOLDER = re.compile(r"%\([A-Za-z_][A-Za-z0-9_]*\)s|%\d*\.\d*[dsf]")
 _TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*)?>")
+# A ticket reference a reader can see. The lookbehind keeps HTML entities out of the count: `&#8220;`
+# is a left quote, not `#8220`.
+_TRACKER_REF = re.compile(r"(?<!&)#\d{2,}")
 
 
 def _login(client: TestClient) -> None:
@@ -777,6 +780,36 @@ def test_the_catalogs_and_the_corpus_agree_in_both_directions():
             f"{locale}: {(sorted(held - extracted)[:3], sorted(extracted - held)[:3])} "
             f"catalog vs corpus. Run `uv run python -m scripts.locale.sync`."
         )
+
+
+def test_no_reader_facing_string_quotes_the_issue_tracker():
+    r"""A message id is what a reader sees, and `#216` is not an explanation to them.
+
+    #488 swept the references out of the corpus — tooltips, page blurbs, legends, confirmation
+    questions. This is the half of that work which keeps it swept: a new tooltip ending in a ticket
+    number fails here instead of shipping, because nothing else in the pipeline notices. One number
+    reads as a version, a bug count, or a broken character, and it always spends the room a tooltip
+    could have used for the answer.
+
+    Ticket references in **Jinja comments** are unaffected and stay: they are maintainer notes, and
+    extraction never sees them, which is what makes this test able to speak absolutely.
+
+    The lookbehind is load-bearing. `&#8220;` is an HTML entity and a bare `#\d+` matches inside it, so
+    without the guard this would report a "reference" in every tooltip that quotes a word — including
+    the templates #488 itself rewrote.
+    """
+    offenders = []
+    for message in extract_mod.extract():
+        msgid = message.id
+        if not msgid:
+            continue
+        text = msgid[0] if isinstance(msgid, tuple) else msgid
+        if _TRACKER_REF.search(text):
+            where = sorted(message.locations)[0] if message.locations else ("?", 0)
+            offenders.append(f"{where[0].split('/')[-1]}:{where[1]}  {text[:110]}")
+    assert offenders == [], (
+        "reader-facing copy quotes the issue tracker (#488): \n  " + "\n  ".join(offenders)
+    )
 
 
 def test_the_pirate_catalog_keeps_every_placeholder_and_every_tag():
