@@ -82,6 +82,7 @@ from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import EvictionDecision, ResidencyHold, residency_planner
 from ..routing.scheduler import (
     QueueRefusal,
+    ResidencyStand,
     Slot,
     acquire_slot,
     queue_full_retry_after,
@@ -380,7 +381,8 @@ def _model_family(sm: ServerModel | None, path: str, model: str) -> str:
 
 async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
                                 cap_ms: int,
-                                disconnect_check: Callable[[], Awaitable[bool]] | None) -> int:
+                                disconnect_check: Callable[[], Awaitable[bool]] | None,
+                                stand: ResidencyStand | None = None) -> int:
     """Wait out a residency hold (#439), in slices, **re-asking**, and stop the moment the pair frees.
 
     #441 is why this re-asks rather than sleeping one number. The first version asked once and slept
@@ -406,6 +408,11 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
     was planned: a caller that abandons a 300 s hold after 4 s spent 4 s, and a caller released two
     seconds into its grace spent two. The fleet's residency cost is the sum of those, not the sum of
     the ceilings.
+
+    `stand` (#473 item 1) is the caller's place in the queue, stamped here with the instant it will next
+    re-ask. A machine holding its next slot for this waiter has no other way to know when the release it
+    is waiting for is due, and #400's rule is that a deadline — not a coincidence — is what re-runs a
+    held dispatcher.
     """
     started = time.monotonic()
     while True:
@@ -417,7 +424,10 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
             break
         if disconnect_check is not None and await disconnect_check():
             break
-        await asyncio.sleep(min(_HOLD_POLL_MS, cap_ms - elapsed_ms) / 1000.0)
+        pause_ms = min(_HOLD_POLL_MS, cap_ms - elapsed_ms)
+        if stand is not None:
+            stand.reask_at = time.monotonic() + pause_ms / 1000.0
+        await asyncio.sleep(pause_ms / 1000.0)
     return int((time.monotonic() - started) * 1000)
 
 
@@ -2360,6 +2370,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         #
         # A planner fault must not affect routing, same discipline as the Phase-1 instrument and the
         # shadow immediately above: on an exception the request proceeds exactly as it would have.
+        # #473 item 1 (SPEC-F2): the instant this caller's wait began. It is what a residency stand records as
+        # its place in the queue, so the ladder ranks the request by when it asked rather than by when a hold
+        # it was made to pay happened to end. Reset per candidate, like every other per-attempt fact on `ctx`
+        # (#66: a value from a candidate that was passed over must not ride onto the next one).
+        arrival_at = time.monotonic()
+        stand: ResidencyStand | None = None
+        hold_wait: Callable[[], Awaitable[None]] | None = None
         if conv is not None and ch.model is not None and ch.server.residency_enabled:
             try:
                 hold = residency_planner.hold_before_dispatch(
@@ -2385,13 +2402,34 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 ctx.residency_declined_by = hold.declined_by
                 ctx.residency_saved_ms = hold.saved_ms
                 if hold.wait_ms:
+                    # #473 item 1 (SPEC-F2): the caller takes its place in the queue **before** it pays the
+                    # hold, and pays the hold while standing there. `ResidencyStand` is what the scheduler's
+                    # `_stand_head` reads to keep that place worth having — rank decides the machine's turn,
+                    # so a freed slot does not go to lower-ranked traffic while the best-ranked candidate for
+                    # it is mid-hold on this machine. Before this, the hold was awaited here and the queue was
+                    # joined afterwards, which is how a High caller re-entered behind the medium turns it
+                    # outranks (#472's window: 7–11 conversations served on the pair first, on all ten of the
+                    # 300 s holds).
+                    stand = ResidencyStand(
+                        server_id=ch.server.id,
+                        arrived_at=arrival_at,
+                        # The hold's outer bound from *this* evaluation, which #441 warns is only an outer
+                        # bound: it is re-read on every re-ask below, and the dispatcher treats it as a
+                        # wake-up rather than a promise.
+                        until=time.monotonic() + hold.wait_ms / 1000.0,
+                        # The instant the hold is guaranteed to end, whatever the re-asks say: #439 rules a
+                        # caller that paid the ceiling is admitted. It is the outer bound on how long a
+                        # machine may reserve its next slot for this waiter.
+                        cap_at=time.monotonic() + get_settings().conv_residency_hold_cap_s,
+                    )
+
                     def _reask() -> ResidencyHold | None:
                         # #441: the wait is re-evaluated in slices, so a pair that frees early — the
                         # resident's turn completed, or its grace ran out — releases this caller then,
                         # not when the first figure said. A planner fault answers "claimable", because
                         # a residency error must never become a stalled request.
                         try:
-                            return residency_planner.hold_before_dispatch(
+                            answer = residency_planner.hold_before_dispatch(
                                 ch.server.id,
                                 ch.model,
                                 conv,
@@ -2399,16 +2437,34 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             )
                         except Exception:
                             return None
+                        if answer is not None and answer.wait_ms and stand is not None:
+                            stand.until = time.monotonic() + answer.wait_ms / 1000.0
+                        return answer
 
-                    ctx.residency_wait_ms = await _await_residency_hold(
-                        _reask,
-                        cap_ms=get_settings().conv_residency_hold_cap_s * 1000,
-                        # Same switch as the queue's own disconnect polling (#169): a deployment that
-                        # does not cancel queued callers on disconnect should not start cancelling
-                        # held ones either.
-                        disconnect_check=(request.is_disconnected
-                                          if get_settings().cancel_queued_on_disconnect else None),
-                    )
+                    async def _hold_then_open() -> None:
+                        # Awaited by `acquire_slot` after the entry is parked, so the caller's queue timeout,
+                        # its disconnect poll and its grant all start when the hold ends, not when it began.
+                        ctx.residency_wait_ms = await _await_residency_hold(
+                            _reask,
+                            cap_ms=get_settings().conv_residency_hold_cap_s * 1000,
+                            # Same switch as the queue's own disconnect polling (#169): a deployment that
+                            # does not cancel queued callers on disconnect should not start cancelling
+                            # held ones either.
+                            disconnect_check=(request.is_disconnected
+                                              if get_settings().cancel_queued_on_disconnect else None),
+                            stand=stand,
+                        )
+                        # Released, or cap-spent — #439 already rules that a caller that paid the ceiling is
+                        # admitted. Either way the stand opens, and nothing else would notice: no slot has
+                        # been freed, no probe has ended, nobody has arrived, and the waiter is the ladder's
+                        # best candidate for a free slot.
+                        stand.open = True
+                        stand.opened_at = time.monotonic()
+                        held_by = scheduler_registry.peek(ch.server.id)
+                        if held_by is not None:
+                            held_by.redispatch()
+
+                    hold_wait = _hold_then_open
                 else:
                     ctx.residency_wait_ms = 0
 
@@ -2425,9 +2481,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # single queue would have dispatched to this machine. Read-only: the waiter still queues
                 # here exactly as it did before.
                 allowed=allowed_ids,
+                # #473 item 1 (SPEC-F2): this caller's residency stand and its hold-await, so a held caller
+                # pays the hold with its place in the line already taken. Both None when no hold was owed,
+                # which is every ordinary request and every non-residency server.
+                stand=stand, hold_wait=hold_wait,
             )
-            # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
-            ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
+            # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
+            # instant a residency stand opened when there was one: #211's three windows are windows on a
+            # *slot*, and the hold this caller paid is already booked in `residency_wait_ms`. Reading it from
+            # the park would double-count the hold, which is the arithmetic #439 kept separate on purpose.
+            ctx.queue_wait_ms = int(
+                (time.monotonic() - (stand.opened_at if stand is not None else enqueue_at)) * 1000)
             # #315: the verdict the dispatcher booked on this waiter while it waited — `same` when one
             # shared backlog would have chosen this request too, otherwise the rule whose removal made
             # the two queues differ. A non-blocking grab carries none: nothing was held up.

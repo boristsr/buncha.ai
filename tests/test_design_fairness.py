@@ -236,19 +236,15 @@ async def test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_it
 
 
 # --------------------------------------------------------------------------- SPEC-F2
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-F2 (#472): 'priority decides'. Measured on a 1-slot residency-on machine with a medium "
-    "backlog queued and one High request arriving behind it: the High request is served fifth of seven, "
-    "behind four medium turns. The residency hold is awaited *before* the queue (`proxy/router.py`), so "
-    "the High caller loses the standing its rank should give it and re-enters the queue by the clock. "
-    "Same fleet, residency off: second of seven — the green control below says this is the hold's doing "
-    "and not the queue's. #473 item 1."))
 async def test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_in_play():
     """A High request is served ahead of queued medium traffic — including while a hold is in play.
 
     The ruling assumes the rotating conversations are equal priority ("A/B/C was assumed equal"); a
-    higher-priority D wins the freed slot. Today rank wins *in the queue* and loses to the hold that
-    sits in front of it.
+    higher-priority D wins the freed slot. #473 item 1 made this green: the caller now takes its place in
+    the queue **before** it pays the hold (`ResidencyStand`), and `ServerScheduler._stand_head` refuses to
+    hand a freed slot to lower-ranked traffic while the best-ranked candidate for it is mid-hold on that
+    machine. Before it, rank won *in* the queue and lost to the hold sitting in front of it — fifth of
+    seven on this rig (#472's measurement).
     """
     keys = (KeySpec(label="caller"), KeySpec(label="boss", priority=KeyPriority.high))
     async with sim_fleet(**_fleet(keys=keys)) as fleet:

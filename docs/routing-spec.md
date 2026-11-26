@@ -386,18 +386,26 @@ window did not show is the "while others wait" half.
 ### SPEC-F2 — priority outranks the machine's turn order
 
 **Rule.** [SPEC-F2](routing-principles.md).
-**Status:** contradicted, by the residency path. #473's first item is the fix.
-**Today.** Rank decides **inside** the queue, and a held High request never reaches the queue holding that
-rank: `proxy/router.py` awaits the residency hold before `acquire_slot` (#439 put it there so a hold is not
-paid for by a slot), so a held High caller re-enters by its new arrival time, behind the medium traffic it
-should outrank. `conv_residency_hold_cap_s = 300` bounds the damage without restoring the standing.
+**Status:** implemented (#473 item 1, 2026-11-27). Was contradicted by the residency path.
+**Today.** A caller that owes a residency hold is parked in the fleet's queue **first**, at its own arrival
+time, and pays the hold while standing there (`ResidencyStand`, `acquire_slot(stand=…, hold_wait=…)`).
+`ServerScheduler._stand_head` is what makes the place worth having: while the best-ranked candidate a machine
+could award is mid-hold on it, that machine's next slot is not handed to lower-ranked traffic. Three bounds
+keep the reservation a rank service rather than a stalled machine — the machine's own capability gates are
+asked first, a free waiter that outranks the held one on the ladder takes the turn, and the hold is worth at
+most one served turn on that machine, priced from the same EWMA #362's `Retry-After` drains a queue against.
+The stand binds the machine the residency decision was made against; a freed slot on another allowed machine
+still awards the waiter (#497). A held caller is still never granted a slot mid-hold — #439's reason for
+keeping the wait outside a slot is untouched — and its wait is still recorded as `residency_wait_ms`, with
+`queue_wait_ms` measured from the instant the stand opened.
 **Proves it.** `tests/test_design_fairness.py::test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_in_play`
-— **xfail (SPEC-F2)**, with the measured position in the failure text;
-`test_rank_orders_the_queue_when_no_hold_is_in_play` — **green control**, so the red test cannot be read as
-"priority is ignored". `scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by tier.
-**Measured:** simulated, 1-slot machine, medium backlog queued, one High arrival behind it: **served fifth
-of seven**, against **second of seven** on the same fleet with residency off. Live: **nodata** on the
-admin-API path — no tier column (#471); `--data-dir` sees it.
+— **green**; `test_rank_orders_the_queue_when_no_hold_is_in_play` — **green control**, the residency-off
+comparison that shows the queue's own order was never the problem.
+`scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by tier.
+**Measured:** simulated, 1-slot machine, medium backlog queued, one High arrival behind it: **second of seven**
+with residency on, against **second of seven** with residency off — the two rigs now agree. Before the fix the
+first was **fifth of seven**. Live: **nodata** on the admin-API path — no tier column (#471); `--data-dir`
+sees it.
 
 ### SPEC-F3 — the slice boundary beats the connection pin, and the re-prefill it costs is intended
 

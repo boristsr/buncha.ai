@@ -96,6 +96,54 @@ log = get_logger("scheduler")
 _seq = itertools.count()
 
 
+@dataclass
+class ResidencyStand:
+    """A caller's place in the queue while a residency hold is owed to it (#473 item 1).
+
+    SPEC-F2 says the machine's turn order must not outrank the caller's rank, and its **Decides:** line names
+    exactly this case: *"waiting for a warm machine must not cost a High caller its rank — being held is not
+    being queued afresh."* Before #473 the hold was awaited in `proxy.router` *before* `acquire_slot`, so during
+    it the caller was in no queue at all, and the place it earned by rank and arrival was decided by the clock
+    of the moment its hold ended. Measured there (#472's window): 10 of the 10 longest holds — all 300 s —
+    had 7–11 other conversations served on the same (machine, model) pair first.
+
+    A stand is a **place, not a slot**. While it is owed, this machine's dispatcher will not hand this waiter a
+    slot — the hold is paid outside the engine, and a slot granted mid-hold would be a slot paid for the hold,
+    which is the defect #439 moved the wait in front of the queue to avoid — and it will not hand that slot to a
+    *lower-ranked* waiter either, because then rank would not have decided anything. `open` is set by the caller
+    when its hold ends (or when the hold cap is spent, which #439 already ruled is an admission), and the
+    dispatcher runs again.
+
+    `server_id` is the machine the residency decision was made against, and the stand binds *that* machine
+    only: under #497 a freed slot on another allowed machine can award this waiter, and that pair has nothing
+    resident to wait for. `until` is the hold's outer bound from the latest evaluation — the same figure
+    #441 says is an outer bound on one evaluation, which is why it is re-read every re-ask and why the
+    dispatcher treats it as a wake-up, never as a promise.
+    """
+
+    server_id: int
+    arrived_at: float
+    until: float
+    # When the caller will next look at the hold. #441's release mechanism is the caller's own re-ask, and a
+    # machine holding its next slot for this waiter needs to know when that re-ask happens or it is holding
+    # blind: #400's rule is that a deadline, not a coincidence, is what wakes a held dispatcher.
+    reask_at: float = 0.0
+    # When the caller's hold ceiling is spent, which is the instant this stand is *guaranteed* to open: #439
+    # rules that a caller which paid `conv_residency_hold_cap_s` is admitted. It is the outer bound on how
+    # long any machine may hold a slot for this waiter, and the reason a rank reservation cannot become a
+    # stall: the wait it is holding for has a deadline the router already enforces.
+    cap_at: float = 0.0
+    open: bool = False
+    opened_at: float | None = None
+
+
+# The last tick a stand may be held for past its own ceiling: the caller's hold loop is inside that tick
+# when it has spent `conv_residency_hold_cap_s`, and it opens the stand and re-dispatches before it ends.
+# Holding it is what keeps the turn order honest for one poll interval; holding it any longer would make the
+# reservation the stall #165 says a guard must never become.
+STAND_DUE_GRACE_S = 0.30
+
+
 @dataclass(order=True)
 class QueueEntry:
     rank: int
@@ -138,6 +186,11 @@ class QueueEntry:
     # its slot to the machine that really freed it, and lets the proxy send the request there instead of
     # to the machine the caller happened to walk up to.
     granted_by: int = field(compare=False, default=0)
+    # #473 item 1 (SPEC-F2): the residency hold this waiter is paying **while parked here**, or None when no
+    # hold is owed — the ordinary waiter. It is what gives the waiter its place from the instant it arrived
+    # instead of from the instant its hold ended, and `ServerScheduler._stand_head` is what stops a freed slot
+    # going to lower-ranked traffic while it is owed.
+    stand: ResidencyStand | None = field(compare=False, default=None)
 
 
 class WaitQueue:
@@ -285,6 +338,10 @@ class ServerScheduler:
         # no next event coming, so the quiet deadline has to call the dispatcher itself or the waiter
         # sleeps until `queue_wait_timeout_s` ends it. One handle per machine, replaced not stacked.
         self._wake: asyncio.TimerHandle | None = None
+        # #473 item 1: the pending re-dispatch this machine owes a waiter whose residency stand is the reason
+        # its next slot is being held. Beside #400's handle, not replacing it: one machine can be waiting on
+        # a quiet period and on a held caller at the same instant.
+        self._stand_wake: asyncio.TimerHandle | None = None
 
     def headroom(self, model: str | None = None) -> int:
         free = max(0, self.max_concurrent - self.active)
@@ -298,6 +355,118 @@ class ServerScheduler:
     def queue_full(self) -> bool:
         settings = get_settings()
         return self.queued >= settings.queue_per_server_factor * self.max_concurrent
+
+    # -- residency stands (#473 item 1, SPEC-F2) ------------------------------------------------
+
+    def _stand_owed(self, entry: QueueEntry) -> bool:
+        """Is this waiter paying a residency hold **on this machine** right now?
+
+        True means the waiter is in the line but cannot be given the slot yet. The stand is bound to the
+        machine its residency decision was made against: a stand owed to machine A says nothing about machine
+        B's pair, which may have nothing resident at all, so B is free to award the same waiter (#497).
+        """
+        stand = entry.stand
+        return stand is not None and not stand.open and stand.server_id == self.server_id
+
+    def _stand_head(self, excluded: set[str] | None = None) -> tuple[QueueEntry, float] | None:
+        """The waiter this machine's next slot belongs to, when it cannot take it yet.
+
+        SPEC-F2's acting half. Rank already decides *inside* the queue (`_ladder_order`); what it did not
+        decide was the machine's turn, because a held caller was not in the queue to be ranked. So: find the
+        best-ranked candidate this machine could award and is capability-able to start; if that candidate is
+        mid-hold, and no free waiter outranks it, the slot is **its** turn and nobody below it takes the turn
+        out of order. Returns the waiter and the seconds its own figure still says it owes.
+
+        Three bounds keep this a rank service rather than a stalled machine, in the order the queue already
+        applies bounds:
+
+        * **Capability first**, the same gates the pops apply (#98's model gate, #103's probe window, #400's
+          quiet period, and the busy single-model branch's in-flight-model rule). A held waiter this machine
+          could not start even when ready is not the slot's candidate, and holding a slot for it would be the
+          #393 inversion the ladder exists to prevent.
+        * **Rivalry:** if a waiter with no hold outranks the held one on the ladder, this is not the held
+          waiter's turn and the slot goes to the free one. The hold only ever beats *lower*-ranked traffic —
+          which is all SPEC-F2 claims.
+        * **Price:** holding is worth at most one served turn on this machine — its EWMA of served latency,
+          the same figure #362's `Retry-After` drains a queue against. Past that, letting the next-ranked
+          waiter run costs the held caller one turn, which is what today's behaviour costs it anyway, and a
+          hold pinned to `conv_residency_hold_cap_s` (#441's pathology, and SPEC-H1's open question) would
+          idle a machine for a ceiling nobody ruled as machine idleness.
+        """
+        now = time.monotonic()
+        blocked = set(self.probing) | set(excluded or ())
+        busy = self.single_model_mode and bool(self.active_by_model)
+        best: QueueEntry | None = None
+        best_key: tuple[Any, ...] | None = None
+        for entry in self.wait_queue.waiting():
+            if not self._may_award(entry) or not self._stand_owed(entry):
+                continue
+            if entry.model in blocked or self._quiet_left(entry.model) > 0:
+                continue
+            if busy and entry.model not in self.active_by_model:
+                continue
+            key = self._ladder_order(entry)
+            if best is None or key < best_key:  # type: ignore[operator]
+                best, best_key = entry, key
+        if best is None or best.stand is None:
+            return None
+        rival = self._peek_head()  # the best candidate that *can* take the slot, same ladder and gates
+        if rival is not None and self._ladder_order(rival) < best_key:
+            return None
+        # How much longer this machine would have to hold the slot. Two cases, and the second is the one
+        # #473's own measurement hid: a stand whose *figure* has run out is still an owed stand, because
+        # #441's release is the caller's re-ask and that re-ask is up to one poll away. Measured here: a
+        # High waiter with 11 ms left on its figure lost the freed turn to a free medium continuation
+        # because the dispatcher had no reason to wait the poll out.
+        left = best.stand.until - now
+        if left > 0:
+            wait_s = left
+        else:
+            # The hold's figure is spent. What is left is the caller's own release, and its outer bound is the
+            # hold ceiling — which #439 rules is an admission: past `cap_at` the stand *must* open, so holding
+            # to it is bounded by a deadline the router already enforces rather than by a guess made here.
+            wait_s = max(0.0, best.stand.cap_at - now)
+            if wait_s <= 0:
+                # Past the ceiling as well: the caller's hold loop is on its final tick, and it opens the
+                # stand and re-dispatches within it. Hold that tick rather than serve out of turn.
+                wait_s = STAND_DUE_GRACE_S
+        runtime = metrics_registry.peek(self.server_id)
+        turn_ms = runtime.ewma_latency_ms if runtime is not None else None
+        price_s = (turn_ms / 1000.0) if turn_ms and turn_ms > 0 \
+            else get_settings().conv_residency_grace_s
+        if wait_s > price_s:
+            return None
+        return best, wait_s
+
+    def _arm_stand_wake(self, entry: QueueEntry, left: float) -> None:
+        """Run the dispatcher again when a held stand's figure runs out (#473 item 1).
+
+        Same shape and same reason as #400's quiet wake: a machine whose slot is being held for a waiter that
+        cannot start yet has **no event coming to fill it** — nothing in flight to release if it is idle, and
+        the residency release itself is awaited by the caller's own re-ask, which may be up to one
+        `_HOLD_POLL_MS` away. Without this the held caller would wait for its poll *and* for an unrelated
+        release, and the guard would have become the refusal #165 says it must never become. A second handle
+        beside #400's, because a machine can owe a quiet period and a residency stand at the same moment.
+        """
+        if self._stand_wake is not None:
+            self._stand_wake.cancel()
+            self._stand_wake = None
+        if self.closed or left <= 0:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # synchronous harness with no loop: a release or an enqueue will re-run the dispatcher
+        self._stand_wake = loop.call_later(left, self._dispatch_next)
+
+    def redispatch(self) -> None:
+        """Re-run this machine's dispatcher now (#473 item 1).
+
+        The door a caller uses when something it was waiting for *outside* the queue has ended — today a
+        residency hold. A waiter whose stand just opened is the ladder's best candidate for a free slot and
+        nothing else is going to notice: no slot has been released, no probe has ended, nobody has arrived.
+        """
+        self._dispatch_next()
 
     def _model_gate_closed(self, model: str) -> bool:
         """#98: a single-model server busy on some model admits only that model's requests."""
@@ -395,7 +564,8 @@ class ServerScheduler:
         if served_family:
             self.last_family = served_family
 
-    def try_acquire(self, model: str = "", family: str = "") -> bool:
+    def try_acquire(self, model: str = "", family: str = "",
+                    rank: int | None = None, user_id: int | None = None) -> bool:
         """Non-blocking slot grab (§5 step 7). Returns True if a slot was taken.
 
         A single-model server rejects a different-model grab even when slots are free:
@@ -407,6 +577,15 @@ class ServerScheduler:
         refusal — the caller falls through to `acquire_slot`'s enqueue and is dispatched
         when the deadline passes. `family` records the target's model family for #154
         drain-point affinity ("" = unclassified).
+
+        #473 item 1 adds the fourth, and it is the only one that is about *another request*: when the
+        caller tells this machine who it is (`rank`/`user_id`), a grab is refused if the ladder's best
+        candidate for the free slot is a waiter paying a residency hold here. A grab has always skipped
+        the queue, which is fine while the queue is empty by construction — a saturated machine has no
+        free slot to grab — but #400's quiet hold and a single-model deferral both leave waiters parked
+        beside free slots, and SPEC-F2 says the held one's rank is what decides that slot. Callers that
+        pass no rank (#232's prewarm, the realtime sessions' own reservation) keep the old behaviour:
+        they are not competing for the turn, and a rank they did not state cannot be compared.
         """
         if self.closed or self.active >= self.max_concurrent:
             return False
@@ -416,8 +595,25 @@ class ServerScheduler:
             return False
         if self.single_model_mode and self._model_gate_closed(model):
             return False
+        if rank is not None and self._outranked_by_stand(rank, user_id):
+            return False
         self._occupy(model, family)
         return True
+
+    def _outranked_by_stand(self, rank: int, user_id: int | None) -> bool:
+        """Would a residency-held waiter outrank this arrival for the machine's next slot (#473 item 1)?
+
+        Compares rungs only — `ladder_band`, ownership, rank — never arrival time, because the question is
+        "is somebody above me on the ladder waiting for this turn", which is #352's question and the one
+        `outranking_waiters` answers the same way. A held waiter on the *same* rung is not ahead: inside a
+        rung arrival decides, and that is fair competition, not displacement.
+        """
+        owed = self._stand_head()
+        if owed is None:
+            return False
+        mine = (ladder_band(rank), self._owner_flag(user_id), rank)
+        theirs = self._ladder_order(owed[0])[:3]
+        return theirs < mine
 
     def begin_probe(self, model: str) -> None:
         """Mark `model` as warming: grants for it are blocked until end_probe (#103)."""
@@ -453,13 +649,15 @@ class ServerScheduler:
             self.current_model = next(iter(self.active_by_model), None)
         self._dispatch_next()
 
-    def _owner_flag(self, entry: QueueEntry) -> int:
+    def _owner_flag(self, user_id: int | None) -> int:
         """0 for the server owner's waiter, 1 for everyone else — SPEC-P1's one-rung lift.
 
         It sits **inside** a rank band, never above it, so ownership orders a request against the
-        strangers on its own rung and cannot move it onto another one.
+        strangers on its own rung and cannot move it onto another one. Takes the account, not the entry,
+        so #473 item 1's `try_acquire` comparison — which has a caller, not a queued entry, in front of
+        it — compares the same rung the ladder does.
         """
-        return 0 if entry.user_id == self.owner_id else 1
+        return 0 if user_id == self.owner_id else 1
 
     def _ladder_order(self, entry: QueueEntry) -> tuple[int, int, int, float, int]:
         """The award order, ruled on 2026-11-25 (#386 comment 14113, ruling 2) and the only one (#494):
@@ -483,7 +681,7 @@ class ServerScheduler:
         owner pass before it, are both superseded by this one; the switch that chose between them is
         retired with them.
         """
-        return (ladder_band(entry.rank), self._owner_flag(entry), entry.rank,
+        return (ladder_band(entry.rank), self._owner_flag(entry.user_id), entry.rank,
                 entry.enqueue_time, entry.seq)
 
     def _may_award(self, entry: QueueEntry) -> bool:
@@ -529,9 +727,12 @@ class ServerScheduler:
         # the stash-and-repush this replaced existed only because a heap cannot be filtered without
         # draining it; a selection over one queue leaves a non-matching waiter exactly where it was, in
         # the same order. The order itself is SPEC-P1's ladder (`_ladder_order`): the rung the waiter
-        # sits on, then ownership inside that rung, then arrival.
+        # sits on, then ownership inside that rung, then arrival. A waiter whose residency stand is owed
+        # here is held back by the same mechanism, for the same reason (#473 item 1): it stays in the
+        # queue, in the same order, and is granted when its stand opens.
         return self.wait_queue.take(
-            where=lambda e: self._may_award(e) and not (exclude and e.model in exclude),
+            where=lambda e: (self._may_award(e) and not self._stand_owed(e)
+                             and not (exclude and e.model in exclude)),
             key=self._ladder_order,
         )
 
@@ -540,7 +741,8 @@ class ServerScheduler:
 
         Same order as `_pop_next`; the rescan-and-stash this replaces preserved that order by hand
         because a heap has no way to ask for a subset, and a key does."""
-        return self.wait_queue.take(where=lambda e: self._may_award(e) and e.model == model,
+        return self.wait_queue.take(where=lambda e: self._may_award(e) and e.model == model
+                                    and not self._stand_owed(e),
                                     key=self._ladder_order)
 
     def wait_facts(self, model: str, *, now: float | None = None) -> tuple[int, float]:
@@ -613,11 +815,16 @@ class ServerScheduler:
         queue and filters on `_may_award` (#497), which is the same set `_pop_next` pops from: a peek
         over only the waiters parked here would have the affinity branch prefer a family while the award
         went to a waiter from another machine, and the shadow's reason would describe a line nobody drew.
+
+        Since #473 item 1 it also skips a waiter whose residency stand is owed here: this is a peek at **who
+        can take the slot**, and a held waiter cannot. `_stand_head` is the reader that asks about held
+        waiters on purpose, and `outranking_waiters` (#352) still counts them, because "somebody above me is
+        waiting" is true of them and that is the fact #473 was opened about.
         """
         key = self._ladder_order
         best: QueueEntry | None = None
         for entry in self.wait_queue.waiting():
-            if not self._may_award(entry):
+            if not self._may_award(entry) or self._stand_owed(entry):
                 continue
             if best is None or key(entry) < key(best):
                 best = entry
@@ -635,6 +842,7 @@ class ServerScheduler:
         """
         return self.wait_queue.take(
             where=lambda e: (self._may_award(e) and e.family == family
+                             and not self._stand_owed(e)
                              and not (exclude and e.model in exclude)),
             key=self._ladder_order,
         )
@@ -714,6 +922,14 @@ class ServerScheduler:
         # a quiet deadline, because nothing inside it serves anything.
         held = self.quiet_models()
         while self.active < self.max_concurrent:
+            # #473 item 1 (SPEC-F2): rank decides the turn, so a slot is not handed to lower-ranked traffic
+            # while the best-ranked candidate for it is paying a residency hold on this machine. Read before
+            # the shadow peek: a slot this machine is deliberately holding is not a slot the shared backlog
+            # filled elsewhere, and booking `idle_fill` on it would record a missed award that never happened.
+            owed = self._stand_head(held)
+            if owed is not None:
+                self._arm_stand_wake(*owed)
+                break
             head = self._peek_head() if shadow_on else None
             alt = scheduler_registry.shared_backlog_pick(self.server_id) if shadow_on else None
             entry: QueueEntry | None = None
@@ -783,10 +999,13 @@ class ServerScheduler:
         self._wake = loop.call_later(left, self._dispatch_next)
 
     def cancel_wake(self) -> None:
-        """Drop any pending #400 re-dispatch for this machine."""
+        """Drop any pending #400 re-dispatch and any pending #473 stand re-dispatch for this machine."""
         if self._wake is not None:
             self._wake.cancel()
             self._wake = None
+        if self._stand_wake is not None:
+            self._stand_wake.cancel()
+            self._stand_wake = None
 
     def _pick_reason(self, entry: QueueEntry, head: QueueEntry | None, *, busy: bool) -> str:
         """Which of today's mechanisms handed the slot to `entry`, reported from the branch it came
@@ -1243,6 +1462,8 @@ async def acquire_slot(
     server: Server, user_id: int | None, rank: int, model: str = "", family: str = "",
     disconnect_check: Callable[[], Awaitable[bool]] | None = None,
     allowed: frozenset[int] = frozenset(),
+    stand: ResidencyStand | None = None,
+    hold_wait: Callable[[], Awaitable[None]] | None = None,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -1269,13 +1490,22 @@ async def acquire_slot(
     still *queues* on the machine it asked — that is where its depth is counted — but it no longer waits
     only there.
 
+    `stand` and `hold_wait` (#473 item 1, SPEC-F2) are how a caller pays a residency hold **while standing
+    in the queue** instead of before joining it: `stand` is its place, taken at the instant it arrived, and
+    `hold_wait` is the caller's own await of the hold, run here after the entry is parked. A standing caller
+    never takes the non-blocking grab — a slot it could not use yet would be a slot paid for the hold, which
+    is the defect #439 moved the hold in front of the queue to avoid — and `_stand_head` is what keeps that
+    place worth having while it is owed. `hold_wait` is injected rather than known here for the same reason
+    `disconnect_check` is: the residency planner is routing's other module's business, and this function's
+    job is the queue.
+
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
     `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
     """
     settings = get_settings()
     sched = scheduler_registry.get(server)
-    if sched.try_acquire(model, family):
+    if stand is None and sched.try_acquire(model, family, rank=rank, user_id=user_id):
         return Slot(sched, model)
 
     # Busy → enqueue, subject to per-server and global caps.
@@ -1290,9 +1520,13 @@ async def acquire_slot(
 
     loop = asyncio.get_running_loop()
     entry = QueueEntry(
-        rank=rank, enqueue_time=time.monotonic(), seq=next(_seq),
+        # A standing caller's place is its **arrival**, not the instant its hold ended: `enqueue_time` is the
+        # ladder's tiebreak inside a rung, and #473 item 1 is exactly the finding that a held caller re-entered
+        # by the clock. `stand.until` carries the hold's own figure; the arrival carries the rank's.
+        rank=rank, enqueue_time=(stand.arrived_at if stand is not None else time.monotonic()),
+        seq=next(_seq),
         future=loop.create_future(), user_id=user_id, model=model, family=family,
-        allowed=allowed,
+        allowed=allowed, stand=stand,
     )
     sched.enqueue(entry)
     poller: asyncio.Task[bool] | None = None
@@ -1313,6 +1547,12 @@ async def acquire_slot(
                             exc.headers, shadow=entry.shadow)
 
     try:
+        if hold_wait is not None:
+            # #473 item 1: the caller pays its residency hold here, with its place in the line already taken.
+            # Everything below — the disconnect poller, #386's queue timeout, the grant — starts when the hold
+            # ends, so the wait the caller pays for the pair and the wait it pays for a slot stay the two
+            # separate windows §11 counts them as, and a hold never spends the queue's own ceiling.
+            await hold_wait()
         try:
             if disconnect_check is None:
                 await asyncio.wait_for(entry.future, timeout=settings.queue_wait_timeout_s)

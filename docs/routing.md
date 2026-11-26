@@ -272,6 +272,23 @@ Queue bounds and drain order:
   plain global order wins again, so a family can be preferred and never monopolised.
 * **A model mid-warm-up grants nothing** (#103): even a free slot is refused while a probe is running
   for that model, because a real request landing in the swap window is refused by the engine.
+* **A caller paying a residency hold stands in the queue while it pays it (#473 item 1, SPEC-F2).**
+  #439 put the residency wait *in front of* `acquire_slot` so a held caller never occupies an engine, and
+  that placement had a cost nobody measured until #472: during the hold the caller was in no queue at all,
+  so the place its rank earned was decided by the clock of the moment the hold ended. It re-entered behind
+  the medium traffic it outranks — served **fifth of seven** on the fairness rig, against second with
+  residency off. Now `acquire_slot` is given a `ResidencyStand` and the caller's own hold-await: the waiter
+  is parked first, at its **arrival** time, and pays the hold while parked. The place is worth having because
+  `ServerScheduler._stand_head` will not hand a freed slot to lower-ranked traffic while the best-ranked
+  candidate for it is mid-hold on that machine — bounded three ways, so a reservation cannot become a stall:
+  the machine's own capability gates are asked first (a held waiter it could not start even when ready is not
+  the slot's candidate), a free waiter that outranks the held one on the ladder takes the turn, and the hold
+  is worth at most one served turn on that machine, priced from the same EWMA #362's `Retry-After` drains a
+  queue against. The stand binds the machine the residency decision was made against — a freed slot on
+  another allowed machine can still award this waiter, and that pair has nothing resident to wait for (#497).
+  Nothing else in §6 is unchanged: a standing caller is counted in `queued` like any other waiter, its hold is
+  still paid outside a slot, and the hold is still recorded in `residency_wait_ms` rather than
+  `queue_wait_ms`, which is measured from the instant the stand opened.
 
 Refusals distinguish admission from reachability, and that distinction is a measurement surface (the
 shapes and codes a client codes against are in `docs/api.md` §7):
@@ -1000,6 +1017,17 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   shortest ping-pong cycle the box produces is 1.97 s against a lease scaled to 1.80 s. The half that makes
   a rotation *visible* on an engine that cannot be asked landed earlier (#375, `SPEC-M1`); the machine to
   measure the rotation on is still #470, and `SPEC-M1`'s measured shape reports both.
+* **SPEC-F2 — rank outranks the machine's turn order, including while a residency hold is being paid
+  (#472 measured it, #473 item 1 landed it, 2026-11-27).** *"Priority decides"*: the A/B/C rotation assumes
+  equal priority, and a higher-priority arrival wins the turn — so **being held is not being queued afresh**.
+  The mechanism is §6's residency stand: the caller is parked at its arrival time before it pays the hold, and
+  `_stand_head` refuses to give a freed slot to lower-ranked traffic while the best-ranked candidate for it is
+  mid-hold on that machine. The three bounds that keep the reservation from becoming a stall — capability asked
+  first, a higher-ranked free waiter takes the turn, and the hold is worth at most one served turn priced from
+  this machine's own EWMA — are part of the rule, not tuning: without the third, a hold pinned to
+  `conv_residency_hold_cap_s` would idle a machine for a ceiling nobody ruled as machine idleness. Rank already
+  won *inside* the queue; what this rule settles is the machine's turn, which the queue could not see while the
+  held caller was not in it.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26).** The EWMAs a ranking decision is made from are the process's knowledge, so a
   boot re-reads each live server's newest `ServerMetrics` row instead of starting the ranking blind;
@@ -1073,9 +1101,10 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   protected and cost, and #439 added the half that acts: when `conv_residency_enabled` **and** the
   server's own `residency_enabled` are both on, a conversation at or above
   `conv_residency_floor_chars` keeps the (server, model) pair, and an arriving request from a
-  *different* conversation waits — **before** `acquire_slot`, so a held request never occupies an
-  engine. Nothing about the default changes: with either switch off, dispatch is byte-identical to
-  the shadow build.
+  *different* conversation waits — outside an engine slot, so a held request never occupies an engine.
+  Since #473 item 1 it waits **while standing in that machine's queue** rather than before joining it, which
+  is what keeps its rank worth something during the wait (§6, SPEC-F2). Nothing about the default changes:
+  with either switch off, dispatch is byte-identical to the shadow build.
 
   **#441 rewrote the wait itself, against a live measurement.** The first rule granted the horizon
   of #165 §3 — window plus one turn cost per missing turn — and priced the resident's turn from
