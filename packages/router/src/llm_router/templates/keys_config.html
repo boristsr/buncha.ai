@@ -76,19 +76,19 @@
            endpoint interpolates as one value rather than sitting in the body as literal text, for the
            reason `server_edits.html` records: a path a word rule could reach is a URL waiting to break. #}
         <small class="hint">
-          {% trans trimmed count=catalog | length, endpoint=base_url ~ "/v1/models" %}{{ count }} model this key can route to — the same list <code>GET {{ endpoint }}</code> answers for it, so an id here is an id the key resolves rather than one it 404s on (#350). It is the key's set, not yours: viewing someone else's key offers what <em>that</em> credential reaches.{% pluralize %}{{ count }} models this key can route to — the same list <code>GET {{ endpoint }}</code> answers for it, so an id here is an id the key resolves rather than one it 404s on (#350). It is the key's set, not yours: viewing someone else's key offers what <em>that</em> credential reaches.{% endtrans %}
+          {% trans trimmed count=catalog | length, endpoint=base_url ~ "/v1/models" %}{{ count }} model this key can route to — the same list <code>GET {{ endpoint }}</code> answers for it, so an id here is an id the key resolves rather than one it 404s on. It is the key's set, not yours: viewing someone else's key offers what <em>that</em> credential reaches.{% pluralize %}{{ count }} models this key can route to — the same list <code>GET {{ endpoint }}</code> answers for it, so an id here is an id the key resolves rather than one it 404s on. It is the key's set, not yours: viewing someone else's key offers what <em>that</em> credential reaches.{% endtrans %}
         </small>
       </label>
     {% else %}
       <p class="hint">
-        {% trans trimmed %}This key routes to no models right now, so the snippets print the <code>MODEL_ID</code> placeholder. A key reaches what its owner owns or has been shared (#10.3); nothing live qualifies for it at the moment.{% endtrans %}
+        {% trans trimmed %}This key routes to no models right now, so the snippets print the <code>MODEL_ID</code> placeholder. A key reaches what its owner owns or has been shared with it; nothing live qualifies for it at the moment.{% endtrans %}
       </p>
     {% endif %}
     <label><input type="checkbox" name="include_models" value="1"
                   {% if include_models %}checked{% endif %}>
       {% trans %}Write this key's model ids into OpenCode's <code>models</code> block{% endtrans %}</label>
     <small class="hint">
-      {% trans trimmed %}OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only thing its picker can offer — without it a pasted <code>opencode.json</code> connects but lists no models (#350). Off by default: the snippets stay exactly as #123 wrote them until you ask for the list. The flags come from the router's own capability verdict (#64), and a capability nobody reported is left out rather than written <code>false</code>. The window size is deliberately omitted — OpenCode's <code>limit</code> needs both a context and an output figure, and no engine reports its maximum output, so a half-filled <code>limit</code> would drop the model from the picker entirely.{% endtrans %}
+      {% trans trimmed %}OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only thing its picker can offer — without it a pasted <code>opencode.json</code> connects but lists no models. Off by default: the snippets stay exactly as written until you ask for the list. The flags come from the router's own capability verdict, and a capability nobody reported is left out rather than written <code>false</code>. The window size is deliberately omitted — OpenCode's <code>limit</code> needs both a context and an output figure, and no engine reports its maximum output, so a half-filled <code>limit</code> would drop the model from the picker entirely.{% endtrans %}
     </small>
     <label><input type="checkbox" name="include_params" value="1"
                   {% if include_params %}checked{% endif %}>
@@ -96,7 +96,7 @@
     <button type="submit">{% trans %}Apply{% endtrans %}</button>
   </form>
   <p class="muted">
-    {% trans trimmed %}Snippets use <code>{{ base_url }}</code> — the <code>public_url</code> setting when set, otherwise the host you are browsing as, the same rule behind the tunnel agent's <code>ROUTER_URL</code>. Pinned params are the per-model defaults kept on the <a href="/model-params">Params</a> page (#150); injecting them writes into the snippet what the router would fill in anyway, so a client can change it locally. Off by default, and a model with no pinned params renders identical snippets either way — the router applies its defaults at request time regardless.{% endtrans %}
+    {% trans trimmed %}Snippets use <code>{{ base_url }}</code> — the <code>public_url</code> setting when set, otherwise the host you are browsing as, the same rule behind the tunnel agent's <code>ROUTER_URL</code>. Pinned params are the per-model defaults kept on the <a href="/model-params">Params</a> page; injecting them writes into the snippet what the router would fill in anyway, so a client can change it locally. Off by default, and a model with no pinned params renders identical snippets either way — the router applies its defaults at request time regardless.{% endtrans %}
   </p>
 
   <p><a href="/keys">&larr; {% trans %}Client Keys{% endtrans %}</a></p>

@@ -398,12 +398,12 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
         # translation move it at all.
         "users.html": ["{% trans name=u.username %}Disable {{ name }}? Their servers leave routing "
                        "and their client keys are refused, and they cannot create or enable "
-                       "anything new (#292). Nothing is written to their servers, so reactivating "
+                       "anything new. Nothing is written to their servers, so reactivating "
                        "brings back exactly what they had enabled. They still sign in and manage "
                        "what they own.{% endtrans %}",
                        "{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their "
                        "servers and virtual profiles are tombstoned, and request history is kept. "
-                       "It cannot be restored (#294).{% endtrans %}",
+                       "It cannot be restored.{% endtrans %}",
                        "{% trans name=inv.name or inv.code %}Expire invite {{ name }} now?{% endtrans %}"],
         # #391 wrapped this one too, so the attribute carries the trans block rather than the bare
         # sentence — the same shape `keys.html` above. The public id still travels with the question,
@@ -416,7 +416,7 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
         # interpolation reads clearer that way — so the attribute carries the call, exactly as
         # `keys.html` above carries its trans block. The sentence is unchanged either way, which is
         # all this guard has ever asked.
-        "profile.html": ["{{ _('Delete this account? It cannot be restored (#294).') }}"],
+        "profile.html": ["{{ _('Delete this account? It cannot be restored.') }}"],
     }
     for template, sentences in expected.items():
         found = _template_confirms(template)

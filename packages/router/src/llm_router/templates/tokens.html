@@ -24,16 +24,16 @@
     <p class="hint">
       {% if minted.expires_at %}
         {% trans trimmed when=minted.expires_at.strftime('%Y-%m-%d %H:%M') %}It stops authenticating on
-        {{ when }} UTC (<code>expires_in_days</code>, #60) — an agent that keeps sending it then gets
+        {{ when }} UTC (the <code>expires_in_days</code> setting) — an agent that keeps sending it then gets
         401, and this page shows the row as expired.{% endtrans %}
       {% else %}
         {% trans trimmed %}It has no expiry: it authenticates until you revoke it below. A time-boxed
-        token is the safer thing to hand to a program, and #60's expiry is enforced at auth rather than
+        token is the safer thing to hand to a program, and the expiry is enforced at auth rather than
         merely reported.{% endtrans %}
       {% endif %}
       {% trans trimmed %}An agent holding it acts as <strong>your</strong> account, with your rights over
       the servers and keys you own. It cannot reach the admin-only surfaces — settings, users, config
-      import (#243/#336) — unless this account is an administrator.{% endtrans %}
+      import — unless this account is an administrator.{% endtrans %}
     </p>
   {% endif %}
 
@@ -58,7 +58,7 @@
                step="1">
         <small class="hint">{% trans trimmed days=default_days %}1 to 3650, {{ days }} by default. Blank
           means no expiry — revoke it yourself when the agent is finished. An expired token answers 401 at
-          auth (#60), it is not merely reported.{% endtrans %}</small>
+          auth, it is not merely reported.{% endtrans %}</small>
       </label>
       <button type="submit">{% trans %}Mint token{% endtrans %}</button>
     </form>
@@ -75,12 +75,12 @@
     <table class="data">
       <thead>
         <tr>
-          <th title="{{ _('The label you gave the token. The token itself is shown once, at mint, and cannot be read back (#247).') }}">{% trans %}Name{% endtrans %}</th>
-          <th title="{{ _('When the token was minted, in UTC; your browser shows local time once JavaScript runs (#40).') }}">{% trans %}Created{% endtrans %}</th>
-          <th title="{{ _('The last admin API call that authenticated with this token (#60 bookkeeping). `never` means nothing has used it since it was minted — it is still live and still able to call.') }}">{% trans %}Last used{% endtrans %}</th>
-          <th title="{{ _('When it stops authenticating (#60). `never` means no expiry was set, so revoking here is the only way to retire it. Enforced at auth: an expired token answers 401, and it is listed below as expired rather than silently kept.') }}">{% trans %}Expires{% endtrans %}</th>
-          <th title="{{ _('Which account minted this token (#60). `you` is the ordinary case; a username here means an administrator minted it for you, which is the dedicated-operator pattern the admin guide recommends, and the audit trail survives.') }}">{% trans %}Minted by{% endtrans %}</th>
-          <th title="{{ _('Whether the token still authenticates. `active` means its expiry has not passed. `retired` means the account changed its password with `Require all clients to log in again` (#288), which stops every credential minted before that change — the row is kept so you can see the credential that is failing rather than only reading a 401 in somebody\'s log. An expired token is listed below instead.') }}">{% trans %}Status{% endtrans %}</th>
+          <th title="{{ _('The label you gave the token. The token itself is shown once, at mint, and cannot be read back.') }}">{% trans %}Name{% endtrans %}</th>
+          <th title="{{ _('When the token was minted, in UTC; your browser shows local time once JavaScript runs.') }}">{% trans %}Created{% endtrans %}</th>
+          <th title="{{ _('The last admin API call that authenticated with this token. `never` means nothing has used it since it was minted — it is still live and still able to call.') }}">{% trans %}Last used{% endtrans %}</th>
+          <th title="{{ _('When it stops authenticating. `never` means no expiry was set, so revoking here is the only way to retire it. Enforced at auth: an expired token answers 401, and it is listed below as expired rather than silently kept.') }}">{% trans %}Expires{% endtrans %}</th>
+          <th title="{{ _('Which account minted this token. `you` is the ordinary case; a username here means an administrator minted it for you, which is the dedicated-operator pattern the admin guide recommends, and the audit trail survives.') }}">{% trans %}Minted by{% endtrans %}</th>
+          <th title="{{ _('Whether the token still authenticates. `active` means its expiry has not passed. `retired` means the account changed its password with `Require all clients to log in again`, which stops every credential minted before that change — the row is kept so you can see the credential that is failing rather than only reading a 401 in somebody\'s log. An expired token is listed below instead.') }}">{% trans %}Status{% endtrans %}</th>
           <th></th>
         </tr>
       </thead>
@@ -103,7 +103,7 @@
                  token cannot tell the operator two stories. Retired rows stay in this table — the row
                  is still the thing you revoke — but they do not read as live. #}
               {% if t.retired %}<span class="status status-offline"
-                  title="{{ _('Stopped by a password change that ticked `Require all clients to log in again` (#288). Mint a replacement above; revoke this row when nobody needs it.') }}">{% trans %}retired{% endtrans %}</span>
+                  title="{{ _('Stopped by a password change that ticked `Require all clients to log in again`. Mint a replacement above; revoke this row when nobody needs it.') }}">{% trans %}retired{% endtrans %}</span>
               {% else %}<span class="status status-online">{% trans %}active{% endtrans %}</span>{% endif %}
             </td>
             <td>
@@ -126,7 +126,7 @@
   {% if dead_tokens %}
     <h2>{% trans %}Expired tokens{% endtrans %}</h2>
     <p class="muted">
-      {% trans trimmed %}Past their expiry (#60), so they authenticate nothing. Kept visible so a stale
+      {% trans trimmed %}Past their expiry, so they authenticate nothing. Kept visible so a stale
       credential an agent is still sending is something you can see instead of a 401 in somebody's log;
       revoking the row here removes it.{% endtrans %}
     </p>
@@ -136,8 +136,8 @@
           <th title="{{ _('The label the token had.') }}">{% trans %}Name{% endtrans %}</th>
           <th title="{{ _('When it was minted, in UTC.') }}">{% trans %}Created{% endtrans %}</th>
           <th title="{{ _('The last call that authenticated with it, in UTC. A `never` here means the token was never used at all.') }}">{% trans %}Last used{% endtrans %}</th>
-          <th title="{{ _('The moment it stopped authenticating (#60).') }}">{% trans %}Expired{% endtrans %}</th>
-          <th title="{{ _('Which account minted it (#60).') }}">{% trans %}Minted by{% endtrans %}</th>
+          <th title="{{ _('The moment it stopped authenticating.') }}">{% trans %}Expired{% endtrans %}</th>
+          <th title="{{ _('Which account minted it.') }}">{% trans %}Minted by{% endtrans %}</th>
           <th title="{{ _('Expired: the token answers 401, and only revoking this row clears it from the list.') }}">{% trans %}Status{% endtrans %}</th>
           <th></th>
         </tr>
@@ -170,9 +170,9 @@
   <h2>{% trans %}What this page cannot do{% endtrans %}</h2>
   <p class="hint">
     {% trans trimmed %}Revoking here retires an agent token; it cannot sign this browser out, because the
-    browser holds a session cookie and that is a different credential (#247). To evict signed-in browsers,
+    browser holds a session cookie and that is a different credential. To evict signed-in browsers,
     change your password on <a href="/profile">Profile</a> — that refuses every session issued before the
-    change, and ticks <em>Require all clients to log in again</em> (#288) to retire the tokens and keys
+    change, and ticks <em>Require all clients to log in again</em> to retire the tokens and keys
     issued before it as well, which is when this page becomes the place you get the replacements.{% endtrans %}
     {% if not user.is_admin %}
       {% trans trimmed %}Minting a token for <em>another</em> account is an administrator's action,

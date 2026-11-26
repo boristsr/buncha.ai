@@ -40,15 +40,15 @@
       {% if minted.expires_at %}
         {% trans trimmed expires=minted.expires_at.strftime('%Y-%m-%d %H:%M') %}It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
         acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
-        on <em>their</em> Tokens page (#206), while <code>created_by</code> keeps recording that you minted
-        it (#60). It stops authenticating on {{ expires }} UTC (<code>expires_in_days</code>, #60), and
+        on <em>their</em> Tokens page, while <code>created_by</code> keeps recording that you minted
+        it. It stops authenticating on {{ expires }} UTC (the <code>expires_in_days</code> setting), and
         their Tokens page then lists the row as expired. Hand the value to the operator over a channel of
         theirs, not through this page again: nobody can read it back.{% endtrans %}
       {% else %}
         {% trans trimmed %}It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
         acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
-        on <em>their</em> Tokens page (#206), while <code>created_by</code> keeps recording that you minted
-        it (#60). It has no expiry: it authenticates until they revoke it — a time-boxed token is the safer
+        on <em>their</em> Tokens page, while <code>created_by</code> keeps recording that you minted
+        it. It has no expiry: it authenticates until they revoke it — a time-boxed token is the safer
         thing to hand to a program. Hand the value to the operator over a channel of theirs, not through this
         page again: nobody can read it back.{% endtrans %}
       {% endif %}
@@ -100,9 +100,9 @@
           <th title="{% trans trimmed %}The account's id. It is what the API addresses this account by, and it is never reused: a deleted account keeps its id, so its request history stays attributed.{% endtrans %}">{% trans %}ID{% endtrans %}</th>
           <th title="{% trans trimmed %}The name they sign in with, and the name other accounts see on shared servers. Names are unique among live accounts only — a deleted account's name is free again, but its old rows still read with the old account's id beside it.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
           <th title="{% trans trimmed %}Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
-          <th title="{% trans trimmed %}Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it (#141). The last active admin cannot be demoted.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
-          <th title="{% trans trimmed %}Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it (#292). Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
-          <th title="{% trans trimmed %}Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password (#294) — that is the privacy path, and a disabled account can reach it. Mint agent token hands out an admin API token that acts as this account (#347): its value prints once and nobody can read it back, and afterwards only that account sees the row (#206), while `created_by` records that you minted it (#60).{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
+          <th title="{% trans trimmed %}Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it. The last active admin cannot be demoted.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
+          <th title="{% trans trimmed %}Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it. Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+          <th title="{% trans trimmed %}Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password — that is the privacy path, and a disabled account can reach it. Mint agent token hands out an admin API token that acts as this account: its value prints once and nobody can read it back, and afterwards only that account sees the row, while `created_by` records that you minted it.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -127,10 +127,10 @@
                    English — the three strings below were copy the sweep had simply never looked at. #}
                 {% set act_note = {
                   'credential_revocation': _('Their scripts and inference clients answer 401 until they mint new credentials. The rows are kept, so request history and per-key statistics still read.'),
-                  'account_disabled': _('Their servers are out of routing and their client keys are refused (#292), and they cannot create or enable anything new. Nothing was written to their servers, so reactivating brings back exactly what their owner had enabled.'),
-                  'account_enabled': _('Their enabled servers and client keys work again (#292). Servers their owner switched off stay off, which is theirs to put back.')
+                  'account_disabled': _('Their servers are out of routing and their client keys are refused, and they cannot create or enable anything new. Nothing was written to their servers, so reactivating brings back exactly what their owner had enabled.'),
+                  'account_enabled': _('Their enabled servers and client keys work again. Servers their owner switched off stay off, which is theirs to put back.')
                 }.get(revoked.kind) %}
-                <span class="tag {{ 'tag-warn' if revoked.kind in ('account_disabled', 'account_enabled') }}" title="{% trans actor=revoked.actor_name, kind=revoked.kind_label, at=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}{{ actor }} (an administrator) recorded {{ kind }} on {{ at }}: {{ changes }}.{% endtrans %}{% if act_note %} {{ act_note }}{% elif revoked.kind is none %} {% trans %}The router did not record which act this row was — the column arrived with #292 — so it is named as recorded rather than guessed at.{% endtrans %}{% endif %}">{{ revoked.kind_label }}</span>
+                <span class="tag {{ 'tag-warn' if revoked.kind in ('account_disabled', 'account_enabled') }}" title="{% trans actor=revoked.actor_name, kind=revoked.kind_label, at=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}{{ actor }} (an administrator) recorded {{ kind }} on {{ at }}: {{ changes }}.{% endtrans %}{% if act_note %} {{ act_note }}{% elif revoked.kind is none %} {% trans %}The router did not record which act this row was — the column is newer than the row — so it is named as recorded rather than guessed at.{% endtrans %}{% endif %}">{{ revoked.kind_label }}</span>
               {% endif %}
             </td>
             <td>{{ u.email if u.email else '—' }}</td>
@@ -145,7 +145,7 @@
                 <button type="submit" class="link">{% if u.is_admin %}{% trans %}revoke admin{% endtrans %}{% else %}{% trans %}make admin{% endtrans %}{% endif %}</button>
               </form>
               <form method="post" action="/users/{{ u.id }}/toggle-active" class="inline"
-                    {% if u.is_active %}data-confirm="{% trans name=u.username %}Disable {{ name }}? Their servers leave routing and their client keys are refused, and they cannot create or enable anything new (#292). Nothing is written to their servers, so reactivating brings back exactly what they had enabled. They still sign in and manage what they own.{% endtrans %}"
+                    {% if u.is_active %}data-confirm="{% trans name=u.username %}Disable {{ name }}? Their servers leave routing and their client keys are refused, and they cannot create or enable anything new. Nothing is written to their servers, so reactivating brings back exactly what they had enabled. They still sign in and manage what they own.{% endtrans %}"
                     {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{% if u.is_active %}{% trans %}disable{% endtrans %}{% else %}{% trans %}enable{% endtrans %}{% endif %}</button>
@@ -156,7 +156,7 @@
                  open. The confirm names what the click prints, since that value exists once (#247). A
                  disabled account is refused below — minting is a create, and #292 parks its creates. #}
               <details class="stats-more">
-                <summary title="{% trans trimmed %}Mint an admin API token for this account (#347): the token acts as them, and only they can list the row afterwards (#206). An account marked disabled is refused (#292).{% endtrans %}">{% trans %}agent token{% endtrans %}</summary>
+                <summary title="{% trans trimmed %}Mint an admin API token for this account: the token acts as them, and only they can list the row afterwards. An account marked disabled is refused.{% endtrans %}">{% trans %}agent token{% endtrans %}</summary>
                 <form method="post" action="/users/{{ u.id }}/mint-token" class="inline"
                       data-confirm="{% trans name=u.username %}Mint an agent token for {{ name }}? Its value is shown once and cannot be read back. It acts as that account, with its rights over the servers and keys it owns.{% endtrans %}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -164,14 +164,14 @@
                   <label>{% trans %}Days{% endtrans %}
                     <input type="number" name="expires_in_days" value="{{ default_days }}" min="1"
                            max="3650" step="1"
-                           title="{% trans %}1 to 3650 days (#60); blank means no expiry{% endtrans %}">
+                           title="{% trans %}1 to 3650 days; blank means no expiry{% endtrans %}">
                   </label>
                   <button type="submit">{% trans %}Mint{% endtrans %}</button>
                 </form>
               </details>
               {% if u.id != user.id %}
                 <form method="post" action="/users/{{ u.id }}/delete" class="inline"
-                      data-confirm="{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored (#294).{% endtrans %}">
+                      data-confirm="{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored.{% endtrans %}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="link danger">{% trans %}delete{% endtrans %}</button>
                 </form>
@@ -193,9 +193,9 @@
         <tr>
           <th title="{% trans trimmed %}The account's id, unchanged by deletion — this is what makes a deleted account's old request rows traceable.{% endtrans %}">{% trans %}ID{% endtrans %}</th>
           <th title="{% trans trimmed %}A tombstone label built from the account's id plus random text — `deleted-ID-random` — not the name they signed up with: deletion replaces it, so the name is free for someone else to take and the id column beside it is the only reliable identifier.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
-          <th title="{% trans trimmed %}Always an em dash: deletion clears the stored address (#80), so nothing here can be used to contact or identify the account.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
+          <th title="{% trans trimmed %}Always an em dash: deletion clears the stored address, so nothing here can be used to contact or identify the account.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
           <th title="{% trans trimmed %}Always `no`: deletion clears admin as well, so a deleted account cannot have been an admin of anything after the fact. Kept for the same shape as the live table.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
-          <th title="{% trans trimmed %}Deleted: no sign-in, keys revoked, servers tombstoned, and its request history and server metrics retained for analytics (#80).{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+          <th title="{% trans trimmed %}Deleted: no sign-in, keys revoked, servers tombstoned, and its request history and server metrics retained for analytics.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -218,7 +218,7 @@
                    and it could not have dropped the `: ` that follows it. Same rendered English; the
                    pair is two messages now. #}
                 {% if ended.actor_name == 'self' %}
-                  <span class="tag" title="{% trans actor=ended.actor_name, kind=ended.kind_label, at=ended.at.strftime('%Y-%m-%d %H:%M'), changes=ended.changes | join('; '), uid=u.id %}{{ actor }} recorded {{ kind }} on {{ at }} — this account erased itself, from its own Profile page and with its password (#294), so there is no administrator to contact: {{ changes }}. Request history stays attributed to id {{ uid }}.{% endtrans %}">{{ ended.kind_label }}</span>
+                  <span class="tag" title="{% trans actor=ended.actor_name, kind=ended.kind_label, at=ended.at.strftime('%Y-%m-%d %H:%M'), changes=ended.changes | join('; '), uid=u.id %}{{ actor }} recorded {{ kind }} on {{ at }} — this account erased itself, from its own Profile page and with its password, so there is no administrator to contact: {{ changes }}. Request history stays attributed to id {{ uid }}.{% endtrans %}">{{ ended.kind_label }}</span>
                 {% else %}
                   <span class="tag" title="{% trans actor=ended.actor_name, kind=ended.kind_label, at=ended.at.strftime('%Y-%m-%d %H:%M'), changes=ended.changes | join('; '), uid=u.id %}{{ actor }} recorded {{ kind }} on {{ at }}: {{ changes }}. Request history stays attributed to id {{ uid }}.{% endtrans %}">{{ ended.kind_label }}</span>
                 {% endif %}
@@ -239,8 +239,8 @@
       <thead>
         <tr>
           <th title="{% trans trimmed %}The name they asked for. It is not yet theirs: approving creates the account, and a name someone else took in the meantime makes approval fail rather than overwrite.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
-          <th title="{% trans trimmed %}What they gave, if anything. The router sends no mail, so approving does not confirm an address — it only creates the account (#39). An em dash means none was given.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
-          <th title="{% trans trimmed %}When the request arrived, in UTC; your browser shows local time once JavaScript runs (#40).{% endtrans %}">{% trans %}Requested{% endtrans %}</th>
+          <th title="{% trans trimmed %}What they gave, if anything. The router sends no mail, so approving does not confirm an address — it only creates the account. An em dash means none was given.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
+          <th title="{% trans trimmed %}When the request arrived, in UTC; your browser shows local time once JavaScript runs.{% endtrans %}">{% trans %}Requested{% endtrans %}</th>
           <th title="{% trans trimmed %}Approve creates the account with the password they already chose — you never see it — as a non-admin. Deny drops the request; they can sign up again, and a code they were given would have skipped this queue entirely.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>
@@ -354,7 +354,7 @@
           <th title="{% trans trimmed %}Read in that order: `used` once its uses are spent, `expired` once its date has passed, `active` otherwise. A code that ran out of uses before its date reads `used` rather than `expired` — spending the last use is what ended it.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans trimmed %}Sign-ups taken against the code, out of how many it was allowed. The count only moves on a successful sign-up, so a rejected or duplicate attempt leaves it alone.{% endtrans %}">{% trans %}Uses{% endtrans %}</th>
           <th title="{% trans trimmed %}The accounts that signed up with this code. An em dash means nobody has used it yet, which is not the same as it being spent or expired.{% endtrans %}">{% trans %}Signed up{% endtrans %}</th>
-          <th title="{% trans trimmed %}When the code stops working, in UTC; your browser shows local time once JavaScript runs (#40). A code past this date is refused even if it still has uses left, and even when public sign-up is closed.{% endtrans %}">{% trans %}Expires{% endtrans %}</th>
+          <th title="{% trans trimmed %}When the code stops working, in UTC; your browser shows local time once JavaScript runs. A code past this date is refused even if it still has uses left, and even when public sign-up is closed.{% endtrans %}">{% trans %}Expires{% endtrans %}</th>
           <th title="{% trans trimmed %}End the code now, before its date: it stops accepting sign-ups immediately and stays listed with its history. Offered only while the code is still active — a spent or expired code has nothing left to end.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>

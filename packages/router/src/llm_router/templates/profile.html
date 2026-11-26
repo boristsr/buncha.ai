@@ -32,10 +32,10 @@
     </label>
     <small class="hint">{% trans trimmed %}Only the languages this router has a message catalog for are
       offered. A message that language has not translated is shown in English, so a partly translated
-      language is a working page rather than a blank one (#353).{% endtrans %}</small>
+      language is a working page rather than a blank one.{% endtrans %}</small>
     <button type="submit">{% trans %}Save language{% endtrans %}</button>
     <p class="hint">{% trans trimmed %}Numbers and times keep their current formatting: this changes the
-      words, not the number separators or the local-time rewriting (#112, #40).{% endtrans %}</p>
+      words, not the number separators or the local-time rewriting.{% endtrans %}</p>
   </form>
   <h2>{% trans %}Change password{% endtrans %}</h2>
   {% if revoked %}
@@ -58,11 +58,11 @@
          reword could not be checked against the page. `iso_utc` and the `strftime` stay calls in the
          variable list rather than in the body, so the `<time>` element still renders the same bytes. #}
       {% if revoked.kind == 'credential_revocation' %}
-        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) invalidated this account's credentials on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. Mint a new client key on the Keys page and a new agent token on the Tokens page (#347), then hand the new values back out. From a script, that mint is <code>POST /admin/api/v1/tokens</code>.{% endtrans %}
+        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) invalidated this account's credentials on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. Mint a new client key on the Keys page and a new agent token on the Tokens page, then hand the new values back out. From a script, that mint is <code>POST /admin/api/v1/tokens</code>.{% endtrans %}
       {% elif revoked.kind == 'account_disabled' %}
-        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) deactivated this account on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. You can still sign in and manage what you own; nothing you own routes, and only an administrator can reactivate the account. Nothing was written to your servers, so the ones you had enabled route again by themselves (#292).{% endtrans %}
+        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) deactivated this account on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. You can still sign in and manage what you own; nothing you own routes, and only an administrator can reactivate the account. Nothing was written to your servers, so the ones you had enabled route again by themselves.{% endtrans %}
       {% elif revoked.kind == 'account_enabled' %}
-        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) reactivated this account on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. Your enabled servers and client keys work again. Servers you switched off stay off — those are yours to put back (#194).{% endtrans %}
+        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) reactivated this account on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. Your enabled servers and client keys work again. Servers you switched off stay off — those are yours to put back.{% endtrans %}
       {% else %}
         {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) recorded an act on this account, on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}.{% endtrans %}
       {% endif %}
@@ -109,7 +109,7 @@
     <code>Authorization: Bearer &lt;token&gt;</code> against <code>/admin/api/v1</code>, to register
     servers or mint client keys. Not the <code>sk-lr-…</code> values on the <a href="/keys">Keys</a> page,
     which authenticate inference requests to <code>/v1</code>. A token is shown once and cannot be read
-    back (#247); it expires when #60's expiry passes, or when you revoke it.{% endtrans %}
+    back; it expires when its own expiry passes, or when you revoke it.{% endtrans %}
   </p>
   <h2>{% trans %}Delete my account{% endtrans %}</h2>
   {# #294: the privacy path, and the reason #292 keeps a deactivated account able to sign in. A
@@ -122,12 +122,12 @@
      learning it from a disabled control is better than learning it from a 400. #}
   {% if can_erase %}
     <form method="post" action="/profile/delete" class="card"
-          data-confirm="{{ _('Delete this account? It cannot be restored (#294).') }}">
+          data-confirm="{{ _('Delete this account? It cannot be restored.') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <p class="hint">{{ erase_consequence }}</p>
       <p class="hint">{% trans trimmed %}A <strong>deactivated</strong> account can do this too, and this
         is how it removes its own records: a suspension stops its fleet and leaves its rows in place, and
-        only an administrator can lift it (#292).{% endtrans %}</p>
+        only an administrator can lift it.{% endtrans %}</p>
       <label>{% trans %}Your password (required, to confirm this is you and not a borrowed credential){% endtrans %}
         <input type="password" name="password" autocomplete="current-password" required>
       </label>
@@ -138,7 +138,7 @@
       <button type="submit" class="btn-danger">{% trans %}Delete my account{% endtrans %}</button>
       <p class="hint">{% trans trimmed %}Your browsers are signed out by this request, and every
         credential of this account stops authenticating: admin API tokens, client keys, and your tunnel
-        agents' connections (#168).{% endtrans %}</p>
+        agents' connections.{% endtrans %}</p>
     </form>
   {% else %}
     <p class="flash flash-warn">{{ erase_refusal }}</p>
