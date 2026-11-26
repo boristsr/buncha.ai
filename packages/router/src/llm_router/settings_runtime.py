@@ -77,6 +77,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_shadow_enabled": (bool, None, None),  # #165 shadow kill switch, read per dispatch
     "conv_residency_floor_chars": (int, 1_024, 4_194_304),  # #165 residency floor (canonical chars)
     "conv_residency_window_s": (int, 1, 3600),  # #441 absolute run of ownership per conversation
+    # #480: the same run counted in **replies**, and the minimum a run gets before a slice may end it.
+    # Both are read per dispatch, like the window beside them: the slice is the earlier of the clock
+    # above and `conv_residency_slice_replies` turns, and it never fires below the floor.
+    "conv_residency_slice_replies": (int, 1, 1_000),  # #480 replies a conversation may take per slice
+    "conv_residency_slice_floor_replies": (int, 0, 100),  # #480 replies a run must get before it yields
     "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the SHADOW horizon (#441)
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
     "conv_residency_grace_s": (int, 0, 3600),  # #441 claim kept while the resident thinks (0 = release now)

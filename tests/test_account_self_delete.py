@@ -694,8 +694,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #478 renamed #400's `model_swap_quiet_period_s` as `model_lease_idle_release_s` and added
     # `model_lease_s`, its ceiling, to (134, 110): the retired name stayed a field so a stored value is
     # still read, but left the runtime set, which gains the two ruled knobs instead.
+    # #480's slice replies and slice floor took it to (136, 112): a bound on the residency behaviour an
+    # operator has already switched on, so both halves are tunable without a restart.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (134, 110)
+    assert (fields, runtime) == (136, 112)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

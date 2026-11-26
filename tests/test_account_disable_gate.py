@@ -1045,8 +1045,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # ceiling it never had, `model_lease_s`, taking it to (134, 110): two fields, and the runtime set
     # grows by one because the retired name left it (it is read at startup, never written) while the two
     # ruled knobs joined it.
+    # #480 added the reply half of the residency slice and its floor, to (136, 112): both
+    # runtime-editable, because a slice bounds a behaviour an operator has already switched on rather
+    # than adding one.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (134, 110)
+    assert (fields, runtime) == (136, 112)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

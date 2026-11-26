@@ -1026,14 +1026,30 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
     `residency_declined_by` naming `grace-elapsed`. Defending a warm prefix, right now, against the
     arrival that is actually here, for a conversation that has not come back, is a trade that
     conversation already refused.
-  * **Ownership is bounded absolutely, and the bound yields.** `conv_residency_window_s` is how long one
-    conversation may hold a pair in an unbroken run, measured from when it *took* it — not a base its
-    turn cost inflates. This is the guarantee that a busy agent eventually yields: its grace renews on
-    every arrival, so without an absolute ceiling one conversation could hold a machine forever in
-    instalments. Past the boundary the pair stops being defended *for* that conversation, including
-    while its turn is still running: an arrival is refused the hold there and then, names itself
-    `window-elapsed`, and queues behind the turn in flight — ahead of the owner's next turn, which is
-    the yield. The turn already running is still never cut off.
+  * **Ownership is bounded by a slice, and the slice yields.** A conversation's run of service on a pair
+    ends at the **earlier** of `conv_residency_window_s` (60) and `conv_residency_slice_replies` (8)
+    replies, and never before `conv_residency_slice_floor_replies` (3) — measured from when it *took* the
+    pair, not a base its turn cost inflates. This is the guarantee that a busy agent eventually yields:
+    its grace renews on every arrival, so without an absolute ceiling one conversation could hold a
+    machine forever in instalments. Past the boundary the pair stops being defended *for* that
+    conversation, including while its turn is still running: an arrival is refused the hold there and
+    then, names itself `window-elapsed`, and queues behind the turn in flight — ahead of the owner's next
+    turn, which is the yield. The turn already running is still never cut off.
+
+    **#480 ruled the reply half on 2026-11-26, and it is the half the clock cannot see:** a conversation
+    gets as many turns as fit inside 60 s, and 24 h of `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC) found **96**
+    runs past a slice boundary — the clock half fired on 81, the reply half on 4, both on 11 — including
+    one conversation holding a 1-slot machine for **112 consecutive replies**, 1,230 s of engine time
+    inside a 1,412 s run, on a pair shared by 67 conversations. The floor is the other half of the same
+    read: **291** runs passed 60 s without reaching 3 replies, and on the slowest pair a reply takes
+    144 s at p95, so one exchange there already *is* a fair run — a clock-only bound would have cut each
+    of them off after a single question. Where a half has fired and the floor
+    has not been reached, the run keeps the pair and the arrival is bounded by what is actually in front
+    of it: the owner's turn (in flight, measured where the planner has a sample for it) or its remaining
+    grace (finished). A floor holds a claim open; it does not hand out more time, and it never answers
+    with `conv_residency_hold_cap_s`. At floor `0` the slice is the pre-#480 rule. Replies are counted
+    for every turn that reached the engine, served or not, which is the ledger's own unit and the
+    residency clock's (#441): a run whose every call fails is defending nothing.
 
     **#446 is why this is stated as a yield rather than as a boundary.** The rule above shipped in #441
     answered "past the boundary, still in flight" with the *cap*, on the reasoning that the caller would
@@ -1135,7 +1151,9 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
 | `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
 | `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |
-| `conv_residency_window_s` | `60` | §12 — the absolute run one conversation may own a machine for, enforced against an owner whose turn is still running (#446); the shadow still reads it as #165 §3's base |
+| `conv_residency_window_s` | `60` | §12 — the clock half of the run one conversation may own a machine for, enforced against an owner whose turn is still running (#446); the shadow still reads it as #165 §3's base |
+| `conv_residency_slice_replies` | `8` | §12 — #480: the reply half of that run, so a fast conversation cannot spend the whole clock on turns; the run ends at whichever half comes first |
+| `conv_residency_slice_floor_replies` | `3` | §12 — #480: the fewest replies a run is given before either half may end it; where a boundary fires under it the arrival waits the owner's turn or grace, never the cap. `0` restores the pre-#480 rule |
 | `conv_residency_grace_s` | `10` | §12 — #441: how long a finished conversation keeps its claim while it thinks between calls |
 | `conv_residency_deficit_turns` | `3` | §12 — since #441 shapes only the shadow's horizon and #344's eviction window, not a real wait |
 | `conv_residency_hold_cap_s` | `300` | §12 — the starvation floor on a real wait once enforcement is on |

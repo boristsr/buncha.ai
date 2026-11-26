@@ -49,7 +49,10 @@ import time
 from dataclasses import dataclass
 
 from ..config import Settings, get_settings
+from ..logging_config import get_logger
 from .conversation import ConvIdentity
+
+log = get_logger("residency")
 
 _ALPHA = 0.4  # EMA weight on the newest turn: converges within a few turns, stays smooth
 _MAX_PAIRS = 4_096  # defensive ceiling on tracked (server, model) pairs
@@ -171,6 +174,13 @@ class _Resident:
     # bounds continuous ownership by `conv_residency_window_s` absolutely, which is a fact about the
     # run, not about the last turn. `dispatched_at` resets every turn and cannot answer it.
     owner_since: float = 0.0
+    # How many turns this conversation has taken on this pair in the same unbroken run: #480's reply
+    # half of the slice. Counted here rather than derived from `owner_since` because a run of turns is
+    # not a length of time — 8 replies at 12 s each and 8 replies at 1 s each are the same claim on the
+    # machine's cache and very different claims on its clock, which is why the ruling bounds a run in
+    # both units. Reset when a *different* conversation takes the pair (a fresh `_Resident`), because
+    # the slice bounds one conversation's run, not one machine's history.
+    run_replies: int = 0
 
 
 @dataclass
@@ -251,12 +261,16 @@ class ResidencyPlanner:
           `conv_residency_grace_s` while it thinks. Past that its claim is spent and the arrival goes
           through: holding a machine against a conversation that is not coming back defends nothing,
           and #438 measured what defending nothing costs.
-        * **Ownership is capped absolutely, and the cap yields.** `conv_residency_window_s` is how long
-          one conversation may hold a pair in an unbroken run, measured from when it took it, not a base
-          that its turn cost inflates. Past the boundary the pair stops being defended *for* that
-          conversation, including while its turn is still running: arrivals are told to go and queue,
-          which puts them ahead of the owner's next turn instead of behind a re-ask that could never
-          catch a gap between its turns (#446). The turn already in flight still runs to its end.
+        * **Ownership is capped by a slice, and the slice yields.** A conversation's run ends at the
+          earlier of `conv_residency_window_s` and `conv_residency_slice_replies` turns, and never before
+          `conv_residency_slice_floor_replies` (#441 measured the clock half; #480 ruled the reply half and
+          the floor). Measured from when it took the pair, not a base that its turn cost inflates. Past the
+          boundary the pair stops being defended *for* that conversation, including while its turn is still
+          running: arrivals are told to go and queue, which puts them ahead of the owner's next turn
+          instead of behind a re-ask that could never catch a gap between its turns (#446). The turn
+          already in flight still runs to its end. Where a half has fired but the floor has not been
+          reached, the run keeps the pair and the caller is bounded by the owner's turn (in flight) or the
+          remaining grace (finished) — the floor holds a claim open, it does not give it more time.
         * **The caller re-asks.** `wait_ms` is the outer bound on *this* evaluation, not a promise of
           how long the wait lasts. The caller sleeps a slice and asks again, so a pair frees the moment
           the grace expires or the turn completes rather than when a pre-computed timer says so.
@@ -294,6 +308,7 @@ class ResidencyPlanner:
         cap_ms = settings.conv_residency_hold_cap_s * 1000.0
         window_ms = settings.conv_residency_window_s * 1000.0
         owned_ms = (now - resident.owner_since) * 1000.0
+        released, slice_bound = _slice_state(resident, settings, owned_ms)
 
         if resident.finished_at is None:
             # In flight. A completion that never arrives — client abort, engine error, a request that
@@ -303,8 +318,8 @@ class ResidencyPlanner:
             # a turn we can no longer prove is running.
             if (now - resident.dispatched_at) * 1000.0 >= cap_ms:
                 return ResidencyHold(None, None, None, HOLD_DECLINED_CAP_SPENT)
-            if owned_ms >= window_ms:
-                # #446: the run is spent, and saying so is what makes the window a cap rather than a
+            if released:
+                # #446: the run is spent, and saying so is what makes the bound a cap rather than a
                 # number a busy owner walks straight past. Measured on the live fleet, every release
                 # branch below sits *between* the owner's turns, and an agent loop dispatches its next
                 # turn at the instant its last one completes — 88 of 88 gaps under 2 s, median about
@@ -317,11 +332,33 @@ class ResidencyPlanner:
                 # resident's message runs to its end. What changes is where the arrival waits — it
                 # goes to the scheduler's queue, behind the turn in flight and *ahead of the owner's
                 # next turn*, which it would otherwise have lost to a 250 ms poll against a gap that
-                # does not exist. The window is thereby a yield to the next conversation, and one
+                # does not exist. The slice is thereby a yield to the next conversation, and one
                 # conversation was measured holding a pair for 148 s of a 60 s setting.
+                log.info("conv_residency_slice_end", server_id=server_id, model=model,
+                         conv_id=resident.conv_id, run_replies=resident.run_replies,
+                         owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound)
                 return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW)
-            # Never preempted mid-message, and the run still has room: the bound is its boundary, and
-            # the caller re-asks there rather than trusting this figure.
+            if slice_bound is not None:
+                # #480's floor: a half of the slice has fired, but this run has not yet been given the
+                # turns the ruling says a run must get before a slice may take the machine away
+                # (`conv_residency_slice_floor_replies`). The floor wins, and what the caller is told to
+                # wait is the shortest thing that actually bounds the wait — the owner's own turn — not
+                # the slice number, which has already expired. The caller re-asks there, and either the
+                # run reaches the floor and this branch stops applying, or the turn never finishes and
+                # the `cap-spent` check above releases the pair. A run of 1 or 2 replies therefore costs
+                # a waiter one turn, not the fleet's ceiling.
+                wait_ms = int(min(cap_ms, _turn_ms(resident, settings)))
+                log.info("conv_residency_slice_floor", server_id=server_id, model=model,
+                         conv_id=resident.conv_id, run_replies=resident.run_replies,
+                         floor_replies=settings.conv_residency_slice_floor_replies,
+                         bound_by=slice_bound, wait_ms=wait_ms)
+                return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None)
+            # Never preempted mid-message, and the run still has room in both halves: the bound reported
+            # is the clock half, because it is the only half with a timestamp — the reply half ends at a
+            # turn, and a turn has no time until it is measured. That is not a loss: `wait_ms` is an outer
+            # bound on *this* evaluation, the caller re-asks at it, and the re-ask is where a reply
+            # boundary becomes visible. Reporting a figure derived from an unmeasured turn count would be
+            # reporting a wait the router invented.
             wait_ms = int(min(cap_ms, window_ms - owned_ms))
             return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None)
 
@@ -331,16 +368,32 @@ class ResidencyPlanner:
             # but defending it against an arrival that is here now is the trade this fleet already
             # refused by not arriving.
             return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE)
-        if owned_ms >= window_ms:
-            # Grace and the absolute ceiling both apply, and the ceiling is the earlier news: this
-            # conversation has had its run whatever the grace says.
+        if released:
+            # Grace and the slice both apply, and the slice is the earlier news: this conversation has had
+            # its run whatever the grace says. #480 makes "its run" the earlier of 8 replies and the clock,
+            # so a conversation that took eight quick turns yields with most of the grace unused, and one
+            # that took three slow ones keeps the pair through the grace even though its clock expired.
+            log.info("conv_residency_slice_end", server_id=server_id, model=model,
+                     conv_id=resident.conv_id, run_replies=resident.run_replies,
+                     owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound)
             return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW)
 
         saved_ms = _saved_ms(resident, settings)
-        # The earliest moment this claim definitively ends: the grace, the cap, or the ownership
-        # boundary — whichever comes first. Reporting a bound longer than the claim would be reporting
-        # a wait the caller might have to pay for a reason that has already expired.
-        wait_ms = int(min(grace_left_ms, cap_ms, window_ms - owned_ms))
+        if slice_bound is not None:
+            # #480's floor, read between turns this time: a half of the slice has fired inside the floor,
+            # so the run keeps the pair, and the only boundary still in front of it is the grace. No
+            # arrival is told to wait longer than the grace or the cap, whichever is sooner — the floor
+            # holds a claim, it does not invent time for it.
+            wait_ms = int(min(grace_left_ms, cap_ms))
+            log.info("conv_residency_slice_floor", server_id=server_id, model=model,
+                     conv_id=resident.conv_id, run_replies=resident.run_replies,
+                     floor_replies=settings.conv_residency_slice_floor_replies,
+                     bound_by=slice_bound, wait_ms=wait_ms)
+        else:
+            # The earliest moment this claim definitively ends: the grace, the cap, or the ownership
+            # boundary — whichever comes first. Reporting a bound longer than the claim would be reporting
+            # a wait the caller might have to pay for a reason that has already expired.
+            wait_ms = int(min(grace_left_ms, cap_ms, window_ms - owned_ms))
         if settings.conv_residency_enforce_ratio > 0 and saved_ms < (
             settings.conv_residency_enforce_ratio * wait_ms
         ):
@@ -487,10 +540,15 @@ class ResidencyPlanner:
         resident = pair.resident
         if resident is None or resident.conv_id != conv_id:
             resident = _Resident(conv_id=conv_id, chain_chars=0, dispatched_at=now,
-                                 finished_at=now, turn_ms=None, owner_since=now)
+                                 finished_at=now, turn_ms=None, owner_since=now, run_replies=1)
             pair.resident = resident
         else:
             resident.finished_at = now
+            # #480: one more turn this conversation has taken on this pair. Counted for a failed attempt
+            # too, because the attempt still used the engine and the warm prefix it re-warms, and because
+            # the alternative — counting only served turns — would let a conversation whose every turn
+            # errors sit inside the reply floor forever, holding a machine for a run that answered nobody.
+            resident.run_replies += 1
         if ok and latency_ms > 0:
             resident.turn_ms = latency_ms if resident.turn_ms is None else (
                 (1 - _ALPHA) * resident.turn_ms + _ALPHA * latency_ms
@@ -550,6 +608,52 @@ def _saved_ms(resident: _Resident, settings: Settings) -> int:
     """
     return int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
                * settings.conv_residency_credit_turns)
+
+
+def _turn_ms(resident: _Resident, settings: Settings) -> float:
+    """One turn of this resident, measured or estimated: the bound #480's floor reports.
+
+    The same two-case read `decide` and `_horizon_ms` use — this conversation's own EMA where it has one,
+    otherwise a full re-prefill of its chain at the calibrated rate — because the quantity being bounded is
+    the same: how long this pair is busy with the conversation that holds it. #441's warning applies here
+    too: an empty EMA on a huge chain prices one turn as a big number, which is why the floor's wait is
+    capped by `conv_residency_hold_cap_s` like every other residency wait, and why the caller re-asks
+    rather than sleeping the whole figure.
+    """
+    if resident.turn_ms is not None:
+        return resident.turn_ms
+    return resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
+
+
+def _slice_state(resident: _Resident, settings: Settings, owned_ms: float) -> tuple[bool, str | None]:
+    """Is this run's slice spent, and **which half** says so (#480)?
+
+    Returns `(released, bound)`. `bound` is `"clock"`, `"replies"`, `"both"`, or None when neither half has
+    fired; `released` is True only when a half has fired **and** the run has taken at least
+    `conv_residency_slice_floor_replies` turns. A `bound` that is not None with `released` False is the
+    floor holding a run open, and the caller reads both facts from the one call so the two halves cannot
+    be applied out of order.
+
+    The floor is not a leniency about long runs: 291 runs in the 24 h read of `scripts/queue_guard.py`
+    (24 h to 2026-11-26 07:31 UTC) passed 60 s without reaching 3 replies, and a clock-only bound would have released each of
+    those — a conversation that had been given one exchange losing its warm prefix to an arrival that
+    happened to knock at the wrong minute. Replies are counted rather than inferred from `owned_ms` for the same
+    reason the ruling names both units: turn length varies by an order of magnitude on this fleet, so
+    neither unit implies the other.
+    """
+    replies = max(0, resident.run_replies)
+    clock_fired = owned_ms >= settings.conv_residency_window_s * 1000.0
+    replies_fired = replies >= max(1, settings.conv_residency_slice_replies)
+    if clock_fired and replies_fired:
+        bound = "both"
+    elif replies_fired:
+        bound = "replies"
+    elif clock_fired:
+        bound = "clock"
+    else:
+        bound = None
+    under_floor = replies < max(0, settings.conv_residency_slice_floor_replies)
+    return bound is not None and not under_floor, bound
 
 
 def _horizon_ms(resident: _Resident, settings: Settings) -> float:

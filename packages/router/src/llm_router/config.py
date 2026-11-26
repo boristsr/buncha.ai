@@ -405,6 +405,21 @@ class Settings(BaseSettings):
     # yields, measured from when it took the pair. #165's base-plus-turns horizon still shapes the
     # shadow and #344's eviction window, which keep the original arithmetic for comparability.
     conv_residency_window_s: int = 60
+    # The same run, measured in **replies** as well as in seconds (#480). A conversation's run of service
+    # ends at the earlier of the clock above and this many turns on the pair, and never before the floor
+    # below — the maintainer's ruling: *"8 replies or 60 seconds, whichever first, and never before 3
+    # replies."* The reply count is not a second way of saying the clock: a clock alone leaves a *fast*
+    # conversation holding the machine for however many turns fit inside 60 s, and 24 h of
+    # `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC) found **96** runs past a boundary — the clock half fired on 81,
+    # the reply half on 4, both on 11 — including one conversation holding a 1-slot machine for **112
+    # consecutive replies**, 1,230 s of engine time inside a 1,412 s run, on a pair shared by 67
+    # conversations. The floor is the other half of the same read: **291** runs passed 60 s without
+    # reaching 3 replies, and on the slowest pair a reply is 144 s at p95, so one exchange there *is* a
+    # fair run. Both halves count turns that reached the engine, served
+    # or not: a failed attempt still used the engine and the warm prefix, and a run that answered nobody
+    # is defending nothing.
+    conv_residency_slice_replies: int = 8
+    conv_residency_slice_floor_replies: int = 3
     conv_residency_deficit_turns: int = 3  # missing turns in the SHADOW horizon only (unused since #441)
     conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold
     # #441: how long a conversation whose turn has FINISHED keeps its claim on the pair. This is the

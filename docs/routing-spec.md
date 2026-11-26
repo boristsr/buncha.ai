@@ -154,11 +154,13 @@ pre-empt it.
 **The sequencing, because getting it backwards is a regression:** a cap of 12 swaps per 300 s permits a swap
 every 25 s, so today's cap is **looser** than a 3-minute lease. It retires when the lease lands, not
 first; #407 (no off value) is a symptom of the same shape.
-**Two slices, two units, one instrument.** This entry slices a machine by **model** on a clock; `SPEC-F1`
+**Two slices, two units, one shape.** This entry slices a machine by **model** on a clock; `SPEC-F1`
 slices it by **conversation** on replies-or-clock. They are the same bounded claim with two subjects — floor,
-window, grace, in-flight exemption, release to a waiter who has waited as long as the claim has left — so
-the implementation is one primitive, built once (#478, #480). The numbers are the maintainer's, not an
-implementation's.
+window, grace, in-flight exemption, release to a waiter when the claim has less than that left — but they are
+**two implementations**, not one primitive: `routing/warmth.py` holds the model lease and
+`routing/residency.py` the conversation slice, each keyed to its own subject, because whether the two should
+share a bounded-claim primitive is #476's open question and this commit does not answer it. The numbers are
+the maintainer's, not an implementation's.
 **Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **xfail (residence half)**: 12 agent turns on one box took **12** model loads, **1.00 turns per load**, and **3.60 s of the 5.10 s** the box was busy went to loading; `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **xfail (fairness half)**; `test_a_wanted_model_is_not_handed_over_inside_its_lease` — **xfail (the floor the lease adds)**: on a one-slot box with two continuously-wanted models the resident model still changes every **0.252 s** against a lease scaled to **1.80 s** (180 s at 1/100), at **1.00 turns per load** and **6.00 s** spent re-loading models the box already had; `test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends` — **green control** (the silence release must stay a release: a lease bounds a *wanted* model and must not become a floor under a quiet one). Live: `scripts/queue_guard.py` SPEC-M1 reads each residence's wall clock and each hand-over's justification — `handovers_after_silence` against `handovers_under_lease` — plus `warm_gate_ms` as the price of the changes (#211).
 **Measured:** **nodata** (24 h to 2026-11-26 04:50 UTC, this instance, 4,174 rows, 8 machines with traffic) — only `box-anon` runs in the ruled shape, and it served 4 turns in the window, below the guard's 5-turn floor; the seven machines carrying real traffic have `single_model_mode` off (`discovery_single_model_verdict`, #255), which is #470. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur — `box-anon` changed resident model **104** times in those 24 h, and the guard does not read it: it is not a single-model machine, so it is not the shape the ruling is about.
 
@@ -291,30 +293,49 @@ are quoted there; what these entries add is what the code does about them.
 ### SPEC-F1 — a warm machine shares itself in slices, one conversation at a time
 
 **Rule.** [SPEC-F1](routing-principles.md).
-**Status:** partial — the order exists, the bound does not.
-**Today.** Nothing bounds a conversation's run of service. The queue's own key (rank, then the owner flag,
-then arrival, then sequence — `ServerScheduler._ruled_order`) rotates conversations whose demand is
-continuous, and with three conversations asking at the same rate it produces exactly the ruled order. What
-nothing does is *end* a conversation's turn, because "its turn is over" has no definition in the code.
-`conv_residency_window_s = 60` bounds how long a **hold** may protect a resident; it says nothing about how
-long a resident may keep serving.
-**Proves it.** `tests/test_design_fairness.py::test_conversations_with_equal_demand_are_served_one_at_a_time`
-— **green control**, keeping this entry about the bound rather than about whether the order can appear at
-all. `scripts/queue_guard.py` SPEC-F1 — **the live read**: the served order per (machine, model), walked
+**Status:** partial — the bound is built (#480) on the enforcement path only; the fleet that was measured
+had nothing bounding it.
+**Today.** A conversation's run of service ends at the **earlier** of `conv_residency_window_s` (60) and
+`conv_residency_slice_replies` (8) replies, and never before `conv_residency_slice_floor_replies` (3):
+`routing/residency.py` counts the run's replies on `_Resident.run_replies`, `_slice_state` says which half
+fired, and past the boundary the pair stops being defended *for* that owner — the arrival is told to go and
+queue, ahead of the owner's next turn (#446's yield, unchanged). Where a half has fired and the floor has not
+been reached the run keeps the pair and the arrival is bounded by the owner's turn (in flight) or its
+remaining grace (finished), never by `conv_residency_hold_cap_s`. It acts only where `conv_residency_enabled`
+**and** the server's `residency_enabled` are both on, which is why the 96 runs below were unbounded: no
+machine on this instance has enforcement on. The queue's own key (rank, then the owner flag, then arrival,
+then sequence — `ServerScheduler._ruled_order`) still produces the rotation; the slice is what ends a run.
+**Proves it.** `tests/test_design_fairness.py::test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`
+— **green**: the same 1-slot rig, window 3 s, a second conversation arriving after two turns; with
+`slice_replies` 4 it paid **512 ms** of residency hold and entered the served order at **position 4**, with
+it widened to 100 it paid **2,892 ms** and entered at **position 29** — the reply half acting on the request
+path rather than beside it. `test_conversations_with_equal_demand_are_served_one_at_a_time` — **green
+control** for the order alone. `tests/test_residency_enforcement.py` — the halves and their interaction:
+`test_a_run_of_replies_ends_at_its_reply_bound_though_its_clock_has_not_run_out`,
+`test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_grace`,
+`test_a_floor_held_run_bounds_its_waiter_by_the_owner_s_turn_not_the_ceiling`,
+`test_the_slice_counts_turns_that_reached_the_engine_not_only_answers`,
+`test_floor_zero_lets_either_half_end_a_run_at_once`,
+`test_a_new_owner_starts_its_own_slice_rather_than_inheriting_the_last_one_s`.
+`scripts/queue_guard.py` SPEC-F1 — **the live read**: the served order per (machine, model), walked
 reply by reply; the reply at which the ruled boundary first permitted a hand-over, how many replies the run
 went on past it, **which half of the boundary fired**, and whether another conversation was refused or
-waiting inside the run. No red simulated test is written deliberately: under rank-then-arrival, a request
+waiting inside the run. No red *monopolist* test is written deliberately: under rank-then-arrival, a request
 queued behind twelve others *should* wait, so a simulated monopolist could only be built by rigging the
 harness — the same division of labour as SPEC-H1–H3.
-**Measured** (24 h to 2026-11-26 05:02 UTC, this instance, 4,241 rows, 8 machines with traffic): **info** —
-9 pairs carried two or more conversations, and **77 runs kept the machine past their slice boundary**, none
-of them while another conversation was refused or waiting for that model. Which half fired: **wall clock 65,
-replies 7, both 5** — on this fleet the 60 s clock is the binding number nearly always. The floor is doing
-real work: **472 runs** passed 60 s without reaching 3 replies, so a clock-only bound would have called those
-monopolies. Worst overrun is **104 replies** past its boundary on `box-anon` x
-qwen3.8-flash-next-unsloth-ud-iq2_xs (a 112-reply, 1,412 s run), and `box-anon` x
-qwen3.8-flash-next-iq3_xxs runs 93 replies past its own (84-reply, 1,220 s): runs of five replies or more
-still hold **49–58 %** of machine time on the strata boxes.
+**Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 8 machines with traffic;
+`secure_content/guard_480_slice_24h_post480.json`): **info** — 11 pairs carried two or more conversations, and
+**96 runs kept the machine past their slice boundary**, none of them while another conversation was refused or
+waiting for that model. Which half fired: **wall clock 81, replies 4, both 11** — on this fleet the 60 s clock
+is the binding number nearly always. The floor is doing real work: **291 runs** passed 60 s without reaching 3
+replies, so a clock-only bound would have called those monopolies. Worst overrun is **104 replies** past its
+boundary on `box-anon` x qwen3.8-flash-next-unsloth-ud-iq2_xs (112 replies, 1,230 s of engine time
+inside a 1,412 s span, on a pair shared by 67 conversations), and `box-anon` x
+qwen3.8-flash-next-iq3_xxs runs **97 replies** past its own (84 replies, 948 s of engine time). One held
+caller watched **11 turns from 2 other conversations** served while it waited. Runs of five replies or more
+still hold **50 %** of machine time on both strata boxes. The reply half was **assumed rather than read**:
+this instance runs pre-#480 code and publishes no `conv_residency_slice_replies`, so the guard quoted the
+ruling's 8 and 3 and said so in `reply_source`; after deploy it measures against the router's own values.
 **Measured** (the earlier reading, 48 h to 2026-11-25 13:46 UTC, 6,125 rows, #472 comment 14263): **gap** —
 2 of 8 pairs held one conversation two turns or more past 60 s of *engine* time **while another conversation
 was refused or waiting**: 112 turns / 1,230 s on `box-anon` x
@@ -345,31 +366,34 @@ admin-API path — no tier column (#471); `--data-dir` sees it.
 ### SPEC-F3 — the slice boundary beats the connection pin, and the re-prefill it costs is intended
 
 **Rule.** [SPEC-F3](routing-principles.md).
-**Status:** not built — the unit is ruled, the price is not.
-**Today.** No slice exists to beat anything, so today the pin and the residency window both outrank a
-boundary that has not been drawn. What a slice is made of was ruled on 2026-11-26: **8 replies or 60
-seconds, whichever comes first, never cut shorter than 3 replies** — all three are settings, and the floor's
-default, open after the first ruling, came back the same day as 3. Engine busy-seconds, the third unit
-considered, were dropped as unconvincing. What remains open is what a boundary costs: #438 and #466 — the
-shadow charges a hold three turns and credits it one re-prefill, and `conv_residency_enforce_ratio` is
-**0.0** live, so the router cannot yet say what cutting a run short is worth. A rotation with no price can
-still be shipped; it cannot be tuned.
-**Proves it.** `scripts/queue_guard.py` SPEC-F3 — **a pre-flight read, not a compliance one**: per
-(machine, model), the reply-duration distribution and the earliest wall clock at which the 3-reply floor
-permits a cut. #480's boundary is not in the routing code, so there is no behaviour to compare with the
-ruling and the check reports `info` on purpose; it becomes a compliance read in the commit that ships the
-boundary. It also prices what it can: `residency_saved_ms` is the same money for the opposite action (a
-prefix *kept*), and no column prices the prefix a cut discards (#438, #466). A corpus test joins this entry
-with the mechanism.
-**Measured** (24 h to 2026-11-26 05:02 UTC, this instance, 4,241 rows, 11 pairs carrying two or more
-conversations): **info** — the ruled clock can bind on **3 of 11** pairs, where 60 s of ownership arrives
-before 3 replies do (median earliest cut 47–50 s on the strata boxes, 38 s on the 3090). On **1** pair the
-floor alone is the bound: `box-anon` x inkling-2-mini-sq-10 has a 24 s p50 reply but a 144 s
-p95, so its earliest permitted cut is 336 s — **5.6x** the 60 s half. On **7** pairs no run in the window ever
-reached 3 replies, so a boundary would never have fired there at all. **524 of 4,116** served replies
-individually exceed 60 s, and on `box-anon` x Qwen3.5-4B-MLX-8bit — p50 75.8 s, 313 of 328 replies over the
-bound — the only number that can act is the floor. The router credits **342,513 ms** of prefix value across
-14 rows in the window, and prices none of the cuts.
+**Status:** partial — the boundary is built (#480), and what it costs is still not priced, so it can be
+shipped and not tuned.
+**Today.** A slice exists: `routing/residency.py` ends a conversation's run at the earlier of
+`conv_residency_window_s` and `conv_residency_slice_replies` replies, never before
+`conv_residency_slice_floor_replies`, and the decision consults **no pin table** — a client pinned to this
+machine cannot extend the resident's run, and the owner's next turn goes to whoever is queued. That is the
+outranking this id rules, and it holds by construction rather than by precedence. What remains open is what
+a boundary costs: #438 and #466 — the shadow charges a hold three turns and credits it one re-prefill, and
+`conv_residency_enforce_ratio` is **0.0** live, so the router cannot yet say what cutting a run short is
+worth. A rotation with no price can still be shipped; it cannot be tuned.
+**Proves it.** `tests/test_design_fairness.py::test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`
+— the boundary firing while another conversation waits, on a rig where the clock is deliberately too slow to
+bind (512 ms against 2,892 ms, position 4 against 29). `scripts/queue_guard.py` SPEC-F3 — **a pre-flight
+read, still**: per (machine, model), the reply-duration distribution and the earliest wall clock at which the
+3-reply floor permits a cut. It stays a pre-flight read rather than a compliance one because enforcement is
+off on every machine carrying traffic here, so there is no live boundary to compare with the ruling; it also
+prices what it can — `residency_saved_ms` is the same money for the opposite action (a prefix *kept*), and no
+column prices the prefix a cut discards (#438, #466).
+**Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 11 pairs carrying two or more
+conversations): **info** — the ruled clock can bind on **4 of 11** pairs, where 60 s of ownership arrives
+before 3 replies do (median earliest cut 47–48 s on the strata boxes, 39 s on the 3090, 50 s on `box-anon`). On
+**1** pair the floor alone is the bound: `box-anon` x inkling-2-mini-sq-10 has a 24.2 s p50
+reply but a 143.9 s p95, so its earliest permitted cut is 336 s — **5.6x** the 60 s half. On **6** pairs no run
+in the window ever reached 3 replies, so a boundary would never have fired there at all. **350 of 4,299**
+served replies individually exceed 60 s, and on that same pair 5 of its 14 replies do, which is the shape #472
+comment 14263 measured on `box-anon` x Qwen3.5-4B-MLX-8bit: where a reply is longer than the clock, the floor is
+the only number that can act. The router credits **2,607,191 ms** of prefix value across 36 rows in the window,
+and prices none of the cuts.
 **Measured** (48 h to 2026-11-25, this instance; #472 comment 14263) — the numbers the ruling was made from:
 a 5-reply slice is 41 s of machine time at the median on the strata boxes and 375 s on `box-anon` x
 Qwen3.5-4B-MLX-8bit, while **95 %** of that pair's turns already exceed 60 s and nothing preempts a message
@@ -562,7 +586,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-R1
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
-- `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F4
+- `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
 - `tests/test_design_state.py` — SPEC-S1
 
 Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a
@@ -588,12 +612,13 @@ and no machine-owner column, so SPEC-P1's and SPEC-F2's tier comparisons report 
 (#471). Thresholds come from the router being measured, and a number the reader could not read live is
 labelled as an assumed default. Read-only: ledger reads and three admin GETs.
 
-**Coverage of the 29 rules.** Eleven ids have a design-corpus test (`SPEC-Q1`, `SPEC-P1`, `SPEC-P2`,
-`SPEC-M1`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`, `SPEC-F2`, `SPEC-F4`, `SPEC-R1`, `SPEC-S1`), twelve have a live
-guard check, and nine have both. Thirteen are guarded as **behaviour** only — by the witness tests named in
-their entries (`SPEC-Q2`–`Q4`, `SPEC-P3`, `SPEC-M2`, `SPEC-R2`–`R4`, and all five `SPEC-E`), which keep the
-behaviour from breaking but cannot say the design is met. No id is now without a proof of some kind:
-`SPEC-F3`'s is the live pre-flight read, and its corpus test joins when #480's boundary ships.
+**Coverage of the 29 rules.** Twelve ids have a design-corpus test (`SPEC-Q1`, `SPEC-P1`, `SPEC-P2`,
+`SPEC-M1`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`, `SPEC-F2`, `SPEC-F3`, `SPEC-F4`, `SPEC-R1`, `SPEC-S1`), twelve
+have a live guard check, and ten have both. Thirteen are guarded as **behaviour** only — by the witness tests
+named in their entries (`SPEC-Q2`–`Q4`, `SPEC-P3`, `SPEC-M2`, `SPEC-R2`–`R4`, and all five `SPEC-E`), which
+keep the behaviour from breaking but cannot say the design is met. No id is without a proof of some kind:
+`SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
+`test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.
 `tests/test_routing_spec_currency.py` enforces that the ids in the principles file, this file, the corpus
 and the guard agree, that every entry states a status from the declared vocabulary, names a proof or says
 what is missing, and that each principle stays short enough to quote.
@@ -621,14 +646,16 @@ the same instance (6,125 rows, 8 machines with traffic):
 | SPEC-F1 | gap | 2 of 8 pairs held one conversation two turns or more past the 60 s bound while another was refused or waiting; worst 112 turns / 1,230 s (#472) |
 | SPEC-F2 | nodata | the admin API carries no key tier (#471); the simulated corpus is red on the rule |
 
-**Re-read after #478 and #480 ruled their bounds** (24 h to 2026-11-26 05:02 UTC, same instance, 4,241 rows,
-8 machines with traffic; baseline `secure_content/guard_480_slice_24h.json`):
+**Re-read after #478 and #480 ruled their bounds** (24 h to 2026-11-26 07:31 UTC, same instance, 4,448 rows,
+8 machines with traffic; `secure_content/guard_480_slice_24h_post480.json`). The `SPEC-M1` row is the same day's
+earlier read — 24 h to 04:50 UTC over 4,174 rows — because the slice changed nothing about the fleet shape that
+makes it `nodata`:
 
 | Check | Verdict | Measured |
 |---|---|---|
 | SPEC-M1 | nodata | only `box-anon` is a single-model machine and it served 4 turns, under the guard's 5-turn floor (#470); `box-anon` changed resident model 104 times with the flag off |
-| SPEC-F1 | info | 77 runs went past the ruled slice (8 replies / 60 s / floor 3), none while another conversation was refused or waiting; the clock half fired 70 times of 77, the floor blocked 472 more |
-| SPEC-F3 | info | the ruled clock can bind on 3 of 11 pairs; on 1 the floor alone is the bound (earliest cut 336 s = 5.6x the bound); on 7 no run reached 3 replies at all |
+| SPEC-F1 | info | 96 runs went past the ruled slice (8 replies / 60 s / floor 3), none while another conversation was refused or waiting; the clock half fired 81 times of 96, the reply half 4 with 11 bounded by both, and the floor blocked 291 more |
+| SPEC-F3 | info | the ruled clock can bind on 4 of 11 pairs; on 1 the floor alone is the bound (earliest cut 336 s = 5.6x the bound); on 6 no run reached 3 replies at all |
 
 `SPEC-F1`'s verdict moved from `gap` to `info` because the bound moved: the earlier reading measured
 **engine seconds** against `conv_residency_window_s`, the new one measures **wall clock and replies** against

@@ -98,7 +98,6 @@ DEFAULT_MIN_TURNS_PER_SWAP = 2.0     # the corpus floor: a slice is a run of tur
 DEFAULT_MAX_SWAPS_PER_HOUR = 30.0    # 2-3 minute slices, back to back, cannot exceed this
 DEFAULT_COLD_RESUME_MS = 1500.0      # a prefix a chain lost re-prefills; this says "it cost"
 DEFAULT_HOLD_CAP_S = 300.0           # conv_residency_hold_cap_s, when the reader cannot see the router's
-DEFAULT_WINDOW_S = 60.0              # conv_residency_window_s: the bound on one conversation's turn
 DEFAULT_MODEL_LEASE_S = 180.0         # #478 / SPEC-M1: "a model is loaded for 3 minutes". No setting yet.
 DEFAULT_MODEL_LEASE_RELEASE_S = 60.0  # …and Y: it may be yielded early after 60 s of nobody asking for it
 DEFAULT_SLICE_REPLIES = 8            # #480 / SPEC-F3: a conversation's run of service ends at 8 replies …
@@ -353,7 +352,11 @@ async def _api_server_meta(base: str, token: str) -> dict[int, dict[str, Any]]:
 
 _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency_grace_s",
           "conv_residency_window_s", "conv_residency_floor_chars", "conv_residency_enforce_ratio",
-          "conv_residency_credit_turns", "queue_global_depth", "queue_per_server_factor",
+          # #480's slice: the reply half and its floor. A guard that could not read them had to assume the
+          # ruling's numbers and say so; a router that has tuned them would then be measured against the
+          # wrong bound, so both names are asked for whenever the router publishes them.
+          "conv_residency_slice_replies", "conv_residency_slice_floor_replies",
+          "queue_global_depth", "queue_per_server_factor",
           "queue_wait_timeout_s", "fleet_wide_queue_enabled", "backlog_shadow_enabled",
           "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_lease_idle_release_s",
           # The #478 lease's own names. `model_lease_s` does not exist yet and `model_lease_idle_release_s`
@@ -1160,6 +1163,36 @@ def _slice_ruling(slice_replies: int, slice_s: float, floor_replies: int) -> str
             f"comes first, and is never cut before {floor_replies} replies (#480).")
 
 
+def _slice_knobs(knobs: dict[str, Any], *, slice_replies: int, slice_s: float,
+                 floor_replies: int) -> tuple[int, float, int, str, str]:
+    """The bound to measure against, and **where each half came from** (#480).
+
+    A router being read reports its own settings, and those win: the numbers in this file are the ruled
+    defaults, not a second opinion. What the reader could not see is labelled as assumed rather than
+    silently applied — the same discipline `check_residency_rules` follows for the hold cap, and the
+    reason a report from a machine with a tuned window cannot be read as a compliance verdict against
+    the ruling.
+    """
+    clock_knob = knobs.get("conv_residency_window_s")
+    replies_knob = knobs.get("conv_residency_slice_replies")
+    floor_knob = knobs.get("conv_residency_slice_floor_replies")
+    seconds = float(clock_knob or slice_s)
+    replies = int(replies_knob or slice_replies)
+    floor = int(floor_knob or floor_replies)
+    clock_source = (f"the router's own `conv_residency_window_s` ({seconds:.0f} s) — the clock #480 adds "
+                    "a reply dimension to" if clock_knob is not None else
+                    f"the ruled {slice_s:.0f} s (#480): this reader cannot see the router's "
+                    "`conv_residency_window_s`, so the ruling's number is the bound")
+    reply_source = (f"the router's own `conv_residency_slice_replies` ({replies}) and "
+                    f"`conv_residency_slice_floor_replies` ({floor}) (#480)"
+                    if replies_knob is not None and floor_knob is not None else
+                    f"the ruled {slice_replies} replies and {floor_replies}-reply floor (#480): "
+                    + ("this reader cannot see the router's slice settings, so the ruling's numbers are "
+                       "the bound" if replies_knob is None or floor_knob is None else
+                       "the router reports one half and not the other"))
+    return replies, seconds, floor, clock_source, reply_source
+
+
 def _slice_boundary(run: dict[str, Any], *, slice_replies: int, slice_s: float,
                     floor_replies: int) -> dict[str, Any] | None:
     """The first reply at which the ruled slice said *end here*, or None if it never got to say so.
@@ -1280,23 +1313,17 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
 
     The ruling (#472) is a rotation — A has a slice, then B, then C, then back to A — and #480 ruled
     what a slice **is**: 8 replies or 60 seconds of ownership, whichever comes first, never cut before
-    3 replies. So this no longer borrows `conv_residency_window_s` as the bound. The clock half reads
-    that setting when the router has one, because #480 extends it rather than replacing it; the reply
-    half is the ruled pair of numbers, with nothing on the Settings page behind them yet.
+    3 replies. So this no longer borrows `conv_residency_window_s` as the bound: the clock half reads
+    that setting, the reply half reads `conv_residency_slice_replies` and its floor, and each source is
+    reported so a tuned router is not read as a compliant one.
 
     A run is a violation when it kept the machine **past the reply where the boundary said end** (see
     `_slice_boundary`), and it is a *gap* only where another conversation was refused or waiting during
     it: a long run with nobody else asking is inefficient at worst, and calling it unfair sends someone
     to fix a machine that has nothing to fix. The run-length numbers print either way.
     """
-    clock_knob = knobs.get("conv_residency_window_s")
-    slice_s = float(clock_knob or slice_s)
-    slice_source = (f"the router's own `conv_residency_window_s` ({slice_s:.0f} s) — the clock #480 adds "
-                    "a reply dimension to" if clock_knob is not None else
-                    "the ruled 60 s (#480): this reader cannot see the router's "
-                    "`conv_residency_window_s`, so the ruling's number is the bound")
-    reply_source = (f"the ruled {slice_replies} replies and {floor_replies}-reply floor (#480): no "
-                    "setting for the reply dimension exists yet")
+    slice_replies, slice_s, floor_replies, slice_source, reply_source = _slice_knobs(
+        knobs, slice_replies=slice_replies, slice_s=slice_s, floor_replies=floor_replies)
     pairs = {key: value for key, value in _pair_turns(rows).items()
              if len({str(r.conversation_id) for r in value}) >= 2}
     if not pairs:
@@ -1398,8 +1425,10 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
                "clock would fire after every message and a rotation would mean a re-prefill per message",
                "engine_in_runs_of_5plus is the share of machine time inside runs of five replies or "
                "more: 52-57 % measured on this fleet's strata boxes over 48 h",
-               f"the reply half of the bound has no setting to read: {reply_source}. The clock half is "
-               f"{slice_source}"],
+               f"the bound is measured against {reply_source}; the clock half is {slice_source}. "
+               "The bound acts only where `conv_residency_enabled` **and** a server's own "
+               "`residency_enabled` are on, so runs past it on a machine with neither switched on are "
+               "reported rather than counted as a rule the router broke"],
     )
 
 
@@ -1421,13 +1450,15 @@ def check_slice_boundary(rows: list[Row], meta: dict[int, dict[str, Any]], knobs
                          floor_replies: int) -> Check:
     """SPEC-F3: would the ruled slice boundary actually bind on this fleet, and what would it cost?
 
-    A pre-flight read, not a compliance one, and it can only be that today: #480's boundary is not in
-    the code, so there is no behaviour to compare against the ruling and no verdict of `match` or `gap`
-    is honest. What this measures instead is whether the ruled numbers **could** be enforced as
-    written, pair by pair, and it is the measurement #480 was opened to settle: a boundary fires *at a
-    reply* (a message in flight is never cut off, `SPEC-Q4`), so on a pair whose replies are longer
-    than the clock bound the only number that can bind is the floor, and the slice's real length is
-    `floor_replies` replies however the seconds read.
+    The boundary is built (#480, `routing/residency.py`), so this reads a rule that exists — but it
+    stays a **pre-flight** read wherever enforcement is off: on a fleet where no machine has
+    `conv_residency_enabled` and `residency_enabled` both on, the ledger records no boundary decisions,
+    so there is nothing to compare with the ruling and no verdict of `match` or `gap` would be honest.
+    What it measures instead is whether the ruled numbers **can** be enforced as written, pair by pair —
+    the measurement #480 was opened to settle. A boundary fires *at a reply* (a message in flight is
+    never cut off, `SPEC-Q4`), so on a pair whose replies run longer than the clock bound the only
+    number that can bind there is the floor, and the slice's real length is `floor_replies` replies
+    however the seconds read.
 
     The cost half is reported as what the ledger does **not** have: no column prices a prefix a cut
     discards. The closest quantity on the books is `residency_saved_ms` — the credit a residency hold
@@ -1447,8 +1478,8 @@ def check_slice_boundary(rows: list[Row], meta: dict[int, dict[str, Any]], knobs
             hints=["widen the window", "conversation identity needs conversation telemetry on"],
         )
 
-    clock_knob = knobs.get("conv_residency_window_s")
-    window_s = float(clock_knob or DEFAULT_WINDOW_S)
+    slice_replies, slice_s, floor_replies, slice_source, reply_source = _slice_knobs(
+        knobs, slice_replies=slice_replies, slice_s=slice_s, floor_replies=floor_replies)
     per_pair: list[dict[str, Any]] = []
     for (sid, model), turns in pairs.items():
         runs = _runs(turns)
@@ -1506,19 +1537,17 @@ def check_slice_boundary(rows: list[Row], meta: dict[int, dict[str, Any]], knobs
                  f"{credited_rows} row(s), and nothing prices the prefix a cut discards"),
         metrics={"slice_replies": slice_replies, "slice_s": slice_s,
                  "slice_floor_replies": floor_replies,
-                 "clock_source": (f"the router's own `conv_residency_window_s` ({window_s:.0f} s)"
-                                  if clock_knob is not None else
-                                  f"the shipped default {DEFAULT_WINDOW_S:.0f} s; #480 has no setting "
-                                  "of its own yet"),
+                 "clock_source": slice_source, "reply_source": reply_source,
                  "pairs": len(per_pair), "pairs_where_clock_binds": binds,
                  "pairs_floor_costs_more_than_clock": len(floor_only) - no_floor,
                  "pairs_no_run_reached_the_floor": no_floor,
                  "enforceable_share": enforceable, "worst_pairs": per_pair[:6],
                  "residency_saved_ms_credited": credited, "credited_rows": credited_rows},
-        hints=["`info` and not `match` or `gap` on purpose: #480's boundary does not exist in the "
-               "routing code yet, so there is no behaviour to compare with the ruling. This is the "
-               "measurement that decides whether the ruled numbers can be enforced as written, and it "
-               "becomes a compliance read in the commit that ships the boundary",
+        hints=["`info` and not `match` or `gap` on purpose: #480's boundary is in the routing code, but "
+               "it acts only where `conv_residency_enabled` **and** a server's own `residency_enabled` "
+               "are on, so on a fleet with neither the ledger holds no boundary to compare with the "
+               "ruling. This is the measurement that says whether the ruled numbers can be enforced as "
+               "written; it becomes a compliance read on a machine that has enforcement switched on",
                "`earliest_cut_s_median` is what the floor costs in machine time: on a pair whose "
                f"replies run {worst['reply_s_p50']:.0f} s, {floor_replies} replies are already "
                f"{(worst_cut or 0.0):.0f} s of ownership, so a {slice_s:.0f} s slice is physically one "

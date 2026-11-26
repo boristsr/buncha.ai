@@ -20,21 +20,33 @@ and the two things that bound it, from the same conversation:
 Four entries, and what the corpus says about each in today's code:
 
 * **SPEC-F1** — *a machine's warm slot is shared in bounded slices, one conversation at a time.*
-  **Partly there, and not by rule.** Three conversations with equal, continuous demand are served
-  `A B C A B C …` today (`test_conversations_with_equal_demand_are_served_one_at_a_time`, green), so the
-  ruled shape is not exotic. What is missing is the **bound**, and it shows on the live fleet rather
-  than in a rig: one conversation held a 1-slot machine for **98 consecutive turns while 26 others
-  waited** (#472, `box-anon`). This entry's red proof is therefore the live check
-  `scripts/queue_guard.py` SPEC-F1, like SPEC-H1–H3, and the reason is written out in the green test.
+  **The bound is built (#480), on the enforcement path only.** Three conversations with equal,
+  continuous demand are served `A B C A B C …` today (`test_conversations_with_equal_demand_are_served_one_at_a_time`,
+  green), so the ruled shape is not exotic, and a run now ends at the earlier of
+  `conv_residency_window_s` and `conv_residency_slice_replies` replies, never before
+  `conv_residency_slice_floor_replies`. Measured on that rig: a waiting conversation entered the served
+  order at position **4** having paid **512 ms** of residency hold with the reply bound at 4, and at
+  position **29** having paid **2,892 ms** with it widened to 100 against the same 3 s window
+  (`test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`). What stays open is
+  that enforcement is off by default, so the live check `scripts/queue_guard.py` SPEC-F1 — like SPEC-H1–H3
+  — still counts **96 runs past a slice boundary** in 24 h (24 h to 2026-11-26 07:31 UTC) on machines bounding nothing,
+  including one conversation holding a 1-slot machine for **112 consecutive replies**, 1,230 s of engine
+  time inside a 1,412 s run, on a pair shared by 67 conversations (#472, `box-anon`).
 * **SPEC-F2** — *priority outranks the slice order.* **Contradicted, by the residency path** — measured
   here and not before. A High request that arrives while a residency hold is in play waits the hold and
   then queues *behind* the medium traffic it should outrank: 5th of 7 served, against 2nd of 7 on the
   same fleet with residency off. That is #473's "waiting costs a caller its standing" in its sharpest
   form, and the only thing in this file that is not an unbuilt feature.
-* **SPEC-F3** — *the slice boundary beats the connection pin, deliberately.* **Open**: what a slice is
-  made of (turns? seconds? whichever comes first?) is the half of #472 the maintainer has not answered,
-  and #438/#466 mean the re-prefill a boundary causes cannot yet be priced. No test is written against
-  an undecided rule; `docs/routing-spec.md` carries the entry and both blockers.
+* **SPEC-F3** — *the slice boundary beats the connection pin, deliberately.* **The units are ruled**
+  (#480, 2026-11-26): 8 replies or `conv_residency_window_s`, whichever comes first, never before 3
+  replies — so a boundary is now something a test can be written against, and
+  `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock` is that test. What the
+  entry still cannot conclude is *which half binds on a given machine*: `scripts/queue_guard.py` SPEC-F3
+  reads each pair's own reply distribution against the boundary and found the clock binding first on
+  4 of 11 pairs, one pair where the floor costs a waiter more than the clock would have (336 s), and
+  6 pairs whose runs never even reached the floor. The blocker named there is unchanged: `conv_residency_enforce_ratio` is 0.0 live and #438's
+  shadow charges a hold three turns while crediting one re-prefill, so the reply cost a boundary buys
+  down is still not priced.
 * **SPEC-F4** — *a newcomer gets no carve-out: under load it is refused.* **Contradicted, in the
   direction** (`test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`,
   red): of 28 queued turns 21 were refused, and the request issued *last* of all was served — because
@@ -136,13 +148,17 @@ async def test_conversations_with_equal_demand_are_served_one_at_a_time():
     """SPEC-F1 coverage half: the ruled rotation is not exotic — it happens today on equal demand.
 
     Three conversations each hold a continuous stream on one residency-on slot. `A B C A B C …` is what
-    the ruling asks for and what the router does, so the entry is not "the order never appears": it is
-    "nothing bounds it". Measured on the live fleet, the same absence let one conversation hold a 1-slot
-    machine for **98 consecutive turns while 26 others waited** (#472, `box-anon`), which is why
-    this entry's red proof is the live guard `scripts/queue_guard.py` SPEC-F1 rather than a simulated
-    case. A simulated monopolist cannot reproduce it without inventing a rule the ruling does not state:
-    under one queue with rank then arrival (#386 ruling 2), a request that queued *behind* twelve others
-    should wait for them.
+    the ruling asks for and what the router does, so the entry is not "the order never appears". The
+    **bound** is the other half, and #480 built it on the enforcement path — see
+    `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock` below, which measures
+    it. This test stays the control for the order alone: enforcement off, or a slice wide enough not to
+    bite, must still produce the rotation rather than a bounce. Measured on the live fleet, the absence
+    of any bound let one conversation hold a 1-slot machine for **112 consecutive replies** on a pair
+    shared by 67 conversations (#472, `box-anon`), which is why the entry's red proof remains
+    the live check
+    `scripts/queue_guard.py` SPEC-F1: a simulated monopolist cannot reproduce it without inventing a rule
+    the ruling does not state, because under one queue with rank then arrival (#386 ruling 2) a request
+    that queued *behind* twelve others should wait for them.
     """
     async with sim_fleet(**_fleet()) as fleet:
         results = await asyncio.gather(_work(fleet, "a", 9), _work(fleet, "b", 6),
@@ -158,6 +174,65 @@ async def test_conversations_with_equal_demand_are_served_one_at_a_time():
         assert all(code == 200 for codes in results for code in codes), (
             f"SPEC-F1: rotation must not become refusals; statuses {results}"
         )
+
+
+async def _hold_a_run(*, slice_replies: int, turns: int = 40) -> tuple[int, int, list[str]]:
+    """One conversation chaining `turns` on a 1-slot residency box, a second arriving after ~2 of them.
+
+    Returns what the second conversation's own row says — the residency wait it paid and its position
+    in the served order — against a fleet whose ownership window is 3 s. At 60 ms a turn that window is
+    ~50 turns, so a run is bounded by the clock alone unless something counts replies: the difference
+    between the legs below is the reply half of #480's slice acting, and nothing else.
+    """
+    knobs = {"conv_residency_window_s": 3.0, "conv_residency_slice_replies": slice_replies,
+             # The floor is met by the second turn so this rig measures the *bound* and not the
+             # minimum; `test_residency_enforcement.py` is where the floor itself is checked.
+             "conv_residency_slice_floor_replies": 1, "conv_residency_hold_cap_s": 3.0}
+    async with sim_fleet(**_fleet(**knobs)) as fleet:
+        owner = asyncio.create_task(_work(fleet, "a", turns))
+        await asyncio.sleep(2 * TURN_MS / 1000.0)  # A has taken the pair and answered twice
+        late = await fleet.chat("caller", "m1", chain="b", turn=1, history=True)
+        codes = await owner
+        rows = await fleet.wait_rows(turns + 1)
+        seq, index = _sequence(rows)
+        assert late.status_code == 200, f"the waiting conversation was refused: {late.status_code}"
+        assert all(c == 200 for c in codes), f"a slice must not become refusals; statuses {codes}"
+        b_row = next(r for r in rows
+                     if r.conversation_id and index.get(str(r.conversation_id)) == "B")
+        return int(b_row.residency_wait_ms or 0), seq.index("B"), seq
+
+
+async def test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock():
+    """SPEC-F1's bound, and SPEC-F3's units (#480): *8 replies or 60 seconds, whichever first*.
+
+    The clock half already existed (#441, and #446 made it bind an active owner). What #480 adds is
+    that a **fast** conversation may not spend the whole window on turns: a run of short replies is
+    exactly the shape the queue guard found on the live fleet — one conversation holding a 1-slot box
+    for **112 consecutive replies, 1,230 s of engine time inside a 1,412 s run** on a pair shared by 67
+    conversations, and 96 runs past a boundary in the same 24 h (`docs/routing-spec.md` SPEC-F1).
+
+    Two legs, same rig, one difference: `conv_residency_slice_replies` 4 against 100, on a box whose
+    ownership window is 3 s (~50 turns). With the reply bound the waiting conversation is released
+    inside a handful of turns; without it the only boundary left is the clock, and that conversation
+    waits for it. The assertion is the gap between the two, which is the reply half acting on the
+    request path rather than being recorded next to it.
+    """
+    bounded, bounded_pos, seq_b = await _hold_a_run(slice_replies=4)
+    unbounded, unbounded_pos, seq_c = await _hold_a_run(slice_replies=100)
+
+    assert bounded < 1_000, (
+        f"SPEC-F1: with `slice_replies` 4 the waiting conversation still paid {bounded} ms of "
+        f"residency hold — the reply bound did not fire, so the run ran to its clock. Served {seq_b}."
+    )
+    assert unbounded > 1_500, (
+        f"SPEC-F1: with `slice_replies` 100 the same rig released the waiter after only "
+        f"{unbounded} ms, which means something other than the 3 s window ended the run — the leg is "
+        f"not measuring the clock. Served {seq_c}."
+    )
+    assert bounded_pos < unbounded_pos, (
+        f"SPEC-F1: the reply bound moved the waiting conversation from position {unbounded_pos} to "
+        f"{bounded_pos} in the served order; a slice has to hand the machine over sooner, not later."
+    )
 
 
 # --------------------------------------------------------------------------- SPEC-F2

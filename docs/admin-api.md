@@ -989,11 +989,15 @@ none of it. `residency_enabled` on the server row, together with the fleet-wide
   it, and for `conv_residency_grace_s` afterwards.
 - An arriving request from a **different** conversation waits **before** it asks for a slot, while the
   resident still has ownership left to defend, and the wait ends at the earliest of three things: the
-  resident's turn completing, its grace running out, or its run of ownership reaching
-  `conv_residency_window_s`. Once that run is spent the arrival is not held at all — it goes straight
-  to the queue, behind whatever turn is in flight and **ahead of the owner's next turn**, which is how
-  the ceiling becomes a yield (#446). It never waits inside a slot, so a hold cannot manufacture queue
-  pressure, and it never waits past `conv_residency_hold_cap_s`, which is the starvation floor. The
+  resident's turn completing, its grace running out, or its run of ownership reaching its slice —
+  `conv_residency_window_s` **or** `conv_residency_slice_replies` replies, whichever comes first, and
+  never before `conv_residency_slice_floor_replies` (#480). Once that run is spent the arrival is not held
+  at all — it goes straight to the queue, behind whatever turn is in flight and **ahead of the owner's next
+  turn**, which is how the ceiling becomes a yield (#446). Where a half of the slice has fired but the floor
+  has not been reached, the run keeps the pair and the arrival is bounded by what is in front of it — the
+  owner's turn while it runs, its remaining grace afterwards — never by the ceiling. It never waits inside a
+  slot, so a hold cannot manufacture queue pressure, and it never waits past `conv_residency_hold_cap_s`,
+  which is the starvation floor. The
   wait is re-evaluated in slices, so an early release is early, and the row records the milliseconds
   actually spent. A client that closes its connection while held stops being held (#169's switch,
   `cancel_queued_on_disconnect`, decides whether that watching happens at all).
@@ -1729,9 +1733,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 110 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 112 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **110 of the 134 settings fields**, and
+  **112 of the 136 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2179,8 +2183,9 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `residency_saved_ms`, `residency_declined_by`, and `scripts/thrash_report` prints it beside the
   shadow's counterfactual — predicted savings against paid waits on one window is the A/B the acting
   path exists to answer.
-- All ten conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
-  `conv_residency_floor_chars`, `conv_residency_window_s`, `conv_residency_grace_s`,
+- All twelve conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
+  `conv_residency_floor_chars`, `conv_residency_window_s`, `conv_residency_slice_replies`,
+  `conv_residency_slice_floor_replies`, `conv_residency_grace_s`,
   `conv_residency_deficit_turns`, `conv_residency_hold_cap_s`, `conv_residency_enforce_ratio`,
   `conv_residency_credit_turns`, `conv_prefill_ms_per_kchar` — are runtime-editable on the Settings
   page and through `PUT /admin/api/v1/settings`.
