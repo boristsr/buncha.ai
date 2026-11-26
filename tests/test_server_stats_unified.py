@@ -36,8 +36,11 @@ from llm_router.security import hash_password
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
-# The served-request primitives above, and the cells they must produce.
-SPEED_CELL = "2,000 / 20 / 18.2"
+# The served-request primitives above, and the cells they must produce. #489: the speed cell shows
+# prefill / decode. The end-to-end rate the seed also produces (100 tokens in 5.5 s → 18.2) is still
+# computed and still on the Analytics per-model table and each request's page; it is no longer drawn
+# in the shared cell, where it read as a near-duplicate of decode.
+SPEED_CELL = "2,000 / 20"
 LATENCY_CELL = "250 / 500 / 5,500"
 TOKENS_CELL = "3,000 / 300"
 

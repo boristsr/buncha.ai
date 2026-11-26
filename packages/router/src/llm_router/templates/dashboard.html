@@ -126,7 +126,7 @@
   <h2>{% trans %}Model speeds{% endtrans %}</h2>
   <p class="muted">
     {% trans trimmed %}<em>Tok/s avg</em> is this model's mean per-request rate on that server over the
-    last {{ speed_hours }} h, written prefill / decode / output — the same figures the Servers and
+    last {{ speed_hours }} h, written prefill / decode — the same figures the Servers and
     Models pages quote. <em>Served</em> counts the requests it answered in that window: with fewer than
     {{ speed_min_samples }} of them the row reads <em>cold</em> instead of a speed, and <em>no text</em>
     when fewer than that many of those replies generated at least {{ speed_min_text_tokens }} tokens —
@@ -141,7 +141,7 @@
           <th title="The model id a client pastes — the server's name, a slash, then the model (#207). A model on two servers is two rows here, because the two machines are not comparable.">{% trans %}Model{% endtrans %}</th>
           <th title="Which engine served it. Speed is measured per server, not per model, so the same model reads differently on each machine offering it.">{% trans %}Server{% endtrans %}</th>
           <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than `cold` (#216).">{% trans %}Served{% endtrans %} ({{ speed_hours }} h)</th>
-          <th class="num" title="The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216).">{% trans %}Tok/s avg{% endtrans %} ({{ speed_hours }} h)</th>
+          <th class="num" title="The mean of each served request's own rate, written prefill / decode. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number.>{% trans %}Tok/s avg{% endtrans %} ({{ speed_hours }} h)</th>
         </tr>
       </thead>
       <tbody>

@@ -17,7 +17,7 @@
      * `no text`  — enough served requests, but fewer than `min_samples` of them generated
                     `min_text_tokens`+ tokens. A one-token reply measures scheduling, not
                     generation, so it is excluded from the decode and output rates (#216).
-     * a number   — measured, written prefill / decode / output with `nsep`. A measured 0.0 prints
+     * a number   — measured, written prefill / decode with `nsep`. A measured 0.0 prints
                     as `0.0`, so a genuine zero stays distinct from an unmeasured rate.
 
    Bodies are single lines with no stray whitespace: the pages match these triples as substrings. #}
@@ -42,9 +42,9 @@
    a glyph is punctuation, not copy, and there is no locale in which `*` has a translation. What says
    the thing is the tooltip beside the glyph, so that is what carries the message id. #}
 
-{% macro rate_or_reason(rate, rate_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if rate is not none %}{{ rate | nsep }}{% elif rate_samples < min_samples %}<span class="muted" title="{% if period %}{% trans samples=min_samples, tokens=min_text_tokens, bounds=period, have=rate_samples %}Decode and output rates need {{ samples }} served requests that each generated at least {{ tokens }} tokens in {{ bounds }}; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow (#216).{% endtrans %}{% else %}{% trans samples=min_samples, tokens=min_text_tokens, hours=window_hours, have=rate_samples %}Decode and output rates need {{ samples }} served requests that each generated at least {{ tokens }} tokens in the last {{ hours }} h; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow (#216).{% endtrans %}{% endif %}">{% trans %}no text{% endtrans %}</span>{% else %}—{% endif %}{% endmacro %}
-{% macro speed_entry(prefill, decode, output, samples, decode_samples, output_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if samples < min_samples %}<span class="muted" title="{% if period %}{% trans need=min_samples, bounds=period, have=samples %}Needs {{ need }} served requests in {{ bounds }} before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% else %}{% trans need=min_samples, hours=window_hours, have=samples %}Needs {{ need }} served requests in the last {{ hours }} h before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% endif %}">{% trans %}cold{% endtrans %}</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours, period) }} / {{ rate_or_reason(output, output_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}{% endmacro %}
-{% macro speed_cell(sp, min_samples, min_text_tokens, window_hours, period='') %}{{ speed_entry(sp.prefill_tps if sp else none, sp.decode_tps if sp else none, sp.output_tps if sp else none, sp.samples if sp else 0, sp.decode_samples if sp else 0, sp.output_samples if sp else 0, min_samples, min_text_tokens, window_hours, period) }}{% endmacro %}
+{% macro rate_or_reason(rate, rate_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if rate is not none %}{{ rate | nsep }}{% elif rate_samples < min_samples %}<span class="muted" title="{% if period %}{% trans samples=min_samples, tokens=min_text_tokens, bounds=period, have=rate_samples %}The decode rate needs {{ samples }} served requests that each generated at least {{ tokens }} tokens in {{ bounds }}; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow.{% endtrans %}{% else %}{% trans samples=min_samples, tokens=min_text_tokens, hours=window_hours, have=rate_samples %}The decode rate needs {{ samples }} served requests that each generated at least {{ tokens }} tokens in the last {{ hours }} h; this group has {{ have }}. Prefill is measured on the prompt, so it still prints. Nothing here was measured yet — that is not the same as being slow.{% endtrans %}{% endif %}">{% trans %}no text{% endtrans %}</span>{% else %}—{% endif %}{% endmacro %}
+{% macro speed_entry(prefill, decode, samples, decode_samples, min_samples, min_text_tokens, window_hours, period='') %}{% if samples < min_samples %}<span class="muted" title="{% if period %}{% trans need=min_samples, bounds=period, have=samples %}Needs {{ need }} served requests in {{ bounds }} before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% else %}{% trans need=min_samples, hours=window_hours, have=samples %}Needs {{ need }} served requests in the last {{ hours }} h before an average is worth showing — this group has {{ have }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).{% endtrans %}{% endif %}">{% trans %}cold{% endtrans %}</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}{% endmacro %}
+{% macro speed_cell(sp, min_samples, min_text_tokens, window_hours, period='') %}{{ speed_entry(sp.prefill_tps if sp else none, sp.decode_tps if sp else none, sp.samples if sp else 0, sp.decode_samples if sp else 0, min_samples, min_text_tokens, window_hours, period) }}{% endmacro %}
 
 {# #230: a figure kept from the reader gets its own marker, `*`, and the em dash keeps exactly one
    meaning — "there is nothing to measure here yet".
@@ -136,7 +136,7 @@
               macro the expansion quotes as its definition, so the two cannot drift apart. -#}
           <th class="num tablet-hide" title="{{ help_tokens(window_hours, period) }}">{{ label_tokens(window_hours, period) }}</th>
           <th class="num tablet-hide" title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</th>
-          <th class="num" title="{% trans samples=min_samples, tokens=min_text_tokens %}Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode / output. Prefill counts only the prompt tokens the engine had to compute — anything it served back from its own prefix cache is left out — so a machine whose engine reports no cached count is measured on the whole prompt instead. Below {{ samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ tokens }} tokens measures no generation at all.{% endtrans %}">{% if period %}{% trans %}Tok/s avg{% endtrans %}{% else %}{% trans hours=window_hours %}Tok/s avg ({{ hours }} h){% endtrans %}{% endif %}</th>
+          <th class="num" title="{% trans samples=min_samples, tokens=min_text_tokens %}Each request's own rate is worked out first, then these are averaged over the period these columns cover, written prefill / decode. Every request's own page still shows the third rate beside these two: completion tokens over the whole request, which is what a caller waited through. Prefill counts only the prompt tokens the engine had to compute — anything it served back from its own prefix cache is left out — so a machine whose engine reports no cached count is measured on the whole prompt instead. Below {{ samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ tokens }} tokens measures no generation at all.{% endtrans %}">{% if period %}{% trans %}Tok/s avg{% endtrans %}{% else %}{% trans hours=window_hours %}Tok/s avg ({{ hours }} h){% endtrans %}{% endif %}</th>
           <th class="num tablet-hide" title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</th>
           <th class="num tablet-hide" title="{{ help_ewma_speed() }}">{{ label_ewma_speed() }}</th>
           <th class="num tablet-hide" title="{{ help_pin_warm() }}">{{ label_pin_warm() }}</th>
@@ -216,7 +216,7 @@
               <td class="num tablet-hide">{{ latency_avg_value(s, detail) }}</td>
               {#- #216: the triple names its missing gate instead of printing three dashes; the
                   withheld case reads `*` (#230), which is a different statement again (#206). -#}
-              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ speed_entry(s.prefill_tps, s.decode_tps, s.output_tps, s.speed_samples, s.speed_decode_samples, s.speed_output_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}</td>
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ speed_entry(s.prefill_tps, s.decode_tps, s.speed_samples, s.speed_decode_samples, min_samples, min_text_tokens, window_hours, period) }}{% endif %}</td>
               <td class="num tablet-hide">{{ ewma_timing_value(s, detail) }}</td>
               <td class="num tablet-hide">{{ ewma_speed_value(s, detail) }}</td>
               <td class="num tablet-hide">{{ pin_warm_value(s, detail) }}</td>
@@ -277,7 +277,7 @@
     beside it still means only what it says — a disabled engine keeps reading <em>online</em>, because
     disabling is not a connection cut (#245, #348).{% endtrans %}
     {% if period %}
-      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
+      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
       <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
       <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
       dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
@@ -288,7 +288,7 @@
       traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
       are counted fleet-wide, never against a server.{% endtrans %}
     {% else %}
-      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, hours=window_hours %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
+      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, hours=window_hours %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
       <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
       <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
       dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer

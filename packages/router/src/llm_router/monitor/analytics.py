@@ -2467,7 +2467,10 @@ PER_SERVER_STATS: tuple[str, ...] = (
     # per-rate sample counts (#216) say *why* a rate is missing: `speed_samples` is the served
     # requests in the window, the two `speed_*_samples` count only the requests that actually
     # generated text, so a page can distinguish "not enough traffic yet" from "traffic that never
-    # generated anything worth measuring".
+    # generated anything worth measuring". #489: the shared table draws `prefill_tps` and
+    # `decode_tps`; `output_tps` stays computed and stays on this row — the REST surface and the
+    # Analytics per-model table both show it, and a caller of the rollup may want it — but it no
+    # longer shares a cell with the two rates it is routinely mistaken for.
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
     "speed_decode_samples", "speed_output_samples",
     # live EWMA, kept distinct

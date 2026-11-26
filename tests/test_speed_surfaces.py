@@ -10,7 +10,9 @@ printing a bare em dash (#216), and a warm server whose replies generated too li
 `no text`. #216 also puts the per-model averages on the Dashboard itself.
 
 Timings: 1,000 prompt tokens in 500 ms of TTFT → 2,000 prefill tok/s; 100 completion tokens in the
-5.0 s after it → 20 decode tok/s; 100 tokens in 5.5 s total → 18.2 output tok/s.
+5.0 s after it → 20 decode tok/s; 100 tokens in 5.5 s total → 18.2 output tok/s. The shared cell has
+drawn prefill / decode only since #489, so the third figure is asserted through the REST surface and
+the Analytics per-model table, where it still appears.
 """
 from __future__ import annotations
 
@@ -32,7 +34,10 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
 PROMPT, TTFT, COMPL, LAT = 1000, 500.0, 100, 5500.0
-PREFILL_CELL = "2,000 / 20 / 18.2"  # #112 separators, values rounded to one decimal
+# #112 separators, values rounded to one decimal. #489: the shared speed cell draws prefill / decode;
+# the seed's end-to-end rate (100 tokens in 5.5 s → 18.2 tok/s) is still computed, and is asserted
+# through the REST surface and the Analytics per-model table rather than on these pages.
+PREFILL_CELL = "2,000 / 20"
 
 
 def _ensure_admin() -> int:
@@ -266,7 +271,7 @@ def test_a_warm_server_whose_replies_generated_too_little_reads_no_text():
 
     Three served requests clear the request gate, so an unexplained dash here would read as a slow
     engine. Each answered 5 tokens — under the 8-token text floor — so prefill is still a real
-    number (the prompt was real) while decode and output state that nothing generated.
+    number (the prompt was real) while the decode rate states that nothing generated.
     """
     tag = uuid.uuid4().hex[:8]
     name, model = f"short-{tag}", f"short-m-{tag}"
