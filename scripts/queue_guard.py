@@ -20,7 +20,8 @@ Eleven checks, one per ruled behaviour, sharing their ids with the corpus and wi
 
   SPEC-Q1  one global queue feeding the machines as slots free up
   SPEC-P1  the ladder: owner lifts a request one tier and no further
-  SPEC-M1  model thrash: a machine keeps its model long enough for the load to pay
+  SPEC-M1  model lease: a machine keeps its model for a lease, not for one request (SPEC-M4's
+           ping-pong prevention is measured in the same check, from the service side)
   SPEC-C1  prefill thrash: a conversation keeps its prefix, and a chain survives its box
   SPEC-H1  a residency hold ends when the machine stops changing hands
   SPEC-H2  a declined hold names the arrival's own reason
@@ -91,6 +92,8 @@ DEFAULT_MAX_SWAPS_PER_HOUR = 30.0    # 2-3 minute slices, back to back, cannot e
 DEFAULT_COLD_RESUME_MS = 1500.0      # a prefix a chain lost re-prefills; this says "it cost"
 DEFAULT_HOLD_CAP_S = 300.0           # conv_residency_hold_cap_s, when the reader cannot see the router's
 DEFAULT_WINDOW_S = 60.0              # conv_residency_window_s: the bound on one conversation's turn
+DEFAULT_MODEL_LEASE_S = 180.0         # #478 / SPEC-M1: "a model is loaded for 3 minutes". No setting yet.
+DEFAULT_MODEL_LEASE_RELEASE_S = 60.0  # …and Y: it may be yielded early after 60 s of nobody asking for it
 
 MATCH, GAP, INFO, NODATA = "match", "gap", "info", "nodata"
 
@@ -342,7 +345,11 @@ _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency
           "conv_residency_window_s", "conv_residency_floor_chars", "conv_residency_enforce_ratio",
           "conv_residency_credit_turns", "queue_global_depth", "queue_per_server_factor",
           "queue_wait_timeout_s", "fleet_wide_queue_enabled", "backlog_shadow_enabled",
-          "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_quiet_period_s")
+          "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_quiet_period_s",
+          # The #478 lease's own names. `model_lease_s` does not exist yet and `model_swap_quiet_period_s`
+          # stops existing when the lease lands, so the guard asks for all three and says which one it
+          # found: a monitor that only knows today's key names goes blind on the day the mechanism ships.
+          "model_lease_s", "model_lease_idle_release_s", "model_swap_cooldown_s")
 
 
 async def _api_settings(base: str, token: str) -> dict[str, Any]:
@@ -604,16 +611,147 @@ def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
     )
 
 
-# --------------------------------------------------------------------------- SPEC-M1
-def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], *,
-                       min_turns_per_swap: float, max_swaps_per_hour: float) -> Check:
-    """SPEC-M1: a machine should hold its model long enough for the load to pay for itself.
+# --------------------------------------------------------------------------- SPEC-M1 / SPEC-M4
+def _lease_ruling(lease_s: float, release_s: float) -> str:
+    """#478's ruling as the guard states it, with the numbers this run measured against."""
+    return (f"A model is loaded for {lease_s:.0f} s, and can be yielded early after {release_s:.0f} s "
+            f"of nobody asking (#478); a one-model box runs a slice and drains it (#386 ruling 4); "
+            f"ping-pong is prevented, not recorded (SPEC-M4).")
 
-    Measured as the ledger's own service order per machine: how many turns were served between two
-    changes of `model_resolved`. That is the same `turns / loads` number the simulated corpus asserts,
-    read off real traffic. A machine with the warm gate on also says what the changes cost —
-    `warm_gate_ms` is the load window the router watched itself sit in (#211), not an estimate.
+
+def _model_runs(rows: list[Row]) -> list[dict[str, Any]]:
+    """Unbroken runs of one resident model on one machine, in that machine's own service order.
+
+    A run is the thing a lease is a claim about: `from_s` is when this model started holding the box,
+    `until_s` when the box last served it, and the gap to the next run is what justified the hand-over.
+    Read off the ledger's service starts (`start_s`, not the completion stamp) for the same reason the
+    corpus reads the engine timeline rather than the ledger's `ts`: a residence claim is about when a
+    model *started* holding the machine.
     """
+    runs: list[dict[str, Any]] = []
+    for r in sorted(rows, key=lambda row: row.start_s):
+        model = r.model_resolved
+        if not model:
+            continue
+        end_s = r.start_s + (r.latency_ms or 0) / 1000.0
+        if runs and runs[-1]["model"] == model:
+            run = runs[-1]
+            run["turns"] += 1
+            run["until_s"] = max(run["until_s"], end_s)
+            run["engine_ms"] += r.latency_ms or 0
+        else:
+            runs.append({"model": model, "turns": 1, "from_s": r.start_s, "until_s": end_s,
+                         "engine_ms": r.latency_ms or 0})
+    return runs
+
+
+def _lease_shape(runs: list[dict[str, Any]], *, lease_s: float, release_s: float) -> dict[str, Any]:
+    """What each hand-over on this machine was justified by, and what a lease would have done.
+
+    Three readings, because #478's ruling has two halves and `SPEC-M4` names the shape they must stop:
+
+    - `handovers_after_silence` — the machine heard nothing for at least `release_s` before the change.
+      That is the ruled release half ("if no requests come in for that model in Y seconds, it can be
+      yielded early"), and it is legitimate: today's `model_swap_quiet_period_s` does exactly this.
+    - `handovers_under_lease` — the change happened with traffic still moving, after a residence shorter
+      than `lease_s`. Nothing today bounds this, which is the half the lease is for: a wanted model holds
+      the machine for a **run**, and the other model waits for the lease, not for a gap in the traffic.
+      Read this as an **upper bound**: the ledger's service side sees that the box changed model, not
+      whether the model it dropped still had a caller queued — that is why the corpus measures the same
+      shape with the demand known (`tests/test_design_thrash.py`), and why a live `gap` here names the
+      machines to go and read rather than a final count.
+    - `reloads_inside_lease` and `fastest_cycle_s` — `A … B … A`, where `A` came back to the same machine
+      less than `lease_s` after it was loaded. The box paid for `A` twice inside the time it was loaded
+      for: `SPEC-M4`'s ping-pong, counted from the service side instead of from a refusal. This one needs
+      no demand to be certain: a load paid twice inside one lease is a fact about the machine.
+    """
+    out = {"residences_s": [], "handovers": 0, "handovers_after_silence": 0,
+           "handovers_under_lease": 0, "reloads_inside_lease": 0, "fastest_cycle_s": None,
+           "longest_silence_before_change_s": 0.0, "shortest_silence_before_change_s": None}
+    for run in runs:
+        out["residences_s"].append(round(run["until_s"] - run["from_s"], 1))
+    for earlier, later in itertools.pairwise(runs):
+        silence_s = later["from_s"] - earlier["until_s"]
+        out["handovers"] += 1
+        out["longest_silence_before_change_s"] = max(out["longest_silence_before_change_s"], silence_s)
+        out["shortest_silence_before_change_s"] = (
+            silence_s if out["shortest_silence_before_change_s"] is None
+            else min(out["shortest_silence_before_change_s"], silence_s))
+        if silence_s >= release_s:
+            out["handovers_after_silence"] += 1
+        elif earlier["until_s"] - earlier["from_s"] < lease_s:
+            out["handovers_under_lease"] += 1
+    seen: dict[str, list[float]] = {}
+    for run in runs:
+        seen.setdefault(run["model"], []).append(run["from_s"])
+    for starts in seen.values():
+        for first, second in itertools.pairwise(starts):
+            cycle_s = second - first
+            if cycle_s < lease_s:
+                out["reloads_inside_lease"] += 1
+                out["fastest_cycle_s"] = (round(cycle_s, 1) if out["fastest_cycle_s"] is None
+                                          else min(out["fastest_cycle_s"], round(cycle_s, 1)))
+    out["residence_s_median"] = round(statistics.median(out["residences_s"]), 1) if runs else None
+    out["residence_s_max"] = max(out["residences_s"], default=None)
+    out.pop("residences_s")
+    return out
+
+
+def _lease_evidence(unleased: dict[str, dict[str, Any]], lease_s: float, total_reloads: int,
+                    lease_source: str) -> list[str]:
+    """Per-machine lease evidence, or what a window with no ping-pong reads as.
+
+    The second line is the one that keeps a `match` honest: `model_swap_quiet_period_s` defers a
+    hand-over only while the resident is being served, and its clock restarts on every served turn
+    (#400), so a quiet window here is not proof of a lease — it is proof there was nothing to lease.
+    """
+    if not (unleased or total_reloads):
+        return ["no machine re-loaded a model inside the lease in this window, which is what a slice "
+                "looks like from the ledger",
+                f"{lease_source}. The shipped ancestor `model_swap_quiet_period_s` has no ceiling: a "
+                "resident with steady demand holds a machine indefinitely (#386 ruling 4), so nothing "
+                f"here bounded a residence at {lease_s:.0f} s"]
+    return [*(f"{name}: {s['model_changes']} change(s) over {s['served_turns']} turn(s) "
+              f"({s['changes_per_hour']}/h, {s['gate_ms_per_turn']} ms of load per turn served), "
+              f"residences median {s['residence_s_median']} s, {s['reloads_inside_lease']} reload(s) "
+              f"inside the {lease_s:.0f} s lease"
+              for name, s in sorted(unleased.items(),
+                                    key=lambda kv: -kv[1]["reloads_inside_lease"])[:8]),
+            f"the lease is not a mechanism yet: {lease_source}. Its shipped ancestor "
+            f"`model_swap_quiet_period_s` only defers a hand-over while the resident is being served, "
+            f"and its clock restarts on every served turn (#400), so it has no ceiling — which is the "
+            f"half the {lease_s:.0f} s bound is for"]
+
+
+def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict[str, Any], *,
+                       min_turns_per_swap: float, max_swaps_per_hour: float,
+                       lease_s: float = DEFAULT_MODEL_LEASE_S,
+                       release_s: float = DEFAULT_MODEL_LEASE_RELEASE_S) -> Check:
+    """SPEC-M1 / SPEC-M4: a machine should hold its model for a lease, not for one request.
+
+    Two numbers, one per half of the ruling. `turns / loads` is the amortisation read — the same one the
+    simulated corpus asserts — from the ledger's own service order, with `warm_gate_ms` saying what the
+    changes cost (#211: the load window the router watched itself sit in, not an estimate). The lease read
+    is what #478 asked for: how long each residence actually lasted, whether each hand-over was justified
+    by silence or happened with traffic still moving, and whether a model came back to the machine it was
+    just dropped from inside its own lease.
+
+    The bounds are the **ruled** ones by default. A guard measures the fleet against the design, so it
+    does not follow a Save on the Settings page: it reads `model_lease_s` and `model_lease_idle_release_s`
+    when the router has them (#478 ships them), and otherwise quotes the ruling's 180 s and 60 s and says
+    it did. Today's `model_swap_quiet_period_s` is reported as context, never as the bound — its clock
+    restarts on every served turn (#400), so it is a floor under nothing.
+    """
+    lease_knob = knobs.get("model_lease_s")
+    release_knob = knobs.get("model_lease_idle_release_s")
+    lease_s = float(lease_knob or lease_s)
+    release_s = float(release_knob or release_s)
+    lease_source = ("the router's own `model_lease_s`" if lease_knob is not None
+                    else "the ruled 180 s (#478): this router has no `model_lease_s` to read")
+    release_source = ("the router's own `model_lease_idle_release_s`" if release_knob is not None
+                      else f"the ruled 60 s (#478): this router's release is "
+                           f"`model_swap_quiet_period_s = {knobs.get('model_swap_quiet_period_s', 10.0)}`,"
+                           f" which has no ceiling")
     per_server: dict[int, list[Row]] = {}
     for r in rows:
         if r.served and not r.router_work and r.server_id is not None:
@@ -636,20 +774,25 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], *,
     if not single or all(len(rs) < 5 for rs in single.values()):
         return Check(
             spec="SPEC-M1", title="model slices, not model ping-pong",
-            ruling="A one-model box runs a 2-3 minute slice, drains it, loads the next; the swap "
-                   "rate cap then falls out (#386 ruling 4).",
-            how="served turns per change of resident model per single-model machine, from the "
-                "ledger's own service order, plus the warm-gate load window (#211) it cost; every "
-                "machine's model mix is reported beside it",
+            ruling=_lease_ruling(lease_s, release_s),
+            how="served turns per change of resident model per single-model machine, the wall clock of "
+                "each residence, what justified each hand-over, and whether a model was re-loaded inside "
+                "its own lease; every machine's model mix is reported beside it",
             verdict=NODATA,
             summary=("no machine in the ruled shape — one resident model while several are wanted — "
                      "served traffic in the window" if not single else
-                     "single-model machines served too few turns to measure a slice"),
+                     "single-model machines served too few turns to measure a lease"),
             metrics={"fleet_shape": shape, "min_turns_to_measure": 5},
-            hints=["the ruling is about a box holding one model while another is wanted. Here "
-                   "single-model mode is off on every machine carrying traffic, so live traffic "
-                   "cannot show a slice; `scripts/thrash_report.py` prices the warm-gate loads that "
-                   "do occur, and `tests/test_design_thrash.py` (SPEC-M1) measures the slice itself",
+            hints=[("the ruling is about a box holding one model while another is wanted. Here "
+                    "single-model mode is off on every machine carrying traffic, so live traffic "
+                    "cannot show a lease (#470)" if not single else
+                    f"{len(single)} machine(s) run in single-model mode but served fewer than 5 turns "
+                    "in this window, which is too few to measure a lease: a lease is a claim about a "
+                    "run, and a run needs turns"),
+                   "`scripts/thrash_report.py` prices the warm-gate loads that do occur, and "
+                   "`tests/test_design_thrash.py` (SPEC-M1, SPEC-M4) measures the lease on a simulated "
+                   "one-slot box: 40 loads over 40 turns, fastest hand-over 0.251 s against a lease "
+                   "scaled to 0.60 s",
                    "widen the window, or pass --server to name the machine you care about"],
         )
     servers: dict[str, dict[str, Any]] = {}
@@ -671,14 +814,21 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], *,
             "warm_gate_ms": gate_ms,
             "gate_ms_per_turn": round(gate_ms / len(seq), 1) if seq else 0.0,
             "distinct_models": len(set(seq)),
+            **_lease_shape(_model_runs(rs), lease_s=lease_s, release_s=release_s),
         }
         if per_load is not None and (worst_turns is None or per_load < worst_turns):
-            worst_turns, worst_name = per_load, name
+            worst_turns, worst_name = round(per_load, 2), name
     bad = {n: s for n, s in servers.items()
            if s["turns_per_change"] is not None and s["turns_per_change"] < min_turns_per_swap}
     hot = {n: s for n, s in servers.items() if s["changes_per_hour"] > max_swaps_per_hour}
+    # The lease's two failure shapes, counted across the machines in the ruled shape.
+    unleased = {n: s for n, s in servers.items() if s["handovers_under_lease"]}
+    pingpong = {n: s for n, s in servers.items() if s["reloads_inside_lease"]}
     measured = {n: s for n, s in servers.items() if s["turns_per_change"] is not None}
     never_moved = [n for n, s in servers.items() if not s["model_changes"]]
+    total_reloads = sum(s["reloads_inside_lease"] for s in servers.values())
+    cycles = [s["fastest_cycle_s"] for s in servers.values() if s["fastest_cycle_s"] is not None]
+    residences = [s["residence_s_median"] for s in servers.values() if s["residence_s_median"] is not None]
     metrics = {
         "servers": servers,
         "min_turns_per_change": worst_turns,
@@ -686,30 +836,53 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], *,
         "warm_gate_ms_total": total_gate_ms,
         "bound_turns_per_change": min_turns_per_swap,
         "bound_changes_per_hour": max_swaps_per_hour,
+        "bound_lease_s": lease_s, "lease_source": lease_source,
+        "bound_release_s": release_s, "release_source": release_source,
+        "handovers": sum(s["handovers"] for s in servers.values()),
+        "handovers_after_silence": sum(s["handovers_after_silence"] for s in servers.values()),
+        "handovers_under_lease": sum(s["handovers_under_lease"] for s in servers.values()),
+        "reloads_inside_lease": total_reloads,
+        "fastest_reload_cycle_s": min(cycles, default=None),
         "machines_never_changing_model": never_moved,
     }
-    verdict = GAP if (bad or hot) else (MATCH if measured or never_moved else NODATA)
+    verdict = GAP if (bad or hot or pingpong or unleased) else (MATCH if measured or never_moved
+                                                                else NODATA)
     if measured:
         tail = f"worst {worst_name} at {worst_turns} turns per change"
     else:
         tail = f"{len(never_moved)} machine(s) never changed model in the window"
+    lease_line = (
+        f"{total_reloads} model load(s) paid again inside the {lease_s:.0f} s it was loaded for"
+        + (f" (fastest cycle {min(cycles):.1f} s)" if cycles else "")
+        + f"; {metrics['handovers_under_lease']} of {metrics['handovers']} hand-over(s) happened with "
+          f"traffic still moving after a residence under {lease_s:.0f} s, "
+          f"{metrics['handovers_after_silence']} after at least {release_s:.0f} s of silence"
+    )
     return Check(
         spec="SPEC-M1", title="model slices, not model ping-pong",
-        ruling="A one-model box runs a 2-3 minute slice, drains what that model has queued, loads "
-               "the next; the swap rate cap then falls out (#386 ruling 4).",
-        how="served turns between changes of resident model per single-model machine, from the "
-            "ledger's own service order, plus the warm-gate load window (#211) those changes cost",
+        ruling=_lease_ruling(lease_s, release_s),
+        how="per single-model machine, from the ledger's own service order: served turns between changes "
+            f"of resident model, the **wall clock of each residence**, what justified each hand-over "
+            f"(silence of at least {release_s:.0f} s, or nothing), and whether a model came back to the "
+            f"machine it was just dropped from inside its own {lease_s:.0f} s lease. `warm_gate_ms` "
+            "prices the changes (#211)",
         verdict=verdict,
         summary=(f"{len(bad)} of {len(servers)} single-model machine(s) changed model more often than "
-                 f"every {min_turns_per_swap:g} turns; {tail}; the fleet paid {total_gate_ms} ms of "
-                 f"warm-gate load"
-                 if bad or hot else
-                 f"{len(servers)} single-model machine(s) held at least {min_turns_per_swap:g} turns "
-                 f"per model change ({tail}); {total_gate_ms} ms of warm-gate load"),
+                 f"every {min_turns_per_swap:g} turns; {tail}; {lease_line}; the fleet paid "
+                 f"{total_gate_ms} ms of warm-gate load"
+                 if bad or hot or pingpong or unleased else
+                 f"{len(servers)} single-model machine(s) held at least {min_turns_per_swap:g} turns per "
+                 f"model change, and no model was re-loaded inside its {lease_s:.0f} s lease ({tail}; "
+                 f"median residence {statistics.median(residences):.1f} s over "
+                 f"{metrics['handovers']} hand-over(s): {metrics['handovers_after_silence']} after at "
+                 f"least {release_s:.0f} s of silence, "
+                 f"{metrics['handovers'] - metrics['handovers_after_silence'] - metrics['handovers_under_lease']} "
+                 f"after a residence that had already run past the lease); {total_gate_ms} ms of "
+                 f"warm-gate load"),
         metrics=metrics,
-        hints=([f"{n}: {s['model_changes']} changes over {s['served_turns']} turns "
-                f"({s['changes_per_hour']}/h, {s['gate_ms_per_turn']} ms of load per turn served)"
-                for n, s in sorted(bad.items())][:8] or []),
+        hints=[*_lease_evidence(unleased, lease_s, total_reloads, lease_source),
+               f"bound here: lease {lease_s:.0f} s ({lease_source}), release {release_s:.0f} s "
+               f"({release_source})"],
     )
 
 
@@ -1347,8 +1520,10 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
     checks = [
         check_queue_shape(rows),
         check_priority(rows, meta),
-        check_model_thrash(rows, meta, min_turns_per_swap=args.min_turns_per_swap,
-                           max_swaps_per_hour=args.max_swaps_per_hour),
+        check_model_thrash(rows, meta, args.knobs,
+                           min_turns_per_swap=args.min_turns_per_swap,
+                           max_swaps_per_hour=args.max_swaps_per_hour,
+                           lease_s=args.model_lease_s, release_s=args.model_lease_release_s),
         check_prefill_thrash(rows, cold_resume_ms=args.cold_resume_ms),
         *check_residency_rules(rows, args.knobs),
         check_fairness(rows, meta, args.knobs),
@@ -1429,6 +1604,13 @@ def main() -> None:
                         help=f"SPEC-M1 floor (default {DEFAULT_MIN_TURNS_PER_SWAP})")
     parser.add_argument("--max-swaps-per-hour", type=float, default=DEFAULT_MAX_SWAPS_PER_HOUR,
                         help=f"SPEC-M1 rate bound (default {DEFAULT_MAX_SWAPS_PER_HOUR})")
+    parser.add_argument("--model-lease-s", type=float, default=DEFAULT_MODEL_LEASE_S,
+                        help=f"SPEC-M1/SPEC-M4 lease the guard measures against "
+                             f"(default {DEFAULT_MODEL_LEASE_S}, the #478 ruling). The router's own "
+                             f"`model_lease_s` wins when it has one")
+    parser.add_argument("--model-lease-release-s", type=float, default=DEFAULT_MODEL_LEASE_RELEASE_S,
+                        help=f"SPEC-M1 silence release that justifies an early hand-over "
+                             f"(default {DEFAULT_MODEL_LEASE_RELEASE_S}, the #478 ruling)")
     parser.add_argument("--cold-resume-ms", type=float, default=DEFAULT_COLD_RESUME_MS,
                         help="a warm-gate window above this says a prefix was lost")
     parser.add_argument("--restart-gap-s", type=float, default=300.0,
