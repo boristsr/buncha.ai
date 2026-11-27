@@ -12,13 +12,13 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_active_account, require_user
+from ..auth.deps import require_active_account, require_admin, require_user
 from ..auth.keys import clear_key_cache
 from ..auth.tokens import generate_client_key, hash_token, key_prefix
 from ..config import get_settings
 from ..db import session_scope
 from ..models import ClientKey, RequestLog, User, utcnow
-from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut
+from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut, KeyUpdate
 from .snippets import client_base_url, key_config_view, pinned_params, render_snippets, validated_base_override
 
 router = APIRouter(prefix="/admin/api/v1/keys", tags=["admin-keys"])
@@ -43,7 +43,7 @@ def _to_out(record: ClientKey, last_used_at: datetime | None = None) -> KeyOut:
         id=record.id, name=record.name, key_prefix=record.key_prefix,
         priority=record.priority, privacy_mode=record.privacy_mode,
         created_at=record.created_at, revoked_at=record.revoked_at,
-        last_used_at=last_used_at,
+        last_used_at=last_used_at, waiting_bound=record.waiting_bound,
     )
 
 
@@ -72,6 +72,15 @@ async def create_key(
     either. `GET /{key_id}/snippets` turns this key into ready-to-paste client configs (#123) that
     describe *this* key — the ids it can actually route (#350) — without ever re-printing the secret.
     """
+    # #342: naming an exception to the waiting bound is the router's decision, not the key owner's — a
+    # bound an account can lift for itself protects nobody — so only an admin may set it. It is refused
+    # rather than dropped: a client that tried to name its own exception should hear that it did not.
+    if payload.waiting_bound is not None and not user.is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="A key's waiting-bound exception is admin-only. Omit `waiting_bound` to inherit the "
+                   "router-wide queue_per_key_depth.",
+        )
     raw = generate_client_key()
     record = ClientKey(
         user_id=user.id,
@@ -80,6 +89,7 @@ async def create_key(
         key_prefix=key_prefix(raw),
         priority=payload.priority,
         privacy_mode=payload.privacy_mode,
+        waiting_bound=payload.waiting_bound,
     )
     db.add(record)
     await db.commit()
@@ -87,6 +97,41 @@ async def create_key(
     return KeyCreated(
         **_to_out(record).model_dump(), key=raw,
     )
+
+
+@router.patch("/{key_id}", response_model=KeyOut)
+async def update_key(
+    key_id: int,
+    payload: KeyUpdate,
+    user: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> KeyOut:
+    """Set or clear one key's exception to the waiting bound (#342). Admin-only.
+
+    `queue_per_key_depth` bounds how much of the router's line one credential may hold waiting. A key
+    that legitimately needs more — a heavy client the operator knows and wants served — gets the
+    exception here rather than the bound being switched off for everybody, which is the way a bound gets
+    worked around. `waiting_bound: 0` un-bounds that one key; `waiting_bound: null` puts it back under the
+    router-wide number; an omitted field changes nothing. `PATCH` and not `PUT`: the row's other fields
+    are minting-time entitlements with no update route, and this route must not look like it writes them.
+
+    Admin-only by the same argument as at minting: a bound an account can lift for its own keys protects
+    nothing. Somebody else's key answers 404 to a non-admin as usual — but a non-admin never reaches the
+    body at all, because `require_admin` answers 403 first, which is the honest answer here: the field is
+    not theirs to ask for. The auth cache is flushed after the write, so a lift takes effect on the key's
+    next call instead of after the 60 s lookup cache ages out — the bound is read from the cached
+    principal, so a change that waited for the TTL would look like it did not take.
+    """
+    record = await db.get(ClientKey, key_id)
+    if record is None or (record.user_id != user.id and not user.is_admin):
+        raise HTTPException(status_code=404, detail="Key not found")
+    if "waiting_bound" in payload.model_fields_set:
+        record.waiting_bound = payload.waiting_bound
+        db.add(record)
+        await db.commit()
+        clear_key_cache()
+        await db.refresh(record)
+    return _to_out(record)
 
 
 @router.get("", response_model=list[KeyOut])

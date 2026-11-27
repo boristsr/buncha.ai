@@ -132,7 +132,11 @@ LEASE_SHADOW_REVISION = "e7b3c4a8d1f5"
 # backfill, and a row written by a router with neither switch on reads as "not asked", never as a rule
 # that declined.
 RESIDENCY_ENFORCE_REVISION = "f2c8a4e6b7d1"
-HEAD_REVISION = RESIDENCY_ENFORCE_REVISION
+# #342's one nullable column on `clientkey` — `waiting_bound`, the exception an admin names for one
+# credential beside the router-wide `queue_per_key_depth`. Nullable because "no exception" is a real
+# answer a key minted before the column has to keep.
+KEY_WAITING_BOUND_REVISION = "b7d3f0a6c2e4"
+HEAD_REVISION = KEY_WAITING_BOUND_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -281,6 +285,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#381 did not extend #413's revision"
     assert revisions[RESIDENCY_ENFORCE_REVISION] == LEASE_SHADOW_REVISION, \
         "#439 did not extend #381's revision"
+    assert revisions[KEY_WAITING_BOUND_REVISION] == RESIDENCY_ENFORCE_REVISION, \
+        "#342 did not extend #439's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

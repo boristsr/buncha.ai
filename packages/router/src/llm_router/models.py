@@ -168,6 +168,13 @@ class ClientKey(SQLModel, table=True):
     key_prefix: str  # first chars for display only
     priority: KeyPriority = KeyPriority.medium
     privacy_mode: bool = False
+    # #342's per-key lift. `NULL` means this key queues under the router's own bound
+    # (`queue_per_key_depth`); a number is the exception the admin named for this credential, and `0` is
+    # the extreme form of it — this key's line is unbounded. The convention every other queue knob follows
+    # (#407) is what makes `0` mean "off" here too, so one column carries both a tighter and a looser
+    # exception without a second flag. Nullable rather than defaulted: a key minted before this column
+    # inherits the router-wide number, which is the answer it already had.
+    waiting_bound: int | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
     revoked_at: datetime | None = None
 

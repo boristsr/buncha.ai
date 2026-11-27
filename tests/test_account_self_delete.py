@@ -700,8 +700,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # replaced both award orders `fleet_wide_queue_enabled` (#393) chose between, so the switch has no
     # successor and no card. A stored row on the old name is still read at boot and logged as
     # `setting_retired`, the way #478 treats the renamed quiet period, but it is not an editable setting.
+    # #342's per-key waiting bound takes it to (136, 112): a limit the maintainer approved as
+    # admin-tunable, so the number has to be settable on the card rather than only at boot.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (135, 111)
+    assert (fields, runtime) == (136, 112)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

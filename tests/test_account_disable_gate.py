@@ -1052,8 +1052,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # between two award orders, and SPEC-P1's ladder replaced both, so there is no switch left to
     # offer. The stored row is still read at boot and logged as `setting_retired`, the same way #478
     # treats the renamed quiet period, but a retired name is not an editable setting.
+    # #342's bound on how much one key may have waiting takes it back to (136, 112): the number is a
+    # router-wide limit the maintainer approved as admin-tunable, so it has to be settable without a
+    # restart, and the per-key exception beside it lives on the key row rather than in the registry.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (135, 111)
+    assert (fields, runtime) == (136, 112)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

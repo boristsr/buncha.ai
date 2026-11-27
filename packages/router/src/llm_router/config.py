@@ -345,6 +345,18 @@ class Settings(BaseSettings):
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
     queue_per_server_factor: int = 10
+    # #342, approved 2026-11-18: a bound on **how many requests one key may have waiting at once**. It is
+    # not a rate limit — it bounds how much *line* one caller occupies, never how often they may ask, so a
+    # key inside the bound is never refused for being fast, and general rate limiting stays out of scope
+    # (#324's rejection is untouched). With #409's 600 s wait ceiling a client can make the router hold a
+    # large number of open connections for it; #338 measured what one unbounded key does with that
+    # (140,275 refusals in an hour against a machine that could not serve any of them), which is why
+    # #393's increment 1 lists this beside the fleet depth as the thing that now limits exposure.
+    # 8, the maintainer's number (2026-11-27), chosen to match `realtime_max_sessions_per_key`: one
+    # credential may hold eight of a 256-slot line, which is far above what an ordinary client queues and
+    # far below what #338's hammering key did. `0` turns the bound off for every key, and a single key
+    # that legitimately needs more gets its own exception rather than the feature being switched off.
+    queue_per_key_depth: int = 8
     # 600, not 60 (#409): the maintainer's ruling on #382 is that **the client owns its own timeout** —
     # a request may legitimately last minutes because self-hosted models are slow, so deep queuing is
     # the product and this key is only the backstop that catches a wait which will never end. Under the

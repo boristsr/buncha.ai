@@ -191,6 +191,11 @@ class QueueEntry:
     # instead of from the instant its hold ended, and `ServerScheduler._stand_head` is what stops a freed slot
     # going to lower-ranked traffic while it is owed.
     stand: ResidencyStand | None = field(compare=False, default=None)
+    # #342: the credential this waiter waits *for*, recorded at enqueue because the bound on how much one
+    # key may have waiting has no subject unless the queue carries it. ``None`` is #208's keyless caller:
+    # there is no key to bound, and #342 left "bound a keyless caller by IP" unanswered, so an absent key
+    # is not bounded by a guess (#66).
+    key_id: int | None = field(compare=False, default=None)
 
 
 class WaitQueue:
@@ -251,6 +256,19 @@ class WaitQueue:
 
     def all_entries(self) -> list[QueueEntry]:
         return list(self._entries)
+
+    def key_waiting(self, key_id: int) -> int:
+        """How many live waiters in this one fleet queue are waiting **for this key** (#342).
+
+        Fleet-wide on purpose: the bound is about how much of the shared line one credential occupies,
+        and after #497 a waiter is not "this machine's waiter", so a per-machine reading of it would be a
+        new per-machine cap under another name — the exact thing #386 ruling 6 called an artifact. Same
+        two exclusions every other reader makes: a departed caller still sitting here (#169), and a waiter
+        whose future is already resolved, which has been granted and is no longer waiting. The scan is
+        bounded by the depth caps themselves, and it runs once per admission that has to queue.
+        """
+        return sum(1 for e in self._entries
+                   if not e.cancelled and not e.future.done() and e.key_id == key_id)
 
     def take(self, *, where: Callable[[QueueEntry], bool],
              key: Callable[[QueueEntry], tuple[Any, ...]]) -> QueueEntry | None:
@@ -1218,6 +1236,17 @@ class SchedulerRegistry:
     def global_queued(self) -> int:
         return sum(s.queued for s in self._by_server.values())
 
+    def key_waiting(self, key_id: int | None) -> int:
+        """#342: how many live waiters the fleet's one queue is holding for one credential.
+
+        ``None`` (a keyless caller, #208) answers 0 rather than counting every keyless waiter under one
+        shared identity: there is no key to bound, and the ticket left keyless callers out of the bound
+        rather than deciding them, so the honest answer is "not counted".
+        """
+        if key_id is None:
+            return 0
+        return self.wait_queue.key_waiting(key_id)
+
     def backlog_by_model(self) -> list[ModelBacklog]:
         """Waiting requests grouped by the model they target, across every server (#314).
 
@@ -1371,6 +1400,20 @@ def queue_full_retry_after(sched: ServerScheduler) -> int:
     return max(1, min(math.ceil(depth * mean_ms / 1000.0), ceiling))
 
 
+def key_waiting_bound(waiting_bound: int | None) -> int:
+    """The bound that applies to one caller's line (#342). 0 means the caller is not bounded.
+
+    Two numbers decide it, in that order: the exception named on the key row, and the router-wide
+    `queue_per_key_depth`. A key row that says nothing inherits; a key row that says `0` is the named
+    lift — unbounded, whatever the router-wide number is. A keyless caller (#208) never reaches here with
+    a key row at all, so it is unbounded: #342 left keyless callers out of the bound rather than deciding
+    them, and bounding them by address would be a guess about a shared NAT.
+    """
+    if waiting_bound is not None:
+        return waiting_bound
+    return get_settings().queue_per_key_depth
+
+
 class QueueRefusal(OpenAIAPIError):
     """A queue refusal that carries #315's shadow verdict for the waiter it ended.
 
@@ -1464,6 +1507,8 @@ async def acquire_slot(
     allowed: frozenset[int] = frozenset(),
     stand: ResidencyStand | None = None,
     hold_wait: Callable[[], Awaitable[None]] | None = None,
+    key_id: int | None = None,
+    waiting_bound: int | None = None,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -1499,6 +1544,14 @@ async def acquire_slot(
     `disconnect_check` is: the residency planner is routing's other module's business, and this function's
     job is the queue.
 
+    `key_id` and `waiting_bound` (#342) are the caller's credential and the exception named on its row.
+    Together they decide how much of the shared line this one caller may occupy: `key_waiting_bound()`
+    resolves them to a number, and a caller who would join the queue **past** that number is refused at the
+    door rather than allowed to hold the router's patience on behalf of nobody. The bound is on waiting, so
+    it is asked only on the path that has to wait — a request that walks up to a free slot is never refused
+    for being fast, which is the difference between this and the general rate limiting #324 refused.
+    `key_id=None` (a keyless caller, #208) is not bounded.
+
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
     `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
@@ -1508,7 +1561,18 @@ async def acquire_slot(
     if stand is None and sched.try_acquire(model, family, rank=rank, user_id=user_id):
         return Slot(sched, model)
 
-    # Busy → enqueue, subject to per-server and global caps.
+    # Busy → enqueue, subject to the depth bounds: #342's bound on this caller's own line, then the
+    # machine's share and the fleet's (#386 ruling 6 says the fleet depth is the refusal that should be
+    # rare; the per-key one is what stops one credential making it common).
+    bound = key_waiting_bound(waiting_bound)
+    if bound > 0 and scheduler_registry.key_waiting(key_id) >= bound:
+        raise OpenAIAPIError(
+            503, "Too many requests waiting for this key; try again shortly",
+            "rate_limit_error", code="queue_full",
+            # Same hint as the other depth refusals (#362): the wait ahead is the drain of the work in
+            # front of this caller's line, and a hint shorter than that only trains the client to ignore it.
+            headers={"retry-after": str(queue_full_retry_after(sched))},
+        )
     if sched.queue_full() or scheduler_registry.global_queued() >= settings.queue_global_depth:
         raise OpenAIAPIError(
             503, "Server queue is full; try again shortly",
@@ -1526,7 +1590,7 @@ async def acquire_slot(
         rank=rank, enqueue_time=(stand.arrived_at if stand is not None else time.monotonic()),
         seq=next(_seq),
         future=loop.create_future(), user_id=user_id, model=model, family=family,
-        allowed=allowed, stand=stand,
+        allowed=allowed, stand=stand, key_id=key_id,
     )
     sched.enqueue(entry)
     poller: asyncio.Task[bool] | None = None

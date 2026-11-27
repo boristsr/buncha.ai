@@ -242,6 +242,17 @@ Queue bounds and drain order:
   saturated, and the next request for it is refused rather than queued.
 * **Fleet-wide**: `scheduler_registry.global_queued()` at `queue_global_depth` (`256`) answers the
   same `503 queue_full`.
+* **Per key** (#342): `scheduler_registry.key_waiting(key_id)` counts one credential's live waiters
+  across **the whole fleet queue**, and at `queue_per_key_depth` (`8`) the next arrival from that key is
+  refused at the door with the same `503 queue_full` and #362's `Retry-After`. It bounds the *waiting*
+  line only — a request that takes a free slot never consults it, so a key inside the bound is never
+  refused for being fast, and general rate limiting (#324) stays out of scope. The bound is checked
+  **before** the two above, because a caller whose line is full is refused without spending a place of
+  the fleet's queue on it. `0` turns it off for everybody; the exception a single credential carries in
+  `ClientKey.waiting_bound` (`NULL` inherits the router-wide number, `0` un-bounds that key, a number
+  tightens it) is admin-only to set — minting it as a non-admin is refused 403, and the field's one
+  write route is `PATCH /admin/api/v1/keys/{id}`. A keyless caller (#208) is not counted: bounding it
+  would mean bounding by address, which guesses about a shared NAT.
 * **Award order, one key** (`ServerScheduler._ladder_order`, SPEC-P1, #494):
   `(band, owner, rank, arrival, seq)`. `band` is `routing/priority.ladder_band` — the upper two tiers
   (ranks 1–6) are band 0 and the low tier (ranks 7–9) is band 1 — and the owner flag follows it, so
@@ -1226,6 +1237,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `realtime_max_sessions_per_ip` | `0` | §6 — off |
 | `realtime_max_queued_events` | `32` | §6 — the turn backlog |
 | `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315) |
+| `queue_per_key_depth` | `8` | §6 — how many requests **one credential** may have waiting at once (#342); `0` = off, and `ClientKey.waiting_bound` names one key's exception |
 | `queue_per_server_factor` | `10` | §6 — one server's waiting limit, × `max_concurrent` |
 | `queue_wait_timeout_s` | `600` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling. Raised from `60` by #409: the caller owns its own patience, so this is the backstop, and queue depth is what protects the router. |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |

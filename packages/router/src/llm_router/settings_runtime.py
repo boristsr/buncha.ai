@@ -58,6 +58,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "log_level": (str, None, None),
     "queue_global_depth": (int, 1, 100_000),
     "queue_per_server_factor": (int, 1, 1000),
+    # #342: how many requests one credential may have waiting at once, across the fleet's one queue.
+    # Bounded below by 0 = off, unlike the fleet depth above: this knob's off value is the shipped
+    # default, so an operator has to be able to name it back.
+    "queue_per_key_depth": (int, 0, 100_000),
     "queue_wait_timeout_s": (float, 0.0, 3600.0),
     "family_affinity_max_wait_s": (float, 0.0, 3600.0),  # #154, read per drain
     "cancel_queued_on_disconnect": (bool, None, None),  # #169 kill switch, read per admission

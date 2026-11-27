@@ -45,6 +45,11 @@ class KeyPrincipal:
     priority: KeyPriority | None
     privacy_mode: bool
     is_admin: bool
+    # #342's per-key lift, read off the key row beside `priority` so the queue bound is known on the hot
+    # path without a second lookup. `None` inherits the router-wide `queue_per_key_depth`; a number is the
+    # exception named for this credential, and a cached principal carries it for exactly as long as it
+    # carries `priority` — 60 s — which is also why the admin route that changes it flushes the cache.
+    waiting_bound: int | None = None
     # Resolved per request (never cached): the client address for allow-list checks and
     # the RequestLog. The cached principal keeps this as None.
     client_ip: str | None = None
@@ -128,6 +133,7 @@ async def authenticate_client_key(raw: str, db: AsyncSession) -> KeyPrincipal | 
         priority=key.priority,
         privacy_mode=key.privacy_mode,
         is_admin=user.is_admin,
+        waiting_bound=key.waiting_bound,
     )
     _cache[key_hash] = (now + _CACHE_TTL, principal)
     if len(_cache) > _CACHE_MAX:

@@ -2485,6 +2485,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # pays the hold with its place in the line already taken. Both None when no hold was owed,
                 # which is every ordinary request and every non-residency server.
                 stand=stand, hold_wait=hold_wait,
+                # #342: this credential's own line, and the exception its row names for it, so the queue
+                # can tell one caller's waiting from the fleet's. A keyless caller (#208) arrives with
+                # key_id None and is not bounded — #342 left that case out rather than deciding it.
+                key_id=principal.key_id, waiting_bound=principal.waiting_bound,
             )
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
             # instant a residency stand opened when there was one: #211's three windows are windows on a

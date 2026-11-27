@@ -1234,6 +1234,8 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 `DELETE /admin/api/v1/virtual/{profile_id}` (#168 gap 2: tombstones, so a re-`PATCH` is 410)
 
 **Client keys** — `POST /admin/api/v1/keys`, `GET /admin/api/v1/keys`,
+`PATCH /admin/api/v1/keys/{key_id}` (#342: the one writable field is `waiting_bound`, this key's exception
+to `queue_per_key_depth`; admin-only, `null` clears it back to inheriting the router-wide number),
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
 `GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list)
 
@@ -1734,9 +1736,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 111 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 112 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **111 of the 135 settings fields**, and
+  **112 of the 136 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —

@@ -610,6 +610,13 @@ class KeyCreate(BaseModel):
     # form post cannot reach a path the `<select>` does not offer.
     priority: KeyPriority = KeyPriority.medium
     privacy_mode: bool = False
+    # #342's per-key exception to `queue_per_key_depth`, named at minting for the keys that are known
+    # heavy clients from the start. `None` inherits the router-wide number. Admin-only: a bound an
+    # account can lift for its own keys is a bound that protects nothing, so a non-admin posting a
+    # non-null value is refused rather than ignored — silence here would read as "stored" to a client
+    # that just tried to name its own exception. `PATCH /{key_id}` carries the same rule for keys that
+    # were minted before the exception existed, or before anyone knew they needed one.
+    waiting_bound: int | None = Field(default=None, ge=0)
 
     @field_validator("priority")
     @classmethod
@@ -620,6 +627,19 @@ class KeyCreate(BaseModel):
                 " A request with no credential is attributed by its auth_source, not by a priority."
             )
         return value
+
+
+class KeyUpdate(BaseModel):
+    """The one field #342 makes settable after minting: this key's waiting-bound exception.
+
+    Deliberately the only writable field on a key. A credential's entitlements — its queue tier, its
+    privacy confinement — stay fixed at minting, because those decide who else is exposed to the key's
+    traffic; a queue bound decides how much of the router's line this key may hold, which is the
+    router's decision to hand out and take back. Explicit null clears the exception, so the key inherits
+    the router-wide number again; an absent field changes nothing.
+    """
+
+    waiting_bound: int | None = Field(default=None, ge=0)
 
 
 class KeyOut(BaseModel):
@@ -633,6 +653,9 @@ class KeyOut(BaseModel):
     # Derived from the newest RequestLog row for this key (no stored column): the last time
     # the key authenticated a /v1 request. None when the key has never been used.
     last_used_at: datetime | None = None
+    # #342: the exception named for this key, reported so an operator can see which keys are not under
+    # the router-wide `queue_per_key_depth`. None means inherit, 0 means this key is never bounded.
+    waiting_bound: int | None = None
 
 
 class SnippetToolOut(BaseModel):

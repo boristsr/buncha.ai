@@ -584,7 +584,12 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
 
         try:
             enqueue_at = time.monotonic()
-            slot = await acquire_slot(ch.server, principal.user_id, rank, ch.model)
+            slot = await acquire_slot(ch.server, principal.user_id, rank, ch.model,
+                                      # #342: a realtime socket holds its queue slot for the length of a
+                                      # session's turn, so the bound on one credential's line applies here
+                                      # exactly as it does to HTTP traffic.
+                                      key_id=principal.key_id,
+                                      waiting_bound=principal.waiting_bound)
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError as exc:
             # queue_full (503) / queue_timeout (504) / server_offline: terminal for the turn
