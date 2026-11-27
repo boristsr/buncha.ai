@@ -510,7 +510,9 @@ class _Ctx:
     # made at all: `conv_residency_enabled` on *and* this server flagged `residency_enabled`.
     # `residency_wait_ms` is what this caller actually waited before a slot was taken (0 when
     # residency was consulted and the arrival was allowed through — a continuation of the resident,
-    # or a conversation below the floor). `residency_declined_by` is the rule that refused a hold
+    # or a resident below the floor). #465: each reason says whose size or state it measured, because
+    # a reason that reads as a verdict on this caller but was computed from another conversation's
+    # chain gets answered as though it were. `residency_declined_by` is the rule that refused a hold
     # that was considered — and, since #473 item 2, the rule that *ended* one: a caller held to the
     # ceiling of its own patience answers `hold-cap-reached`, which is the only way a reader can tell
     # "the wait ran out" from "the pair freed late" without guessing at the wait figure.

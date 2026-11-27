@@ -324,14 +324,26 @@ time" or not.
 ### SPEC-H2 — the reason a hold was declined must describe the arrival
 
 **Rule.** [SPEC-H2](routing-principles.md).
-**Status:** contradicted.
-**Today.** `residency_declined_by: below-floor` records the **resident** conversation's size, while the
-column reads as though the arrival were below `conv_residency_floor_chars = 32_768`. A ledger column that
-mis-describes its own subject is worse than a missing one. #465 is open.
-**Proves it.** `scripts/queue_guard.py` SPEC-H2 counts `residency_declined_by` across the window and reports
-`gap` for every `below-floor` row, each one a written verdict about a request the router never measured.
-**Measured:** **gap** — 51 `below-floor` rows of 1,387 rows that consulted residency (`window-elapsed` 30,
-`grace-elapsed` 22, `over-capacity` 6). #465 measured 10 of 16 rows on a 1-slot machine.
+**Status:** implemented for the record (#465, 2026-11-27); what the floor is *applied to* is still open.
+**Today.** `residency_declined_by` names the rule that refused the hold and says whose conversation that
+rule measured. The floor compares `conv_residency_floor_chars` with the chain of the conversation
+**holding** the pair — which is what §12 and the setting's own meaning line have always ruled — and the
+verdict is now spelled `resident-below-floor`, so a long-chained arrival refused a hold by a small
+resident no longer reads as a judgement on its own size. The retired spelling stays readable for rows an
+older build wrote, and `scripts/queue_guard.py` says which of the two a count came from rather than
+letting a reader mix them. What #465 also measured, and which this commit did not change, is the rule
+behind the verdict: a pair's defence follows whoever is resident, so a conversation that is 400× the
+floor walks into a pair that a stranger's 81-character request left undefended. Changing *that* is a
+policy choice, not a rename, and it is the open half.
+**Proves it.** `tests/test_residency_enforcement.py::test_the_floor_verdict_measures_the_pair_never_the_caller`
+— a pair with a 32,767-character resident declines a hold for a 131,072-character arrival and for a
+20-character one with the same reason, and the writable vocabulary `DECLINED_BY` cannot produce the
+retired spelling. `scripts/queue_guard.py` SPEC-H2 reads the counts across a window and separates the
+pre-#465 spelling from the current one.
+**Measured:** the 51 `below-floor` rows of 1,387 (`window-elapsed` 30, `grace-elapsed` 22,
+`over-capacity` 6) and #465's 10 of 16 rows on a 1-slot machine are the numbers this fix was written
+against; they were written by a build that spelled the verdict `below-floor`, and a window on a build
+that names its subject now reads `match` where the same check read `gap`.
 
 ### SPEC-H3 — the price gate must be consulted for the class of hold it exists to stop
 
@@ -745,7 +757,7 @@ machines; kept as a baseline file so `--baseline` can answer "what moved since")
 | SPEC-M1 | nodata | no machine in the ruled shape (every machine carrying traffic has `single_model_mode` off) |
 | SPEC-C1 | info | 101 holds, 4,527 s credited, 0 chain deaths, 646 turn gaps over a minute |
 | SPEC-H1 | gap | 22 of 101 holds ran to the 300 s cap (#446) |
-| SPEC-H2 | gap | 51 `below-floor` rows mis-describing their own subject (#465) |
+| SPEC-H2 | gap | 51 `below-floor` rows mis-describing their own subject (#465, pre-#465 spelling) |
 | SPEC-H3 | gap | 12,584 s of hold wait, 0 `price` declines, `conv_residency_enforce_ratio` 0.0 (#466, #438) |
 | SPEC-R1 | match | 137 refusals, 0 `queue_full`, 81 `queue_timeout` |
 | SPEC-S1 | match | 3 boots priced, +2,544 ms mean wait after a boot against the hour before (ledger-silence boundaries) |

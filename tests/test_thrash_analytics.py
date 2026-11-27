@@ -61,9 +61,9 @@ from llm_router.monitor.thrash import (  # noqa: E402
     thrash_report,
 )
 from llm_router.routing.residency import (  # noqa: E402
-    HOLD_DECLINED_BELOW_FLOOR,
     HOLD_DECLINED_CAPACITY,
     HOLD_DECLINED_PRICE,
+    HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
 )
 from llm_router.security import hash_password  # noqa: E402
 
@@ -763,15 +763,16 @@ async def _seed_enforced() -> dict:
             )
 
         # Two holds that paid: 1800 ms and 900 ms of real waiting, buying 4700 and 2300 ms of
-        # re-prefill. Then four arrivals the gate looked at and let through: two below the size floor,
-        # one over the context window the engine reported, and one the price gate refused — the last
-        # carrying the figure it weighed, which must not be counted as a saving.
+        # re-prefill. Then four arrivals the gate looked at and let through: two whose pair had a
+        # resident below the size floor, one over the context window the engine reported, and one the
+        # price gate refused — the last carrying the figure it weighed, which must not be counted as a
+        # saving.
         held_row = row(held, "big", 1, wait=1_800, saved=4_700)
         declined_row = row(held, "priced", 1, wait=0, saved=1_200, declined=HOLD_DECLINED_PRICE)
         s.add(held_row)
         s.add(row(held, "big", 2, wait=900, saved=2_300))
-        s.add(row(held, "small", 1, wait=0, declined=HOLD_DECLINED_BELOW_FLOOR))
-        s.add(row(held, "small", 2, wait=0, declined=HOLD_DECLINED_BELOW_FLOOR))
+        s.add(row(held, "small", 1, wait=0, declined=HOLD_DECLINED_RESIDENT_BELOW_FLOOR))
+        s.add(row(held, "small", 2, wait=0, declined=HOLD_DECLINED_RESIDENT_BELOW_FLOOR))
         s.add(row(held, "huge", 1, wait=0, declined=HOLD_DECLINED_CAPACITY))
         s.add(declined_row)
         # The un-enforced machine: identical traffic, and the acting path never asked.
@@ -798,7 +799,7 @@ def test_the_report_separates_what_enforcement_paid_from_what_the_shadow_predict
     # separately: it is what the rule declined to spend for, not a saving.
     assert enf["saved_ms"] == 7_000
     assert enf["saved_declined_ms"] == 1_200
-    assert enf["declines"] == {HOLD_DECLINED_BELOW_FLOOR: 2, HOLD_DECLINED_CAPACITY: 1,
+    assert enf["declines"] == {HOLD_DECLINED_RESIDENT_BELOW_FLOOR: 2, HOLD_DECLINED_CAPACITY: 1,
                                HOLD_DECLINED_PRICE: 1}
     # Which machine this came from, so a fleet report is never a blended average (#439: the
     # economics differ by box, so the report has to name the box that was enforced).
@@ -812,7 +813,7 @@ def test_the_cli_prints_the_measured_half_only_where_it_ran():
     text = cli.render_text(_report([seed["held_id"], seed["quiet_id"]]))
     assert "Enforced residency (measured)" in text
     assert "waited 2700 ms (median 1350 ms, max 1800 ms) buying 7000 ms of warm prefix" in text
-    assert "below-floor (2)" in text and "over-capacity (1)" in text and "price (1)" in text
+    assert "resident-below-floor (2)" in text and "over-capacity (1)" in text and "price (1)" in text
     assert "left 1200 ms of prefix unprotected" in text
     # Per server, so the fleet line can be traced to the one machine that paid it.
     assert "enforced residency: consulted on 6 dispatches" in text

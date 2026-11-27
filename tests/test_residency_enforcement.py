@@ -13,8 +13,10 @@ Covered, in the order the risk sits:
 * **Off is byte-identical.** Neither switch on: the acting path never asks, the planner keeps no
   state, and the enforcement columns stay NULL.
 * **The four refusals.** A hold is worth making only where the prefix is real, so the answer names
-  which rule stopped it: `below-floor`, `over-capacity`, `window-elapsed`, `price`. A refusal is an
-  answer and is recorded as one; only "never asked" stays NULL (#66).
+  which rule stopped it: `resident-below-floor`, `over-capacity`, `window-elapsed`, `price`. A refusal
+  is an answer and is recorded as one; only "never asked" stays NULL (#66). Each one says whose
+  conversation it measured, because the column is read as an answer to "why was *this caller* not
+  held?" (#465) — the floor is the resident's size, and the name now carries the resident in it.
 * **The capacity gate in both directions.** A prefix larger than the context window the engine
   reported protects nothing; an engine that reported no window declines nothing, because refusing on
   a guess would be inventing a fact.
@@ -65,12 +67,15 @@ from llm_router.proxy.discovery import discover_server
 from llm_router.routing.conversation import ConvIdentity
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.residency import (
+    DECLINED_BY,
+    DECLINED_BY_LEGACY,
     HOLD_DECLINED_BELOW_FLOOR,
     HOLD_DECLINED_CAP_SPENT,
     HOLD_DECLINED_CAPACITY,
     HOLD_DECLINED_GRACE,
     HOLD_DECLINED_HOLD_CAP,
     HOLD_DECLINED_PRICE,
+    HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
     HOLD_DECLINED_WINDOW,
     ResidencyHold,
     residency_planner,
@@ -312,14 +317,39 @@ def test_a_continuation_of_the_resident_is_never_held():
         assert h.wait_ms is None and h.declined_by is None
 
 
-def test_below_the_floor_declines_by_name():
+def test_a_resident_below_the_floor_declines_by_name():
     with _planner(**_enforce()):
         residency_planner.note_dispatch(1, "m", _conv("small", _FLOOR - 1), now=1_000.0)
         residency_planner.note_completion(1, "m", "small", ok=True, latency_ms=500, now=1_001.0)
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_BELOW_FLOOR
+        assert h.declined_by == HOLD_DECLINED_RESIDENT_BELOW_FLOOR
+
+
+def test_the_floor_verdict_measures_the_pair_never_the_caller():
+    """#465: the floor compares `conv_residency_floor_chars` with the chain *holding* the pair, and
+    SPEC-H2 rules that a reason written on this caller's row may not read as a verdict on this caller.
+
+    Measured on the live fleet: 51 of 1,387 residency rows said `below-floor`, and on the 1-slot
+    machine #465 drove, a 33,658-character conversation was told its own hold was declined by a floor
+    it was nowhere near, because a stranger's 81-character request happened to be resident. So the
+    name carries its subject, and two callers on opposite sides of the floor get the same answer from
+    the same pair — which is the only way a reader can tell the verdict was never about them.
+    """
+    with _planner(**_enforce()):
+        residency_planner.note_dispatch(1, "m", _conv("small", _FLOOR - 1), now=1_000.0)
+        residency_planner.note_completion(1, "m", "small", ok=True, latency_ms=500, now=1_001.0)
+        long_chain = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 4 * _FLOOR), context_length=_CTX_WINDOW, now=1_002.0)
+        short_chain = residency_planner.hold_before_dispatch(
+            1, "m", _conv("tiny", 20), context_length=_CTX_WINDOW, now=1_002.0)
+        assert long_chain.declined_by == short_chain.declined_by
+        assert long_chain.declined_by == HOLD_DECLINED_RESIDENT_BELOW_FLOOR
+        # The retired spelling is vocabulary for reading history, not for writing: nothing in the
+        # writable set can produce a reason that reads as a verdict on the arrival's own size.
+        assert HOLD_DECLINED_BELOW_FLOOR not in DECLINED_BY
+        assert DECLINED_BY_LEGACY == (HOLD_DECLINED_BELOW_FLOOR,)
 
 
 def test_over_the_engine_s_reported_window_declines_by_name():

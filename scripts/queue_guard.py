@@ -1115,9 +1115,10 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     for r in rows:
         key = r.pin_state or "not_recorded"
         pin_states[key] = pin_states.get(key, 0) + 1
-    # #315/#446's other half: the rule that refused a hold the router considered. Read it with #465's
-    # caveat — `below-floor` today describes the *resident* conversation's size, not the arrival's, so a
-    # count of it is a count of pairs, not of callers who were too small to be worth holding.
+    # #315/#446's other half: the rule that refused a hold the router considered. Since #465 each
+    # reason says whose conversation it measured, so a count of `resident-below-floor` is a count of
+    # pairs whose resident was too small to defend — and a row still reading `below-floor` is one an
+    # older build wrote, which the H2 check below separates from a live mis-attribution.
     declined: dict[str, int] = {}
     for r in rows:
         if r.residency_declined_by:
@@ -1282,26 +1283,41 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                    ),
         )
 
-    # -- H2: a decline reason has to describe the request it is written on ----------------------------
+    # -- H2: a decline reason has to say whose conversation it measured -------------------------------
+    # #465 ruled that a row answering "why was this caller not held?" may not answer with a verdict on
+    # another conversation's chain. The fix names the subject (`resident-below-floor`), so the old
+    # spelling now means one thing only: a row a pre-#465 build wrote. A window with nothing but those
+    # is a router whose column still mis-describes its subject; a window with both crossed the upgrade.
     below_floor = declined.get("below-floor", 0)
+    resident_below_floor = declined.get("resident-below-floor", 0)
     h2 = Check(
-        spec="SPEC-H2", title="a declined hold names the arrival's own reason",
-        ruling="`residency_declined_by` must answer \"why was this caller not held\" about the caller "
-               "it is written on (#465).",
+        spec="SPEC-H2", title="a declined hold says whose conversation it measured",
+        ruling="`residency_declined_by` must answer \"why was this caller not held\" without reading as "
+               "a verdict on a request the router never measured (#465).",
         how="counts of `residency_declined_by` across the window",
-        verdict=GAP if below_floor else (INFO if declined else NODATA),
-        summary=(f"{below_floor} row(s) record `below-floor`, which today reports the *resident* "
-                 f"conversation's size rather than the arrival's: each one reads as a verdict about a "
-                 f"request the router never measured"
-                 if below_floor else
-                 "no `below-floor` decline recorded; reasons seen: "
-                 + (", ".join(f"{k} {v}" for k, v in declined.items()) or "none")),
-        metrics={"declined_by": declined, "below_floor_rows": below_floor,
+        verdict=(GAP if below_floor and not resident_below_floor
+                 else INFO if below_floor else (INFO if declined else NODATA)),
+        summary=(
+            f"{below_floor} row(s) record `below-floor`, the spelling before #465 gave the verdict its "
+            f"subject: it reports the *resident* conversation's size against `conv_residency_floor_chars`, "
+            f"so each one reads as a judgement on a caller the router never measured"
+            if below_floor and not resident_below_floor else
+            f"{below_floor} row(s) carry the pre-#465 spelling `below-floor` beside "
+            f"{resident_below_floor} written by the build that names the subject — this window crossed "
+            f"that change, so read the old rows as history and not as a current verdict"
+            if below_floor else
+            "every decline reason seen names the conversation it measured; reasons: "
+            + (", ".join(f"{k} {v}" for k, v in declined.items()) or "none")),
+        metrics={"declined_by": declined, "pre_465_below_floor_rows": below_floor,
+                 "resident_below_floor_rows": resident_below_floor,
                  "rows_consulting_residency": len(consulted)},
-        hints=(["#465: fix the column or drop it — a reason that describes the wrong subject gets read "
-                "as an answer"] if below_floor else
-               ["the window had no chance to show the mis-attribution; #465 measured 10 of 16 rows on a "
-                "1-slot machine"]),
+        hints=(["#465: this instance is older than the rename — it still writes a reason that reads as "
+                "a verdict on the arrival"
+                if below_floor and not resident_below_floor else
+                "the pre-#465 rows in this window age out on their own; nothing to fix here"]
+               if below_floor else
+               ["the window asked no question that could show the mis-attribution; #465 measured 10 of "
+                "16 rows on a 1-slot machine"]),
     )
 
     # -- H3: a price gate has to be consulted for the holds it exists to price ------------------------

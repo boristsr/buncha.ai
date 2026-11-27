@@ -425,9 +425,11 @@ def _enforcement_view(rows: list[tuple]) -> dict:
     modelled — which is the whole reason the acting path writes it. `declines` is the interesting
     half for an operator who switched a machine on and sees nothing happen: it counts the arrivals
     that were asked and admitted, by the rule that refused the hold, so "residency is on and holding
-    nothing" reads as *below the floor*, *over the row's context window*, *the grace or the ownership
-    window already spent* (#441), *the cap already paid* or *refused on price* rather than as a
-    switch that does not work.
+    nothing" reads as *the resident below the floor*, *over the row's context window*, *the grace or
+    the ownership window already spent* (#441), *the cap already paid* or *refused on price* rather
+    than as a switch that does not work. #465 named the first of those for what it measures: the count
+    is of pairs whose resident conversation was too small to defend, not of callers whose own chains
+    were, and a build older than #465 wrote it as `below-floor`.
 
     `evaluated` counts rows where a hold was possible to make at all — the global switch on and this
     server flagged — so a machine with enforcement off reports zero rather than a misleading zero.

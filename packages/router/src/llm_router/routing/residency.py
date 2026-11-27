@@ -128,7 +128,7 @@ class ResidencyHold:
     declined_by: str | None
 
 
-HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # a lost prefix is cheap to rebuild (§3)
+HOLD_DECLINED_RESIDENT_BELOW_FLOOR = "resident-below-floor"  # the resident's prefix is cheap (§3)
 HOLD_DECLINED_CAPACITY = "over-capacity"       # the prefix cannot fit this row's context window
 HOLD_DECLINED_WINDOW = "window-elapsed"        # fair interleaving has already resumed (§3)
 HOLD_DECLINED_GRACE = "grace-elapsed"          # the resident finished and did not come back (#441)
@@ -142,12 +142,26 @@ HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the ca
 # volume (22 holds in 24 h on the live fleet) with no reason on the row at all, which is why
 # `scripts/queue_guard.py` SPEC-H1 had to infer it from `residency_wait_ms` instead of reading it.
 HOLD_DECLINED_HOLD_CAP = "hold-cap-reached"    # this caller's own hold ran out its ceiling (#473)
+# #465: SPEC-H2 rules that a column answering "why was this caller not held?" must be about *this*
+# caller, and `below-floor` broke that — the floor compares `conv_residency_floor_chars` with the chain
+# of the conversation **holding** the pair, so a long-chained arrival was refused a hold by a verdict
+# on someone else's size (51 rows of 1,387 in 24 h; 10 of 16 rows on a 1-slot machine, where the
+# resident's chain was 81 characters). The mechanism was never wrong — the floor is ruled to measure the
+# conversation being defended (§12, and `conv_residency_floor_chars`'s own meaning line) — only its name
+# was. So the name now carries its subject, and the old spelling stops being written rather than being
+# deleted: rows an older build wrote stay readable, and a reader who sees `below-floor` is reading
+# history, which `scripts/queue_guard.py` SPEC-H2 says out loud instead of guessing at it.
+HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # retired name for the verdict above (#465): never written
 
 DECLINED_BY: tuple[str, ...] = (
-    HOLD_DECLINED_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
+    HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
     HOLD_DECLINED_HOLD_CAP,
 )
+# What a reader may find in the column, written by this build or by one older than #465. Kept apart
+# from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one
+# thing a vocabulary must still name, or its rows become an unknown reason.
+DECLINED_BY_LEGACY: tuple[str, ...] = (HOLD_DECLINED_BELOW_FLOOR,)
 
 
 @dataclass(frozen=True)
@@ -310,7 +324,10 @@ class ResidencyPlanner:
         if resident.conv_id == conv.conversation_id:
             return ResidencyHold(None, None, None, None)  # a continuation: nothing interrupted
         if resident.chain_chars < settings.conv_residency_floor_chars:
-            return ResidencyHold(None, None, None, HOLD_DECLINED_BELOW_FLOOR)
+            # The floor is a fact about the pair, not about the caller: this arrival may have a chain
+            # several times `conv_residency_floor_chars` and still be waved through, because what would
+            # have been defended is the resident's prefix and that one is cheap to rebuild (§3). #465.
+            return ResidencyHold(None, None, None, HOLD_DECLINED_RESIDENT_BELOW_FLOOR)
         if _over_capacity(resident.chain_chars, context_length):
             return ResidencyHold(None, None, None, HOLD_DECLINED_CAPACITY)
 
