@@ -36,6 +36,12 @@ timing, not wire shape. What it models:
    *instant* 5xx is the signature of an engine mid-swap (#181), and #312 deliberately remembers
    nothing from one, so a fixture that refused at once would look like it tested the path while
    populating nothing.
+7. **Numbers from a real box.** ``calibration = "calibration.json"`` in a fleet spec — or
+   ``--calibration`` on one engine — replaces the authored cost of a *load*, of *generation* and of
+   *prefill* with what the router's own ledger measured for that machine and model (#411). A quantity
+   the window never measured stays at its authored constant and is **named** on stdout, because the
+   failure this closes — answering a tuning question with an invented number — is only half-closed if
+   the invented half stays silent.
 
 Run it exactly like the echo fixture::
 
@@ -54,7 +60,7 @@ import math
 import random
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +128,20 @@ class Profile:
     max_echo_tokens: int = 2048
     kv_bytes_per_token: int = KV_BYTES_PER_TOKEN
     load_fail_rate: float = 0.0  # probability a cold load fails (#384's A4)
+    # #411: what a real machine measured, overriding the authored figures above. The two by-model
+    # maps exist because a box's load time, prefill rate and generation rate are all per (machine,
+    # model); an engine-level override would let one calibrated weight set the price of every other.
+    # A model absent from a map answers with the engine-level figure, which is what an authored fleet
+    # spec means for all its models. `calibration_source` names where the numbers came from so a
+    # report can say "measured on box-anon over 7d" instead of "the numbers in the file".
+    decode_ms_per_token: float = 0.0
+    prefill_ms_per_1k_by_model: dict[str, float] = field(default_factory=dict)
+    decode_ms_per_token_by_model: dict[str, float] = field(default_factory=dict)
+    calibration_source: str = ""
+    # What calibration did and did not do, in lines a run prints. A figure that stayed authored is not
+    # a failure — a machine nobody has watched loading has no measured load time (#411) — but it has to
+    # be visible, or a tuning answer rests on an invented number that looks like a measured one.
+    calibration_notes: tuple[str, ...] = ()
 
 
 def parse_models(spec: str, default_load_ms: float = 0.0) -> dict[str, float]:
@@ -290,7 +310,8 @@ class Engine:
         )
         cost_ms += (
             self.profile.cache_hit_ms if warm
-            else prompt_tokens / 1000.0 * self.profile.prefill_ms_per_1k
+            else prompt_tokens / 1000.0 * self.profile.prefill_ms_per_1k_by_model.get(
+                model, self.profile.prefill_ms_per_1k)
         )
         self._push_out(now, keep=model, for_capacity=False)
         return cost_ms, warm
@@ -445,17 +466,22 @@ def build_app(profile: Profile) -> FastAPI:
             engine.release(token, time.monotonic())
             raise OpenAIError(500, f"{profile.name} failed to load model {model!r}",
                               "server_error") from exc
-        decode_ms = profile.latency_ms + (
-            random.uniform(0, profile.jitter_ms) if profile.jitter_ms else 0.0
-        )
+        ctok = _tokens(content)
+        # Generation is per output token, not per request, whenever a real box's ledger has said so
+        # (#411): `latency_ms` alone makes a 20-token reply and a 2 000-token reply occupy the machine
+        # for the same window, which is precisely the quantity #363's ceiling and #381's lease are
+        # measured against. It defaults to 0, so an authored fleet behaves exactly as before.
+        decode_ms = profile.latency_ms + ctok * profile.decode_ms_per_token_by_model.get(
+            model, profile.decode_ms_per_token
+        ) + (random.uniform(0, profile.jitter_ms) if profile.jitter_ms else 0.0)
         # A stream holds its slot for the whole turn, so the chunk pace is part of the hold a later
         # refusal drains from — the same reason --stream-chunk-ms exists in the echo fixture.
-        total_ms = cost_ms + decode_ms + len(content.split()) * profile.stream_chunk_ms
+        total_ms = cost_ms + decode_ms + ctok * profile.stream_chunk_ms
         engine.price(token, total_ms)
         if cost_ms + decode_ms > 0:
             await asyncio.sleep((cost_ms + decode_ms) / 1000.0)
         engine.finish(model, prompt_tokens, warm, time.monotonic())
-        return model, content, prompt_tokens, _tokens(content), profile.stream_chunk_ms, token
+        return model, content, prompt_tokens, ctok, profile.stream_chunk_ms, token
 
     @app.get("/v1/models")
     async def models() -> dict:  # the router's health + discovery shape (§11)
@@ -528,7 +554,74 @@ _SPEC_KEYS = frozenset({
     "name", "models", "resident", "latency_ms", "jitter_ms", "prefill_ms_per_1k", "cache_ttl_s",
     "cache_mb", "cache_hit_ms", "max_concurrent", "retry_after_cap_s", "stream_chunk_ms",
     "streaming", "max_echo_tokens", "kv_bytes_per_token", "load_fail_rate",
+    # #411: a sidecar written by `scripts.loadtest.calibration`, the ledger machine it describes when
+    # that differs from the engine's own name, and which percentile of the load window to pay.
+    "calibration", "calibration_machine", "calibration_percentile",
 })
+
+
+def apply_calibration(
+    profile: Profile, measured: dict[str, dict[str, Any]], *,
+    machine: str | None = None, percentile: str = "p50",
+) -> tuple[Profile, tuple[str, ...]]:
+    """Copy a real box's measured timings onto an authored Profile (#411).
+
+    `measured` is what `scripts.loadtest.calibration.load` returns: ``{machine: {model:
+    MeasuredModel}}``. Each figure is applied where it exists and left authored where it does not,
+    with the decision recorded line by line in the returned notes — a simulation that silently
+    swapped an invented number back in for a missing measurement is the failure this ticket exists
+    to close, so the notes are printed, not logged.
+
+    Only the three quantities #411 names move: the load window (which is the whole subject of #381's
+    ceiling and #355's hand-over price), the prefill rate, and the generation rate. Cache behaviour,
+    capacity and failure rates stay authored, because no ledger column measures them.
+    """
+    machine = machine or profile.name
+    models = measured.get(machine)
+    if not models:
+        known = ", ".join(sorted(measured)) or "(none)"
+        raise ValueError(
+            f"calibration has no machine {machine!r}; it has {known}. Name it with "
+            f"`calibration_machine`, or re-read the ledger with `--server {machine}`."
+        )
+
+    loads: dict[str, float] = {}
+    prefill: dict[str, float] = {}
+    decode: dict[str, float] = {}
+    notes: list[str] = []
+    for name, authored_load in profile.models.items():
+        entry = models.get(name)
+        if entry is None:
+            notes.append(f"{name}: no measured rows on {machine} — load {authored_load:.0f} ms, "
+                         f"prefill and decode authored")
+            continue
+        swap = entry.swap_ms(percentile)
+        if swap is None:
+            notes.append(f"{name}: UNMEASURED load on {machine} — keeping authored "
+                         f"{authored_load:.0f} ms")
+        else:
+            loads[name] = swap
+            notes.append(f"{name}: load {swap:.0f} ms from {machine} {percentile} "
+                         f"(n={entry.swap_samples})")
+        if entry.prefill_ms_per_1k_p50 is not None:
+            prefill[name] = entry.prefill_ms_per_1k_p50
+        else:
+            notes.append(f"{name}: UNMEASURED prefill on {machine} — keeping authored "
+                         f"{profile.prefill_ms_per_1k:.0f} ms/1k")
+        if entry.decode_ms_per_token_p50 is not None:
+            decode[name] = entry.decode_ms_per_token_p50
+        else:
+            notes.append(f"{name}: UNMEASURED generation on {machine} — keeping authored "
+                         f"{profile.latency_ms:.0f} ms flat")
+
+    source = f"{machine} via {percentile}"
+    return replace(
+        profile,
+        models={**profile.models, **loads},
+        prefill_ms_per_1k_by_model={**profile.prefill_ms_per_1k_by_model, **prefill},
+        decode_ms_per_token_by_model={**profile.decode_ms_per_token_by_model, **decode},
+        calibration_source=source,
+    ), tuple(notes)
 
 
 def _profile_from(spec: dict[str, Any], defaults: dict[str, Any], index: int) -> tuple[Profile, int]:
@@ -542,7 +635,7 @@ def _profile_from(spec: dict[str, Any], defaults: dict[str, Any], index: int) ->
     port = int(merged.get("port") or 0)
     if not port:
         raise ValueError(f"fleet spec engine {index} needs a `port`")
-    return Profile(
+    profile = Profile(
         name=str(merged.get("name") or f"engine-{index}"),
         models=profile_models,
         resident=int(merged.get("resident", 0)),
@@ -559,7 +652,27 @@ def _profile_from(spec: dict[str, Any], defaults: dict[str, Any], index: int) ->
         max_echo_tokens=int(merged.get("max_echo_tokens", 2048)),
         kv_bytes_per_token=int(merged.get("kv_bytes_per_token", KV_BYTES_PER_TOKEN)),
         load_fail_rate=float(merged.get("load_fail_rate", 0.0)),
-    ), port
+    )
+    if merged.get("calibration"):
+        profile, notes = apply_calibration(
+            profile, _sidecar(str(merged["calibration"])),
+            machine=str(merged.get("calibration_machine") or "") or None,
+            percentile=str(merged.get("calibration_percentile", "p50")),
+        )
+        profile = replace(profile, calibration_notes=notes)
+    return profile, port
+
+
+def _sidecar(path: str) -> dict[str, dict[str, Any]]:
+    """Read a #411 calibration sidecar once per process, so a fleet of engines shares the figures."""
+    from .calibration import load
+
+    if path not in _SIDECAR_CACHE:
+        _SIDECAR_CACHE[path] = load(Path(path))
+    return _SIDECAR_CACHE[path]
+
+
+_SIDECAR_CACHE: dict[str, dict[str, dict[str, Any]]] = {}
 
 
 def _models_from_list(models: list[Any]) -> dict[str, float]:
@@ -596,6 +709,18 @@ async def _serve_all(fleet: list[tuple[Profile, int]], host: str) -> None:
         for profile, port in fleet
     )
     print(f"sim-engine fleet on {len(fleet)} ports: {shapes}", flush=True)
+    # #411: which numbers are measured and which are invented. An engine that says nothing here was
+    # written by hand end to end; an engine that names a calibration and then lists UNMEASURED
+    # quantities is priced from the ledger for some of its behaviour and from a constant for the rest,
+    # and a tuning answer needs to know which half it is reading.
+    for profile, _port in fleet:
+        if not profile.calibration_source:
+            print(f"  {profile.name}: authored constants throughout "
+                  f"(no `calibration` in the fleet spec)", flush=True)
+            continue
+        print(f"  {profile.name}: calibrated from {profile.calibration_source}", flush=True)
+        for note in profile.calibration_notes:
+            print(f"    {note}", flush=True)
     await asyncio.gather(*(server.serve() for server in servers))
 
 
@@ -629,6 +754,15 @@ def main() -> None:
                     help="probability a cold load fails with a slow 5xx (0.0-1.0); "
                          "reaches warmth's #312 load-failure memory and model_load_failed")
     ap.add_argument("--no-stream", action="store_true", help="refuse stream:true with a 400")
+    # #411: measured load window, generation rate and prefill rate, read from a running router's own
+    # ledger by `python -m scripts.loadtest.calibration`. What the window never measured stays at the
+    # authored flag above it, and the run prints which is which.
+    ap.add_argument("--calibration", help="calibration sidecar from scripts.loadtest.calibration")
+    ap.add_argument("--calibration-machine",
+                    help="which machine in the sidecar this engine imitates (default: --name)")
+    ap.add_argument("--calibration-percentile", default="p50", choices=("p50", "p90"),
+                    help="which load window to pay: p50 is the box's median, p90 the tail a lease "
+                         "has to survive (#381)")
     args = ap.parse_args()
 
     if args.fleet:
@@ -653,6 +787,15 @@ def main() -> None:
         max_echo_tokens=args.max_echo_tokens,
         load_fail_rate=args.load_fail_rate,
     )
+    if args.calibration:
+        profile, notes = apply_calibration(
+            profile, _sidecar(args.calibration),
+            machine=args.calibration_machine or None,
+            percentile=args.calibration_percentile,
+        )
+        print(f"{profile.name}: calibrated from {profile.calibration_source}", flush=True)
+        for note in notes:
+            print(f"  {note}", flush=True)
     import uvicorn
 
     uvicorn.run(build_app(profile), host=args.host, port=args.port, log_level="warning")

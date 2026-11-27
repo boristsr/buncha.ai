@@ -1,0 +1,457 @@
+"""#411: reading measured swap, generation and prefill timings out of a live router's ledger.
+
+``sim_engine`` (#370) answers a routing question with numbers we wrote down — a fixed latency, a
+prefill factor, a constant swap cost. Reproducible, yes, but it cannot answer a *tuning* question
+(#381's lease ceiling, #355's chain hand-over price) because the number that decides the answer is
+the invented one. The maintainer's rule for both is the same sentence: the simulated fleet should
+start taking prefill speed, generation speed and swap timing from a real fleet.
+
+This module is the reader half, and what this suite pins is that the numbers it reads mean what the
+router's own analytics means by them:
+
+* the quantile is the router's exact nearest-rank rule (`round(q * (n - 1))`,
+  `monitor/analytics._distribution`), not an interpolation — a calibrated simulation that reported a
+  number no real row ever paid would be calibrated to nothing;
+* a swap is `warm_gate_ms` **non-zero**: NULL is "no gate ran" and 0 is "already resident", so a
+  median over both would report a free swap for a box that has never loaded anything (#211, #334);
+* a decode rate needs a completion long enough to measure (#216's floor), and that floor is the
+  speed board's own constant, not a copy that may drift;
+* a prefill rate divides by **uncached** tokens, because the cost being priced is rebuilding what a
+  discarded cache held;
+* router-side estimate rows (`router_work`) and refusals carry no engine time and are dropped;
+* **a quantity nothing measured is None, never 0** (#66) — a zero swap would make an unobserved
+  machine look like the fastest box in the fleet;
+* the sidecar is versioned, and a reader that does not know the version refuses it rather than
+  reading different numbers under the same names;
+* the API reader pages the route and halves a truncated slice, because the route answers newest-first
+  with a 500-row cap and a quantile of the newest 500 rows is not a quantile of the window.
+
+No router runs here except a stub of the admin route: the point is the reading, not the deployment.
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from scripts.loadtest import calibration as cal
+from scripts.loadtest import sim_engine as sim
+
+from llm_router.monitor.analytics import SPEED_MIN_TEXT_TOKENS
+
+
+def _row(**kw) -> dict:
+    """A ledger row as the admin route returns it, with the minimum a reader must not assume."""
+    base = {
+        "id": 1, "status": 200, "router_work": False,
+        "server_name": "box-a", "model_resolved": "model-x",
+        "warm_gate_ms": None, "decode_ms": None, "completion_tokens": None,
+        "prefill_ms": None, "uncached_tokens": None,
+    }
+    base.update(kw)
+    return base
+
+
+def _one(rows: list[dict], machine: str = "box-a", model: str = "model-x") -> cal.MeasuredModel:
+    return cal.summarise(rows)[machine][model]
+
+
+# --------------------------------------------------------------------------- the quantile rule
+def test_the_quantile_is_the_routers_nearest_rank_row_not_an_interpolation() -> None:
+    """Exactly the index `monitor/analytics._distribution` reads by OFFSET: `round(q * (n - 1))`.
+
+    With ten values 1..10 the p50 is the value at index `round(0.5 * 9)` → 4 → 5, and the p90 at
+    `round(0.9 * 9)` = 8 → 9. Python rounds a .5 to even, and the router's `int(round(...))` does the
+    same, so the tie lands on the lower of the two middle rows in both readers. An interpolated p50
+    would say 5.5 — a latency no request ever paid — and a simulation priced from it would be
+    calibrated to the average of two rows rather than to the fleet.
+    """
+    values = [float(v) for v in range(1, 11)]
+    assert cal.percentile(values, 0.5) == 5.0
+    assert cal.percentile(values, 0.9) == 9.0
+    assert cal.percentile(values, 0.99) == 10.0
+    assert cal.percentile(values, 0.0) == 1.0
+    # The rule is positional, so an unsorted input and a sorted one are the same measurement.
+    assert cal.percentile(list(reversed(values)), 0.5) == 5.0
+
+
+def test_a_quantity_with_no_rows_reports_nothing_rather_than_zero() -> None:
+    """#66 in the reader's own hands: `percentile([])` is None.
+
+    This is the one function whose wrong answer silently damages every figure downstream: a 0 here
+    becomes a free swap in the sidecar, and a lease ceiling priced from a free swap holds a model in
+    place for no reason.
+    """
+    assert cal.percentile([], 0.5) is None
+    assert cal.percentile([], 0.9) is None
+
+
+def test_the_decode_floor_is_the_speed_boards_own_constant() -> None:
+    """#216's `SPEED_MIN_TEXT_TOKENS` is restated locally for a script that must not import the
+    router, so the restatement is pinned here: the day the board moves its floor, this reader moves
+    with it or the two disagree about what a machine's generation speed is."""
+    assert cal._MIN_TEXT_TOKENS == SPEED_MIN_TEXT_TOKENS
+
+
+# --------------------------------------------------------------------------- what counts as a swap
+def test_a_swap_is_a_non_zero_load_window_neither_a_null_nor_a_resident_hit() -> None:
+    """NULL is "no gate ran", 0 is "the model was already resident" (#211).
+
+    Both would pollute a swap median the same way and differently at once: the NULLs would say the
+    machine does not have a load window, and the zeros would say its load window is free. The same
+    filter `median_warm_gate_ms` (#334) applies, so the sidecar and the admin page cannot price one
+    fact two ways.
+    """
+    measured = _one([
+        _row(id=1, warm_gate_ms=None),      # no gate ran — not a load
+        _row(id=2, warm_gate_ms=0),         # resident — not a load either
+        _row(id=3, warm_gate_ms=4000),
+        _row(id=4, warm_gate_ms=8000),
+    ])
+    assert measured.swap_samples == 2
+    # Nearest rank of two: `round(0.5 * 1)` rounds a .5 to even → index 0 → the faster load, the same
+    # row `median_warm_gate_ms` would read. A mean here would invent 6 000 ms, which no request paid.
+    assert measured.swap_ms_p50 == 4000.0
+    assert measured.swap_ms_p90 == 8000.0
+    assert measured.samples == 4            # the non-load rows are still traffic
+
+
+def test_a_machine_that_has_never_loaded_anything_reports_no_swap() -> None:
+    """The live fleet reads this way today: a busy box whose window holds no non-zero `warm_gate_ms`
+    has no measured swap, and must not be handed a 0. This is the shape that keeps #381's ceiling
+    honest — an unpriced pair is visibly unpriced."""
+    measured = _one([_row(id=1, warm_gate_ms=0), _row(id=2, warm_gate_ms=None)])
+    assert measured.swap_ms_p50 is None
+    assert measured.swap_ms_p90 is None
+    assert measured.swap_samples == 0
+    assert "swap=UNMEASURED" in measured.report()
+
+
+# --------------------------------------------------------------------------- generation and prefill
+def test_a_decode_rate_needs_a_completion_long_enough_to_be_a_rate() -> None:
+    """#216: a one-token reply measures scheduling, not a model's throughput.
+
+    A 1-token row at 3 000 ms is 3 000 ms/token; letting it into the median would make a warm box
+    look like a cold one. The floor is the speed board's, so the two views rank a model the same way.
+    """
+    measured = _one([
+        _row(id=1, decode_ms=3000, completion_tokens=1),    # a probe reply — not a rate
+        _row(id=2, decode_ms=200, completion_tokens=0),     # no denominator
+        _row(id=3, decode_ms=None, completion_tokens=500),  # no numerator
+        _row(id=4, decode_ms=1500, completion_tokens=100),  # 15 ms/token
+    ])
+    assert measured.decode_samples == 1
+    assert measured.decode_ms_per_token_p50 == 15.0
+    assert measured.decode_ms_per_token_p90 == 15.0
+
+
+def test_a_prefill_rate_divides_by_what_the_engine_actually_processed() -> None:
+    """The denominator is `uncached_tokens`, because the cost being priced is rebuilding a discarded
+    cache. A warm row where 900 of 1 000 tokens were hit costs 100 tokens of work, and dividing by
+    the prompt would report the box as ten times slower at prefill than it is."""
+    measured = _one([
+        _row(id=1, prefill_ms=2000, uncached_tokens=2000),      # 1000 ms/1k
+        _row(id=2, prefill_ms=100, uncached_tokens=0),          # nothing to divide by
+        _row(id=3, prefill_ms=None, uncached_tokens=500),
+    ])
+    assert measured.prefill_samples == 1
+    assert measured.prefill_ms_per_1k_p50 == pytest.approx(1000.0)
+
+
+# --------------------------------------------------------------------------- rows that are not traffic
+def test_an_estimate_row_and_a_refusal_are_dropped_but_still_named() -> None:
+    """`router_work` rows carry the router's arithmetic and no engine time; a refused request paid no
+    load window. Neither may price an engine's behaviour.
+
+    A row with no server or no resolved model is the same case in a different dress: there is no
+    machine to attribute it to, so the pair does not exist.
+    """
+    measured = cal.summarise([
+        _row(id=1, warm_gate_ms=5000),
+        _row(id=2, router_work=True, warm_gate_ms=9000),   # an estimate, not a load
+        _row(id=3, status=503, warm_gate_ms=9000),         # a refusal: it never reached an engine
+        _row(id=4, server_name=None, warm_gate_ms=9000),   # nothing to attribute to
+        _row(id=5, model_resolved=None, warm_gate_ms=9000),
+    ])
+    assert measured == {"box-a": {"model-x": cal.MeasuredModel(
+        machine="box-a", model="model-x", samples=1, swap_ms_p50=5000.0, swap_ms_p90=5000.0,
+        swap_samples=1, decode_samples=0, prefill_samples=0)}}
+
+
+def test_two_machines_and_two_models_do_not_share_a_median() -> None:
+    """Calibration is per (machine, model): #363's ceiling and #355's hand-over price are both
+    questions about one box and one weight. Pooling them would let a fast box price a slow one."""
+    machines = cal.summarise([
+        _row(id=1, server_name="slow", model_resolved="m", warm_gate_ms=20000),
+        _row(id=2, server_name="fast", model_resolved="m", warm_gate_ms=100),
+        _row(id=3, server_name="fast", model_resolved="tiny", warm_gate_ms=10),
+    ])
+    assert machines["slow"]["m"].swap_ms_p50 == 20000.0
+    assert machines["fast"]["m"].swap_ms_p50 == 100.0
+    assert machines["fast"]["tiny"].swap_ms_p50 == 10.0
+
+
+# --------------------------------------------------------------------------- the sidecar
+def test_a_sidecar_round_trips_and_names_where_its_numbers_came_from(tmp_path: Path) -> None:
+    """The file is the hand-over between a reader run days ago and a simulation run today: it must
+    carry the window and the row count, so "calibrated" can be answered with a window, not a hope."""
+    since = datetime(2026, 11, 20, tzinfo=UTC)
+    until = since + timedelta(days=7)
+    doc = cal.sidecar_doc([_row(id=1, warm_gate_ms=4200, decode_ms=1500, completion_tokens=100)],
+                          base_url="https://router.example/", since=since, until=until)
+    path = tmp_path / "calibration.json"
+    cal.save(path, doc)
+
+    back = cal.load(path)
+    assert back["box-a"]["model-x"].swap_ms_p50 == 4200.0
+    assert back["box-a"]["model-x"].decode_ms_per_token_p50 == 15.0
+    source = doc["source"]
+    assert source["base_url"] == "https://router.example"  # the trailing slash is trimmed once, here
+    assert source["rows"] == 1
+    assert source["window_start"] == "2026-11-20T00:00:00+00:00"
+    assert (until - since) == timedelta(days=7)
+
+
+def test_a_sidecar_of_an_unknown_version_is_refused_not_misread(tmp_path: Path) -> None:
+    """Different numbers under the same names is the failure this file's version exists to prevent.
+
+    The honest move is to stop and say which version the file claims, because a silently accepted
+    schema would let a reader invent a figure the router never recorded.
+    """
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps({"schema": 0, "machines": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="calibration schema 0"):
+        cal.load(path)
+    assert cal.CALIBRATION_SCHEMA == 1
+
+
+def test_the_swap_accessor_takes_only_the_percentiles_the_sidecar_stores() -> None:
+    """A typo'd percentile must not quietly answer with p50: #381's ceiling is the p90 on purpose, and
+    reading the p50 there would hold a model through a load the box does not take."""
+    measured = cal.MeasuredModel(machine="b", model="m", swap_ms_p50=1000.0, swap_ms_p90=4000.0)
+    assert measured.swap_ms("p50") == 1000.0
+    assert measured.swap_ms("p90") == 4000.0
+    with pytest.raises(ValueError, match="unknown swap percentile"):
+        measured.swap_ms("p95")
+
+
+# --------------------------------------------------------------------------- the window and the pager
+def test_the_window_vocabulary_is_the_admin_pages_one() -> None:
+    assert cal.parse_window("7d") == timedelta(days=7)
+    assert cal.parse_window("36h") == timedelta(hours=36)
+    assert cal.parse_window("45m") == timedelta(minutes=45)
+    for bad in ("", "d", "7x", "abc", "7", "7s"):
+        with pytest.raises(ValueError, match="expected a number with d, h or m"):
+            cal.parse_window(bad)
+
+
+class _StubRoute:
+    """A stand-in for `GET /admin/api/v1/analytics/requests`: newest-first, cut at `limit`.
+
+    `by_window` is the whole dataset the reader is supposed to walk. The stub answers a slice with at
+    most `limit` of its rows, so a slice that still holds more than `limit` rows truncates exactly
+    the way the real route does — which is the failure this pager exists for.
+    """
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = sorted(rows, key=lambda r: int(r["id"]), reverse=True)
+        self.calls: list[tuple[str, str]] = []
+
+    def answer(self, frm: str, to: str, limit: int) -> list[dict]:
+        lo, hi = datetime.fromisoformat(frm), datetime.fromisoformat(to)
+        in_window = [r for r in self.rows if lo <= datetime.fromisoformat(r["ts"]) < hi]
+        self.calls.append((frm, to))
+        return in_window[:limit]
+
+
+def _install_stub(monkeypatch: pytest.MonkeyPatch, route: _StubRoute) -> None:
+    """Put a fake `httpx` in `sys.modules` so `read_rows` imports the stub, not the library.
+
+    The reader is used against a live router; the test wants its paging logic, so the HTTP layer is
+    replaced wholesale rather than the reader being rewritten around an injectable client.
+    """
+    class _Response:
+        def __init__(self, payload: list[dict]) -> None:
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> list[dict]:
+            return self._payload
+
+    class _Client:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self) -> _Client:
+            return self
+
+        async def __aexit__(self, *_exc) -> bool:
+            return False
+
+        async def get(self, _url: str, *, params: dict, **_kw) -> _Response:
+            return _Response(route.answer(params["from"], params["to"], params["limit"]))
+
+    class _Httpx:
+        AsyncClient = _Client
+
+    monkeypatch.setitem(__import__("sys").modules, "httpx", _Httpx)
+
+
+def _timed(rows: list[dict], start: datetime, *, step_s: float = 1.0) -> list[dict]:
+    """Stamp a batch `step_s` seconds apart, so a test can pack a lot of traffic into a short window.
+
+    The default spaces rows one second apart: 600 of them then fill ten minutes, which is what makes
+    a slice overflow the route's cap and force the pager to split it. Spacing them by minutes instead
+    would spread the same batch over ten hours and quietly test nothing.
+    """
+    return [{**row, "ts": (start + timedelta(seconds=i * step_s)).isoformat()} for i, row in enumerate(rows)]
+
+
+async def test_a_window_beyond_the_row_cap_is_paged_rather_than_truncated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route answers newest-first and cuts at 500, so "read a day" returns the last 500 turns of
+    it. Every figure written is a quantile, and the quantile of the newest 500 rows is not the
+    quantile of the day — so a full batch means the slice was too big, and the reader splits it.
+
+    Two hours of traffic with 600 rows in the second hour asks the coarse slice, sees the cap, and
+    walks the halves; the p50 it reports is the median of all 1 200 rows, not of the newest 500.
+    """
+    start = datetime(2026, 11, 20, 0, 0, tzinfo=UTC)
+    rows = _timed([_row(id=i, warm_gate_ms=10) for i in range(600)], start)
+    rows += _timed([_row(id=600 + i, warm_gate_ms=1000) for i in range(600)],
+                   start + timedelta(hours=1))
+    route = _StubRoute(rows)
+    _install_stub(monkeypatch, route)
+
+    read = await cal.read_rows("https://router.example", "token", start, start + timedelta(hours=2))
+    assert len(read) == 1200, f"the pager lost {1200 - len(read)} rows to the row cap"
+    measured = cal.summarise(read)["box-a"]["model-x"]
+    assert measured.swap_ms_p50 == 1000.0, "the median must see both hours, not only the newest"
+    assert route.calls[0][1] > route.calls[0][0]  # the coarse slice went out first
+
+
+async def test_a_row_seen_in_two_slices_is_counted_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route's window bounds and the reader's slices overlap at their edges, so paging must
+    de-duplicate by id: a double-counted load would tilt a median in a way no row supports."""
+    start = datetime(2026, 11, 20, 0, 0, tzinfo=UTC)
+    rows = _timed([_row(id=i, warm_gate_ms=1000) for i in range(600)], start)
+    route = _StubRoute(rows)
+    _install_stub(monkeypatch, route)
+
+    read = await cal.read_rows("https://router.example", "token", start, start + timedelta(hours=1))
+    ids = [int(r["id"]) for r in read]
+    assert len(ids) == len(set(ids)), "a paged window must not report one row twice"
+
+
+# --------------------------------------------------------------------------- the consumer
+def _measured(machine: str, model: str, **kw) -> cal.MeasuredModel:
+    return cal.MeasuredModel(machine=machine, model=model, **kw)
+
+
+BOX = {
+    "box-a": {
+        "model-x": _measured("box-a", "model-x", samples=20,
+                             swap_ms_p50=9000.0, swap_ms_p90=21000.0, swap_samples=5,
+                             decode_ms_per_token_p50=15.0, decode_samples=12,
+                             prefill_ms_per_1k_p50=2963.0, prefill_samples=18),
+        # A weight the box serves but has never been seen *loading*: the load window is unmeasured,
+        # while its generation rate is. #411's live read produces exactly this shape.
+        "model-y": _measured("box-a", "model-y", samples=30, decode_ms_per_token_p50=26.0,
+                             decode_samples=20, prefill_ms_per_1k_p50=548.0, prefill_samples=25),
+    },
+}
+
+
+def _authored() -> sim.Profile:
+    return sim.Profile(name="box-a", models={"model-x": 4000.0, "model-y": 1500.0},
+                       latency_ms=50.0, prefill_ms_per_1k=120.0)
+
+
+def test_a_measured_load_window_replaces_the_authored_constant() -> None:
+    """The whole point of #411: the number that decides the answer stops being the one we invented."""
+    calibrated, notes = sim.apply_calibration(_authored(), BOX)
+    assert calibrated.models["model-x"] == 9000.0, "the measured median load must win"
+    assert calibrated.prefill_ms_per_1k_by_model["model-x"] == 2963.0
+    assert calibrated.decode_ms_per_token_by_model["model-x"] == 15.0
+    assert calibrated.calibration_source == "box-a via p50"
+    assert any("load 9000 ms from box-a p50" in n for n in notes), notes
+
+
+def test_a_number_the_window_never_measured_stays_authored_and_says_so() -> None:
+    """Half-calibrated is the normal case on a real fleet, and the dangerous one.
+
+    `model-y` has plenty of rows and not one non-zero `warm_gate_ms`, so it has a measured generation
+    rate and an *unmeasured* load. Keeping the authored constant is right; keeping it *quietly* is the
+    failure #66 is about, so the note names the figure, the machine and the number it kept.
+    """
+    calibrated, notes = sim.apply_calibration(_authored(), BOX)
+    assert calibrated.models["model-y"] == 1500.0, "an unmeasured load must not become a zero"
+    assert calibrated.decode_ms_per_token_by_model["model-y"] == 26.0, "its rate was measured"
+    assert any("model-y: UNMEASURED load on box-a — keeping authored 1500 ms" in n for n in notes), notes
+
+
+def test_the_p90_window_is_what_a_lease_ceiling_needs() -> None:
+    """#381's ceiling is a bound a lease has to survive, and the median load is not that bound.
+
+    A simulation that priced the ceiling off the p50 would let a lease hold a model through a load
+    the box does not actually take in the tail — the exact optimism the ticket is guarding.
+    """
+    calibrated, notes = sim.apply_calibration(_authored(), BOX, percentile="p90")
+    assert calibrated.models["model-x"] == 21000.0
+    assert "p90" in calibrated.calibration_source and "p90" in notes[0]
+    with pytest.raises(ValueError, match="unknown swap percentile"):
+        sim.apply_calibration(_authored(), BOX, percentile="p95")
+
+
+def test_a_machine_the_sidecar_does_not_describe_is_an_error_not_a_quiet_fallback() -> None:
+    """A typo'd `calibration_machine` would otherwise answer a tuning question with authored numbers
+    while the run header claimed it was calibrated. The reader says which machines it does have."""
+    with pytest.raises(ValueError, match="no machine 'box-z'"):
+        sim.apply_calibration(_authored(), BOX, machine="box-z")
+
+
+def test_a_calibrated_engine_pays_the_measured_load_not_the_authored_one() -> None:
+    """The override has to reach the cost model, not just the Profile: `Engine.plan` is where a cold
+    request's window is priced, and it reads the model's load time from the residency it keeps."""
+    calibrated, _notes = sim.apply_calibration(_authored(), BOX)
+    engine = sim.Engine(profile=calibrated)
+    cost_ms, _warm = engine.plan("model-x", 0, now=0.0)
+    assert cost_ms == 9000.0, f"the engine paid {cost_ms} ms for a load the ledger says is 9 000 ms"
+
+
+def test_a_calibrated_engine_prefills_at_the_measured_rate_per_model() -> None:
+    """Two weights on one box prefill at different speeds, and the price a hand-over pays is per
+    model — an engine-level override would let a fast weight set the cost of moving a slow one."""
+    calibrated, _notes = sim.apply_calibration(_authored(), BOX)
+    engine = sim.Engine(profile=calibrated)
+    cold_x, _ = engine.plan("model-x", 1000, now=0.0)   # load + 1 000 tokens of prefill
+    cold_y, _ = engine.plan("model-y", 1000, now=0.0)
+    assert cold_x == 9000.0 + 2963.0
+    assert cold_y == 1500.0 + 548.0                     # authored load, measured prefill
+
+
+def test_a_fleet_spec_can_ask_for_a_machine_and_get_its_numbers(tmp_path: Path) -> None:
+    """End to end on the spec side: the reader's file, the fleet's key, and the figures the engines
+    start with. This is the hand-over the ticket is about — nothing runs, only the spec is read."""
+    since = datetime(2026, 11, 20, tzinfo=UTC)
+    sidecar = tmp_path / "calibration.json"
+    cal.save(sidecar, cal.sidecar_doc(
+        [_row(id=1, warm_gate_ms=12345, decode_ms=1000, completion_tokens=50,
+              prefill_ms=3000, uncached_tokens=1000)],
+        base_url="https://router.example", since=since, until=since + timedelta(days=7)))
+    spec = tmp_path / "fleet.toml"
+    spec.write_text(
+        f'[[engine]]\nname = "box-a"\nport = 8121\nmodels = "model-x"\n'
+        f'calibration = "{sidecar}"\n',
+        encoding="utf-8",
+    )
+    (profile, port), = sim.parse_fleet(spec)
+    assert port == 8121
+    assert profile.models == {"model-x": 12345.0}
+    assert profile.calibration_source == "box-a via p50"
+    assert profile.decode_ms_per_token_by_model["model-x"] == 20.0     # 1 000 ms over 50 tokens
+    assert profile.prefill_ms_per_1k_by_model["model-x"] == 3000.0

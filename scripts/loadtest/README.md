@@ -1152,6 +1152,60 @@ to, so a run's numbers describe the profile you wrote. `tests/test_sim_engine.py
 the next request pay again, a full engine answers `queue_full` with a hint that says when a slot may
 really open), and it is in the slow set because those are timing assertions.
 
+### Calibrating a machine from a real fleet (#411)
+
+Authored constants are right for a *shape* question and wrong for a *tuning* one: #381's lease ceiling
+and #355's chain hand-over both end at "the number that decides the answer is the one we made up".
+`scripts.loadtest.calibration` reads those numbers out of a running router's own ledger and writes a
+sidecar `sim_engine` can load — a reader, not an instrument; nothing runs in the router and nothing is
+stored that was not already a row.
+
+```bash
+python -m scripts.loadtest.calibration \
+    --base-url https://router.example --token-file secure_content/your-admin-token \
+    --window 7d --out calibration.json
+```
+
+Three quantities, each read the way the router's own analytics means it:
+
+| Quantity | From | Why |
+|---|---|---|
+| **Swap / load** | `warm_gate_ms` on served rows where it is **non-zero** | #211: null is "no gate ran", 0 is "already resident". A median over both would report a free swap on a box that has never loaded anything — so it matches `median_warm_gate_ms` (#334). Both `p50` and `p90` are written. |
+| **Generation** | `decode_ms` over `completion_tokens` | `decode_ms` is the first-token→last-token window and nothing else. #216's floor (8 tokens) applies, so a one-token probe reply is not mistaken for throughput. |
+| **Prefill** | `prefill_ms` over **uncached** tokens | The cost being priced is rebuilding what a discarded cache held, so a warm row's 100 processed tokens do not divide by its 1 000-token prompt. |
+
+Point one engine (or one fleet spec) at what it wrote:
+
+```toml
+[[engine]]
+name = "box-anon"          # matches the ledger's server_name
+port = 8111
+models = "qwen3.8-flash-next-iq3_xxs"   # matches model_resolved
+calibration = "calibration.json"
+calibration_percentile = "p90"   # what a lease has to survive; p50 is the box's median
+```
+
+Single-engine mode takes the same three as flags (`--calibration`, `--calibration-machine`,
+`--calibration-percentile`). Matching is by name, so a calibrated fleet names the real ids; the
+startup header then says where each engine's numbers came from, line by line — the two engines below
+are the live fleet's own 7-day read:
+
+```text
+  box-anon: calibrated from box-anon via p50
+    google/gemma-4-12b: load 23532 ms from box-anon p50 (n=1)
+  box-anon: calibrated from box-anon via p50
+    qwen3.8-flash-next-iq3_xxs: UNMEASURED load on box-anon — keeping authored 4000 ms
+```
+
+**A quantity the window never measured stays at its authored constant and is named.** That is the
+normal state on a real fleet, not an error. The 7-day read of the live fleet — 30 071 rows, 24
+`(machine, model)` pairs — found a measured load window on **5** pairs, all on one box, while the
+busiest box (8 864 turns) has measured generation at 14.8 ms/token and prefill at 3 017 ms/1k and *no*
+load window at all: its ledger holds no non-zero `warm_gate_ms`, because that column only fills where
+a warm gate runs, which is a single-model-mode thing. The reader prints an `UNMEASURED` count for
+exactly that reason, and `sim_engine` names the constant it kept, so a run's report shows which half
+of its behaviour is the fleet's measurement and which half is still ours.
+
 ## Security probe (`secprobe`, #195)
 
 Everything else in this tool puts load on inference. `secprobe` proves a different thing on the same
