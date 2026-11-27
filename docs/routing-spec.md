@@ -369,7 +369,14 @@ control** for the order alone. `tests/test_residency_enforcement.py` — the hal
 `scripts/queue_guard.py` SPEC-F1 — **the live read**: the served order per (machine, model), walked
 reply by reply; the reply at which the ruled boundary first permitted a hand-over, how many replies the run
 went on past it, **which half of the boundary fired**, and whether another conversation was refused or
-waiting inside the run. No red *monopolist* test is written deliberately: under rank-then-arrival, a request
+waiting inside the run. The same check also carries the **monopoly read** (#473 item 3):
+`run_length_histogram` buckets every run by reply count, and `biggest_engine_share` names the one
+conversation taking the most machine time on a pair. It exists because a pin monopoly had no instrument
+at all — on `box-anon` (residency **off**, 1 slot, 1 model, 2,129 turns, 26 conversations) one
+conversation held the machine for **98 replies in a row**, and nothing the router records said so: no
+hold is written where residency is off, and no read asked how long one conversation keeps a box. That
+run-length shape — 625 single-reply runs beside runs of 98, 83, 67, 57, 53 and 49 — is now visible from
+the ledger alone, on the same admin read the rest of the guard already uses. No red *monopolist* test is written deliberately: under rank-then-arrival, a request
 queued behind twelve others *should* wait, so a simulated monopolist could only be built by rigging the
 harness — the same division of labour as SPEC-H1–H3.
 **Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 8 machines with traffic;

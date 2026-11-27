@@ -1364,6 +1364,64 @@ def _runs(turns: list[Row]) -> list[dict[str, Any]]:
     return runs
 
 
+def _run_length_hist(runs: list[dict[str, Any]]) -> dict[str, int]:
+    """How many runs of each length a pair had (#473 item 3).
+
+    A pin monopoly was invisible to every read until now: on `box-anon` (residency **off**, 1 slot,
+    1 model, 2,129 turns, 26 conversations) one conversation held the machine for **98 replies in a
+    row**, and the ledger had nothing to say about it — no hold is written where residency is off, and
+    no read reported "how long does one conversation keep a machine". The distribution is the shape
+    that question asks: #473 counted 625 single-reply runs beside runs of 98, 83, 67, 57, 53 and 49,
+    and a check that only printed the maximum would have called those two fleets the same box.
+
+    Bucketed rather than a raw map, because the point is the *shape*: a fleet whose runs are all 1–4
+    is rotating, one with a 50+ tail is not, and the tail's size is what #480's slice bound would have
+    to cut. Buckets are inclusive of both ends.
+    """
+    out = {"1": 0, "2-4": 0, "5-9": 0, "10-24": 0, "25-49": 0, "50+": 0}
+    for run in runs:
+        n = run["turns"]
+        if n == 1:
+            out["1"] += 1
+        elif n <= 4:
+            out["2-4"] += 1
+        elif n <= 9:
+            out["5-9"] += 1
+        elif n <= 24:
+            out["10-24"] += 1
+        elif n <= 49:
+            out["25-49"] += 1
+        else:
+            out["50+"] += 1
+    return out
+
+
+def _monopoly(turns: list[Row], runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The single conversation taking the most of a pair, and how much it takes (#473 item 3).
+
+    Run length and share answer different questions, and the fleet needs both. A conversation can be
+    served 40 % of a machine's replies in runs of two and never look monopolistic, or hold it for one
+    98-reply run and dominate the engine time without dominating the count. `turns_share` is reply
+    count, `engine_share` is machine time — and on a one-slot box the second is what the other 25
+    conversations actually waited for.
+    """
+    by_conv: dict[str, dict[str, float]] = {}
+    for r in turns:
+        entry = by_conv.setdefault(str(r.conversation_id), {"turns": 0, "engine_ms": 0})
+        entry["turns"] += 1
+        entry["engine_ms"] += r.latency_ms or 0
+    engine = sum(v["engine_ms"] for v in by_conv.values())
+    top_conv, top = max(by_conv.items(), key=lambda kv: kv[1]["engine_ms"])
+    longest = max(runs, key=lambda r: r["turns"], default={"turns": 0, "conv": None})
+    return {
+        "top_conversation": top_conv[:12],
+        "turns_share": round(top["turns"] / len(turns), 4) if turns else None,
+        "engine_share": round(top["engine_ms"] / engine, 4) if engine else None,
+        "longest_run_turns": longest["turns"],
+        "conversations": len(by_conv),
+    }
+
+
 def _slice_ruling(slice_replies: int, slice_s: float, floor_replies: int) -> str:
     """#472's rotation with #480's ruled unit, as the guard states it."""
     return (f"A gets a slice, then B, then C, then back to A; nobody holds the machine while others "
@@ -1548,6 +1606,13 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
     per_pair: list[dict[str, Any]] = []
     gaps = 0
     fired_totals: dict[str, int] = {}
+    # #473 item 3: the monopoly read. A run-length distribution and a share are the only instruments a
+    # machine with residency **off** has at all — such a box writes no hold, so SPEC-H1 and the slice
+    # reads see nothing, and a conversation keeping it for 98 replies in a row (`box-anon`, 1 slot,
+    # 26 conversations) reached the ledger as nothing more than a busy machine.
+    fleet_hist = _run_length_hist([])
+    longest_mono: tuple[str, int] = ("", 0)
+    biggest_share: tuple[str, int, float] = ("", 0, 0.0)
     for (sid, model), turns in pairs.items():
         runs = _runs(turns)
         slices = _slice_read(runs, demand.get(model, []), sid, slice_replies=slice_replies,
@@ -1563,6 +1628,16 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
         longest = max(sliceable, key=lambda r: r["engine_ms"], default={"turns": 0, "engine_ms": 0,
                                                                         "span_s": 0.0})
         worst_over = slices["worst_over"]
+        mono = _monopoly(turns, runs)
+        hist = _run_length_hist(runs)
+        for bucket, count in hist.items():
+            fleet_hist[bucket] = fleet_hist.get(bucket, 0) + count
+        if mono["longest_run_turns"] > longest_mono[1]:
+            longest_mono = (f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
+                            mono["longest_run_turns"])
+        if mono["engine_share"] is not None and mono["engine_share"] > biggest_share[2]:
+            biggest_share = (f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
+                             mono["longest_run_turns"], mono["engine_share"])
         per_pair.append({
             "pair": f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
             "turns": len(turns),
@@ -1570,6 +1645,14 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
             "longest_run_turns": longest["turns"],
             "longest_run_engine_s": round(longest["engine_ms"] / 1000.0, 1),
             "longest_run_span_s": round(longest["span_s"], 1),
+            # #473 item 3: the monopoly read on this pair — the run-length shape, and the one
+            # conversation taking the most of it. `top_conversation` is a truncated id: the point is
+            # "one caller owns this box", and a guard report is not where a conversation's identity
+            # gets published.
+            "run_length_histogram": hist,
+            "top_conversation_share_of_turns": mono["turns_share"],
+            "top_conversation_share_of_engine": mono["engine_share"],
+            "longest_run_for_any_conversation": mono["longest_run_turns"],
             "runs_past_slice": slices["runs_over"],
             "runs_past_slice_while_others_waited": slices["runs_over_contended"],
             "slice_bound_fired": slices["bound_fired"],
@@ -1607,6 +1690,15 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
         f"{total_over} overrun run(s) with nobody else asking; longest sliceable run "
         f"{worst['longest_run_turns']} replies / {worst['longest_run_span_s']} s on {worst['pair']}, "
         f"and a held caller watched up to {loneliest['held_worst_sat_out_turns']} other turns")
+    # #473 item 3: the monopoly sentence rides **both** verdicts. The instrument exists for exactly the
+    # machines where the slice rule cannot speak — residency off, so no boundary and no hold row — and a
+    # bare `match` would otherwise read as "nobody owns this box" when all it means is that nobody was
+    # *waiting* while they owned it.
+    summary += (f". Run lengths: {fleet_hist['1']} run(s) of 1 reply, {fleet_hist['2-4']} of 2-4, "
+                f"{fleet_hist['5-9']} of 5-9, {fleet_hist['10-24']} of 10-24, "
+                f"{fleet_hist['25-49']} of 25-49, {fleet_hist['50+']} of 50+; longest single run "
+                f"{longest_mono[1]} replies on {longest_mono[0]}, and one conversation holds "
+                f"{biggest_share[2] * 100:.1f} % of the machine time on {biggest_share[0]}")
     return Check(
         spec="SPEC-F1", title="a warm machine takes its conversations in turns",
         ruling=_slice_ruling(slice_replies, slice_s, floor_replies),
@@ -1622,6 +1714,17 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
                  "reply_source": reply_source, "pairs": len(pairs),
                  "pairs_over_while_waited": gaps, "runs_past_slice": total_over,
                  "bound_fired": fired_totals, "runs_over_clock_under_floor": under_floor,
+                 # #473 item 3: the monopoly read, fleet-wide. The histogram is every run on every
+                 # pair bucketed by length, so a fleet that rotates and one with a monopolist tail
+                 # differ visibly even when their maxima match; `worst_single_run` and
+                 # `biggest_engine_share` name the two pairs that would make #480's boundary worth
+                 # having, whichever residency switch happens to be off.
+                 "run_length_histogram": fleet_hist,
+                 "runs_of_10plus": fleet_hist["10-24"] + fleet_hist["25-49"] + fleet_hist["50+"],
+                 "worst_single_run": {"pair": longest_mono[0], "turns": longest_mono[1]},
+                 "biggest_engine_share": {"pair": biggest_share[0],
+                                          "turns": biggest_share[1],
+                                          "share": biggest_share[2]},
                  "worst_pairs": per_pair[:5]},
         hints=["run length is a fairness read, not a throughput one: the monopolist is usually the "
                "*efficient* caller, which is why #438/#466's missing prefill price is what makes this "
@@ -1633,6 +1736,14 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
                "clock would fire after every message and a rotation would mean a re-prefill per message",
                "engine_in_runs_of_5plus is the share of machine time inside runs of five replies or "
                "more: 52-57 % measured on this fleet's strata boxes over 48 h",
+               # #473 item 3: why the histogram is here at all — it found the case nothing else could.
+               f"`run_length_histogram` and `biggest_engine_share` are the monopoly read: "
+               f"{fleet_hist['50+']} run(s) of 50 replies or more in this window, and one conversation "
+               f"taking {biggest_share[2] * 100:.1f} % of a machine's time. On a box with residency off "
+               "— which is where the sharpest monopoly was measured, `box-anon` at 1 slot, 26 "
+               "conversations, 98 replies in a row (#473) — the router writes no hold and no slice "
+               "boundary, so this is the **only** read that says a machine is being kept at all. A "
+               "`match` here means nobody was refused while it was held, not that nobody held it",
                f"the bound is measured against {reply_source}; the clock half is {slice_source}. "
                "The bound acts only where `conv_residency_enabled` **and** a server's own "
                "`residency_enabled` are on, so runs past it on a machine with neither switched on are "
