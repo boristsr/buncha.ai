@@ -1060,8 +1060,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # waiter is any machine's to award and a depth counted per box measures which box the caller
     # walked up to. Like #494's award switch it keeps no card and takes no write — a stored row is
     # read at boot and logged as `setting_retired` — so it leaves both counts.
+    # #355's chain-reconstructability shadow takes it back to (136, 112): one field, default **on**,
+    # so the four facts #355's ruling has to be judged from are being recorded by default on a fleet
+    # nobody can shell into. It adds no behaviour — §6.8's hard route is untouched — which is the same
+    # reason #381's lease shadow and #352's flip switch each cost one field and no new card face.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (135, 111)
+    assert (fields, runtime) == (136, 112)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

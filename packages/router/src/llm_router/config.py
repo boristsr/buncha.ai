@@ -473,6 +473,21 @@ class Settings(BaseSettings):
     # synchronous read of counters the admission gate already trusts. Off leaves the three columns
     # empty, which reads "not evaluated" (#66), and costs nothing.
     pin_flip_shadow_enabled: bool = True
+    # SPEC-C1's shadow half (#355 comment 13434): the maintainer ruled that a `previous_response_id`
+    # chain may re-home, but **only when the conversation can be reconstructed**, and that
+    # reconstructability is read from the request in hand — never from anything the router kept. This
+    # switch turns that reading on: every chained turn records what its body carried
+    # (`turn-only` / `messages` / `messages+items` / `referenced`), what rebuilding that history
+    # elsewhere would cost at #165's prefill rate, and — only when the machine holding the chain
+    # cannot take the turn this instant — how able the other machines this key may use are to start
+    # the chain's model. Nothing here moves, delays or reorders a turn: §6.8's hard route is
+    # untouched, and the moving half waits on #411's hand-over price. On by default because the
+    # ruling's evidence has to come from a live fleet, and the reading is a pass over a body already
+    # parsed plus, in the rare held case, one candidate read the eligibility walk already makes.
+    # Off leaves the four `chain_*` columns NULL, which reads "not evaluated" (#66), and costs
+    # nothing. No conversation content is ever stored: the columns describe a body, they do not hold
+    # one, and that boundary is part of the ruling rather than an implementation detail.
+    chain_shadow_enabled: bool = True
     # The "reasonable limit" half of #352's rule: one client's cache must not be rebuilt every few
     # seconds. Per (key, model) — the pair a pin belongs to — this window says how long a client may
     # not be displaced again. Provisional by design: 90 s sits between #333's measured 60 s swap

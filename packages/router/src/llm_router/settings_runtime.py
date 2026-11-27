@@ -119,6 +119,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # stay eligible.
     "pin_flip_shadow_enabled": (bool, None, None),  # #352 shadow kill switch, read per dispatch
     "pin_flip_cooldown_s": (float, 0.0, 3600.0),  # #352 flip-rate limit, per (key, model)
+    # SPEC-C1's chain shadow (#355 comment 13434): read per dispatch, records-only, and — like the
+    # flip switch above — nothing on the acting path consults it. Off means the four `chain_*` columns
+    # stay NULL, which an operator reads as "not measured", never as "no chained turn could move".
+    "chain_shadow_enabled": (bool, None, None),
     "keepalive_interval_s": (float, 0.5, 300.0),
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     # #212: two address buckets — keyless/bad-credential traffic (on by default) and

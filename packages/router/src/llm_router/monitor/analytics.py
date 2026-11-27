@@ -2657,6 +2657,22 @@ def _request_row(
         # difference between under-use and a machine that was idle for a reason. Null where the
         # question was not asked (#66), and on every row written before #397.
         "backlog_alt_startable": log.backlog_alt_startable,
+        # #355: SPEC-C1's shadow half on a chained turn — what the request's own body carried, what
+        # replaying that history on a stranger machine would cost, and how able the rest of this
+        # key's fleet was to start the chain's model. Every one describes the **shape** of a body the
+        # router read and immediately threw away: no conversation content is stored anywhere, which is
+        # the privacy half of the ruling and the reason these four are four rather than a history.
+        # They survive masking for the same reason `flip_verdict` and `backlog_alt_startable` do —
+        # they are facts about the router's own decision, not an identity or a caller's routing map.
+        # The wait the ruling asked about is not repeated here: a chained turn has exactly one
+        # candidate, so `queue_wait_ms` on this same row **is** the wait on the machine holding the
+        # prefix. NULL where no question was asked (#66): the switch off, a request that never named a
+        # `previous_response_id`, and every row written before #355. `chain_alt_count` 0 is not a gap —
+        # it is the answer "asked, and no other server this key may use offers this model".
+        "chain_reconstructable": log.chain_reconstructable,
+        "chain_replay_cost_ms": log.chain_replay_cost_ms,
+        "chain_alt_startable": log.chain_alt_startable,
+        "chain_alt_count": log.chain_alt_count,
         # #408: #165's Phase-1 conversation identity and Phase-2b residency shadow, surfaced for the
         # detail view. They were already written and already read by `thrash_report`, but only in
         # aggregate — nothing could answer "what did the router think about *this* request".

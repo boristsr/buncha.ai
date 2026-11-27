@@ -59,6 +59,10 @@ SETTING_LABELS: dict[str, str] = {
     "conv_telemetry_enabled": "Conversation telemetry",
     "conv_block_chars": "Fingerprint block size",
     "conv_ttl_s": "Conversation idle window",
+    # #355: the chain-reconstructability shadow, named beside the residency shadow above because it
+    # weighs a chained turn's *body* rather than a conversation's engine time, and because its answer
+    # is what #355's ruling can or cannot be acted on.
+    "chain_shadow_enabled": "Chain reconstructability shadow",
     "conv_shadow_enabled": "Residency shadow mode",
     # #352: the pin-displacement shadow, named apart from the residency card above because it weighs
     # a client's slot rather than a conversation's engine time.
@@ -251,6 +255,7 @@ ROUTING_HELP: dict[str, str] = {
     "conv_block_chars": "Conversation telemetry (#165): roughly how many message characters make one fingerprint block. Blocks are cut at message boundaries and stand in for the cached prefix a later request could reuse, so a smaller value spots shared prefixes more finely and a larger one keeps the recorded tree smaller.",
     "conv_ttl_s": "Conversation telemetry (#165): how long an unseen conversation stays resumable. After this idle window a returning conversation is identified as new — matching physical reality, since its engine cache has almost certainly been evicted by then.",
     "conv_shadow_enabled": "Residency scheduling shadow mode (#165). On, the router asks at each dispatch whether letting this request take a slot would interrupt a conversation whose cached prefix is expensive to rebuild, and records the answer in the request log: how long a protection window would have held the engine, and how much re-prefilling it would have saved. Nothing is delayed and nothing is reordered — the point is to compare that answer with the queue waits that really happened and decide, server by server, whether enforcement would pay. Off means no residency reasoning happens at all and those request-log columns stay empty.",
+    "chain_shadow_enabled": "Chain reconstructability shadow (#355): whether a turn that continues a `previous_response_id` chain carries enough of its own conversation to be continued elsewhere. The maintainer ruled that such a chain may move machines, but only when the conversation can be reconstructed, and that the test must be made against the request in hand — never against a history the router kept. On, each chained turn records in the request log what its body carried (`turn-only`, `messages`, `messages+items` or `referenced`), what rebuilding that history on a stranger machine would cost at the prefill rate above, and — only when the machine holding the chain cannot take the turn immediately — how able the other servers this key may use are to start the chain's model. The wait half needs no column of its own: a chained turn has exactly one candidate, so the row's own queue wait **is** the time it spent waiting for its holder. Nothing is moved, delayed or reordered, and **no conversation content is stored anywhere** — the columns describe a body the router has already read and immediately forgets, which is the privacy half of the ruling. Off asks nothing and leaves the four request-log columns empty rather than showing a verdict.",
     "conv_residency_floor_chars": "Residency scheduling (#165): the conversation size, in fingerprint characters, at which holding its engine cache starts to pay. A conversation below the floor costs little to re-prefill, so requests keep interleaving fairly; only conversations at or above it would be given a protection window. The thrash report's calibration sweep is the measurement that tells you where this floor belongs for a given server.",
     "conv_residency_window_s": "Conversation residency (#441, enforced against an active owner by #446): how long one conversation may keep its hold on a machine in an unbroken run, measured from when it took the machine. Past it the pair is no longer defended *for* that conversation, even while its turn is still running: an arrival from another conversation is told to go and queue, so it takes the slot ahead of the owner's next turn, which is what makes this a yield rather than a ceiling a busy agent walks straight past. A turn already in flight is never cut off. This replaced #165's base horizon on the acting path, where a window plus turn costs made every hold run to the ceiling below.",
     "conv_residency_slice_replies": "Conversation residency (#480): how many replies one conversation may take on a machine before its slice ends, counted alongside the residency window above — the run ends at whichever comes first. The count is not a second way of saying the same thing: a clock alone leaves a fast conversation holding the machine for however many turns fit inside 60 s, and 24 hours of the queue guard (24 h to 2026-11-26 07:31 UTC) saw 96 runs past a boundary and one conversation holding a slot for **112 consecutive replies — 1,230 s of engine time inside a 1,412 s run** on a pair shared by 67 conversations. A turn already in flight is never cut off, so a slice ends between messages. The thrash and fairness corpus tests are what check the two halves act together.",
@@ -559,8 +564,8 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "pinflip", "Pin displacement shadow",
-        "What #352 measures and never acts on: whether a client is waiting behind higher-priority traffic on the server it is pinned to while another server it may use could start it now, what rebuilding its prompt there would cost, and how often the flip window would refuse to move it twice.",
-        ("pin_flip_shadow_enabled", "pin_flip_cooldown_s"),
+        "What #352 and #355 measure and never act on: whether a client is waiting behind higher-priority traffic on the server it is pinned to while another server it may use could start it now, what rebuilding its prompt there would cost, how often the flip window would refuse to move it twice — and, for a turn that continues a `previous_response_id` chain, whether its own body carries enough of the conversation to be continued somewhere else at all.",
+        ("pin_flip_shadow_enabled", "pin_flip_cooldown_s", "chain_shadow_enabled"),
     ),
     (
         "warm", "Warm-handoff guard",
@@ -679,7 +684,10 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # The #352 displacement shadow is the same kind of instrument: it records a counterfactual at the
     # dispatch boundary and acts on none of it, so its switch and its window are internals rather
     # than first-week knobs. Its card moves wholesale, blurb included, for the same reason as above.
-    "pin_flip_shadow_enabled", "pin_flip_cooldown_s",
+    # #355's chain shadow joins them on the same card: it asks the chained-turn version of the same
+    # counterfactual, records it, and moves nothing — and its answer is a precondition of any future
+    # change to §6.8's hard route, not a knob anyone should reach for.
+    "pin_flip_shadow_enabled", "pin_flip_cooldown_s", "chain_shadow_enabled",
     # #315's shared-backlog shadow is the same instrument on the queueing card: it computes what one
     # fleet-wide queue would have dispatched and dispatches nothing, so its kill switch is an internal
     # for a measurement, not a knob an operator needs in their first week. The card keeps its place on

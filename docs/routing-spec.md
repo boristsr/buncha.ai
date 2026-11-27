@@ -249,12 +249,24 @@ authored number by default.
 ## SPEC-C1 — prefill thrash, and chains that outlive the machine that built them
 
 **Rule.** [SPEC-C1](routing-principles.md).
-**Status:** contradicted on the hint half, not built on the long-lived half.
+**Status:** partial — the reading half #355's ruling asks for is built and records nothing but a shape
+(2026-11-27); contradicted on the hint half, and the moving half is not built.
 **Today.** `previous_response_id` is a hard route: `routing/displacement.py` states the chain is "out of
 scope and stays a hard constraint" — one candidate machine, `503 sticky_target_unavailable` when that server
 is offline or disabled (`proxy/router.py`), never a flip candidate. Resumability is bounded by `conv_ttl_s`
 (1800 s), not by what the engine's cache can still answer. The ruling answers #355: a chain may re-home, it
-must not fail.
+must not fail, and **only when the conversation can be reconstructed** — judged from the request in hand.
+**What the ruling now makes readable.** `routing/chain_shadow.py` classifies a chained turn's body as
+`turn-only` / `messages` / `messages+items` / `referenced`, and `chain_shadow_enabled` (default on, on
+#352's pin-displacement card) records that shape on the row with three companions: what rebuilding the
+carried history on a stranger machine would cost at `conv_prefill_ms_per_kchar`, and — only when the
+holder cannot take the turn this instant — the best #397 startability among the other machines this key may
+use that offer the chain's model, beside how many such machines there are. `chain_alt_count` 0 is an
+answer ("asked, and nobody else hosts the model"); NULL is "not asked" (#66). Four columns rather than
+five: a chained turn has exactly one candidate, so the row's own `queue_wait_ms` **is** the wait on the
+machine holding the prefix. Nothing on the acting path reads any of it, §6.8's hard route is untouched, and
+**no conversation content is stored** — the columns describe a body the router read and immediately threw
+away, which is the privacy half of the ruling. The moving half waits on #411's hand-over price.
 **Whether it stays a separate mechanism is open (#476).** The chain, the pin and a residency hold are three
 claims on a warm machine, keyed on three different objects — a response id the client named, a credential,
 and a conversation the router inferred — and they fail differently: a pin's machine holds only warmth, which
@@ -263,7 +275,12 @@ another machine can repay by paying a prefill, while a chain's machine holds the
 engine never produced.
 **Proves it.** `tests/test_design_thrash.py::test_a_chain_returns_to_the_machine_that_holds_its_prefix` —
 **green control** (the pin's purpose must not regress while the hard route is relaxed);
-`test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone` — **xfail (SPEC-C1)**. Live:
+`test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone` — **xfail (SPEC-C1)**.
+The reading half: `tests/test_chain_shadow.py` — the four body shapes and the two pairs easy to confuse
+(`messages` against `messages+items`, a one-item list against a resent history), what may be priced and
+what must stay NULL, the ranking that aggregates another machine's ability, and three turns through the
+real router that record a chained turn and move it nowhere.
+Live:
 `scripts/queue_guard.py` SPEC-C1 — holds against what they saved, chain-death refusals, and turn gaps
 against the `warm_gate_ms` a resumption paid.
 **Measured:** **info** — 101 holds, median 63.8 s, max 300.0 s, 4,527 s of re-prefill bought back on 516
@@ -645,7 +662,7 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 | #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — making it bind turns a refusal the caller could have had into a queue wait |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |
-| #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered by ruling 3** (yes); needs the answer posted before the ticket closes |
+| #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered (comment 13434)**: option 2, yield only when the conversation can be reconstructed, judged from the request in hand and never from anything the router kept. The reading half is built; the moving half waits on #411's hand-over price |
 | #413 | Benchmark at registration; a benchmark button | SPEC-S1, SPEC-M4: a persistent score and a measured score are two answers to the same question |
 | #431, #432, #435, #410 | Queue and admission shaping from earlier runs | SPEC-Q3, SPEC-R1, `routing.md` §6 |
 

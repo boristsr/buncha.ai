@@ -136,7 +136,14 @@ RESIDENCY_ENFORCE_REVISION = "f2c8a4e6b7d1"
 # credential beside the router-wide `queue_per_key_depth`. Nullable because "no exception" is a real
 # answer a key minted before the column has to keep.
 KEY_WAITING_BOUND_REVISION = "b7d3f0a6c2e4"
-HEAD_REVISION = KEY_WAITING_BOUND_REVISION
+# #355's four nullable `requestlog` columns — `chain_reconstructable`, `chain_replay_cost_ms`,
+# `chain_alt_startable`, `chain_alt_count`. They describe the **shape of a request body** the router
+# held in memory and threw away, and hold none of it, which is the privacy half of the ruling these
+# columns exist to test. Nullable with no default and no backfill like every shadow before them: a row
+# written by a router that never asked — or a chained turn whose own machine could take it, where no
+# counterfactual was needed — must read as "not asked", never as "this chain could not move".
+CHAIN_SHADOW_REVISION = "d8e4b2a9c1f7"
+HEAD_REVISION = CHAIN_SHADOW_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -287,6 +294,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#439 did not extend #381's revision"
     assert revisions[KEY_WAITING_BOUND_REVISION] == RESIDENCY_ENFORCE_REVISION, \
         "#342 did not extend #439's revision"
+    assert revisions[CHAIN_SHADOW_REVISION] == KEY_WAITING_BOUND_REVISION, \
+        "#355 did not extend #342's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

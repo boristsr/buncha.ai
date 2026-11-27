@@ -193,9 +193,14 @@ class FakeEngine:
     are not standing in for a one-resident-model machine.
     """
 
-    def __init__(self, spec: EngineSpec, *, model_names: Sequence[str]) -> None:
+    def __init__(self, spec: EngineSpec, *, model_names: Sequence[str], uid: str = "") -> None:
         self.spec = spec
         self.model_names = tuple(model_names)
+        # Same reason `sim_fleet` namespaces model names: the test database outlives a fleet, and an
+        # id that repeats across fleets is a primary key that points at a dead router's state. A
+        # `previous_response_id` collision resolves against the old `ResponseState`, whose key is not
+        # this fleet's, so the follow-up turn answers 400 "does not belong to this key" (#355).
+        self.tag = f"{uid}-{spec.name}" if uid else spec.name
         self.app = self._build()
         self.timeline: list[dict[str, Any]] = []
         self._last_model: str | None = None
@@ -257,7 +262,7 @@ class FakeEngine:
             body = await request.json()
             info = await self._complete(body)
             return {
-                "id": f"chatcmpl-{self.spec.name}-{info['n']}",
+                "id": f"chatcmpl-{self.tag}-{info['n']}",
                 "object": "chat.completion",
                 "model": info["model"],
                 "choices": [{
@@ -274,7 +279,7 @@ class FakeEngine:
             body = await request.json()
             info = await self._complete(body)
             return {
-                "id": f"resp-{self.spec.name}-{info['n']}",
+                "id": f"resp-{self.tag}-{info['n']}",
                 "object": "response",
                 "model": info["model"],
                 "output": [{"type": "message", "content": self.spec.name}],
@@ -601,7 +606,7 @@ async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSp
         engine_ports: dict[str, int] = {}
         for spec in engines:
             port = free_port()
-            engine = FakeEngine(spec, model_names=[f"{uid}-{m}" for m in spec.models])
+            engine = FakeEngine(spec, model_names=[f"{uid}-{m}" for m in spec.models], uid=uid)
             pair = await start(engine.app, port)
             engine_pairs[spec.name] = pair
             engine_handles[spec.name] = engine

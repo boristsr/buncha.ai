@@ -73,7 +73,8 @@ from ..models import (
     utcnow,
 )
 from ..names import public_id, split_prefixed
-from ..routing import displacement, lease, sticky, warmth
+from ..routing import chain_shadow, displacement, lease, sticky, warmth
+from ..routing.chain_shadow import ChainShadow
 from ..routing.conversation import ConvIdentity, conversation_registry
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
@@ -120,6 +121,7 @@ from .advertised import advertised_entries, advertised_view, servers_at_door
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import (
     authorized_servers,
+    candidates_for_model,
     capability_denied,
     capability_view,
     inactive_owner_ids,
@@ -526,6 +528,16 @@ class _Ctx:
     flip_verdict: str | None = None
     flip_pinned_server_id: int | None = None
     flip_cost_ms: int | None = None
+    # SPEC-C1's shadow half (#355 comment 13434) for **this chained turn**, evaluated from the body
+    # the router already parsed and thrown away. The ruling is that a `previous_response_id` chain
+    # may re-home only when the conversation can be reconstructed, and that reconstruction is judged
+    # from the request in hand — never from a history the router kept. So this field describes the
+    # shape of a body, holds none of it, and changes nothing: §6.8's hard route is untouched and the
+    # moving half still waits on #411's hand-over price.
+    #
+    # None means the question was not asked — the switch off, or a turn that never named a
+    # `previous_response_id` — which reads "not evaluated", never "this chain could not move" (#66).
+    chain_shadow: ChainShadow | None = None
     # #344 (#165's Phase 3) shadow eviction verdict for **this candidate**, evaluated where #333's
     # swap guard decides — the dispatch boundary at which the router either evicts a resident model
     # or declines to. `shadow_evict_model` is the resident a load of this candidate's model would
@@ -729,6 +741,12 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # dispatched elsewhere. NULL unless the shadow asked this dispatch (#66), and no verdict here
         # moved, delayed, or reordered anything.
         **_backlog_fields(ctx.backlog_shadow),
+        # #355: what this chained turn's body carried and whether anywhere else could have started
+        # it. On a served sticky row the alternate pair is usually NULL — the holder took the turn,
+        # so nothing was withheld and the question was not asked; a non-NULL pair on a served row
+        # says the holder was busy and the turn went anyway, which is the shape #355's ruling would
+        # act on. NULL on every non-chained row, which is not an answer about chains (#66).
+        **_chain_fields(ctx.chain_shadow),
     })
     # The turn just ended on this (server, model) pair: tell the shadow planner, so its horizon
     # runs from a real completion and its turn-cost EMA comes from real served turns. Off is a
@@ -758,6 +776,25 @@ def _admission_note_of(trace: AdmissionTrace | None) -> str | None:
     which is a different fact from an empty string (#66's absent-is-not-a-value rule).
     """
     return trace.render() if trace is not None else None
+
+
+def _chain_fields(shadow: ChainShadow | None) -> dict[str, object]:
+    """SPEC-C1's four ledger fields for one chained turn (#355 comment 13434), in one place.
+
+    Both recorders need them — the row a served sticky dispatch wrote, and the `sticky_target_
+    unavailable` refusal that ended a chained turn before it reached an engine, which is the row
+    #355 is most read for. Defining the column names once keeps the two from drifting.
+
+    No shadow is all four NULL when the switch was on: `chain_reconstructable` is answered from any
+    body `chain_shadow.inspect` could classify, and the alternate pair goes NULL only when the
+    machine holding the chain could take the turn itself, so nothing was being withheld (#66).
+    """
+    if shadow is None:
+        return {"chain_reconstructable": None, "chain_replay_cost_ms": None,
+                "chain_alt_startable": None, "chain_alt_count": None}
+    return {"chain_reconstructable": shadow.reconstructable,
+            "chain_replay_cost_ms": shadow.replay_cost_ms,
+            "chain_alt_startable": shadow.alt_startable, "chain_alt_count": shadow.alt_count}
 
 
 def _backlog_fields(shadow: BacklogShadow | None) -> dict[str, object]:
@@ -792,7 +829,7 @@ def _record_refusal(
     shadow_lease_verdict: str | None = None, shadow_lease_owner: str | None = None,
     shadow_lease_hold_ms: int | None = None, shadow_lease_wait_ms: int | None = None,
     shadow_lease_waiters: int | None = None, shadow_lease_age_ms: int | None = None,
-    backlog_shadow: BacklogShadow | None = None,
+    backlog_shadow: BacklogShadow | None = None, chain_shadow: ChainShadow | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -891,6 +928,12 @@ def _record_refusal(
         # #315: what the shared backlog would have done with this waiter, riding the refusal that ended
         # its wait. NULL on every refusal that never queued, where nothing was held up (#66).
         **_backlog_fields(backlog_shadow),
+        # #355: what this chained turn's body carried, what replaying it elsewhere would cost, and
+        # how able the rest of this key's fleet was to start the chain's model — riding the refusal
+        # that ended it, because "the machine holding my conversation cannot take my turn" is the row
+        # the ruling is read for. NULL on every request that never named a `previous_response_id`,
+        # which is not an answer about chains (#66).
+        **_chain_fields(chain_shadow),
     })
 
 
@@ -1375,9 +1418,10 @@ def _shadow_displacement(ctx: _Ctx, choices: list[Choice], engine_path: str | No
         # §6.8's hard constraint: the response state is on the engine that produced it, so a flip
         # is not a candidate here. It is still worth recording when the turn is actually being held
         # up — a chain machine that cannot take its own turn is exactly the case #355 needs to
-        # count — and the sticky path never builds a model candidate list, so whether another
-        # machine could have taken it is genuinely unknown, which is why that question is #355's
-        # rather than something this shadow guesses at.
+        # count. What #352 could not answer at all — whether another machine could have taken the
+        # turn — is no longer unknown: #355's own shadow answers it on the row beside this verdict,
+        # from the same startability projection, so this verdict stays the cheap "why is the pin not
+        # a choice here" marker and says nothing about the other machines.
         chain = choices[0] if choices else None
         if chain is None or _can_start_now(chain.server, chain.sm, chain.model):
             return
@@ -1429,6 +1473,71 @@ def _prefix_cost_ms(chain_chars: int | None) -> int | None:
     if chain_chars is None:
         return None
     return int(chain_chars / 1000.0 * get_settings().conv_prefill_ms_per_kchar)
+
+
+async def _chain_alternates(db: AsyncSession, principal: KeyPrincipal, model: str,
+                            protocol: str, *, exclude_server_id: int,
+                            requirements: Requirements | None = None) -> tuple[str | None, int]:
+    """#355: could **another** machine have started this chained turn — and how many were in play?
+
+    The question #352's `chain` verdict left unanswered, in the shape #355's ruling needs it: not a
+    boolean "somewhere else exists", but the *best* startability state among the other machines this
+    key may use that offer the chain's model, beside the count of those machines. `resident` there
+    means a machine that could have begun the turn this instant; `0` for the count means nobody else
+    hosts the model at all, which is a finding and not a gap.
+
+    Read through the same eligibility rules a fresh request would travel — share scope, liveness,
+    the door's protocol, #99's availability mode, #64's explicit capability denials — so the answer
+    describes machines this caller really could have used, not every machine in the fleet. Counting a
+    machine that would have refused the turn on capability would overstate the ruling's "elsewhere",
+    which is the one direction this instrument must not err in: a future move is priced off it.
+    Deliberately **untraced**: these are not this request's candidates, and letting them into #341's
+    note would say a chained turn was refused because of hosts that were never offered to it.
+
+    One database read, and the caller takes it only when the chain's own machine cannot start the
+    turn, so an ordinary served chain pays nothing here.
+    """
+    servers = [s for s in await authorized_servers(db, principal) if s.id != exclude_server_id]
+    if not servers:
+        return None, 0
+    cands = await candidates_for_model(db, servers, model, protocol, requirements)
+    states = [scheduler_registry.startability(s.id, model).state for s, _sm in cands]
+    return chain_shadow.best_state(states), len(cands)
+
+
+async def _shadow_chain(db: AsyncSession, principal: KeyPrincipal, payload: dict | None,
+                        model: str, protocol: str, *, server_id: int, startable_now: bool,
+                        requirements: Requirements | None = None) -> ChainShadow | None:
+    """SPEC-C1's shadow half on one chained turn (#355 comment 13434), recorded and never acted on.
+
+    Three of the ruling's four facts, from two reads: what the body in hand carries
+    (`routing/chain_shadow`'s classification), what replaying it elsewhere would cost at #165's rate,
+    and — **only when the machine holding the chain cannot take the turn this instant** — how able
+    the rest of this key's fleet is to start the chain's model. The fourth fact, how long the turn
+    waited on its pinned machine, is the row's own `queue_wait_ms`: a chained turn has exactly one
+    candidate, so there is one wait and the ledger says so once.
+
+    The switch off asks nothing and returns None, which leaves the four columns NULL — "not
+    evaluated", never "nowhere to go" (#66). A body `chain_shadow.inspect` cannot classify (no
+    `input`, or a shape that is not a turn) is the same silence.
+    """
+    if not get_settings().chain_shadow_enabled:
+        return None
+    body = chain_shadow.inspect(payload)
+    if body is None:
+        return None
+    cost = chain_shadow.replay_cost_ms(body.carried_chars,
+                                       get_settings().conv_prefill_ms_per_kchar)
+    if startable_now:
+        # Nothing was being withheld: the holder can begin the turn, so the alternate question was
+        # never in play and its columns stay NULL rather than showing a zero (#66).
+        return ChainShadow(reconstructable=body.carries, replay_cost_ms=cost,
+                           alt_startable=None, alt_count=None)
+    alt_startable, alt_count = await _chain_alternates(db, principal, model, protocol,
+                                                       exclude_server_id=server_id,
+                                                       requirements=requirements)
+    return ChainShadow(reconstructable=body.carries, replay_cost_ms=cost,
+                       alt_startable=alt_startable, alt_count=alt_count)
 
 
 def _shadow_eviction(ctx: _Ctx, server: Server, wanted: str,
@@ -2018,6 +2127,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     choices: list[Choice] | None = None
     pinned_id: int | None = None
     sticky_route = False
+    # #355: the chain shadow for this turn, taken on the sticky branch below and carried to `_Ctx`
+    # because the branch runs before `_Ctx` exists. None on every non-chained request, and on a
+    # chained one when the switch is off or the body cannot be classified — "not evaluated", which
+    # is never read as "this chain could not move" (#66).
+    chain_verdict: ChainShadow | None = None
     # #327: set when eligibility ruled every candidate out on `/v1/messages/count_tokens`, where §9's
     # estimate is the answer instead of the exclusion's 404. Declared here, beside the other walk inputs,
     # because the sticky branch below never resolves candidates and the answer check after `_Ctx` reads it
@@ -2049,14 +2163,34 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # 503) or it refuses this request's capability (#64, 400). Both are
                     # out-of-queue refusals the router answered before any engine attempt: one
                     # null-server row, with the chain's model as `model_resolved` (#133).
+                    #
+                    # #355's shadow rides this row because it is the row the ruling is read for: the
+                    # machine holding the conversation cannot take the turn, so the alternate
+                    # question — what does this body carry, and could anyone else have started it —
+                    # is exactly what a reader wants next. The holder is by definition not startable
+                    # here, so `startable_now=False` is not an assumption but the refusal's own
+                    # meaning, and the alternates are read live rather than from a stale projection.
                     _record_refusal(
                         principal, logged_model, None, status=exc.status,
                         error_class=exc.code or "server_error", model_resolved=state.model,
                         request_priority=request_priority, conv=conv, streamed=stream,
                         admission_note=_admission_note_of(trace),
+                        chain_shadow=await _shadow_chain(
+                            db, principal, payload, state.model, endpoint.protocol,
+                            server_id=state.server_id, startable_now=False,
+                            requirements=requirements),
                     )
                 raise
             sticky_route = True
+            # #355: the same three facts on the row of a chain turn that was *not* refused, taken
+            # before the walk costs anything, and priced from the body in hand rather than from
+            # `conv_chain_chars` — the conversation registry reads `messages`, which a
+            # `/v1/responses` body does not have, so a chained turn has never had a chain size.
+            chain_verdict = await _shadow_chain(
+                db, principal, payload, choices[0].model, endpoint.protocol,
+                server_id=choices[0].server.id,
+                startable_now=_can_start_now(choices[0].server, choices[0].sm, choices[0].model),
+                requirements=requirements)
         else:
             ignore_prev = True
 
@@ -2123,7 +2257,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                conversation_id=conv.conversation_id if conv else None,
                conv_turn_no=conv.turn_no if conv else None,
                conv_prefix_blocks=conv.prefix_blocks if conv else None,
-               conv_chain_chars=conv.chain_chars if conv else None, trace=trace)
+               conv_chain_chars=conv.chain_chars if conv else None, trace=trace,
+               chain_shadow=chain_verdict)
     if count_estimate:
         # §9's answer for a fleet with no count route, taken before the walk because #327 excludes those
         # hosts at eligibility: the number is the router's own estimate and is marked as such, and the row

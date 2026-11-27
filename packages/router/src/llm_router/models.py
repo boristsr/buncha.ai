@@ -828,6 +828,40 @@ class RequestLog(SQLModel, table=True):
     backlog_alt_model: str | None = None
     backlog_alt_count: int | None = None
     backlog_alt_startable: str | None = None
+    # SPEC-C1's shadow half (#355 comment 13434), recorded on a chained turn — one carrying
+    # `previous_response_id` — and never acted on. The ruling is that the chain may yield **only when
+    # the conversation can be reconstructed**, and that reconstruction is decided by looking at the
+    # request in hand, never by storing anything: no conversation content is kept in the router, which
+    # is why these columns describe the shape of a body without ever holding one.
+    #
+    # `chain_reconstructable` is what the body carries, in `routing/chain_shadow`'s vocabulary
+    # (`turn-only` / `messages` / `messages+items` / `referenced`). It is deliberately not a boolean:
+    # the ruling's own caveat is that a client sending a *message* history may not send the engine's
+    # reasoning and tool items, so a replay on another machine would produce a correct-looking answer
+    # that had silently lost the chain's reasoning trace. "Carries the conversation" and "carries
+    # everything the next turn needs" are different facts, and collapsing them is the one way this
+    # instrument could be quietly wrong.
+    #
+    # `chain_replay_cost_ms` prices rebuilding the carried history on a machine that has never seen
+    # it, at #165's prefill rate — the same rate the residency and displacement shadows quote, so the
+    # three price one fleet consistently. NULL means there was nothing in the body to price, which is
+    # not a free replay: it is the case whose prefix lives only on the holder, and which the ruling
+    # says must wait.
+    #
+    # `chain_alt_startable` and `chain_alt_count` ask the question #352's `chain` verdict left
+    # unanswered: whether **another machine could have started this turn**. They are read from #397's
+    # startability projection — `chain_alt_startable` is the best state among the other machines this
+    # key may use that offer the chain's model, `chain_alt_count` how many such machines there are —
+    # and both are NULL when no question was asked, which is the case where the chain's own machine
+    # could take the turn immediately (#66: silence is not "nowhere to go").
+    #
+    # The fourth thing the ruling asked for — how long the turn waited on its pinned machine — needs
+    # no column of its own, because a chained turn has exactly one candidate: on a sticky row
+    # `queue_wait_ms` **is** the pinned-machine wait, and the two halves of the trade sit side by side.
+    chain_reconstructable: str | None = None
+    chain_replay_cost_ms: int | None = None
+    chain_alt_startable: str | None = None
+    chain_alt_count: int | None = None
 
 
 class ServerMetrics(SQLModel, table=True):

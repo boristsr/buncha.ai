@@ -705,8 +705,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # SPEC-R1 (#393 comment 14939) takes it back to (135, 111): the per-machine waiting cap
     # `queue_per_server_factor` is retired, and it leaves the way #494's switch did — no field, no
     # card, no write, a stored row read at boot and logged as `setting_retired`.
+    # #355's chain-reconstructability shadow takes it back to (136, 112): one field, default **on**,
+    # because the evidence its ruling is waiting for can only come from a live fleet. Records-only, so
+    # the count moves without any behaviour moving with it — the same shape as #381's lease shadow.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (135, 111)
+    assert (fields, runtime) == (136, 112)
     assert "account_deleted" not in _EVENT_FLAGS
 
 
