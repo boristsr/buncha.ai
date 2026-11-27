@@ -877,6 +877,19 @@ class ServerMetrics(SQLModel, table=True):
     ewma_latency_ms: float | None = None
     ewma_tps: float | None = None
     error_rate_1h: float | None = None
+    # The two counts the ratio above was computed from (#491, SPEC-S1). The ratio alone cannot
+    # rebuild the 1 h error window it measured, so a deploy dropped the router's knowledge of a
+    # machine that was actively failing — and the window takes up to an hour of traffic to re-earn.
+    # A count is the only shape that survives honestly: it says how many outcomes were seen, so the
+    # ratio can be re-derived after partial traffic arrives, instead of a lone float being asserted
+    # forever by whatever measured it last.
+    #
+    # `NULL` means the window held nothing when the row was written — "not measured", distinct from
+    # `0`, which would say "this many failures were seen" (#66). No timestamps are stored: the live
+    # window is keyed on `time.monotonic()`, which is process-relative, so a persisted stamp would
+    # be a number with no meaning on the other side of a restart.
+    ok_1h: int | None = None
+    bad_1h: int | None = None
     active: int = 0
     queued: int = 0
 

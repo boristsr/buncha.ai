@@ -7,11 +7,12 @@ means the fleet starts cold every time, and the first requests after a restart a
 for rediscovering what was already known. `docs/routing.md` calls this cold start; #386 ruled it a
 defect.
 
-**Built by #490.** `routing/metrics.py::load_scores_from_db` seeds each live server's three EWMAs
-from its newest `ServerMetrics` row at startup, and `main.py` writes one final snapshot during
-shutdown beside `flush_pins()` (#396), so a deploy loses neither what it measured nor the interval
-since its last snapshot. What still comes back cold is the 1 h error window — a ratio cannot
-reconstruct the outcomes behind it.
+**Built by #490 and #491.** `routing/metrics.py::load_scores_from_db` seeds each live server's three
+EWMAs from its newest `ServerMetrics` row at startup, and since #491 the 1 h error window comes back
+with them — from the pair of counts written beside the ratio, because a lone ratio has no denominator
+and cannot rebuild the outcomes it measured. `main.py` writes one final snapshot during shutdown
+beside `flush_pins()` (#396), so a deploy loses neither what it measured nor the interval since its
+last snapshot. What still comes back cold is the engine's own state: which models it has loaded.
 
 **What this proof has to dodge, and what measuring it found.** Both boxes serve the same model, so
 reading which box answered is *not* a clean read of the scores, and the first version of this file
@@ -66,6 +67,50 @@ def _two_boxes() -> dict:
         "servers": [ServerSpec(name="a", engine="a"), ServerSpec(name="b", engine="b")],
         "keys": [KeySpec(label="agent"), KeySpec(label="stranger")],
         "settings": {"queue_wait_timeout_s": 10.0},
+    }
+
+
+def _two_identical_boxes() -> dict:
+    """Two boxes identical in every term the score uses, so only their error history differs.
+
+    Same speed, same model, same slot count — deliberately *not* the 16× latency gap the rig above
+    runs on, because `score_w_lat` and `score_w_tps` would then carry the decision and the file would
+    prove the wrong thing again. Here the only thing separating them is
+    `score_w_err · (1 − error_rate_1h)`, the term #491 is about. `a` is created first on the same
+    reasoning as above: if the window is lost, the boxes tie on every term and the server-id
+    tie-break sends the request to the box that had been failing.
+    """
+    return {
+        "engines": [EngineSpec(name="a", models=("m1",), turn_ms=120),
+                    EngineSpec(name="b", models=("m1",), turn_ms=120)],
+        "servers": [ServerSpec(name="a", engine="a"), ServerSpec(name="b", engine="b")],
+        # Two keys for the same reason as `_two_boxes`: the restart reloads the pin table from the
+        # database, so the phase after it must be asked through a credential that holds no pin.
+        "keys": [KeySpec(label="agent"), KeySpec(label="stranger")],
+        "settings": {"queue_wait_timeout_s": 10.0},
+    }
+
+
+async def _seed_error_history(fleet, *, bad: int, ok: int) -> dict[str, tuple[int, int]]:
+    """Give both boxes a history of verdicts and no timings: `bad` failures on `a`, none on `b`.
+
+    `ServerRuntime.update` with no latency, TTFT or throughput records the verdict and nothing else,
+    which is what this rig needs — the timing terms stay unmeasured on both boxes so the error window
+    is the only difference between them, and no real sample can move a normalised timing term during
+    the phase.
+
+    The counts are returned so the caller compares the restored window against what was put in,
+    rather than against a figure the traffic happened to change underneath it.
+    """
+    from llm_router.routing.metrics import metrics_registry
+
+    for _ in range(bad):
+        metrics_registry.get(fleet.server_ids["a"]).update(ok=False)
+    for _ in range(ok):
+        metrics_registry.get(fleet.server_ids["a"]).update(ok=True)
+        metrics_registry.get(fleet.server_ids["b"]).update(ok=True)
+    return {
+        name: metrics_registry.get(fleet.server_ids[name]).window_counts() for name in ("a", "b")
     }
 
 
@@ -164,4 +209,73 @@ async def test_the_router_still_avoids_the_slow_box_after_a_restart():
             f"(scores now {restored}) the next turn of a key that holds no pin went {after}. The "
             f"scores were the only difference between the two answers, and the restart is the only "
             f"thing between them. Design: a measurement the router paid for is kept."
+        )
+
+
+def _window(fleet, name: str) -> tuple[int, int]:
+    """The box's current `(ok, bad)` verdicts inside the rolling error window.
+
+    Read from the registry rather than the snapshot table, for the reason `_snapshot` gives: the
+    registry is the thing `scoring.py` actually reads, and SPEC-S1 is about whether *that* survives
+    a restart.
+    """
+    from llm_router.routing.metrics import metrics_registry
+
+    rt = metrics_registry.peek(fleet.server_ids[name])
+    return rt.window_counts() if rt else (0, 0)
+
+
+async def test_the_router_still_avoids_the_box_that_was_failing_after_a_restart():
+    """SPEC-S1's remaining half, which #490 left cold and #491 built: the error window survives.
+
+    The rig above proves the latency term is kept. This one asks about `error_rate_1h`, the term
+    that carries the strongest signal in a fleet — a box that is *actively broken* — and it is the
+    term a deploy used to throw away entirely. `ServerMetrics.error_rate_1h` stored only the ratio,
+    and a ratio has no denominator: three failures of ten and three hundred of a thousand are both
+    `0.30`, and neither the count nor how much traffic must arrive before the figure is superseded
+    could be recovered from it. #490 therefore reloaded the three EWMAs and left this term neutral,
+    and after every deploy a box failing most of its requests ranked as though nobody had ever
+    watched it, until up to an hour of traffic re-earned the window.
+
+    So the boxes here are deliberately *identical* in every other term — same speed, same model,
+    same slots — because `score_w_tps` and `score_w_lat` outweigh `score_w_err` and would carry the
+    decision themselves. Nothing is seeded into the timing EWMAs: both boxes stay unmeasured there
+    and normalise to neutral, which leaves `score_w_err · (1 − error_rate)` as the only difference
+    between them. `a` is the box with the failures, and it is created first so that if the window is
+    lost, the two tie and the server-id tie-break hands traffic to precisely the broken box.
+    """
+    async with sim_fleet(**_two_identical_boxes()) as fleet:
+        seeded = await _seed_error_history(fleet, bad=12, ok=4)
+        assert seeded["a"] == (4, 12) and seeded["b"] == (4, 0), seeded
+
+        before = await _ask(fleet, key="agent", chain="failing-box", turns=2)
+        assert before == ["b", "b"], (
+            f"the control half: 'a' has {seeded['a']} (ok, bad) verdicts in its window and 'b' has "
+            f"{seeded['b']}, with every other term identical, yet the traffic went {before}. The "
+            "error term is not reaching the ranking at all, so the restart claim below would prove "
+            "nothing."
+        )
+
+        held = {name: _window(fleet, name) for name in ("a", "b")}
+        await fleet.restart_metrics()
+        restored = {name: _window(fleet, name) for name in ("a", "b")}
+
+        assert restored["a"] == held["a"], (
+            f"SPEC-S1 / #491: the failing box's window was {held['a']} (ok, bad) before the restart "
+            f"and {restored['a']} after it. `ServerMetrics` had the counts; nothing read them back, "
+            "so the box that was failing most of its requests came back looking like one nobody had "
+            "ever measured — and #66's neutral reading of an unmeasured error rate is a perfect "
+            "score, not a cautious one."
+        )
+        assert restored["a"][1] > 0, (
+            f"the restored window holds no failures ({restored['a']}), so the ratio cannot have "
+            "survived even though the counts match"
+        )
+
+        after = await _ask(fleet, key="stranger", chain="after-failing-restart", turns=1)
+        assert after == ["b"], (
+            f"SPEC-S1 / #491: before the restart the traffic avoided 'a' ({before}, with windows "
+            f"{held}); one restart later (windows {restored}) a key holding no pin went {after}. "
+            "The error window was the only difference between the two boxes, and the restart is the "
+            "only thing between them."
         )

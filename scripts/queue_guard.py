@@ -32,7 +32,7 @@ Twelve checks, one per ruled behaviour, sharing their ids with the corpus and wi
            clock, and what a cut costs (#480's pre-flight read)
   SPEC-F2  priority decides, and a residency hold does not cancel it
   SPEC-R1  refusal posture: only the fleet bound turns a caller away
-  SPEC-S1  what a boot still costs, now that the routing scores survive it (#490)
+  SPEC-S1  what a boot still costs, now that the routing scores survive it (#490, #491)
 
 `SPEC-H1`–`H3` are the residency rule's three measured defects (#446, #465, #466). The ruling they are
 measured against has no verbatim record yet — see the residency section of `docs/routing-spec.md` — so
@@ -1995,12 +1995,14 @@ def check_score_persistence(rows: list[Row], *, gap_s: float, window_s: int = 30
                             boots: list[float] | None = None) -> Check:
     """SPEC-S1: what a boot still costs, now that the routing scores survive it.
 
-    The ruled half — that the EWMA should be reloaded at boot — is built (#490) and asserted in the
-    simulated corpus, where a restart can be created and measured. On the live fleet this check asks
-    the question a restart can actually answer from a ledger: is the traffic right after a boot
-    measurably worse than the traffic right before it? Whatever gap remains is the cost of the state
-    a snapshot cannot carry: models to bring back up, and the 1 h error-rate window, which a single
-    ratio cannot reconstruct.
+    The ruled half — that the scores should be reloaded at boot — is built (#490) and asserted in the
+    simulated corpus, where a restart can be created and measured. So is the 1 h error window, which
+    took counts of its own to survive (#491: `ServerMetrics.ok_1h`/`bad_1h`, since a lone ratio has
+    no denominator to rebuild a rolling window from). On the live fleet this check asks the question
+    a restart can actually answer from a ledger: is the traffic right after a boot measurably worse
+    than the traffic right before it? Whatever gap remains is the cost of the state no snapshot can
+    carry — the models an engine has to load back up, and the residency a warm machine had built —
+    not the ranking, which now comes back.
 
     The guard cannot see which build a router runs, so on a deployment older than #490 the discarded
     scores are part of what this prices too; that is why the summary quotes the measured delta rather

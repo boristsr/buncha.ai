@@ -143,7 +143,13 @@ KEY_WAITING_BOUND_REVISION = "b7d3f0a6c2e4"
 # written by a router that never asked — or a chained turn whose own machine could take it, where no
 # counterfactual was needed — must read as "not asked", never as "this chain could not move".
 CHAIN_SHADOW_REVISION = "d8e4b2a9c1f7"
-HEAD_REVISION = CHAIN_SHADOW_REVISION
+# #491's two nullable integer columns on `servermetrics` — `ok_1h` and `bad_1h`, the counts
+# `error_rate_1h` was computed from. The ratio alone cannot rebuild the rolling 1 h error window after
+# a restart (it has no denominator), so SPEC-S1's remaining half stores the measurement behind it.
+# Nullable with no default and no backfill like every column before them: a row written before the
+# column cannot describe a window nobody counted, and an empty window is "not measured", not zero.
+ERROR_WINDOW_REVISION = "e4c7a9d2b5f8"
+HEAD_REVISION = ERROR_WINDOW_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -296,6 +302,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#342 did not extend #439's revision"
     assert revisions[CHAIN_SHADOW_REVISION] == KEY_WAITING_BOUND_REVISION, \
         "#355 did not extend #342's revision"
+    assert revisions[ERROR_WINDOW_REVISION] == CHAIN_SHADOW_REVISION, \
+        "#491 did not extend #355's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

@@ -586,24 +586,39 @@ wait on (#341).
 
 **Rule.** [SPEC-S1](routing-principles.md).
 **Status:** implemented.
-**Today.** `routing/metrics.py` keeps the EWMA in memory for the hot path, snapshots it to
-`ServerMetrics` on the health cadence for the dashboard, **and reads it back at boot**
+**Today.** `routing/metrics.py` keeps the scores in memory for the hot path, snapshots them to
+`ServerMetrics` on the health cadence for the dashboard, **and reads them back at boot**
 (`load_scores_from_db`, called from `main.py`'s lifespan beside `pin_table.load()`): the newest row of
-each live server seeds the three EWMAs, with a snapshot older than 24 h dropped rather than trusted.
-`main.py` also writes one final snapshot during shutdown beside `flush_pins()` (#396), so a deploy
-loses neither the scores it had nor the interval since its last snapshot. What is still cold after a
-restart is the `error_rate_1h` term — a ratio over a rolling list of individual outcomes, which one
-row cannot reconstruct — so that term returns to its neutral default until the window is re-earned.
+each live server seeds the three EWMAs **and** the 1 h error window, with a snapshot older than 24 h
+dropped rather than trusted. `main.py` also writes one final snapshot during shutdown beside
+`flush_pins()` (#396), so a deploy loses neither the scores it had nor the interval since its last
+snapshot.
+
+The error window needed columns of its own. `error_rate_1h` alone is a ratio with no denominator — it
+cannot say whether it saw three failures of ten or three hundred of a thousand, nor how much traffic
+must arrive before it is superseded — and the window's own stamps are `time.monotonic()`, which is
+process-relative, so nothing timestamp-shaped survives a restart. #491 stores the pair of counts the
+ratio was computed from (`ServerMetrics.ok_1h`/`bad_1h`, NULL when the window held nothing, which is
+not the same answer as a clean hour) and re-lays them across the span the row's wall-clock `ts` says
+it measured, so the restored hour ages out at the rate the live hour would have aged out at instead of
+buying a broken machine a free extra hour of blame — or a healthy one a free extra hour of credit.
+What still comes back cold is the engine's own state: which models are loaded, and the pin a warm
+machine's residency built.
 **Proves it.** `tests/test_design_state.py::test_the_router_still_avoids_the_slow_box_after_a_restart`
-— **green since #490** (was `xfail`), with
-`test_a_box_measured_slower_is_not_the_one_the_next_request_is_sent_to` as the control, so the two
-halves differ only by the restart. Live: `scripts/queue_guard.py` SPEC-S1 prices what a boot still
-costs; boot boundaries come from gaps in the snapshot loop, which runs whether or not traffic does — a
-restart detector, not an idleness detector.
+— **green since #490** (was `xfail`) — for the latency term, with
+`test_a_box_measured_slower_is_not_the_one_the_next_request_is_sent_to` as the control, and
+`test_the_router_still_avoids_the_box_that_was_failing_after_a_restart` — **green since #491** — for
+the error term, on two boxes made identical in every other score term so that losing the window
+returns the tie the server-id tie-break resolves onto the failing box. The mechanics of the persisted
+window (counts vs. ratio, NULL vs. measured zero, the age trim, and a live window never being
+overwritten by the last process) are in `tests/test_error_window_persistence.py`. Live:
+`scripts/queue_guard.py` SPEC-S1 prices what a boot still costs; boot boundaries come from gaps in the
+snapshot loop, which runs whether or not traffic does — a restart detector, not an idleness detector.
 **Measured:** **match** — 3 boots priced, +2,544 ms mean wait after a boot against the hour before
 (API path, ledger-silence boundaries), on the build that did **not** reload the scores. After #490 the
-same check prices what a restart still cannot restore — models to reload, and the error window — not
-the ranking.
+same check priced what a restart still could not restore — models to reload, and the error window —
+rather than the ranking; #491 closes the second of those two, and the check now prices the first
+alone. Re-measuring that delta needs a deploy, which this instance has not had.
 **Open beside it:** #413 asks the other half of the same question — a score measured *before* traffic
 (benchmark at registration) rather than carried across a restart.
 

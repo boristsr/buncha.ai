@@ -160,15 +160,23 @@ as though it were the fleet's best. Two terms are shaped by the fleet rather tha
 * **Node affinity is ask-relative** (#6.1): a high-priority request prefers fast nodes, a low-priority
   one prefers slow nodes that have headroom (preserving fast capacity), a medium one is neutral.
 
-**The registry is not cold at boot** (SPEC-S1, #490). The EWMA terms above are a measurement, and
-`routing/metrics.py` now seeds them at startup from each live server's newest `ServerMetrics` row —
-the same rows the 60-second snapshot loop writes for the dashboard, which nothing used to read back —
-and writes one final snapshot during shutdown beside `flush_pins()` (#396), so a deploy loses neither
-what it knew nor the interval since its last snapshot. Two things that read-out does **not** bring
-back: the `error_rate_1h` window is a rolling list of individual outcomes and one ratio cannot
-reconstruct it, so that term starts neutral again after a restart (a follow-up ticket covers persisting
-the window), and a snapshot older than 24 h is dropped rather than trusted — a machine the router has
-not watched for a day is not the machine that number measured.
+**The registry is not cold at boot** (SPEC-S1, #490 and #491). Every score term above is a
+measurement, and `routing/metrics.py` seeds them at startup from each live server's newest
+`ServerMetrics` row — the same rows the 60-second snapshot loop writes for the dashboard, which
+nothing used to read back — and writes one final snapshot during shutdown beside `flush_pins()`
+(#396), so a deploy loses neither what it knew nor the interval since its last snapshot.
+
+The error term comes back too (#491), and it needed columns of its own to do it. A ratio is not a
+measurement that can be re-read: it has no denominator, so `0.30` cannot say whether it saw three
+failures of ten or three hundred of a thousand, nor how much traffic must arrive before it is
+superseded. The row now stores the pair of counts it was computed from (`ok_1h`, `bad_1h` — NULL
+when the window held nothing, which is not the same answer as a clean hour). The window's own
+stamps are `time.monotonic()` and process-relative, so they are deliberately never stored; the
+counts are re-laid across the span the row's wall-clock `ts` says it measured, which is what makes
+a restored hour age out at the rate the real hour would have, rather than the machine being believed
+broken — or believed healthy — for a free extra hour. What the read-out still does **not** bring
+back is a stale one: a snapshot older than 24 h is dropped rather than trusted, because a machine
+the router has not watched for a day is not the machine that number measured.
 
 Affinity **overrides** the ranking rather than joining it:
 
@@ -1061,12 +1069,15 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   won *inside* the queue; what this rule settles is the machine's turn, which the queue could not see while the
   held caller was not in it.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
-  #490, 2026-11-26).** The EWMAs a ranking decision is made from are the process's knowledge, so a
-  boot re-reads each live server's newest `ServerMetrics` row instead of starting the ranking blind;
-  a deploy also writes one final snapshot on the way out, as pins do (#396). Two bounds are part of
-  the rule, not tuning: a snapshot older than a day is dropped rather than trusted, and the 1 h
-  error window is **not** restored — a ratio cannot rebuild the outcomes behind it, and inventing
-  them would be publishing a measurement nobody took (#491 keeps that half open).
+  #490, 2026-11-26, and #491, 2026-11-28).** Everything a ranking decision is made from is the
+  process's knowledge, so a boot re-reads each live server's newest `ServerMetrics` row instead of
+  starting the ranking blind; a deploy also writes one final snapshot on the way out, as pins do
+  (#396). Three bounds are part of the rule, not tuning: a snapshot older than a day is dropped
+  rather than trusted; the 1 h error window is restored from the **counts** behind its ratio and not
+  from the ratio itself, because a ratio has no denominator and inventing the outcomes behind it
+  would be publishing a measurement nobody took (#491); and a restored window is laid across the
+  span the row actually covered, so it ages out at the rate the live hour would have rather than
+  buying the machine a free extra hour of being believed broken — or believed healthy.
 * **SPEC-M2.** A load is paid **because a waiter is standing there**. A load paid for a model with
   no waiters is allowed only on a machine doing nothing else, targets the model the fleet actually
   used most, is priced from that pair's own history, and is **off until an operator asks** (#334,

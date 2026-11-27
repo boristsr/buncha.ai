@@ -77,12 +77,60 @@ class ServerRuntime:
         while self.outcomes and self.outcomes[0][0] < cutoff:
             self.outcomes.popleft()
 
-    def error_rate_1h(self) -> float:
+    def window_counts(self) -> tuple[int, int]:
+        """`(ok, bad)` inside the rolling window — the measurement `error_rate_1h` is a ratio of.
+
+        Both numbers travel together because the ratio alone cannot be re-derived later: it says
+        "30 % failed" without saying whether that was 3 of 10 requests or 300 of 1000, and it says
+        nothing about how much traffic has to arrive before the figure is superseded. Persisted as
+        `ServerMetrics.ok_1h`/`bad_1h` (#491), so the window can be rebuilt after a restart.
+        """
         self._trim(time.monotonic())
-        if not self.outcomes:
-            return 0.0
         bad = sum(1 for _, ok in self.outcomes if not ok)
-        return bad / len(self.outcomes)
+        return len(self.outcomes) - bad, bad
+
+    def error_rate_1h(self) -> float:
+        ok, bad = self.window_counts()
+        total = ok + bad
+        if not total:
+            return 0.0
+        return bad / total
+
+    def restore_error_window(self, *, ok_1h: int, bad_1h: int, age_s: float) -> int:
+        """Rebuild the rolling window from persisted counts (#491, SPEC-S1).
+
+        The window is keyed on `time.monotonic()`, which is process-relative: a stamp carried over
+        from the previous process would be a number with no meaning here. So this stores the counts
+        — the only part of the measurement that survives a restart honestly — and places them across
+        the span the row measured, mapped into this process's clock:
+
+            measured window   [ts - W, ts]        (wall time, W = _ERROR_WINDOW_S)
+            this process      [now - age - W, now - age]
+
+        Stamping them uniformly across that span is what keeps the decay right. The entries older
+        than the live cutoff are dropped by `_trim`, which is the honest answer to "how much of that
+        hour is still within an hour"; what is left ages out over the next `W - age` seconds at the
+        rate it would have aged at had the process stayed up, rather than persisting a full extra
+        hour as a freshly-taken measurement would. The two verdicts are interleaved rather than
+        blocked so that whichever entries fall off the old end are a proportional sample of both —
+        blocking them would let trimming skew the ratio it is meant to preserve.
+
+        Returns the number of outcomes restored. An existing window is never overwritten: whatever
+        this process has measured itself is better evidence than a snapshot of the last one.
+        """
+        total = ok_1h + bad_1h
+        if total <= 0 or self.outcomes:
+            return 0
+        age = max(0.0, min(age_s, _ERROR_WINDOW_S))
+        start = time.monotonic() - age - _ERROR_WINDOW_S
+        step = _ERROR_WINDOW_S / total
+        for i in range(total):
+            # Bresenham over the bad count: spreads the failures evenly through the successes so any
+            # prefix of the window is a proportional sample of both.
+            is_bad = ((i + 1) * bad_1h) // total > (i * bad_1h) // total
+            self.outcomes.append((start + (i + 0.5) * step, not is_bad))
+        self._trim(time.monotonic())
+        return len(self.outcomes)
 
 
 class MetricsRegistry:
@@ -121,10 +169,12 @@ async def load_scores_from_db() -> int:
     measured and hands every candidate the neutral 0.5, and the first requests after a boot pay for
     rediscovering what the process already knew. #386 ruling 5 ruled that discard a defect.
 
-    Only the three EWMA columns come back. `error_rate_1h` is a ratio over a rolling window of
-    individual outcomes, and one row cannot reconstruct that window — inventing outcomes would be
-    publishing a measurement that was never taken. The window stays cold after a restart; persisting
-    it needs columns of its own.
+    The three EWMAs come back from their columns, and so does the 1 h error window — from the pair of
+    counts written beside the ratio (#491). The ratio by itself could not rebuild a window: it is one
+    number with no denominator, and inventing the outcomes behind it would be publishing a measurement
+    that was never taken. A count pair can, because it says how many requests the router saw and how
+    many failed, which is the whole measurement; only *when* they happened is lost, and the placement
+    in `ServerRuntime.restore_error_window` keeps that from flattering the machine.
 
     Returns the number of servers seeded, so the boot line says whether there was anything to load.
     """
@@ -152,14 +202,26 @@ async def load_scores_from_db() -> int:
 
     seeded = 0
     for row in rows:
-        # A snapshot of a machine that had nothing measured yet carries three nulls; restoring them
-        # is a no-op, and skipping keeps the boot line's count honest.
-        if row.ewma_latency_ms is None and row.ewma_ttfb_ms is None and row.ewma_tps is None:
+        # A snapshot of a machine that had nothing measured at all carries nulls everywhere; there is
+        # nothing to restore and skipping keeps the boot line's count honest. A row with only an error
+        # window is *not* skipped — a machine that was only ever failing has no latency EWMA but is
+        # exactly the machine the error term exists to avoid.
+        has_ewma = not (row.ewma_latency_ms is None and row.ewma_ttfb_ms is None and row.ewma_tps is None)
+        counts = (row.ok_1h or 0) + (row.bad_1h or 0)
+        if not has_ewma and not counts:
             continue
         rt = metrics_registry.get(row.server_id)
-        rt.ewma_latency_ms = row.ewma_latency_ms
-        rt.ewma_ttfb_ms = row.ewma_ttfb_ms
-        rt.ewma_tps = row.ewma_tps
+        if has_ewma:
+            rt.ewma_latency_ms = row.ewma_latency_ms
+            rt.ewma_ttfb_ms = row.ewma_ttfb_ms
+            rt.ewma_tps = row.ewma_tps
+        if counts:
+            # How stale the row is decides how much of the window it rebuilt is still inside an hour
+            # of now; `restore_error_window` trims the rest. `ServerMetrics.ts` is wall clock, which
+            # is the only clock that survives the restart — the window's own stamps are monotonic and
+            # deliberately not persisted.
+            age_s = max(0.0, (utcnow() - row.ts).total_seconds())
+            rt.restore_error_window(ok_1h=row.ok_1h or 0, bad_1h=row.bad_1h or 0, age_s=age_s)
         seeded += 1
     return seeded
 
@@ -177,12 +239,21 @@ async def snapshot_to_db() -> None:
     async with factory() as session:
         for rt in metrics_registry.all():
             sched = scheduler_registry.peek(rt.server_id)
+            # One trim for both: the ratio is what the dashboard reads, the counts are what the next
+            # process reads back (#491). Counting them separately would let the two disagree about
+            # the same window, which is worse than either being wrong on its own.
+            ok, bad = rt.window_counts()
             session.add(ServerMetrics(
                 server_id=rt.server_id,
                 ewma_ttfb_ms=rt.ewma_ttfb_ms,
                 ewma_latency_ms=rt.ewma_latency_ms,
                 ewma_tps=rt.ewma_tps,
-                error_rate_1h=rt.error_rate_1h(),
+                error_rate_1h=(bad / (ok + bad)) if (ok + bad) else 0.0,
+                # NULL when the window held nothing: "no measurement" is not "zero of zero were
+                # bad", and the read-back must be able to tell them apart (#66). `bad` is stored as
+                # 0 when the window is non-empty and clean, which *is* a measurement.
+                ok_1h=ok or None,
+                bad_1h=bad if ok or bad else None,
                 active=sched.active if sched else 0,
                 queued=sched.queued if sched else 0,
             ))
