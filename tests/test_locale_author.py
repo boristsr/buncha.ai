@@ -713,3 +713,32 @@ def test_a_run_that_refused_an_entry_leaves_it_untouched_and_says_so(locale_dir)
     assert not author.load_cache(i18n.PSEUDO_LOCALE, model="gemma-test", brief=PIRATE), (
         "a refused entry may not be cached, or the next run would skip it as done"
     )
+
+
+def test_the_clock_line_reads_as_a_duration_and_a_rate():
+    """The two things a reader compares: how long, and what came out of that time.
+
+    `calls` says how much the endpoint was asked; it cannot say how long the asking took. The two come
+    apart hard enough to matter — a warm pass asks three entries and can still sit for a minute in a
+    loaded router's queue — so the duration is reported rather than reconstructed from file timestamps,
+    which is how the first corpus run's cost had to be worked out afterwards.
+    """
+    quiet = author.Report(locale="pir", model="m", total=3, settled=0)
+    assert quiet._clock() == "wall clock 0 s; nothing new was authored, so the time went on asking"
+    slow = author.Report(locale="pir", model="m", total=3, settled=0, translated=2, elapsed_s=100.0)
+    assert slow._clock() == "wall clock 1 m 40 s; 2 authored at 1.2/min of model time"
+    quick = author.Report(locale="pir", model="m", total=3, settled=0, translated=120, elapsed_s=41.4)
+    assert quick._clock() == "wall clock 41 s; 120 authored at 173.9/min of model time"
+
+
+def test_a_run_reports_the_wall_clock_it_spent(locale_dir, capsys):
+    """The summary line, because a run that does not say what it cost gets asked and cannot answer."""
+    endpoint = _Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert report.elapsed_s > 0, "the run recorded no time, so the summary has nothing to print"
+    report.show()
+    summary = capsys.readouterr().out
+    assert "wall clock" in summary and "of model time" in summary

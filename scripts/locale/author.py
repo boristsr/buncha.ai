@@ -47,6 +47,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -740,12 +741,33 @@ class Report:
     # Completions the run actually asked for, retries included, not the number of batches: a batch that
     # needed two goes is two calls to the endpoint, and that is the number a loaded fleet is measured on.
     calls: int = 0
+    # Wall clock of the run, set by :func:`author_catalog` before it returns. `calls` alone cannot answer
+    # "how long did that take", and the gap between the two is the interesting part: a cold pass moves
+    # fast, while a warm pass over the same handful of refusals can spend most of its minutes queued
+    # behind the traffic it is itself putting on a loaded router.
+    elapsed_s: float = 0.0
     # `(english, translation)` for what this run wrote, so a run can be read before it is committed.
     # Capped: the point is a feel for the register on a `--dry-run`, not a copy of the catalog, which
     # the diff already shows.
     preview: list[tuple[str, str]] = field(default_factory=list)
 
     PREVIEW_LINES = 12
+
+    def _clock(self) -> str:
+        """Wall clock, and what the run authored per minute of it.
+
+        Reported apart from ``calls`` because the two separate sharply. A cold pass over the corpus is
+        ~80 calls and moves along; a warm pass over 24 refusals asks less and can still take longer,
+        because most of its minutes go to waiting in a loaded router's queue behind the traffic the run
+        itself is offering. Throughput counts **entries this run authored**, not lines — a plural pair
+        is one entry asked as two lines — and leaves out cache hits, which are arithmetic rather than
+        endpoint work, so the figure is time the model actually spent.
+        """
+        whole = round(self.elapsed_s)  # `round` of a float is already an int
+        clock = f"{whole} s" if whole < 60 else f"{whole // 60} m {whole % 60:02d} s"
+        if self.elapsed_s <= 0 or not self.translated:
+            return f"wall clock {clock}; nothing new was authored, so the time went on asking"
+        return f"wall clock {clock}; {self.translated} authored at {self.translated * 60 / self.elapsed_s:.1f}/min of model time"
 
     def show(self) -> None:
         # `total` counts every id; `settled`, `from_cache` and `translated` are what this run did *not*
@@ -759,6 +781,7 @@ class Report:
             f"{self.from_cache} from the cache, {self.translated} translated in {self.calls} call(s)"
             + (f", {carried} refused and kept what they had" if carried else "")
         )
+        print(f"        {self._clock()}")
         for english, translated in self.preview:
             print(f"     {english[:48]!r} → {translated[:90]!r}")
         for key, reasons in self.refused:
@@ -794,6 +817,7 @@ def author_catalog(
     total = len([message for message in catalog if message.id])
     if limit is not None:
         units = units[:limit]
+    started = time.monotonic()
     report = Report(locale=locale, model=model, total=total, settled=total - len(units), refused=[])
 
     cache = load_cache(locale, model=model, brief=brief)
@@ -869,6 +893,9 @@ def author_catalog(
         with path.open("wb") as handle:
             write_po(handle, catalog, width=78)
         save_cache(locale, cache, model=model, brief=brief)
+    # Set last on purpose: the catalog write and the cache save are part of what a run costs, and the
+    # figure a reader compares against "how long did that take" is the whole of it.
+    report.elapsed_s = time.monotonic() - started
     return report
 
 

@@ -652,6 +652,14 @@ flavour could never reach a committed catalog, because every entry in it is "set
 switch, an entry a person settled is never overwritten — that rule is #353's and it binds for a locale
 whose translator is a person.
 
+**The summary says what the run cost**, in `wall clock … N authored at M/min of model time`. Calls and
+minutes come apart enough that both are needed: the first pass over Pirate's 1,124 ids was ~80 calls and
+about twenty minutes on a quiet endpoint, while a warm pass over the last few refusals asks a tenth of
+that and can still take longer, because its minutes go to waiting behind the load the run itself puts on
+the router. Cached entries are excluded from the rate, so the figure is time the model spent. This is
+also why `--timeout` stays above `queue_wait_timeout_s`: the author is a client like any other, and a
+run that hangs up mid-queue leaves the server's half burning.
+
 **A run that exits non-zero is an ordinary run, not a broken one.** Sampling variance leaves a percent
 or so of a full corpus refusing all three asks — a two-word label the model answers with its own
 English — and every one of those entries is worth re-asking in a pass of its own. Re-run the same
