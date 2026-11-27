@@ -555,10 +555,18 @@ ruling deferred to its own ticket and its own name.
 follows it is its own class, `model_load_failed`; `warmth.load_failed` remembers the pair for
 `warm_cooldown_s`, so later waiters do not pay the same doomed load. The memory ends on evidence, not on the
 guard switch.
-**Proves it.** Witness: `tests/test_warm_guard.py::test_a_failed_load_is_remembered_so_no_waiter_pays_the_wait_twice`,
+**Proves it.** `tests/test_design_load_failure.py::test_a_doomed_load_is_paid_once_by_the_line_behind_it`
+— **green**; four callers want a model an opaque box cannot bring up, and the engine counts **one** refused
+load across them, with the three behind it refused `model_load_failed` before their slots. The count has to
+come from the engine: every router-side read looks identical whether a doomed load was paid once or four
+times, which is why `EngineSpec.unloadable_models` exists. `test_the_memory_is_the_pair_not_the_machine` —
+**green control**; the same box still serves its other model, because the memory is keyed `(server, model)`
+and a rig that only measured the refusal would also pass if it blacklisted the machine. Rigs the Tier-2
+path — an opaque engine whose warm-up probe *is* the load — with `load_fail_ms` above `warm_instant_failure_ms`,
+so the refusal is read as a failed load rather than #181's mid-swap signature, which would earn the 3 s busy
+cooldown and no memory at all.
+Witnesses: `tests/test_warm_guard.py::test_a_failed_load_is_remembered_so_no_waiter_pays_the_wait_twice`,
 `tests/test_admission_note.py::test_a_load_the_engine_failed_is_named_on_the_refusal_that_never_asks_again`.
-Design proof would need a fleet where a load genuinely fails: `scripts/loadtest` `fake_engine` is the
-nearest tool.
 
 ## SPEC-R3 — a caller who hangs up stops the router's work
 
@@ -728,6 +736,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
+- `tests/test_design_load_failure.py` — SPEC-R2
 - `tests/test_design_state.py` — SPEC-S1
 
 Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a

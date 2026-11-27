@@ -43,6 +43,7 @@ from typing import Any
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from sqlmodel import select
 
 from llm_router import models
@@ -173,6 +174,15 @@ class EngineSpec:
     (SPEC-C1, and the residency entries from #439/#446). A spec with both at zero is a box where
     interleaving is free — the right control for "the guard, not the traffic, cost us the
     throughput" claims.
+
+    `unloadable_models` names models this box can never bring up, and it is the rig `SPEC-R2` needs:
+    every ask for one — the warm-up probe included, since on an opaque engine the probe *is* the load
+    (#103 Tier 2) — spends `load_fail_ms` and then answers 5xx, and nothing becomes resident, because
+    a load that failed loaded nothing. `load_fail_ms` sits above `warm_instant_failure_ms` (150 ms
+    shipped) deliberately: an *instant* 5xx is the swap-window signature (#181), which earns a 3 s
+    busy cooldown and no load-failure memory, so a rig that refused instantly would be measuring a
+    different rule. The names are the rig's short ones, as in `fleet.model("m2")`; `FakeEngine`
+    resolves them to the ids it actually serves.
     """
 
     name: str
@@ -181,6 +191,8 @@ class EngineSpec:
     swap_ms: int = 0
     cold_chain_ms: int = 0
     context_length: int | None = CTX_WINDOW
+    unloadable_models: tuple[str, ...] = ()
+    load_fail_ms: int = 300
 
 
 class FakeEngine:
@@ -201,6 +213,13 @@ class FakeEngine:
         # `previous_response_id` collision resolves against the old `ResponseState`, whose key is not
         # this fleet's, so the follow-up turn answers 400 "does not belong to this key" (#355).
         self.tag = f"{uid}-{spec.name}" if uid else spec.name
+        # `unloadable_models` is written with the rig's short names, which is how every other model
+        # reference in a design test is written (`fleet.model("m2")`), but the router asks this box
+        # for the namespaced id it publishes. Resolved once here so the comparison in `_complete`
+        # is against names the box actually serves — a short name compared to a served one silently
+        # matches nothing, and the rig's "this load cannot happen" turns into a healthy 200.
+        self.unloadable = {m if m in self.model_names else f"{uid}-{m}"
+                           for m in spec.unloadable_models}
         self.app = self._build()
         self.timeline: list[dict[str, Any]] = []
         self._last_model: str | None = None
@@ -219,7 +238,14 @@ class FakeEngine:
             cost += spec.cold_chain_ms / 1000.0
         return cost, swapped, re_prefilled
 
-    async def _complete(self, body: dict) -> dict:
+    async def _complete(self, body: dict) -> tuple[int, dict]:
+        """Answer one request: `(status, payload)`.
+
+        A model named in `EngineSpec.unloadable_models` is the #312 case — the box spends
+        `load_fail_ms` trying to bring it up and then refuses. It does not become resident, because
+        a load that failed loaded nothing, and the refusal is deliberate rather than instant so the
+        router classifies it as a failed load instead of the mid-swap signature (#181).
+        """
         model = str(body.get("model") or "")
         text = _first_text(body)
         # The turn marker is cut off here and only here: turns 1..N of one conversation must share a
@@ -227,18 +253,26 @@ class FakeEngine:
         # to survive into the timeline entry for the agent-only counters below to see anything.
         chain = text.split("|", 1)[0]
         cost, swapped, re_prefilled = self._cost_s(model, chain)
-        self._last_model, self._last_chain = model, chain
         self._seq += 1
         entry = {
             "seq": self._seq, "model": model, "chain": chain,
             "asked_at": time.monotonic(), "cost_s": cost,
             "model_swap": swapped, "re_prefill": re_prefilled, "end": None,
-            "agent_turn": "|" in text,
+            "agent_turn": "|" in text, "load_failed": False,
         }
         self.timeline.append(entry)
+        if model in self.unloadable:
+            # No `resident` check: a load that failed loaded nothing, so an unloadable model is
+            # never the resident one and every ask for it reaches the same refusal.
+            entry["load_failed"] = True
+            entry["cost_s"] = self.spec.load_fail_ms / 1000.0
+            await asyncio.sleep(self.spec.load_fail_ms / 1000.0)
+            entry["end"] = time.monotonic()
+            return 503, {"error": {"message": f"cannot load {model}", "type": "server_error"}}
+        self._last_model, self._last_chain = model, chain
         await asyncio.sleep(cost)
         entry["end"] = time.monotonic()
-        return {"model": model, "chain": chain, "cost": cost, "n": self._seq}
+        return 200, {"model": model, "chain": chain, "cost": cost, "n": self._seq}
 
     def _build(self) -> FastAPI:
         app = FastAPI(openapi_url=None)
@@ -260,7 +294,9 @@ class FakeEngine:
         @app.post("/v1/chat/completions")
         async def _chat(request: Request):
             body = await request.json()
-            info = await self._complete(body)
+            status, info = await self._complete(body)
+            if status != 200:
+                return JSONResponse(status_code=status, content=info)
             return {
                 "id": f"chatcmpl-{self.tag}-{info['n']}",
                 "object": "chat.completion",
@@ -277,7 +313,9 @@ class FakeEngine:
         @app.post("/v1/responses")
         async def _responses(request: Request):
             body = await request.json()
-            info = await self._complete(body)
+            status, info = await self._complete(body)
+            if status != 200:
+                return JSONResponse(status_code=status, content=info)
             return {
                 "id": f"resp-{self.tag}-{info['n']}",
                 "object": "response",
@@ -338,6 +376,18 @@ class FakeEngine:
 
     def reprefill_count(self) -> int:
         return sum(1 for e in self.timeline if e["re_prefill"])
+
+    def failed_loads(self, model: str | None = None) -> int:
+        """Times this box tried to bring a model up and refused, `model` optional.
+
+        `SPEC-R2`'s instrument. The ruling is that a line of waiters pays a doomed load **once**,
+        and no router-side number can show that: the refusals all look identical whether the engine
+        was asked once or seven times, so the measurement has to be the engine's own count. Only
+        loads that spent `load_fail_ms` failing are counted — a refusal that never reached the engine
+        (a cooldown skip, a pre-slot skip) is the ruling working, and has no entry here at all.
+        """
+        return sum(1 for e in self.timeline
+                    if e["load_failed"] and (model is None or e["model"] == model))
 
     def avoidable_time_s(self) -> float:
         """Time this box spent on cost a different admission order would have avoided.
