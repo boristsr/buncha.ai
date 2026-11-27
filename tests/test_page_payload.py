@@ -135,7 +135,27 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 222 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
+    "/settings": 226 * KB,  # #493: the page has been over this line's *old* 222 KB ceiling since #480
+    # put the two slice knobs (`conv_residency_slice_replies`, `conv_residency_slice_floor_replies`) on
+    # the residency card — a label, a control and the tooltip naming what each bounds, per knob. It
+    # measured 232,018 bytes there against the 227,328 then written here. #493 was filed rather than
+    # quietly absorbed, and this is the bookkeeping it asked for: the ceiling now stands at 226 KB, the
+    # nearest one above what this tree measures — 230,439 bytes — with 985 bytes of headroom, so the
+    # next control added to this page raises it again. That is the guard working, not a threshold
+    # needing slack.
+    #
+    # Two things moved the figure between #480's measurement and this one, and both are recorded rather
+    # than assumed: #342 added `queue_per_key_depth` to the queue card — the bound on how much of the
+    # fleet's one line a single credential may hold, its label, control and the tooltip that says it is
+    # not a rate limit — and SPEC-R1 (#393 comment 14939, 2026-11-27) *retired* `queue_per_server_factor`,
+    # so the per-server waiting cap lost its card, its label and its meaning line. The retirement is
+    # why this figure (230,439) sits below #480's (232,018) despite a card being added since: the two
+    # changes nearly cancel, and the queue card is now net one control shorter than it was. Nothing was
+    # shortened, dropped, or moved behind an accordion to pass this — the copy on both pages is what the
+    # tickets asked for.
+    #
+    # Older history, kept because a ceiling is a statement of what the page carries and how it grew:
+    # #390 adds the Notifications card's *Send a test*: the button, the form it
     # posts through, the sentence naming its four answers, the warning line a mis-pointed Gotify URL
     # earns, and a longer tooltip on `notify_gotify_url` saying why a trailing fragment delivers
     # nothing. 198,272 bytes with all of that on the fixture, against the 192 KB this line used to
