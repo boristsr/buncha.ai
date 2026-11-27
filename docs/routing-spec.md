@@ -498,16 +498,23 @@ span; the maintainer dropped it as unconvincing.
 
 **Rule.** [SPEC-F4](routing-principles.md).
 **Status:** contradicted — in the direction. A refusal happens; the wrong request gets it.
-**Today.** `queue_wait_timeout_s = 600` evicts the waiters queued **longest**, so a deep backlog clears room
-for the most recent arrival and refuses the ones that asked first — the reverse of "new conversations …
-refused or timed out". No admission carve-out exists for a conversation that has never been served, which is
-as ruled; what is wrong is that patience acts as a jump-the-queue. #342 is the argument for fixing it at
-admission rather than by tuning eviction.
+**Today.** Under overload a conversation that has never been served is admitted while requests that asked
+earlier are refused — that is the contradiction. What opens the door is #342's per-key waiting bound acting
+**at admission**, not patience eviction: the refusals carry `error_class: queue_full` with
+`queue_wait_ms = 0`, and with arrivals genuinely ordered the newcomer waits its turn behind every request
+that asked before it and overtakes none. So `queue_wait_timeout_s` is not acting as a jump-the-queue, and
+this entry previously said it was; #505 measured the difference. No admission carve-out exists for a
+never-served conversation, which is as ruled. What remains — whether a newcomer should be refused at
+admission once the fleet is overloaded, rather than contending inside the shipped bounds — is #472's open
+policy question, and SPEC-F4 itself defers the cap to "a later decision".
 **Proves it.** `tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
-— **xfail (SPEC-F4)**. No live check is invented: the refusal posture of a running fleet is SPEC-R1's
-measurement, and a second check over the same rows would give one number two names.
-**Measured:** simulated, 1-slot machine, 28 turns queued from two conversations, patience cut to 1 s: 21 of
-the 28 refused, and the request issued **last of all** was served.
+— **xfail (SPEC-F4)**, still red. No live check is invented: the refusal posture of a running fleet is
+SPEC-R1's measurement, and a second check over the same rows would give one number two names.
+**Measured:** simulated, 1-slot machine, 28 turns from two conversations, patience cut to 1 s. Refusals
+`{queue_full: 20, queue_timeout: 3}`, every `queue_full` row at `queue_wait_ms = 0`. With the depth bounds
+removed and the 16 contenders' arrivals staggered so ordering is a fact rather than an assumption: the
+newcomer waited **951 ms** and **0** of the 16 were still queued when it took the slot; under the shipped
+bounds it waited **576 ms**, again overtaking none.
 
 ## SPEC-R1 — refuse only at the fleet bound
 

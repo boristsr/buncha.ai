@@ -51,9 +51,11 @@ Four entries, and what the corpus says about each in today's code:
   down is still not priced.
 * **SPEC-F4** — *a newcomer gets no carve-out: under load it is refused.* **Contradicted, in the
   direction** (`test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`,
-  red): of 28 queued turns 21 were refused, and the request issued *last* of all was served — because
-  `queue_wait_timeout_s` evicts the waiters that have been queued longest. The queue's patience clears
-  room for the newest arrival and refuses the ones that asked first.
+  red): under load a conversation that has never been served is still admitted, while requests that
+  asked earlier are refused. The refusal that opens the door is #342's per-key waiting bound acting at
+  admission, not an eviction — see the correction in #505, which first measured this and which this entry
+  previously got backwards. What remains open is #472's policy question (should the newcomer be refused
+  at admission once the fleet is overloaded?), not a jump-the-queue mechanism.
 
 Request level, as in `tests/test_design_thrash.py`: conversation identity, pins and residency holds all
 live on the request path, so the router and the engines are real. Conversations are sent as a client
@@ -298,12 +300,15 @@ async def test_rank_orders_the_queue_when_no_hold_is_in_play():
 # --------------------------------------------------------------------------- SPEC-F4
 @pytest.mark.xfail(strict=False, reason=(
     "SPEC-F4 (#472): under overload a conversation that has never been served is refused or times out; "
-    "it does not get in. Measured on a 1-slot machine with 28 turns queued from two conversations and "
-    "`queue_wait_timeout_s = 1.0`: 21 of those 28 were refused, and the request issued **last** of all "
-    "was served. The mechanism is the queue's own patience: `queue_wait_timeout_s` evicts the waiters "
-    "that have been queued longest, so a deep backlog clears room for the most recent arrival and "
-    "refuses the ones that asked first. That is the reverse of the ruling, and it is the argument for "
-    "#342 (bound how many requests one key may have waiting) rather than for patience-based eviction."))
+    "it does not get in. Measured on a 1-slot machine with 28 turns issued from two conversations and "
+    "`queue_wait_timeout_s = 1.0`: most of those turns were refused and the newcomer was served. This "
+    "previously blamed `queue_wait_timeout_s` for evicting the longest-queued waiters and so clearing "
+    "room for the newest arrival; #505 measured that the refusals are #342's per-key waiting bound at "
+    "admission (`error_class: queue_full`, `queue_wait_ms = 0`) and that with arrivals genuinely "
+    "ordered the newcomer waits its turn behind every request that asked earlier. So the door is an "
+    "admission bound, not a jump-the-queue, and what this test still asserts — that a newcomer should "
+    "not be admitted at all once the fleet is overloaded — is #472's open policy question, whose cap "
+    "half SPEC-F4 itself defers to 'a later decision'."))
 async def test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused():
     """SPEC-F4 (#472): no admission carve-out for a conversation that has never been served.
 
