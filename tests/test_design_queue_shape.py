@@ -31,6 +31,7 @@ import pytest
 
 from llm_router.routing.scheduler import scheduler_registry
 from sim_fleet import (
+    Waiter,
     admin_id,
     bare_server,
     drop_waiters,
@@ -242,3 +243,90 @@ async def test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached():
                 f"`queue_global_depth`={fleet_depth}) the arrival got {got!r}")
     finally:
         await drop_waiters(*parked)
+
+
+# --------------------------------------------------------------------------- SPEC-Q3
+async def test_a_timed_out_waiter_is_not_awarded_by_a_slot_that_frees_afterwards():
+    """SPEC-Q3: a queue timeout is terminal, and #497 made that a fact about every machine.
+
+    §6 ruled the timeout terminal because the caller had already paid `queue_wait_timeout_s` and a
+    second queue elsewhere would double a wait the client may no longer have. That reasoning was about
+    the walk. Since #497 there is a second way to break the ruling, and it lives in the queue: a timed
+    out waiter is deleted **lazily** — `cancel_waiter` drops it from the depth accounting and marks it,
+    but the entry stays in the shared `WaitQueue` until a selection scans past it. So the fleet award,
+    which now reads that queue looking for any waiter whose allowed-set covers the machine whose slot
+    just freed, is in a position to hand its slot to a caller who has already been refused.
+
+    The shape is deliberately the worst one for the queue: the dead waiter is ranked **above** the live
+    one, is allowed on the machine whose slot frees, and stays in the line after its own refusal. A
+    selection that ignored the cancelled mark would pick the dead waiter first — and the assertion that
+    catches it is not about the dead caller, who is already answered either way, but about the live one
+    behind it, whose award the ghost would have eaten.
+    """
+    uid = _uid()
+    admin = await admin_id()
+    parked_on = await bare_server(admin, f"specq3-parked-{uid}", max_concurrent=1)
+    frees = await bare_server(admin, f"specq3-frees-{uid}", max_concurrent=1)
+    sched_parked = scheduler_registry.get(parked_on)
+    sched_frees = scheduler_registry.get(frees)
+
+    assert sched_parked.try_acquire("m")
+    assert sched_frees.try_acquire("m")
+    both = frozenset({parked_on.id, frees.id})
+    dead: Waiter | None = None
+    live: Waiter | None = None
+    try:
+        with patched_settings(queue_wait_timeout_s=0.2):
+            dead = await park_waiter(parked_on, user_id=admin, rank=2, model="m",
+                                     allowed=both, tag="timed-out")
+            assert await dead.result(timeout=2.0) == (504, "queue_timeout"), (
+                "SPEC-Q3: the wait did not end in the terminal refusal the ruling names, so the "
+                "starvation question below cannot be answered")
+
+        # The ghost is still here — `cancel_waiter` deletes lazily — and it outranks the arrival below.
+        assert any(e.cancelled for e in sched_parked.wait_queue.all_entries()), (
+            "the probe's premise is gone: if timed-out entries are now removed eagerly, this test is "
+            "guarding a deletion that no longer needs guarding and should be rewritten or retired")
+        live = await park_waiter(parked_on, user_id=admin, rank=8, model="m",
+                                 allowed=both, tag="behind-a-ghost")
+
+        sched_frees.release("m")  # a slot frees on a machine both waiters are allowed on
+        assert await live.result(timeout=2.0) == "granted", (
+            "SPEC-Q3: a live waiter was starved by a caller who had already been refused "
+            "`queue_timeout`. The refusal leaves its entry in the shared queue until a selection scans "
+            "past it, so every machine's award has to skip it — otherwise the ghost, which ranks "
+            "higher, spends the award and nobody is served by it.")
+        assert not dead.granted(), (
+            "SPEC-Q3: a waiter refused `queue_timeout` was granted a slot afterwards. The ruling is "
+            "terminal: that caller has been answered and must not be dispatched by a later free slot.")
+    finally:
+        await drop_waiters(*(w for w in (dead, live) if w is not None))
+
+
+async def test_a_refused_waiter_stops_counting_against_the_line_it_left():
+    """SPEC-Q3's other half: the terminal refusal must take its place out of the depth too.
+
+    `queue_full` is answered from the fleet's waiting depth (SPEC-R1), and #362's `Retry-After` is
+    derived from it, so a caller who has been refused and left the queue still counted is a phantom in
+    the number every later caller is turned away by. `cancel_waiter` decrements the machine's `queued`;
+    this asserts the fleet figure the admission path actually reads follows it, so the two bounds cannot
+    disagree about who is still standing in the line.
+    """
+    uid = _uid()
+    admin = await admin_id()
+    server = await bare_server(admin, f"specq3-depth-{uid}", max_concurrent=1)
+    sched = scheduler_registry.get(server)
+
+    assert sched.try_acquire("m")
+    assert scheduler_registry.global_queued() == 0
+    try:
+        with patched_settings(queue_wait_timeout_s=0.2):
+            dead = await park_waiter(server, user_id=admin, rank=5, model="m", tag="timed-out")
+            assert await dead.result(timeout=2.0) == (504, "queue_timeout")
+            assert sched.queued == 0, "the refusal left the machine's own depth counting it"
+        assert scheduler_registry.global_queued() == 0, (
+            "SPEC-Q3: a refused caller still counts in `global_queued()`, which is the figure "
+            "`queue_full` is answered from and the figure #362's `Retry-After` drains against — a "
+            "phantom wait here turns later callers away at a bound nobody occupies.")
+    finally:
+        await drop_waiters(dead)

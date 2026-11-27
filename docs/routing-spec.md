@@ -108,7 +108,16 @@ two numbers beside each other.
 **Today.** `504 queue_timeout` ends the request; no retry onto another server (§6 of `routing.md`). In one
 fleet-wide queue the waiter already contested every machine it was allowed on, which is what makes
 terminality the right shape rather than a leftover.
-**Proves it.** Witness: `tests/test_refusal_log.py::test_queue_timeout_refusal_row_and_queue_drains`. Design proof belongs with SPEC-Q1: terminality changes meaning when the award becomes cross-machine.
+**Proves it.** `tests/test_design_queue_shape.py::test_a_timed_out_waiter_is_not_awarded_by_a_slot_that_frees_afterwards`
+— **green**: the terminal refusal is deleted **lazily** (`cancel_waiter` marks the entry and frees the
+depth, but it stays in the shared `WaitQueue` until a selection scans past it), so since #497 the fleet
+award is in a position to spend a slot on a caller who has already been answered. The rig queues a live
+waiter *behind* the ghost at a worse rank and frees a slot on a machine both are allowed on: the live one
+must be served. Checked by mutation — a selection that ignores dead entries makes the live waiter starve.
+`test_a_refused_waiter_stops_counting_against_the_line_it_left` — **green**: the refusal takes its place
+out of `global_queued()` too, the figure `queue_full` is answered from and #362's `Retry-After` drains
+against; a mutation that marks the entry without releasing the depth reddens it.
+Witness: `tests/test_refusal_log.py::test_queue_timeout_refusal_row_and_queue_drains`.
 
 ## SPEC-Q4 — a message in flight is never cut off
 
@@ -743,7 +752,7 @@ rather than an adjective. Two measurement levels: scheduler-level (`bare_server`
 request-level (real router and fake engines under uvicorn) for pinning, residency and scores. A conversation
 must send its growing history (`chat(..., history=True)`), because that is what a prefix is.
 
-- `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-R1
+- `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-Q3, SPEC-R1
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2, SPEC-P3
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
