@@ -46,7 +46,6 @@ from .settings_runtime import RUNTIME_SETTINGS, env_var_name
 SETTING_LABELS: dict[str, str] = {
     "log_level": "Log level",
     "queue_global_depth": "Global queue depth",
-    "queue_per_server_factor": "Per-server queue factor",
     "queue_per_key_depth": "Per-key queue depth",
     "queue_wait_timeout_s": "Queue wait timeout",
     "family_affinity_max_wait_s": "Family affinity wait",
@@ -239,8 +238,7 @@ ROUTING_HELP: dict[str, str] = {
     # The slow-response guard (#221) sits beside the verbosity knob: both are about what the router
     # says out loud about itself, and neither is about inference.
     "slow_response_log_ms": "Log a warning when a response's first byte takes at least this many milliseconds. Covers the admin pages, the admin REST API, static files and the health endpoints — deliberately not inference, where the request log already records every duration and a slow first byte is the engine working. 0 turns the guard off.",
-    "queue_global_depth": "Maximum requests the router holds in its queue across all servers at once, whichever server each one is waiting on. Past that many, a new request is refused instead of queued. The per-server factor below bounds each server's own share.",
-    "queue_per_server_factor": "How many requests may wait on one server: its queue limit is this many times the server's own slot count. A server whose queue reaches that limit counts as saturated, and the next request for it is refused rather than queued.",
+    "queue_global_depth": "Maximum requests the router holds in its queue across all servers at once, whichever server each one is waiting on. Past that many, a new request is refused instead of queued. How much of that line one client key may take is the per-key depth below.",
     "queue_per_key_depth": "How many requests one client key may have waiting at once, counted across the whole queue rather than per server. Past that many, a further request from that key is refused with the same queue-full error a full server answers, and the key's requests already waiting are untouched. This bounds how much of the shared line one caller can occupy, not how often it may ask — a key inside the bound is never refused for being fast, and it is not a rate limit (general rate limiting stays a separate question, #324). It exists because the wait ceiling is long by design: a client can make the router hold open connections on its behalf for minutes, and one hammering key can fill the line for everybody else (#338). 0 turns the bound off for every key. A single key that legitimately needs more gets its own exception (`waiting_bound` on the key: null inherits this number, 0 means that key is never bounded), which is what keeps the bound from being worked around by switching the feature off.",
     "queue_wait_timeout_s": "How long a request may wait in a queue before the router gives up and answers a queue-timeout error. A long ceiling is deliberate: self-hosted models can take minutes to answer, so the router expects the caller to set its own patience and hang up first, and this is only the backstop that ends a wait which will never end — 600 s, raised from 60 s under the maintainer's ruling that the client decides its own timeout (#409). The queue's depth is what limits how many connections the router holds, not this. The wait is for a slot on the server already chosen: when it expires the router does not try another one.",
     "family_affinity_max_wait_s": "On a single-model server, how long a waiting request of another model family (chat versus embedding) may be passed over while the router keeps serving the family it last served. An engine that reloads on every family switch pays one reload per alternation, so draining one family at a time avoids reloads; the bound is what stops one family monopolising the engine. 0 disables the preference.",
@@ -529,7 +527,7 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "the realtime sockets and the turn backlog that hold a server slot without ever being a "
         "request (#270), and #315's shadow of what one queue for the whole fleet would have dispatched.",
         (
-            "queue_global_depth", "queue_per_server_factor", "queue_per_key_depth",
+            "queue_global_depth", "queue_per_key_depth",
             "queue_wait_timeout_s",
             "allow_anonymous_access",
             "rate_limit_per_key_per_min", "rate_limit_per_ip_unauth_per_min",

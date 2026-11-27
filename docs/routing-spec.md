@@ -462,21 +462,31 @@ the 28 refused, and the request issued **last of all** was served.
 ## SPEC-R1 — refuse only at the fleet bound
 
 **Rule.** [SPEC-R1](routing-principles.md).
-**Status:** partial.
-**Today.** `queue_global_depth = 256`, admin-adjustable — the knob as described — and
-`queue_wait_timeout_s = 600.0` (#409) is the patience bound, which the ruling does not object to. The
-per-machine cap is `queue_per_server_factor = 10` × that machine's `max_concurrent` (`routing/scheduler.py`)
-→ `503 queue_full`, and `acquire_slot` refuses on whichever cap is hit first: a one-slot machine turns
-callers away at 10 waiting while the fleet bound is nowhere near it. In a global-queue world a waiter is no
-longer "this machine's waiter", which is what makes the cap an artifact — but it currently bounds two real
-things, and a redesign must **replace both rather than delete the line**: one saturated machine's backlog
-eating the whole 256, and the fleet-wide `parked(server_id)` scans.
+**Status:** implemented, guarded as behaviour.
+**Today.** Admission refuses at two admitted bounds and no other. `queue_global_depth = 256`,
+admin-adjustable, is the fleet's waiting room; `queue_per_key_depth = 8` (#342) is how much of it one
+credential may hold, checked **before** the fleet bound so a caller whose own line is full spends none
+of it. `queue_wait_timeout_s = 600.0` (#409) stays the patience bound, which the ruling does not object
+to. The per-machine cap `queue_per_server_factor × max_concurrent` is **retired** (#393 comment 14939,
+ruled 2026-11-27): after #497 made a waiter any machine's to award, a depth counted per box measured
+which box the caller walked up to rather than anything about the request, so a saturated one-slot
+machine refused at 10 waiting while 246 of the fleet's places stood free. The two things the cap was
+holding — one machine's backlog eating the whole fleet line, and the cost of a fleet-wide parked scan —
+are answered by the per-key bound and by `queued` staying what it always was: a per-machine fact about
+the **drain**, read by #362's `Retry-After`, #344's eviction price and #314's startability, just no
+longer a gate. The name keeps no card and takes no write; a deployment with a stored row gets it read
+at boot and logged `setting_retired` (`settings_runtime.py`), the way #494 treats the award switch.
 **Proves it.** `tests/test_design_queue_shape.py::test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached`
-— **xfail (SPEC-R1)**. Live: `scripts/queue_guard.py` SPEC-R1 — refusals by `error_class`, plus #341's
-`admission_note`, which names which hosts admission ruled out and under which rule.
-**Measured:** **match** — 137 refusals, none `queue_full`, 81 `queue_timeout`. That is a statement about this
-window's offered load, not about the code: the cap never fired because no machine's queue got near its
-factor. The simulated test shows what happens when it does.
+— drives a one-slot machine's queue to 12, deeper than the retired cap allowed, and asserts every
+waiter is admitted; then drives to the fleet bound and asserts the `503 queue_full` arrives there.
+`tests/test_routing_units.py::test_the_retired_per_machine_waiting_cap_is_gone` is the guard that the
+gate itself does not come back. Live: `scripts/queue_guard.py` SPEC-R1 — refusals by `error_class`,
+plus #341's `admission_note`.
+**Measured:** the retirement is what the 137-refusal window could not show — none were `queue_full`,
+so the cap never fired and no ledger row named it. Measured at the scheduler instead: the design test
+above was xfail before this commit and passes after, which is the only instrument that ever reached the
+cap. What is still open under this id is not the machine's cap but the **per-model** bound #393's
+ruling deferred to its own ticket and its own name.
 
 ## SPEC-R2 — a cold load is waited out, and a doomed load is paid once
 

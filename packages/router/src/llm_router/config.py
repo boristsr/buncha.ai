@@ -344,7 +344,14 @@ class Settings(BaseSettings):
 
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
-    queue_per_server_factor: int = 10
+    # SPEC-R1 (ruled 2026-11-27, #393 comment 14939) retired `queue_per_server_factor`: the
+    # per-machine waiting cap (`factor × max_concurrent` → `503 queue_full`) stopped making sense
+    # once one queue feeds the machines (#497), where a waiter is no longer *this machine's* waiter.
+    # A deployment that saved a value under the old name gets it read at boot, told out loud as
+    # `setting_retired`, and dropped — `settings_runtime.py`, the way #494 treats
+    # `fleet_wide_queue_enabled`. The bound that replaces it for exposure is `queue_per_key_depth`
+    # below; what remains open is the per-model bound, which gets its own ticket and its own name.
+    #
     # #342, approved 2026-11-18: a bound on **how many requests one key may have waiting at once**. It is
     # not a rate limit — it bounds how much *line* one caller occupies, never how often they may ask, so a
     # key inside the bound is never refused for being fast, and general rate limiting stays out of scope

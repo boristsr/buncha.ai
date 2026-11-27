@@ -370,9 +370,16 @@ class ServerScheduler:
             return 0  # busy on another model: this request can only wait for the drain
         return free
 
-    def queue_full(self) -> bool:
-        settings = get_settings()
-        return self.queued >= settings.queue_per_server_factor * self.max_concurrent
+    # No `queue_full()`: SPEC-R1 (ruled 2026-11-27, #393 comment 14939) retires the per-machine
+    # waiting cap. Once one queue feeds the machines (§6, #497) a waiter is not *this machine's*
+    # waiter, so "how deep is this machine's line" stopped being a fact about the request and became
+    # an artifact of which box the caller walked up to — a one-slot machine was turning callers away
+    # at 10 waiting while the fleet's 256-slot line still had 246 places. Admission now refuses on
+    # `queue_global_depth` (the fleet bound) and on `queue_per_key_depth` (how much of the line one
+    # credential may hold, #342). `queue_per_server_factor` is retired beside it; see
+    # `settings_runtime.py`. What stays per-machine is the machine's own `queued`, which is still
+    # read for #362's `Retry-After`, #344's eviction price and #314's startability — facts about the
+    # drain, not gates on admission.
 
     # -- residency stands (#473 item 1, SPEC-F2) ------------------------------------------------
 
@@ -772,7 +779,8 @@ class ServerScheduler:
         docstring says is not on the request path. Same exclusions as that reader makes, for the same
         reasons (#169's departed callers stay in the queue until a selection skips them, and a waiter
         whose future is already resolved has been granted and is no longer waiting), and the same bound:
-        this machine's share of the queue is capped by `queue_per_server_factor * max_concurrent`.
+        a machine's queue is bounded above by the fleet's `queue_global_depth` (SPEC-R1 retired the
+        per-machine cap, so the fleet depth is the only ceiling the scan can lean on).
 
         `waited_s` is the *sum* of the waiters' elapsed wait rather than the oldest one: #344 prices
         a swap against the queueing it removes, and that is the whole cohort's wait, not one
@@ -1252,8 +1260,8 @@ class SchedulerRegistry:
 
         Read from the queue rather than from the `queued` counters: those say how many waiters a
         server holds, not what they are waiting *for*, and the model is the whole point of this
-        reader. The scan is bounded by the queue limits themselves (`queue_per_server_factor ×
-        max_concurrent` per server, `queue_global_depth` fleet-wide), so it is cheap enough for a
+        reader. The scan is bounded by the queue limit itself (`queue_global_depth` fleet-wide —
+        SPEC-R1 retired the per-machine cap that used to bound it tighter), so it is cheap enough for a
         dashboard poll and for a scheduler deciding whether to volunteer a machine — it is not on
         the request path.
 
@@ -1307,8 +1315,8 @@ class SchedulerRegistry:
         Returns the pick — the waiter, how many *other* live waiters this machine could have served at
         this instant, and what #397's `startability` says about whether this machine could have
         *begun* its model — or None when the fleet-wide backlog holds nothing it could take: that is
-        "nothing was held up", not a verdict. Bounded by the queue limits themselves
-        (`queue_per_server_factor × max_concurrent` per server, `queue_global_depth` fleet-wide), the
+        "nothing was held up", not a verdict. Bounded by the queue limit itself
+        (`queue_global_depth` fleet-wide, since SPEC-R1 retired the per-machine cap), the
         same as `backlog_by_model`; it runs on the dispatch path only while `backlog_shadow_enabled` is
         on.
         """
@@ -1371,7 +1379,7 @@ class SchedulerRegistry:
 scheduler_registry = SchedulerRegistry()
 
 
-def queue_full_retry_after(sched: ServerScheduler) -> int:
+def queue_full_retry_after(sched: ServerScheduler, depth_ahead: int | None = None) -> int:
     """#362: seconds until a slot may open on this server, from what the router can already read.
 
     `queue_full` used to answer a hardcoded `Retry-After: 1`. That is honest for a busy slot with
@@ -1381,17 +1389,27 @@ def queue_full_retry_after(sched: ServerScheduler) -> int:
     it. The 2026-11-05 queue soak deferred 6 152 requests on a 1-second hint and served 4 of them,
     every deferral writing another null-server refusal row (#133) that carried no new information.
 
-    Two counters the router already holds make the number: the waiters ahead of this caller
-    (`sched.queued` — the refused request was never enqueued, so that is exactly the depth in front
-    of it), and the recent mean time a served request held a slot here. The mean is the server's EWMA
-    of served latency rather than the requested model's expected time, because what gates this caller
-    is the drain of the work already on the machine. Ceiling is `queue_wait_timeout_s`: a hint longer
-    than the router's own queue patience is an instruction to give up rather than a wait.
+    Two counters the router already holds make the number: the waiters ahead of this caller, and the
+    recent mean time a served request held a slot here. The mean is the server's EWMA of served
+    latency rather than the requested model's expected time, because what gates this caller is the
+    drain of the work already on the machine. Ceiling is `queue_wait_timeout_s`: a hint longer than
+    the router's own queue patience is an instruction to give up rather than a wait.
+
+    `depth_ahead` is the depth **that refused this caller**, and SPEC-R1 (#393 comment 14939) is why
+    the function has to be told it rather than reading it off the machine. While a server's own
+    `queue_per_server_factor × max_concurrent` was one of the bounds, the waiters in front of a
+    refused caller were exactly `sched.queued` — the refusal was that queue saying no. After the
+    retirement the bounds that say no are the fleet's line and one credential's share of it, so a
+    caller refused on a machine whose own queue happens to be empty is still behind everybody else:
+    reading one box's depth there answered `Retry-After: 1` while the fleet's 255 waited ahead, which
+    is the precise dishonesty #362 was written to end. Callers pass the bound that fired —
+    `global_queued()` for the fleet bound, `key_waiting()` for the per-key one. Left as `None`, the
+    depth stays this machine's own, which is what a caller asking about *this box* wants.
 
     A server that has served nothing yet has nothing to say, so the answer stays 1 — the floor, and
     never less than what this refusal answered before (#66: an unmeasured value is not guessed).
     """
-    depth = sched.queued
+    depth = sched.queued if depth_ahead is None else depth_ahead
     runtime = metrics_registry.peek(sched.server_id)
     mean_ms = runtime.ewma_latency_ms if runtime is not None else None
     if depth <= 0 or mean_ms is None or mean_ms <= 0:
@@ -1571,15 +1589,21 @@ async def acquire_slot(
             "rate_limit_error", code="queue_full",
             # Same hint as the other depth refusals (#362): the wait ahead is the drain of the work in
             # front of this caller's line, and a hint shorter than that only trains the client to ignore it.
-            headers={"retry-after": str(queue_full_retry_after(sched))},
+            headers={"retry-after": str(queue_full_retry_after(
+                sched, depth_ahead=scheduler_registry.key_waiting(key_id)))},
         )
-    if sched.queue_full() or scheduler_registry.global_queued() >= settings.queue_global_depth:
+    # SPEC-R1 (#393 comment 14939): the fleet bound is the only depth bound left. The per-machine
+    # cap it used to share this line with is retired — see the note beside `headroom()`.
+    if scheduler_registry.global_queued() >= settings.queue_global_depth:
         raise OpenAIAPIError(
             503, "Server queue is full; try again shortly",
             "rate_limit_error", code="queue_full",
             # #362: the hint is the drain ahead of this caller, not a constant. A queue at its cap is
-            # precisely the situation where 1 second cannot be true.
-            headers={"retry-after": str(queue_full_retry_after(sched))},
+            # precisely the situation where 1 second cannot be true — and since SPEC-R1 the cap that
+            # was reached may be the fleet's rather than this box's, so the depth counted here is the
+            # fleet's line, not this machine's share of it.
+            headers={"retry-after": str(queue_full_retry_after(
+                sched, depth_ahead=scheduler_registry.global_queued()))},
         )
 
     loop = asyncio.get_running_loop()

@@ -339,13 +339,13 @@ def test_config_export_import_json_and_yaml():
         c.post("/admin/api/v1/virtual", json={"name": profile, "strategy": "any", "entries": ["a", "b"]})
         c.post("/admin/api/v1/servers", json={"name": server, "connect_mode": "direct",
                                               "engine_url": "http://127.0.0.1:9/"})
-        c.put("/admin/api/v1/settings", json={"queue_per_server_factor": 11})
+        c.put("/admin/api/v1/settings", json={"queue_per_key_depth": 11})
 
         exported = c.get("/admin/api/v1/config?format=json")
         assert exported.status_code == 200
         doc = exported.json()
         assert doc["version"] == 2, "#253: a price now carries its server, which the version field says"
-        assert doc["settings"].get("queue_per_server_factor") == 11
+        assert doc["settings"].get("queue_per_key_depth") == 11
         assert any(s["name"] == server for s in doc["servers"])
         assert any(p["name"] == profile for p in doc["virtual_profiles"])
         # Secrets are never exported.
@@ -359,7 +359,7 @@ def test_config_export_import_json_and_yaml():
         # Import a YAML document that adds a profile and updates a setting.
         new_profile = f"cfgvp2-{uuid.uuid4().hex[:8]}"
         payload = yaml.safe_dump({
-            "settings": {"queue_per_server_factor": 12},
+            "settings": {"queue_per_key_depth": 12},
             "virtual_profiles": [{"name": new_profile, "strategy": "best", "entries": ["x"]}],
         })
         imported = c.post("/admin/api/v1/config?format=yaml",
@@ -368,7 +368,7 @@ def test_config_export_import_json_and_yaml():
         result = imported.json()
         assert result["profiles_created"] >= 1
         assert result["settings"] >= 1
-        assert get_settings().queue_per_server_factor == 12
+        assert get_settings().queue_per_key_depth == 12
         assert any(p["name"] == new_profile for p in c.get("/admin/api/v1/virtual").json())
 
         # Cleanup: remove created config and reset settings so later tests are unaffected.
@@ -389,7 +389,7 @@ def test_config_yaml_seed_settings():
 
     cfg_file = get_settings().config_yaml_path  # data_dir/config.yaml (a computed property)
     wrote = not cfg_file.exists()
-    cfg_file.write_text("settings:\n  queue_per_server_factor: 13\n", encoding="utf-8")
+    cfg_file.write_text("settings:\n  queue_per_key_depth: 13\n", encoding="utf-8")
 
     async def _reset():
         await reset_runtime_settings()
@@ -398,7 +398,7 @@ def test_config_yaml_seed_settings():
         asyncio.run(_reset())  # guarantee the first-boot (empty-table) guard passes
         result = asyncio.run(seed_config_from_yaml())
         assert result["settings"] >= 1
-        assert get_settings().queue_per_server_factor == 13
+        assert get_settings().queue_per_key_depth == 13
         asyncio.run(_reset())  # leave no overrides for later tests
     finally:
         if wrote:

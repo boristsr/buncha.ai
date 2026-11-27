@@ -246,7 +246,7 @@ async def test_every_full_candidate_answers_queue_full_after_the_fleet_was_tried
     uid = uuid.uuid4().hex[:8]
     (client, key, profile, _a, _b, servers) = await _fleet(uid, slow_a=1.2, slow_b=1.2)
     try:
-        with _settings(queue_per_server_factor=1):
+        with _settings(queue_global_depth=2):  # 2 slots + 2 waiting fleet-wide; the 5th is refused
             responses = await asyncio.gather(*[_chat(client, key, profile) for _ in range(5)])
         refused = [r for r in responses if r.status_code == 503]
         served = [r for r in responses if r.status_code == 200]

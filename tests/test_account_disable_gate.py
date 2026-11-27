@@ -1055,8 +1055,13 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #342's bound on how much one key may have waiting takes it back to (136, 112): the number is a
     # router-wide limit the maintainer approved as admin-tunable, so it has to be settable without a
     # restart, and the per-key exception beside it lives on the key row rather than in the registry.
+    # SPEC-R1 then takes it back to (135, 111), by retirement rather than by addition: #393 comment
+    # 14939 ruled the per-machine waiting cap `queue_per_server_factor` away, since after #497 a
+    # waiter is any machine's to award and a depth counted per box measures which box the caller
+    # walked up to. Like #494's award switch it keeps no card and takes no write — a stored row is
+    # read at boot and logged as `setting_retired` — so it leaves both counts.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (136, 112)
+    assert (fields, runtime) == (135, 111)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

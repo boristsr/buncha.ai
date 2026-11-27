@@ -338,7 +338,7 @@ def _load_node(args: argparse.Namespace) -> Target | None:
         else:
             named = [item for item in candidates if item.key == args.key]
             if args.kind is None and len(named) > 1:
-                # A key is not a unique name in this catalog: `queue_per_server_factor` has a label on one
+                # A key is not a unique name in this catalog: `queue_global_depth` has a label on one
                 # line and its tooltip on another, and both are copy. Guessing which one the caller meant
                 # is how a rewrite replaces a field's name when someone wanted its sentence.
                 print(f"--key {args.key} names {len(named)} strings in {path}. Say which one with "

@@ -321,37 +321,40 @@ async def test_acquire_slot_defers_then_admits_after_drain():
         scheduler_registry.drop(sid)
 
 
-async def test_deferred_waiters_count_toward_queue_cap_with_503():
-    """Deferral reuses the normal queue machinery: the backlog counts against
-    `queue_per_server_factor × max_concurrent` (§6.2)."""
-    from llm_router.config import get_settings
+async def test_deferred_waiters_count_toward_the_queue_bound_with_503():
+    """Deferral reuses the normal queue machinery: the backlog counts against the queue's depth
+    bound (§6.2). SPEC-R1 (#393 comment 14939) retired the per-machine cap this test used to drive
+    it, so the bound it exceeds here is the fleet's `queue_global_depth`."""
     from llm_router.proxy.errors import OpenAIAPIError
+    from sim_fleet import patched_settings
 
     sid = 98012
+    depth = 3  # the fleet bound, patched below; the machine itself has one slot
     server = _registry_server(sid, max_concurrent=1)
-    factor = get_settings().queue_per_server_factor
-    try:
-        x1 = await acquire_slot(server, user_id=100, rank=3, model="X")
-
-        async def _hold(rank: int) -> bool:
-            slot = await acquire_slot(server, user_id=200, rank=rank, model="Y")
-            slot.release()  # release immediately → the drain cascade admits the rest
-            return True
-
-        held = [asyncio.create_task(_hold(r)) for r in range(factor)]
-        await asyncio.sleep(0.05 * len(held))
-        # One more Y waiter exceeds the per-server cap → 503 queue_full.
+    with patched_settings(queue_global_depth=depth):
         try:
-            await asyncio.wait_for(acquire_slot(server, user_id=200, rank=99, model="Y"), timeout=2)
-            raise AssertionError("expected 503 queue_full")
-        except OpenAIAPIError as exc:
-            assert exc.status == 503 and exc.code == "queue_full"
+            x1 = await acquire_slot(server, user_id=100, rank=3, model="X")
 
-        x1.release()  # drain → the whole Y backlog runs off the queue
-        done = await asyncio.wait_for(asyncio.gather(*held), timeout=10)
-        assert all(done)
-    finally:
-        scheduler_registry.drop(sid)
+            async def _hold(rank: int) -> bool:
+                slot = await acquire_slot(server, user_id=200, rank=rank, model="Y")
+                slot.release()  # release immediately → the drain cascade admits the rest
+                return True
+
+            held = [asyncio.create_task(_hold(r)) for r in range(depth)]
+            await asyncio.sleep(0.05 * len(held))
+            # One more Y waiter exceeds the fleet bound → 503 queue_full.
+            try:
+                await asyncio.wait_for(
+                    acquire_slot(server, user_id=200, rank=99, model="Y"), timeout=2)
+                raise AssertionError("expected 503 queue_full")
+            except OpenAIAPIError as exc:
+                assert exc.status == 503 and exc.code == "queue_full"
+
+            x1.release()  # drain → the whole Y backlog runs off the queue
+            done = await asyncio.wait_for(asyncio.gather(*held), timeout=10)
+            assert all(done)
+        finally:
+            scheduler_registry.drop(sid)
 
 
 async def test_registry_refreshes_flag_on_live_edits():

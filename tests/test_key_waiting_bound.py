@@ -13,8 +13,11 @@ Three bounds now answer admission, and this file is only about the middle one:
 * **Fleet total** — `queue_global_depth` (`256`): the router holding thousands of connections.
 * **Per key** — `queue_per_key_depth` (`8`, chosen to match `realtime_max_sessions_per_key`), plus the
   exception a single key's row names in `ClientKey.waiting_bound` (`NULL` inherits, `0` un-bounds).
-* ~~Per machine~~ — `queue_per_server_factor × max_concurrent`, ruled not to make sense once one queue
-  feeds the machines (#386 ruling 6), retired on the commit after this one. SPEC-R1 is that retirement.
+* ~~Per machine~~ — `queue_per_server_factor × max_concurrent`, retired by SPEC-R1 (#393 comment
+  14939) the same week this bound shipped: once one queue feeds the machines, a waiter is nobody's
+  machine's waiter, so a depth counted per box was an artifact of which box the caller walked up to
+  (#386 ruling 6). SPEC-R1 is that retirement, and the bound that answers the exposure it was meant
+  to answer is this one.
 
 What is pinned here, in the order the risk sits:
 

@@ -372,7 +372,7 @@ async def test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt():
                                             max_concurrent=1)
         body = {"model": model, "messages": [{"role": "user", "content": secret},
                                              {"role": "assistant", "content": "echo " + secret}]}
-        with rl._settings(queue_per_server_factor=0):
+        with rl._settings(queue_global_depth=0):
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
                 async def _second() -> httpx.Response:
                     await asyncio.sleep(0.15)  # arrive while the first request holds the slot

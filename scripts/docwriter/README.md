@@ -36,8 +36,8 @@ python -m scripts.docwriter list --kind title,intro,hint
 python -m scripts.docwriter list --path docs --kind md --json
 python -m scripts.docwriter scan --state todo            # every string, reviewed or not, from every source
 python -m scripts.docwriter note \
-  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
-  --text "Per-server cap, multiplied by the global depth: a 2.0 lets one busy server take twice the share." \
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_key_depth --kind help \
+  --text "How many requests one credential may have waiting at once, across the fleet's one queue." \
   --apply                                               # worked out once from the code, filed in the file
 python -m scripts.docwriter rewrite \
   --path packages/router/src/llm_router/templates/servers.html --line 184 --kind title \
@@ -45,10 +45,10 @@ python -m scripts.docwriter rewrite \
             "label shown beside it." \
   --max-words 30 --ticket 458
 python -m scripts.docwriter rewrite \
-  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_key_depth --kind help \
   --keep --ticket 458                                    # read, checked, left exactly as it stands
 python -m scripts.docwriter rewrite \
-  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_key_depth --kind help \
   --ticket 458                                           # no --context: `note` already filed it (#460)
 python -m scripts.docwriter rewrite --text "One sentence of docs prose about queueing." \
   --context "deployment.md §2, read by an operator tuning queue_wait_timeout_s."
@@ -131,7 +131,7 @@ is there, and has anyone read it already*. It reads the templates, `docs/`, `REA
 
 ```
 …/settings_catalog.py:235  help  queue_global_depth      words=40  spans=0  state=todo  Maximum requests the router holds in its queue …
-…/settings_catalog.py:49   label queue_per_server_factor  words=3   spans=0  state=ok    quoted_by=test_settings_page_labels.py  Per-server queue factor
+…/settings_catalog.py:49   label queue_per_key_depth     words=3   spans=0  state=ok    quoted_by=test_settings_page_labels.py  Per-key queue depth
 ```
 
 Three columns a candidate list cannot have:
@@ -213,8 +213,8 @@ explains:
 
 ```bash
 python -m scripts.docwriter note \
-  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_server_factor --kind help \
-  --text "Per-server cap, multiplied by the global depth: a 2.0 lets one busy server take twice the share."
+  --path packages/router/src/llm_router/settings_catalog.py --key queue_per_key_depth --kind help \
+  --text "How many requests one credential may have waiting at once, across the fleet's one queue."
 python -m scripts.docwriter note --path …/servers.html --line 184 --kind title   # what is filed now
 python -m scripts.docwriter note --path …/servers.html --line 184 --text - --apply   # the note from stdin
 python -m scripts.docwriter note --path …/servers.html --line 184 --remove --apply

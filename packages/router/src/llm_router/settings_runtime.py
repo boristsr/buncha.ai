@@ -57,7 +57,6 @@ from .security import KEY_ID_CHARS, KEY_PREFIX, unwrap_key
 RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "log_level": (str, None, None),
     "queue_global_depth": (int, 1, 100_000),
-    "queue_per_server_factor": (int, 1, 1000),
     # #342: how many requests one credential may have waiting at once, across the fleet's one queue.
     # Bounded below by 0 = off, unlike the fleet depth above: this knob's off value is the shipped
     # default, so an operator has to be able to name it back.
@@ -894,7 +893,19 @@ QUIET_NAME_LIVE = "model_lease_idle_release_s"
 # does for some of them, and the boot line says so instead of letting the change pass silently. The row
 # is then dropped: nothing reads the name, and writing it is refused like any unknown key.
 RETIRED_QUEUE_SWITCH = "fleet_wide_queue_enabled"
-RETIRED_SETTING_NAMES = frozenset({RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH})
+
+# SPEC-R1 (#393 comment 14939, ruled 2026-11-27) retired `queue_per_server_factor` — the per-machine
+# waiting cap that refused `503 queue_full` once a server held `factor × max_concurrent` waiters. #497
+# made a waiter any machine's to award, so "how deep is this machine's line" stopped being a fact about
+# the request: it became an artifact of which box the caller happened to walk up to, and a one-slot
+# machine turned callers away at 10 waiting while the fleet's line still had 246 places free. There is
+# no successor field to fold the value into — the bound that answers the exposure question it was meant
+# to answer is `queue_per_key_depth` (#342), which counts a credential, not a machine, and is a
+# different number chosen for a different reason. The stored row is read at boot and said out loud, the
+# way #494 treats the award switch, so an operator who tuned this knob learns the knob is gone rather
+# than finding out from a refusal that no longer arrives.
+RETIRED_QUEUE_FACTOR = "queue_per_server_factor"
+RETIRED_SETTING_NAMES = frozenset({RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR})
 
 
 async def load_runtime_settings() -> dict[str, Any]:
@@ -903,6 +914,7 @@ async def load_runtime_settings() -> dict[str, Any]:
     overrides = await _read_rows()
     retired = overrides.pop(RETIRED_QUIET_NAME, None)
     switch = overrides.pop(RETIRED_QUEUE_SWITCH, None)
+    factor = overrides.pop(RETIRED_QUEUE_FACTOR, None)
     settings = get_settings()
     applied: dict[str, Any] = {}
     for key, value in overrides.items():
@@ -919,6 +931,13 @@ async def load_runtime_settings() -> dict[str, Any]:
         log.info("setting_retired", key=RETIRED_QUEUE_SWITCH, value=switch, source="stored setting",
                  note="the queue now awards by SPEC-P1's one-rung ladder (#494); the switch has no "
                       "successor and its stored row is dropped")
+    if factor is not None:
+        # Same shape as the switch above: the bound that replaces this one (#342's per-key depth)
+        # counts a different thing, so there is nothing to fold the number into.
+        log.info("setting_retired", key=RETIRED_QUEUE_FACTOR, value=factor, source="stored setting",
+                 note="the per-machine waiting cap is retired — SPEC-R1 (#393 comment 14939); refusal "
+                      "now answers at queue_global_depth and at queue_per_key_depth, and this row is "
+                      "dropped")
     if retired is not None and QUIET_NAME_LIVE not in applied:
         # Only when the live name has no row of its own: an operator who has already saved the new knob
         # has answered the question, and the retired row must not answer it again underneath them.

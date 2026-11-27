@@ -1736,16 +1736,16 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 112 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 111 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **112 of the 136 settings fields**, and
+  **111 of the 135 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
   `docs/settings.md` and the admin API are the operator-facing record, and AGENTS.md makes any
   translation of them secondary to the English source. The families are: the notification bus below,
   the queue and admission guards
-  (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
+  (`queue_global_depth`, `queue_per_key_depth`, `queue_wait_timeout_s`,
   `cancel_queued_on_disconnect`, `client_disconnect_poll_s`), affinity and stickiness
   (`family_affinity_max_wait_s`, `pin_ttl_s`), conversation residency (`conv_*`, #165), the
   pin-displacement shadow (`pin_flip_*`, #352), the

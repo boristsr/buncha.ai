@@ -219,15 +219,15 @@ actually happened. Three things follow the award instead of the admission: `Queu
 the machine that handed the slot out, `Slot(granted=…)` returns it there and `Slot.server_id` names the
 machine whose capacity is held (the proxy re-homes the request to it and rebuilds `resolved` and the
 forward body for that machine, §5), and `_unpark` decrements the **parking** machine's `queued`, which is
-what `queue_full()` and #362's `Retry-After` read. An empty `allowed` means no rule was recorded, and #66
+what #362's `Retry-After` reads. An empty `allowed` means no rule was recorded, and #66
 makes that a bound rather than a wildcard: `realtime.py` and every hand-built waiter pass none, so those
 waiters stay on the machine they parked on. What stays per-machine is the **capability** half of the
 selection — #98's model gate, #103's probe window, #400's quiet period, all enforced in the predicate's
 `where` half ahead of any order — and each machine's own depth: `wait_facts` and `oldest_wait_s` still
 price the waiters parked here, because "what may be served here" and "what is waiting here" are
-different questions. `queue_global_depth` (`256`) remains a fleet-wide refusal cap checked at admission
-and `queue_per_server_factor` (`10` × `max_concurrent`) a per-machine one (§12, SPEC-R1 is the open
-question about which of the two should answer).
+different questions. Depth as a **refusal** is no longer one of those per-machine facts: SPEC-R1
+ruled the machine's own cap away (below, and §11), so `queue_global_depth` (`256`) is the fleet-wide
+refusal cap checked at admission and `queue_per_key_depth` (`8`) is the per-credential one (#342).
 
 Each server has `max_concurrent` slots (a column on the server row, default 1, #145). A request first
 tries a **non-blocking** slot grab; failing that it is enqueued and awaits a slot. A freed slot is
@@ -238,8 +238,14 @@ a higher-priority arrival.
 
 Queue bounds and drain order:
 
-* **Per server**: a server whose queue reaches `queue_per_server_factor` (`10`) × `max_concurrent` is
-  saturated, and the next request for it is refused rather than queued.
+* ~~Per server~~ — **retired** (SPEC-R1, ruled 2026-11-27, #393 comment 14939). A server once refused
+  once its own queue reached `queue_per_server_factor` (`10`) × `max_concurrent`. #497 made a waiter any
+  machine's to award, so that depth stopped being a fact about the request and became an artifact of
+  which box the caller happened to walk up to: one saturated one-slot machine turned callers away at 10
+  waiting while the fleet's line still had 246 places free. The knob is gone (`setting_retired` at boot,
+  §13), and `queued` stays what it always was — a per-machine fact about the **drain**, read by #362's
+  `Retry-After`, #344's eviction price and #314's startability — just no longer a gate on admission.
+  What was ruled to replace it is the bound below: exposure belongs to the credential, not to the box.
 * **Fleet-wide**: `scheduler_registry.global_queued()` at `queue_global_depth` (`256`) answers the
   same `503 queue_full`.
 * **Per key** (#342): `scheduler_registry.key_waiting(key_id)` counts one credential's live waiters
@@ -1090,7 +1096,18 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   #397's `startability` is the sanctioned door for the rest; the follow-up ticket says so.
   `queue_global_depth` remains a fleet-wide refusal cap and §6's queue timeout stays terminal: in one queue
   the waiter has contested every machine it was allowed on, so the verdict means "nothing in the fleet
-  could start this within the wait" — which machines *may* answer it is SPEC-R1's open question (§11).
+  could start this within the wait" — which machines *may* answer it was SPEC-R1's open question, and the
+  bullet below is what settles it.
+* **SPEC-R1 is built: the per-machine waiting cap is retired.** Ruled 2026-11-27 (#393 comment 14939).
+  `queue_per_server_factor × max_concurrent` no longer answers admission: after #497 a waiter is any
+  machine's to award, so a depth counted per box measured which box the caller happened to walk up to,
+  not the request — a saturated one-slot machine refused at 10 waiting while the fleet's line had 246
+  places free. Admission now refuses at two admitted bounds: `queue_global_depth` for the fleet, and
+  #342's `queue_per_key_depth` for how much of that line one credential may hold. What stays per-machine
+  is `queued` as a fact about the **drain** — #362's `Retry-After`, #344's eviction price and #314's
+  startability all read it — just no longer a gate. A deployment that still has a stored row on
+  `queue_per_server_factor` gets it read at boot, logged as `setting_retired` and dropped; writing the
+  name is refused like any unknown key.
 * **#393's ruled award order is superseded.** Its rank-first-with-owner-tiebreak key, and §6.2's
   absolute owner pass it was switchable against, were both replaced on 2026-11-26 by #386's ruling 2 —
   the one-rung ladder (§6, #494). Neither order exists in the code any more, and neither does the
@@ -1238,7 +1255,6 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `realtime_max_queued_events` | `32` | §6 — the turn backlog |
 | `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315) |
 | `queue_per_key_depth` | `8` | §6 — how many requests **one credential** may have waiting at once (#342); `0` = off, and `ClientKey.waiting_bound` names one key's exception |
-| `queue_per_server_factor` | `10` | §6 — one server's waiting limit, × `max_concurrent` |
 | `queue_wait_timeout_s` | `600` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling. Raised from `60` by #409: the caller owns its own patience, so this is the backstop, and queue depth is what protects the router. |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |

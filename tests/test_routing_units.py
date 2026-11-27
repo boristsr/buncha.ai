@@ -367,6 +367,23 @@ async def test_the_retired_award_switch_is_gone():
     assert "fleet_wide_queue_enabled" not in RUNTIME_SETTINGS
 
 
+async def test_the_retired_per_machine_waiting_cap_is_gone():
+    """SPEC-R1's guard: the per-machine waiting cap must not come back either.
+
+    `queue_per_server_factor` refused `503 queue_full` once a machine held `factor × max_concurrent`
+    waiters. #497 made a waiter any machine's to award, so that depth stopped being a fact about the
+    request and became an artifact of which box the caller walked up to — a one-slot machine turned
+    callers away at 10 waiting while the fleet's line still had 246 places. #393 comment 14939 ruled it
+    retired on 2026-11-27. A field or a runtime key reappearing here would be that refusal coming back,
+    and the design test that now proves the fleet bound alone answers would go red beside it.
+    """
+    assert "queue_per_server_factor" not in Settings.model_fields
+    assert "queue_per_server_factor" not in RUNTIME_SETTINGS
+    # The scheduler kept `queued` for what it is — a fact about this machine's drain, read by #362's
+    # `Retry-After`, #344's eviction price and #314's startability — but not as a gate on admission.
+    assert not hasattr(ServerScheduler, "queue_full")
+
+
 async def test_scheduler_no_preemption_and_release_grants_next():
     sched = ServerScheduler(server_id=2, owner_id=1, max_concurrent=1)
     assert sched.try_acquire()
@@ -384,7 +401,7 @@ async def test_acquire_slot_queue_full_returns_503():
                     engine_url="http://engine.invalid/3", max_concurrent=1)
     sched = scheduler_registry.get(server)
     sched.active = 1
-    sched.queued = get_settings().queue_per_server_factor  # at the per-server cap
+    sched.queued = get_settings().queue_global_depth  # at the fleet bound (SPEC-R1 retired the per-machine cap)
 
     with pytest.raises(OpenAIAPIError) as exc:
         await acquire_slot(server, user_id=2, rank=4)

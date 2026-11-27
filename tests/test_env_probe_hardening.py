@@ -183,9 +183,9 @@ def test_public_docs_and_rejected_credentials_carry_no_config_value(tmp_path, mo
                 assert DOTENV_SENTINEL not in unknown.text  # never echoes the submitted value
                 assert settings_secret not in unknown.text  # nor the live one
 
-            bad_value = admin.put("/admin/api/v1/settings", json={"queue_per_server_factor": "abc"})
+            bad_value = admin.put("/admin/api/v1/settings", json={"queue_per_key_depth": "abc"})
             assert bad_value.status_code == 422
-            assert "queue_per_server_factor" in bad_value.text
+            assert "queue_per_key_depth" in bad_value.text
             _assert_no_secret(bad_value.text, where="settings validation error")
 
 

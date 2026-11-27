@@ -601,7 +601,7 @@ def test_a_non_blocking_grab_and_a_queue_full_ask_nothing():
     and a refusal issued before anything was enqueued, are both *not evaluated* (#66)."""
     async def _go() -> None:
         row = _server_row(15)
-        with _settings(queue_per_server_factor=1), _fleet(row):
+        with _settings(queue_global_depth=1), _fleet(row):
             sched = _peek(15)
             held = await acquire_slot(row, user_id=2, rank=50, model="m")
             assert held.shadow is None

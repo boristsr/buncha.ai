@@ -360,13 +360,13 @@ python -m scripts.docwriter scan                                     # every str
 python -m scripts.docwriter scan --path packages/router/src/llm_router/settings_catalog.py --state todo
 python -m scripts.docwriter scan --explained none                     # every string a rewrite would be guessing at (#460)
 python -m scripts.docwriter note --path packages/router/src/llm_router/settings_catalog.py \
-  --key queue_per_server_factor --kind help --text "what this knob actually does, worked out from the code" --apply
+  --key queue_per_key_depth --kind help --text "what this knob actually does, worked out from the code" --apply
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "what this text is for, and what must not change" --max-words 30 --ticket <n>
 python -m scripts.docwriter rewrite --path packages/router/src/llm_router/settings_catalog.py \
-  --key queue_per_server_factor --kind help --keep --ticket <n>       # read, left as it stands
+  --key queue_per_key_depth --kind help --keep --ticket <n>       # read, left as it stands
 python -m scripts.docwriter rewrite --path packages/router/src/llm_router/settings_catalog.py \
-  --key queue_per_server_factor --kind help --ticket <n>              # no --context: the note filed it (#460)
+  --key queue_per_key_depth --kind help --ticket <n>              # no --context: the note filed it (#460)
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
   --context "how an operator starts the tunnel container" --context-file facts.md
 echo 'any sentence worth rewriting' | python -m scripts.docwriter rewrite --text - \

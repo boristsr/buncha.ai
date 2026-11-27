@@ -702,8 +702,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # `setting_retired`, the way #478 treats the renamed quiet period, but it is not an editable setting.
     # #342's per-key waiting bound takes it to (136, 112): a limit the maintainer approved as
     # admin-tunable, so the number has to be settable on the card rather than only at boot.
+    # SPEC-R1 (#393 comment 14939) takes it back to (135, 111): the per-machine waiting cap
+    # `queue_per_server_factor` is retired, and it leaves the way #494's switch did — no field, no
+    # card, no write, a stored row read at boot and logged as `setting_retired`.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (136, 112)
+    assert (fields, runtime) == (135, 111)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

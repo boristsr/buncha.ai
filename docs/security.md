@@ -1283,7 +1283,7 @@ are forwarded **unchanged** on both doors — the router does not rewrite or re-
 own error body, and it does not inject internal detail into client responses.
 
 Admin settings failures (`422`) name the parameter that was rejected — `Invalid value for
-queue_per_server_factor: …`, `Unknown setting: session_secret` — and never a value the router holds,
+queue_per_key_depth: …`, `Unknown setting: session_secret` — and never a value the router holds,
 so a validation error cannot carry a secret out (#195). The signing secrets and the bootstrap
 credentials are env-only and deliberately absent from the runtime-editable setting set, which is why
 they cannot even be named as a settable key (`session_secret`, `engine_secret`,

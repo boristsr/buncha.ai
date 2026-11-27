@@ -116,7 +116,7 @@ def test_the_switches_an_operator_may_need_stay_on_the_default_page():
     """
     stays = {
         "warm_guard_enabled", "conv_telemetry_enabled", "pin_ttl_s",
-        "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
+        "queue_global_depth", "queue_per_key_depth", "queue_wait_timeout_s",
         "rate_limit_per_key_per_min", "cancel_queued_on_disconnect",
         "health_check_interval_s", "health_failure_threshold", "request_log_retention_days",
         "log_level", "max_request_body_bytes", "anonymous_max_request_body_bytes",

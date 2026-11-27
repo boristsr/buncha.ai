@@ -29,9 +29,15 @@ import uuid
 
 import pytest
 
-from llm_router.config import get_settings
 from llm_router.routing.scheduler import scheduler_registry
-from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, wait_scheduler
+from sim_fleet import (
+    admin_id,
+    bare_server,
+    drop_waiters,
+    park_waiter,
+    patched_settings,
+    wait_scheduler,
+)
 
 pytestmark = pytest.mark.slow
 
@@ -193,37 +199,46 @@ async def test_a_fleet_award_frees_the_depth_of_the_parking_machine_and_returns_
 
 
 # --------------------------------------------------------------------------- SPEC-R1
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-R1 (#386 comment 14113, ruling 6): refusal should be the fleet bound — `queue_global_depth` "
-    "256 — while `queue_per_server_factor × max_concurrent` is ruled not to make sense once one queue "
-    "feeds the machines. Today `acquire_slot` refuses on whichever cap is hit first, so a single "
-    "one-slot machine turns callers away at 10 waiting while the fleet bound still has 246 slots of "
-    "room. Measured per-machine factor and global depth are both in the failure text."))
 async def test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached():
-    """One saturated machine must not refuse at its own share of a fleet-wide waiting room."""
+    """One saturated machine must not refuse at its own share of a fleet-wide waiting room.
+
+    Ruled 2026-11-25 (#386 comment 14113, ruling 6) and built 2026-11-27 (#393 comment 14939): the
+    per-machine cap `queue_per_server_factor × max_concurrent` is retired, so this test drives past
+    where that cap used to answer (10 on a one-slot machine) and asserts the waiters are *admitted*,
+    then drives to `queue_global_depth` and asserts the refusal arrives there instead. Both halves are
+    needed: admitting past the old cap without refusing anywhere would only show a missing gate, not
+    the bound the ruling names.
+
+    The waiters here are keyless, so #342's per-key bound does not answer them: that bound is about one
+    credential occupying the line, and this test is about one machine.
+    """
     uid = _uid()
     admin = await admin_id()
     server = await bare_server(admin, f"specr1-{uid}", max_concurrent=1)
     sched = scheduler_registry.get(server)
-    settings = get_settings()
-    per_machine = settings.queue_per_server_factor * server.max_concurrent
+    # Deeper than the retired cap ever allowed on this machine (it was 10 × 1), and shallower than the
+    # fleet's 256, so the only thing that could refuse these is a per-machine gate.
+    past_old_cap = 12
 
     assert sched.try_acquire("m")
     parked = []
-    for i in range(per_machine):  # fill the machine's own share, exactly to today's cap
-        parked.append(await park_waiter(server, user_id=admin, rank=5, model="m", tag=f"w{i}"))
-    await wait_scheduler(server.id, lambda s: s.queued == per_machine, message="queue filled to the cap")
-
-    # The one arrival that answers the question: the fleet is nowhere near its bound.
-    extra = await park_waiter(server, user_id=admin, rank=5, model="m", tag="one-too-many")
     try:
-        got = await asyncio.wait_for(asyncio.shield(extra.outcome), timeout=1.0)
-        global_depth = scheduler_registry.global_queued()
-        assert got == "granted", (
-            f"SPEC-R1: refused at {global_depth} waiting fleet-wide against `queue_global_depth`="
-            f"{settings.queue_global_depth}; the per-machine cap `queue_per_server_factor"
-            f"({settings.queue_per_server_factor}) × max_concurrent({server.max_concurrent})`="
-            f"{per_machine} is what answered. Design: only the fleet bound refuses."
-        )
+        for i in range(past_old_cap):
+            parked.append(await park_waiter(server, user_id=admin, rank=5, model="m", tag=f"w{i}"))
+        await wait_scheduler(server.id, lambda s: s.queued == past_old_cap,
+                             message="queue filled past the retired per-machine cap")
+        assert not [w for w in parked if w.outcome.done()], (
+            "SPEC-R1: a waiter was refused before reaching the fleet bound — a per-machine gate is "
+            "still answering")
+
+        # The fleet bound answers, and answers with the refusal class the queue already used.
+        fleet_depth = scheduler_registry.global_queued()
+        with patched_settings(queue_global_depth=fleet_depth):
+            refused = await park_waiter(server, user_id=admin, rank=5, model="m", tag="over-bound")
+            parked.append(refused)
+            got = await asyncio.wait_for(refused.outcome, timeout=2.0)
+            assert got == (503, "queue_full"), (
+                f"SPEC-R1: at the fleet bound ({fleet_depth} waiting against "
+                f"`queue_global_depth`={fleet_depth}) the arrival got {got!r}")
     finally:
-        await drop_waiters(extra, *parked)
+        await drop_waiters(*parked)

@@ -314,7 +314,8 @@ async def test_model_warming_refusal_row_beside_the_probe_attempt_row():
 
 
 async def test_queue_full_refusal_row_with_queue_wait():
-    """With no queue headroom (`queue_per_server_factor=0`), the request that finds the busy
+    """With no queue room at all (`queue_global_depth=0` — SPEC-R1 retired the per-machine cap this
+    test once used, so the fleet bound is the one that refuses), the request that finds the busy
     server is answered 503 `queue_full` — one null-server row carrying the refusal class and
     the (near-zero) wait that refusal ended; the served request keeps its normal row."""
     uid = uuid.uuid4().hex[:8]
@@ -327,7 +328,7 @@ async def test_queue_full_refusal_row_with_queue_wait():
         key = await _create_key(admin_id)
         server_id = await _create_server(admin_id, engine_port, name=f"qfull133-srv-{uid}",
                                          max_concurrent=1)
-        with _settings(queue_per_server_factor=0):
+        with _settings(queue_global_depth=0):
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
                 async def _second():
                     await asyncio.sleep(0.15)  # arrive while the first request holds the slot
@@ -364,7 +365,7 @@ async def test_refusal_rows_carry_the_requests_transport():
         key = await _create_key(admin_id)
         headers = {"Authorization": f"Bearer {key}"}
         await _create_server(admin_id, engine_port, name=f"transport215-srv-{uid}", max_concurrent=1)
-        with _settings(queue_per_server_factor=0):
+        with _settings(queue_global_depth=0):
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
                 for stream in (True, False):
                     payload = {"model": model, "stream": stream,
@@ -578,7 +579,7 @@ async def test_realtime_turn_refusal_logs_null_server_row():
             await asyncio.sleep(0.15)
             wsB = await _connect(router_port, model, key)
             try:
-                with _settings(queue_per_server_factor=0):
+                with _settings(queue_global_depth=0):
                     b_events = await _turn(wsB, input="hi")
                 assert b_events[-1]["type"] == "error", b_events
                 assert b_events[-1]["error"]["code"] == "queue_full"

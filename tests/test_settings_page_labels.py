@@ -164,7 +164,7 @@ def test_every_setting_has_a_tooltip_naming_key_and_env():
     for key in RUNTIME_SETTINGS:
         assert f'data-id="{key} · {env_var_name(key)}"' in html, key
     # Screen readers got the key only (#76); the aria-label now names the setting too.
-    assert 'aria-label="More about Per-server queue factor (queue_per_server_factor)"' in html
+    assert 'aria-label="More about Per-key queue depth (queue_per_key_depth)"' in html
     assert 'aria-label="More about Server name (server_name)"' in html
     # The no-JS path keeps the same identifier inside the native title attribute.
     assert (

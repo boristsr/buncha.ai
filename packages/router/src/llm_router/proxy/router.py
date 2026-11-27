@@ -1270,9 +1270,12 @@ def _pin_has_capacity(server: Server, model: str) -> bool:
     # one with waiters already queued, where a fresh grab would overtake them — is not
     # worth the pin when idle candidates sit behind it: let the pin fall through to
     # the candidate ranking instead of queueing the request on the busy server.
-    if sched.headroom(model) <= 0 or sched.queued > 0:
-        return False
-    return not sched.queue_full()
+    #
+    # That is the whole test. It used to end with `not sched.queue_full()`, which was the
+    # per-machine waiting cap asking the same question a second time — SPEC-R1 (#393 comment
+    # 14939) retired that cap, and what is left here already covers the case: a machine with
+    # waiters on it falls through to the ranking whether or not its line had room left.
+    return sched.headroom(model) > 0 and sched.queued == 0
 
 
 def _can_start_now(server: Server, sm: ServerModel | None, model: str) -> bool:
@@ -2551,7 +2554,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 trace.exclude(ch.server.id, QUEUE_FULL)  # #341: every full machine, not one blamed
                 full_sched = scheduler_registry.peek(ch.server.id)
                 if full_sched is not None:
-                    queue_full_hints.append(queue_full_retry_after(full_sched))
+                    # SPEC-R1 (#393 comment 14939): the bound that refused is the fleet's line (or one
+                    # credential's share of it), never this candidate's own queue — so the depth counted
+                    # for the hint is `global_queued()`. Reading the candidate's `queued` here answered
+                    # the floor whenever a caller was refused on a box whose line happened to be empty
+                    # while 255 waited elsewhere, which is #362's defect wearing the retirement's coat.
+                    queue_full_hints.append(queue_full_retry_after(
+                        full_sched, depth_ahead=scheduler_registry.global_queued()))
                 continue
             # queue_timeout (504) / server_offline (503) / client_cancelled
             # (499, #169) is terminal for

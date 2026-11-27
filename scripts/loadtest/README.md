@@ -534,9 +534,10 @@ pin never writes or clears a dispatch pin.
 
 **Match client patience to the router's queue settings.** A queued request waits for a slot
 server-side up to `queue_wait_timeout_s` (**default 600 s since #409** — the router no longer enforces a
-60 s patience, because the maintainer ruled that the caller owns its own timeout; the waiting depth per server is
-`queue_per_server_factor` × that server's `max_concurrent`, capped overall by
-`queue_global_depth`). The load client's `--timeout` must stay **above** the router's wait timeout:
+60 s patience, because the maintainer ruled that the caller owns its own timeout; the waiting depth is
+`queue_global_depth` for the whole fleet — #393's SPEC-R1 ruling retired the per-server cap, so one busy
+machine no longer turns callers away at its own share — and `queue_per_key_depth` for what a single client
+key may hold at once (#342)). The load client's `--timeout` must stay **above** the router's wait timeout:
 then an oversubscribed fleet produces the router's own
 `504 queue_timeout` — a measured router decision, visible in `queue_events` — instead of the
 client hanging up mid-queue, which records a client-side `status 0` transport failure and now also

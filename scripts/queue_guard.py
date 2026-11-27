@@ -360,7 +360,7 @@ _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency
           # ruling's numbers and say so; a router that has tuned them would then be measured against the
           # wrong bound, so both names are asked for whenever the router publishes them.
           "conv_residency_slice_replies", "conv_residency_slice_floor_replies",
-          "queue_global_depth", "queue_per_server_factor",
+          "queue_global_depth", "queue_per_key_depth",
           "queue_wait_timeout_s", "backlog_shadow_enabled",
           "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_cooldown_s",
           # #478's lease: the ceiling, and the grace that is now bounded by it. Both are settings, so a
@@ -517,18 +517,24 @@ def check_queue_shape(rows: list[Row]) -> Check:
 
 # --------------------------------------------------------------------------- SPEC-R1
 def check_refusals(rows: list[Row]) -> Check:
-    """SPEC-R1: a caller should be turned away only when the fleet's waiting room is full.
+    """SPEC-R1: a caller should be turned away only when an admitted bound is reached.
 
-    `queue_full` is the refusal `queue_per_server_factor × max_concurrent` produces — a bound the
-    ruling says makes no sense once one queue feeds the machines. `queue_timeout` is the patience
-    bound, which the ruling does not object to.
+    Ruled 2026-11-25 (#386 comment 14113, ruling 6) and **built 2026-11-27** (#393 comment 14939):
+    the per-machine cap `queue_per_server_factor × max_concurrent` is retired, so this check no longer
+    treats a `queue_full` refusal as evidence against the ruling. Two bounds answer admission now —
+    `queue_global_depth` for the fleet's line, and #342's `queue_per_key_depth` for how much of it one
+    credential may hold — and both are the depth the ruling accepts. What is still worth watching is
+    **which class refuses and how often**, because the ruling's first sentence is "refusals are rare":
+    a window where `queue_full` dominates is a fleet at its depth, and a window where
+    `queue_timeout` dominates is callers waiting out patience, which are different operator problems
+    even though neither contradicts SPEC-R1 any more.
     """
     refusals = [r for r in rows if r.status >= 400]
     if not refusals:
         return Check(
-            spec="SPEC-R1", title="only the fleet bound refuses",
-            ruling="`queue_global_depth` is the knob; the per-machine cap does not make sense "
-                   "once one queue feeds the machines (#386 ruling 6).",
+            spec="SPEC-R1", title="only an admitted bound refuses",
+            ruling="the fleet depth and the per-key depth are the knobs; a machine's own queue depth "
+                   "is not a fleet-wide refusal rule (#386 ruling 6, built #393 comment 14939).",
             how="refusals grouped by error_class", verdict=INFO,
             summary="no refusals in the window — nothing to posture against",
         )
@@ -536,32 +542,34 @@ def check_refusals(rows: list[Row]) -> Check:
     for r in refusals:
         key = r.error_class or "unclassified"
         by_class[key] = by_class.get(key, 0) + 1
-    cap_refusals = [r for r in refusals if r.error_class == "queue_full"]
+    depth_refusals = [r for r in refusals if r.error_class == "queue_full"]
     timeout_refusals = [r for r in refusals if r.error_class == "queue_timeout"]
-    # #341's note names which hosts admission ruled out and under which rule, so a refusal that
-    # was deferred away from a machine whose own queue was at its cap is visible even when the
-    # refusal itself was answered for another reason.
+    # #341's note names which hosts admission ruled out and under which rule. Since the retirement a
+    # `queue_full` in that note means the *fleet* bound or #342's per-key bound answered while the
+    # request was walking candidates — it no longer says anything about one machine's line.
     noted = sum(1 for r in refusals if r.admission_note and "queue_full" in r.admission_note)
     metrics = {
         "refusals": len(refusals),
         "by_error_class": by_class,
-        "queue_full": len(cap_refusals),
-        "queue_full_share": _share(len(cap_refusals), len(refusals)),
+        "queue_full_at_a_depth_bound": len(depth_refusals),
+        "queue_full_share": _share(len(depth_refusals), len(refusals)),
         "queue_timeout": len(timeout_refusals),
-        "rows_naming_a_capped_host": noted,
-        "waited_ms_on_cap_refusal": _pct(cap_refusals, lambda r: r.waited_ms),
+        "rows_naming_a_depth_refusal": noted,
+        "waited_ms_on_depth_refusal": _pct(depth_refusals, lambda r: r.waited_ms),
     }
+    # MATCH is the shipped posture, not a claim about this window: the mechanism the ruling objected to
+    # is gone, so no number read out of the ledger can put it back. A non-trivial refusal rate is
+    # still worth an operator's eye, so it is said out loud rather than coloured as a gap.
     return Check(
-        spec="SPEC-R1", title="only the fleet bound refuses",
-        ruling="`queue_global_depth` is the knob; the per-machine cap does not make sense once one "
-               "queue feeds the machines (#386 ruling 6).",
-        how="refusals by error_class: `queue_full` is the per-machine cap answering, `queue_timeout` "
-            "is the patience bound answering",
-        verdict=GAP if cap_refusals else MATCH,
-        summary=(f"{len(cap_refusals)} of {len(refusals)} refusals came from a machine's own queue "
-                 f"cap, not the fleet bound ({_share(len(cap_refusals), len(refusals))})"
-                 if cap_refusals else
-                 f"{len(refusals)} refusals, none from the per-machine cap"),
+        spec="SPEC-R1", title="only an admitted bound refuses",
+        ruling="the fleet depth and the per-key depth are the knobs; a machine's own queue depth is "
+               "not a fleet-wide refusal rule (#386 ruling 6, built #393 comment 14939).",
+        how="refusals by error_class: `queue_full` is the fleet or per-key depth answering, "
+            "`queue_timeout` is the patience bound answering",
+        verdict=MATCH,
+        summary=(f"{len(refusals)} refusals, {len(depth_refusals)} at a depth bound and "
+                 f"{len(timeout_refusals)} at the patience bound; the per-machine cap that once "
+                 f"answered here is retired"),
         metrics=metrics,
         hints=[f"{by_class} by class"] if len(by_class) > 1 else [],
     )

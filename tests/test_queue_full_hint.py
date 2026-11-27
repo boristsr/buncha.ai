@@ -100,8 +100,12 @@ def test_a_server_that_has_served_nothing_answers_the_floor_not_a_guess() -> Non
 
 async def test_acquire_slot_carries_the_computed_hint() -> None:
     """The refusal the caller sees is built from the same counters, so the two cannot drift."""
-    mean_ms, depth = 2500.0, get_settings().queue_per_server_factor
-    with _busy_server(9706, queued=depth, mean_ms=mean_ms) as (server, _sched):
+    mean_ms, depth = 2500.0, 12
+    # SPEC-R1 (#393 comment 14939) retired the per-machine cap, so the depth that refuses here is the
+    # fleet's: the machine is filled to exactly `queue_global_depth` and the next arrival is refused.
+    with _busy_server(9706, queued=depth, mean_ms=mean_ms) as (server, _sched), rl._settings(
+        queue_global_depth=depth
+    ):
         with pytest.raises(OpenAIAPIError) as exc:
             await acquire_slot(server, user_id=2, rank=4)
     assert exc.value.status == 503 and exc.value.code == "queue_full"
@@ -120,9 +124,10 @@ def test_the_hint_survives_the_anthropic_door() -> None:
 async def test_a_saturated_machine_hints_its_measured_drain_not_one_second() -> None:
     """One server, one slot: after a served request, the refused arrival is told the drain.
 
-    Same shape as #133's queue_full row test, with `queue_per_server_factor=1` so the queue holds one
-    waiter and the third arrival is refused, and a slow engine so the recent mean served time is
-    clearly above one second. The refusal row is asserted unchanged: #362 changes a header, not #133.
+    Same shape as #133's queue_full row test, with `queue_global_depth=1` so the queue holds one waiter
+    and the third arrival is refused, and a slow engine so the recent mean served time is clearly above
+    one second. (The per-machine cap once used for this was retired by SPEC-R1.) The refusal row is
+    asserted unchanged: #362 changes a header, not #133.
     """
     uid = uuid.uuid4().hex[:8]
     model = f"hint362-{uid}"
@@ -147,7 +152,7 @@ async def test_a_saturated_machine_hints_its_measured_drain_not_one_second() -> 
                 await asyncio.sleep(0.3)  # one waiter already queued, so the cap is reached
                 return await rl._chat(client, key, model)
 
-            with rl._settings(queue_per_server_factor=1):
+            with rl._settings(queue_global_depth=1):
                 _busy, _queued, refused = await asyncio.gather(
                     rl._chat(client, key, model), _arrive_later(), _refused())
         assert _busy.status_code == 200 and _queued.status_code == 200, (_busy.text, _queued.text)
@@ -185,7 +190,7 @@ async def test_the_fleet_wide_refusal_repeats_the_soonest_candidate_drain() -> N
         warmed = await asyncio.gather(sta._chat(client, key, profile), sta._chat(client, key, profile))
         assert [r.status_code for r in warmed] == [200, 200], [r.text for r in warmed]
 
-        with sta._settings(queue_per_server_factor=1):
+        with sta._settings(queue_global_depth=2):  # 2 slots in flight + 2 waiting, the 5th refused
             responses = await asyncio.gather(*[sta._chat(client, key, profile) for _ in range(5)])
         refused = [r for r in responses if r.status_code == 503]
         served = [r for r in responses if r.status_code == 200]
