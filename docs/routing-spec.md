@@ -696,8 +696,24 @@ amendments that widened this are themselves reversals of #305's narrower boundar
 load-state answer, models in flight on the scheduler, and — for the two families #375 named — the model this
 machine last served, projected one-way into the scheduler with the deadline of the claim each mirrors.
 `unknown` is never `loadable`, and an engine calling a model absent does not lift a router's hold (#366,
-#397) or an inference (#375).
-**Proves it.** Witness: `tests/test_startability.py::test_no_fact_is_unknown_and_never_loadable`,
+#397) or an inference (#375). Where those facts are *acquired* is the warm gate: `routing/warmth.py`'s
+`ensure_warm` reads the engine's native publish (`proxy/engine_state.py`, Tier 1) and falls back to a
+1-token probe on a family that publishes nothing (Tier 2), so the difference between "answered `loaded`",
+"answered `not-loaded`" and "nobody answered" is what decides whether an engine is asked at all.
+**Proves it.** Design: `tests/test_design_residency_facts.py::test_an_engines_own_loaded_answer_admits_while_silence_has_to_be_proven_again`
+— two `single_model_mode` boxes identical in every respect except the one surface this rule reads: one
+publishes load state (LM Studio's `/api/v0/models`, whose per-model `state` its OpenAI list omits, and the
+rig's `EngineSpec.native_load_state` derives that state from what the box actually holds rather than from
+the spec), the other publishes nothing. Both load their model and pay the gate to do it; then
+`warm_valid_s` is set to its floor and the run waits, so this process's warm proof expires **while both
+engines still hold what they loaded** — which is the situation the ruling is written for and no witness
+could create, because every witness built the facts directly instead of letting one of them die. The re-ask
+is then measured on each engine's own request log, where a gate probe is a separate ask from a client turn:
+the publishing box costs **zero** extra engine asks (admission carried by the engine's word), the silent
+box costs exactly **one** (`unknown` is never folded into `loadable`). Checked by mutation in both
+directions: ignoring the publish entirely (`state_adapter_for` answers None) reddens it on the first half,
+and folding a missing answer into `loaded` reddens it on the second. Witness:
+`tests/test_startability.py::test_no_fact_is_unknown_and_never_loadable`,
 `tests/test_startability.py::test_the_projection_expires_when_the_warm_proof_does`,
 `tests/test_startability.py::test_a_model_in_flight_here_is_resident_whatever_the_mirror_says`.
 
@@ -755,6 +771,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-Q3, SPEC-R1
 - `tests/test_design_inflight.py` — SPEC-Q4
+- `tests/test_design_residency_facts.py` — SPEC-E4
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2, SPEC-P3
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4

@@ -183,6 +183,17 @@ class EngineSpec:
     busy cooldown and no load-failure memory, so a rig that refused instantly would be measuring a
     different rule. The names are the rig's short ones, as in `fleet.model("m2")`; `FakeEngine`
     resolves them to the ids it actually serves.
+
+    `native_load_state` makes this box one that publishes what it holds, which is the split the
+    warm gate is built on (#103 Tier 1 vs Tier 2) and the whole of `SPEC-E4`: it answers an
+    LM Studio-shaped `GET /api/v0/models` with a per-model `state` its OpenAI `/v1/models` list
+    does not carry, and the state is truthful about residency — `loaded` for the model this box is
+    currently holding, `not-loaded` for every other one it advertises. Pair it with
+    `ServerSpec(engine_type="lmstudio")`: the router only asks a family the adapter registry says
+    publishes state (`state_adapter_for`), and it never infers a family from a reply it chose not
+    to open. A box with the flag off is the opaque case — it answers nothing, `load_state_map`
+    yields None, and the router must fall back to the probe. That box is what `SPEC-E4` calls
+    `unknown`, and it is deliberately a different box from one that answers `not-loaded`.
     """
 
     name: str
@@ -193,6 +204,7 @@ class EngineSpec:
     context_length: int | None = CTX_WINDOW
     unloadable_models: tuple[str, ...] = ()
     load_fail_ms: int = 300
+    native_load_state: bool = False
 
 
 class FakeEngine:
@@ -224,6 +236,11 @@ class FakeEngine:
         self.timeline: list[dict[str, Any]] = []
         self._last_model: str | None = None
         self._last_chain: str | None = None
+        # Models this box is bringing up right now. `_last_model` is set as a turn *starts*, which is
+        # right for the swap cost but wrong for a load-state publish: a box mid-load is `loading`, not
+        # `loaded`, and `ensure_warm` treats those two answers differently (#103 Tier 1, and #312's
+        # loading-timeout memory). Kept apart so the native answer is true during the window too.
+        self._loading: set[str] = set()
         self._seq = 0
 
     # -- the cost model -----------------------------------------------------------
@@ -266,11 +283,15 @@ class FakeEngine:
             # never the resident one and every ask for it reaches the same refusal.
             entry["load_failed"] = True
             entry["cost_s"] = self.spec.load_fail_ms / 1000.0
+            self._loading.add(model)
             await asyncio.sleep(self.spec.load_fail_ms / 1000.0)
+            self._loading.discard(model)
             entry["end"] = time.monotonic()
             return 503, {"error": {"message": f"cannot load {model}", "type": "server_error"}}
         self._last_model, self._last_chain = model, chain
+        self._loading.add(model)
         await asyncio.sleep(cost)
+        self._loading.discard(model)
         entry["end"] = time.monotonic()
         return 200, {"model": model, "chain": chain, "cost": cost, "n": self._seq}
 
@@ -290,6 +311,28 @@ class FakeEngine:
         @app.get("/health")
         async def _health():
             return {"status": "ok"}
+
+        if self.spec.native_load_state:
+            # The native surface, and only for a box declared as one that has it. LM Studio's
+            # `/api/v0/models` is the family's load-state publish: the same model list, in rich
+            # objects, with the one field `SPEC-E4` reads — `state` — that the OpenAI list omits.
+            # The answer is derived from this box's own residency rather than from a fixed table,
+            # so "the engine says it is loaded" is a fact about the engine here: it becomes true
+            # when a turn is served and false for every model this box pushed out by loading
+            # another. A rig that hard-coded the states would be asserting the conclusion.
+            @app.get("/api/v0/models")
+            async def _native_models():
+                data = []
+                for name in self.model_names:
+                    data.append({
+                        "id": name, "object": "model", "type": "llm",
+                        "publisher": "sim", "arch": "llama",
+                        "quantization": "q4", "compatibility_type": "llama.cpp",
+                        "max_context_length": self.spec.context_length or CTX_WINDOW,
+                        "state": ("loaded" if name == self._last_model
+                                  else ("loading" if name in self._loading else "not-loaded")),
+                    })
+                return {"data": data, "object": "list"}
 
         @app.post("/v1/chat/completions")
         async def _chat(request: Request):
@@ -657,6 +700,11 @@ async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSp
         for spec in engines:
             port = free_port()
             engine = FakeEngine(spec, model_names=[f"{uid}-{m}" for m in spec.models], uid=uid)
+            # Stamped after the boot so a test can ask a box something the *router* never asks it.
+            # `SPEC-E4` needs this: proving "the engine said loaded" means reading the engine's own
+            # native surface, and a rig that only asserted it from `EngineSpec` would be testing its
+            # own claim rather than the router's reading of a real answer.
+            engine.port, engine.base = port, f"http://127.0.0.1:{port}"
             pair = await start(engine.app, port)
             engine_pairs[spec.name] = pair
             engine_handles[spec.name] = engine
