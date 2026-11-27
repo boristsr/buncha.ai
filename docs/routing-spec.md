@@ -126,7 +126,8 @@ Witness: `tests/test_refusal_log.py::test_queue_timeout_refusal_row_and_queue_dr
 **Today.** There is no engine-level cancellation to cut a turn with, so every yield happens at a boundary:
 `proxy/router.py` awaits a residency hold **before** `acquire_slot`, and a residency window stops
 defending a conversation without interrupting the turn already running. `routing/residency.py`.
-**Proves it.** Witness: `tests/test_residency_enforcement.py::test_an_owner_past_its_window_is_not_defended_while_it_generates`, `tests/test_residency_enforcement.py::test_the_hold_cap_is_the_starvation_floor`. This is the rule every slice ruling in `SPEC-F` collides with, and it is why a wall-clock slice shorter than a turn is not a slice.
+**Proves it.** Design: `tests/test_design_inflight.py::test_a_turn_longer_than_the_residency_window_runs_out_and_the_machine_yields_after_it` — one enforced 1-slot box with a residency window **shorter than one turn** (250 ms against 600 ms), which is the ratio live traffic never shows and the planner-level witnesses cannot reach: the planner has no turn to cut. The owner earns its reply floor, runs three more turns back to back with no client-side gap — the shape #446 measured on the live fleet, 88 of 88 inter-turn gaps under 2 s — and a second conversation arrives while one of those turns is generating on the engine's own clock. The proof then reads three things off the fleet's records rather than off the router's claim about itself: the overtaken turn's engine entry has an `end` and cost a full turn (nothing interrupted it), the arrival's wait landed in `queue_wait_ms` and not `residency_wait_ms` (#446's "go and queue" behind the turn in flight), and it was served at that turn's boundary — ahead of the owner's next turn, which would otherwise spend the machine through a gap the client never created. Checked by mutation in both directions: neutralising the in-flight release branch reddens it through the residency-wait and order assertions, and shortening the owner's turns reddens it through the engine-clock assertion.
+Witness: `tests/test_residency_enforcement.py::test_an_owner_past_its_window_is_not_defended_while_it_generates`, `tests/test_residency_enforcement.py::test_the_hold_cap_is_the_starvation_floor`. This is the rule every slice ruling in `SPEC-F` collides with, and it is why a wall-clock slice shorter than a turn is not a slice.
 
 ## SPEC-P1 — ownership lifts a request one tier and no further
 
@@ -753,6 +754,7 @@ request-level (real router and fake engines under uvicorn) for pinning, residenc
 must send its growing history (`chat(..., history=True)`), because that is what a prefix is.
 
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-Q3, SPEC-R1
+- `tests/test_design_inflight.py` — SPEC-Q4
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2, SPEC-P3
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
