@@ -129,10 +129,11 @@ at boot, logged as `setting_retired` and dropped, and writing the name is refuse
 records the ruling and both reversals; #309 carries the log entry.
 **Proves it.** Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further` — **green**, six waiters parked least favourably on a one-slot owned machine and awarded in the ruled order; `tests/test_routing_units.py::test_scheduler_awards_by_the_ruled_ladder` and `test_ladder_cannot_reach_a_model_this_machine_cannot_start` hold the two invariants (the key decides, and capability gates stay ahead of it). Live: `scripts/queue_guard.py` SPEC-P1, two halves: #315's `owner_pass` verdict — now read as the rung being visible, not as a violation — and median wait for owners against strangers per tier.
 **Measured:** no `owner_pass` verdicts at all across the 1,286 awards the shadow evaluated — the instrument
-ran and the rule never had a chance to bite. The tier-and-owner half reports `nodata` on the admin-API path:
-the requests read carries `username` but no tier, and `/servers` carries `share_scope` but no owner, which is
-**#471** — a ruled reversal with no remote instrument cannot be told apart from a bug. `--data-dir` runs both
-halves.
+ran and the rule never had a chance to bite. The tier-and-owner half runs on both data paths since **#471**
+put `key_priority`/`request_priority` and `caller_is_owner` on the requests read: before it, the admin API
+carried `username` but no tier and `/servers` carried `share_scope` but no owner, so a remote run reported
+`nodata` for exactly the half the reversal was about — a ruled reversal with no remote instrument cannot be
+told apart from a bug. `--data-dir` and the API now see the same figures.
 
 ## SPEC-P2 — the key's tier bounds the ladder; the asked priority orders within a tier
 
@@ -411,8 +412,9 @@ comparison that shows the queue's own order was never the problem.
 `scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by tier.
 **Measured:** simulated, 1-slot machine, medium backlog queued, one High arrival behind it: **second of seven**
 with residency on, against **second of seven** with residency off — the two rigs now agree. Before the fix the
-first was **fifth of seven**. Live: **nodata** on the admin-API path — no tier column (#471); `--data-dir`
-sees it.
+first was **fifth of seven**. Live: both paths measure the per-tier wait since **#471** put `key_priority` on
+the requests read; a run that finds no tiers is reading a build older than #471, or a window of keyless
+traffic (#208), and says `nodata` rather than crediting the fleet.
 
 ### SPEC-F3 — the slice boundary beats the connection pin, and the re-prefill it costs is intended
 
@@ -682,10 +684,13 @@ python -m scripts.queue_guard --strict                                    # exit
 ```
 
 Verdicts are `match` · `gap` · `info` · `nodata`, and `nodata` with a reason is preferred to a generous
-`match` on evidence that is not there — a quiet fleet must not read as a compliant one. The two data paths
-see different amounts: `--data-dir` reads every ledger column, while the admin API exposes no priority tier
-and no machine-owner column, so SPEC-P1's and SPEC-F2's tier comparisons report `nodata` there and say so
-(#471). Thresholds come from the router being measured, and a number the reader could not read live is
+`match` on evidence that is not there — a quiet fleet must not read as a compliant one. `--data-dir` reads
+every ledger column; the admin API carries the columns the checks actually read, including the ownership
+ladder's three (`key_priority`, `request_priority`, `caller_is_owner`), which landed on the requests read in
+#471 — before it the tier comparisons in SPEC-P1 and SPEC-F2 could only run on the machine holding the
+database, which is the wrong machine for a hosted router. A `None` therefore means *this row recorded
+nothing* (a keyless caller, a refusal with no machine, an older build) on both paths, and never *this reader
+cannot see it*. Thresholds come from the router being measured, and a number the reader could not read live is
 labelled as an assumed default. Read-only: ledger reads and three admin GETs.
 
 **Coverage of the 29 rules.** Twelve ids have a design-corpus test (`SPEC-Q1`, `SPEC-P1`, `SPEC-P2`,
@@ -720,7 +725,7 @@ the same instance (6,125 rows, 8 machines with traffic):
 | Check | Verdict | Measured |
 |---|---|---|
 | SPEC-F1 | gap | 2 of 8 pairs held one conversation two turns or more past the 60 s bound while another was refused or waiting; worst 112 turns / 1,230 s (#472) |
-| SPEC-F2 | nodata | the admin API carries no key tier (#471); the simulated corpus is red on the rule |
+| SPEC-F2 | nodata | the admin API carried no key tier at that read (#471, since landed); the simulated corpus is red on the rule |
 
 **Re-read after #478 and #480 ruled their bounds** (24 h to 2026-11-26 07:31 UTC, same instance, 4,448 rows,
 8 machines with traffic; `secure_content/guard_480_slice_24h_post480.json`). The `SPEC-M1` row is the same day's

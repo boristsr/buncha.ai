@@ -560,6 +560,19 @@ async def get_requests(
     marks the row. ``client_ip`` stays, because it is what an owner diagnoses an outage or an IP
     allow list against.
 
+    ``key_priority`` and ``request_priority`` (#471) are the two rungs this request was put on — the
+    key's tier, and the priority the client asked for inside it — and ``caller_is_owner`` says whether
+    the account that made the request owns the machine it ran on. All three ride a masked row like
+    ``error_class`` does: they are the router's own admission decisions, not identities behind the
+    request, and they are what makes the ruled ownership ladder (SPEC-P1, #386) measurable against a
+    remote router instead of only from the machine holding the database. The machine's owner is
+    deliberately *not* on the row — neither id nor name — because #206 withholds a foreign server's
+    owner from a grantee, and grantees read this listing; a relation answers the ladder's question
+    without naming anybody. A tier is null where nothing was recorded (a keyless caller, or a row an
+    older router wrote) rather than defaulting to ``low``, and ``caller_is_owner`` is null where no
+    machine was resolved: a refusal has no machine to be owned by, which is the same silence
+    ``server_id`` keeps (#133).
+
     A keyless row (#208) is the opposite case: there is no identity on it to withhold. ``anonymous``
     is true, ``masked`` is false, and ``auth_source`` carries the ledger's own marker — ``"key"`` or
     ``"anonymous"`` — while null means the row predates the column and says nothing about either.

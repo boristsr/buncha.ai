@@ -2016,6 +2016,21 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   with `account_count` / `key_count` saying how many distinct accounts or keys it covers. In
   `requests`, each foreign row keeps its timings, tokens and `client_ip` and loses its
   `username`, `key_name` and `key_id`. See §4.4f.
+  The requests row carries the ownership ladder's three inputs (#471): `key_priority` and
+  `request_priority` — the rung the router put this attempt on, from the key's tier and the
+  `x-priority` it asked for — and `caller_is_owner`, whether the account behind the row owns the
+  machine it ran on. All three survive masking, like `error_class`: they are the router's own
+  admission decisions, not identities behind the request, and a server owner learning that a
+  stranger's row was tiered High is being told something about this router's queue on their engine.
+  The machine's **owner is not on the row at all** — neither id nor name — only the relation: §4
+  withholds a foreign server's `owner_id`/`owner` from a grantee, and grantees read this listing, so
+  the reverse read (a caller learning whose engine answered them) would be a new leak. A relation
+  answers the ladder's question without naming anyone. Both tiers are `null` where nothing was
+  recorded — a keyless caller (#208) or a row an older router wrote — never `low`, and
+  `caller_is_owner` is `null` where no machine was resolved: a refusal has no machine to be owned by,
+  which is the same silence `server_id` keeps (#133). `scripts/queue_guard.py` reads these to measure
+  SPEC-P1's wait comparison and SPEC-F2's per-tier wait against a remote router; before #471 both
+  reported `nodata` unless the run had the router's own database directory.
   A route-gap row in `requests` also carries `gap_reason` (#234) — `never_tried`, `route_answered`
   (its last answer on that path was not a gap, so the route came and went), `forgotten_version` (a
   re-derived engine verdict reported a different engine family or version), `forgotten_refresh` (a forced

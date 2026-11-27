@@ -116,9 +116,11 @@ MATCH, GAP, INFO, NODATA = "match", "gap", "info", "nodata"
 class Row:
     """One ledger attempt, in the columns the guards read.
 
-    `key_priority`/`request_priority`/`owner_id` are `None` on the API path, which does not expose
-    them: the distinction between "no priority recorded" and "this reader cannot see it" is the
-    whole difference between `nodata` and a wrong number.
+    Three of them — `key_priority`, `request_priority`, `caller_is_owner` — are the ownership
+    ladder's inputs (#471). Both paths carry them now, so a `None` here means what it always meant,
+    "this row recorded nothing", and not "this reader is blind": a tier is NULL on a row an older
+    router wrote or a keyless request (#208), and `caller_is_owner` is NULL where no machine was
+    resolved, which is #133's silence on a refusal, not a verdict about the caller.
     """
 
     id: int
@@ -322,6 +324,13 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     backlog_alt_startable=item.get("backlog_alt_startable"),
                     admission_note=item.get("admission_note"), pin_state=item.get("pin_state"),
                     conversation_id=item.get("conversation_id"),
+                    # #471 landed these three on the row, so both readers measure the ladder. They are
+                    # read with `.get` rather than indexed: a router older than #471 answers without
+                    # them, and the honest reading of a missing key is "this build recorded nothing",
+                    # which is the same verdict the missing column always gave.
+                    key_priority=item.get("key_priority"),
+                    request_priority=item.get("request_priority"),
+                    caller_is_owner=item.get("caller_is_owner"),
                     router_work=bool(item.get("router_work")),
                 )
                 if row.router_work:
@@ -585,9 +594,11 @@ def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
     reported and never read as a gap on its own. What a gap looks like is the wait comparison below: an
     owner's low-tier request waiting *longer* than a stranger's high-tier one is the ladder not holding.
 
-    That comparison needs the caller's tier and the machine's owner, and `GET /analytics/requests`
-    carries neither (#471 is the open ticket for both). The figures are reported when the run reads the
-    ledger directly and named as absent when it does not.
+    That comparison needs the caller's tier and the machine's owner, and both ride the requests read
+    since #471 — `key_priority`/`request_priority`, and `caller_is_owner`, the relation the ladder
+    actually reads, derived from the row's account and the resolved server's owner. So this half runs
+    against a remote router, and a run that finds no tiers is reading a build older than #471 or a
+    window of keyless traffic (#208), which is what the `nodata` branch below now says.
     """
     owner_pass = [r for r in rows if r.backlog_verdict == "owner_pass"]
     known_owner = [r for r in rows if r.caller_is_owner is not None]
@@ -602,9 +613,10 @@ def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
                    "(#386 ruling 2, superseding §11 and #393).",
             how="#315's `owner_pass` verdicts, plus wait by tier and ownership where the ledger is "
                 "read directly",
-            verdict=NODATA, summary="neither the owner-pass shadow nor the owner column is present",
-            hints=["run with --data-dir on the router's own box to see the owner/tier columns",
-                   "turn on `backlog_shadow_enabled` to see the owner-pass verdicts"],
+            verdict=NODATA, summary="no owner-pass verdicts and no row resolving an owner",
+            hints=["a router older than #471 answers the requests read without `caller_is_owner`",
+                   "turn on `backlog_shadow_enabled` to see the owner-pass verdicts",
+                   "a window of keyless traffic (#208) resolves no owner either way"],
         )
     waits_owner = _pct([r for r in known_owner if r.caller_is_owner], lambda r: r.waited_ms)
     waits_other = _pct([r for r in known_owner if r.caller_is_owner is False], lambda r: r.waited_ms)
@@ -1664,8 +1676,10 @@ def check_priority_holds(rows: list[Row], knobs: dict[str, Any]) -> Check:
     The ruling is short — "priority decides" (#472) — and the simulated corpus shows where it fails:
     a residency hold is awaited *before* the queue, so a High request that is held re-enters by the
     clock and is served behind the medium traffic it should outrank. On the ledger the same thing is
-    visible as priority having no effect on wait, which needs the tier column: the admin API does not
-    carry it (#471), so this reports `nodata` there rather than guessing from usernames.
+    visible as priority having no effect on wait, which needs the tier column: `key_priority`, which
+    the admin API has carried on the requests row since #471. A window with no tiers in it therefore
+    means an older build, keyless traffic, or a router where nothing was ever tiered — it does not
+    mean the rule held, and `nodata` says so rather than guessing from usernames.
     """
     tiers = {str(getattr(r.key_priority, "value", r.key_priority)) for r in rows if r.key_priority}
     if not tiers:
@@ -1675,8 +1689,9 @@ def check_priority_holds(rows: list[Row], knobs: dict[str, Any]) -> Check:
                    "machine's turn order (#472).",
             how="wait split by the key's tier (`queue_wait_ms` + `residency_wait_ms`)",
             verdict=NODATA, summary="the read carried no key tier, so priority cannot be measured",
-            hints=["run with --data-dir to read the tier column, or land #471: "
-                   "GET /admin/api/v1/analytics/requests exposes no priority tier",
+            hints=["the requests row carries `key_priority` since #471, so this means the build "
+                   "measured predates it: run against a current router, or use --data-dir",
+                   "a window with only keyless traffic (#208) records no tier either",
                    "the simulated corpus is red on this rule today: a held High request is served "
                    "behind the medium traffic it outranks (#473 item 1)"],
         )

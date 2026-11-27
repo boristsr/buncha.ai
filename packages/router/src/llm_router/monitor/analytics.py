@@ -2500,7 +2500,7 @@ async def server_rollup(
 
 def _request_row(
     log: RequestLog, *, key_name: str | None, username: str | None, server_name: str | None,
-    pinned_name: str | None, user_id: int | None,
+    pinned_name: str | None, server_owner_id: int | None, user_id: int | None,
 ) -> dict[str, Any]:
     """One ledger row as the dict every per-request surface shows, with #206's masking applied.
 
@@ -2510,7 +2510,9 @@ def _request_row(
     them would be a second answer to "what may this viewer see" for the same row.
 
     The caller supplies the joined names (`recent_requests` joins them, and a detail read joins the
-    same four tables); everything else is read off the row itself.
+    same tables); everything else is read off the row itself. `server_owner_id` is the one fact the
+    join adds for #471, and only the id — no owner name reaches here, so this function cannot name a
+    stranger's account even by accident.
     """
     derived = _derived(
         latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
@@ -2549,6 +2551,28 @@ def _request_row(
         "router_work": router_work,
         "model": log.model_requested, "model_resolved": log.model_resolved,
         "server_id": log.server_id, "server_name": server_name,
+        # #471: the two facts the ownership ladder is made of, so a remote reader can measure SPEC-P1
+        # and SPEC-F2 instead of reporting `nodata`. Both tiers are the router's **own admission
+        # decision** — which rung it put this request on — so they survive masking like `error_class`
+        # and #315's `backlog_alt_rank`: a tier is a class the router chose, not an identity behind the
+        # request, and a server owner learning that a stranger's row was tiered High tells them
+        # something about this router's queue, not about that stranger's account.
+        # `caller_is_owner` is the ladder's other half. It is derived here, from the row's account id
+        # and the resolved server's owner id, rather than carried as those ids: #206 puts `owner_id`
+        # and `owner` among the server fields a grantee never sees, and this listing's viewers include
+        # grantees — a caller reading their own row on a machine shared to them must not learn whose
+        # engine answered. A relation answers the ladder's question without naming anybody: on a
+        # foreign row the most it can say is "this caller is not the owner", which `masked` already
+        # says. Null where no machine was resolved — a refusal has no machine to be owned by, which is
+        # the same #133 silence the server columns carry.
+        # A tier is null where the row predates the columns, or where there was no key tier to record
+        # (#208's keyless caller): "not recorded", never "low" (#66).
+        "key_priority": log.key_priority.value if log.key_priority else None,
+        "request_priority": log.request_priority.value if log.request_priority else None,
+        "caller_is_owner": (
+            None if server_owner_id is None
+            else log.user_id is not None and log.user_id == server_owner_id
+        ),
         "status": log.status, "error_class": log.error_class,
         # #234 Part 2: on a gap row, why the router asked this server. Kept on a masked row like
         # `error_class` — it is a fact about the router's routing choice on the viewer's own
@@ -2676,6 +2700,12 @@ async def recent_requests(
     which rows are masked; `client_ip` stays, because diagnosing a server is what an owner needs
     it for.
 
+    #471 adds the ownership ladder's three inputs (`key_priority`, `request_priority`,
+    `caller_is_owner`) so SPEC-P1 and SPEC-F2 can be measured against a remote router. The two tiers
+    are the router's own admission decision and ride a masked row; `caller_is_owner` is the relation
+    the ladder reads, derived here from the row's account and the resolved server's owner, because
+    #206 withholds a foreign server's owner from a grantee and grantees read this listing.
+
     #208: a keyless request is `masked` False and `anonymous` True, and carries its `auth_source`
     marker. It has no identity to withhold and nobody's account to name — masking it would tell a
     server owner "another user" ran on their engine when the true answer is that no credential was
@@ -2736,7 +2766,8 @@ async def recent_requests(
     if server_ids is not None:
         conds.append(RequestLog.server_id.in_(server_ids))
     stmt = (
-        select(RequestLog, ClientKey.name, User.username, Server.name, PinnedServer.name)
+        select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
+               PinnedServer.name)
         .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
         .outerjoin(User, RequestLog.user_id == User.id)
         .outerjoin(Server, RequestLog.server_id == Server.id)
@@ -2746,10 +2777,12 @@ async def recent_requests(
         .limit(limit)
     )
     out: list[dict] = []
-    for log, key_name, username, server_name, pinned_name in (await db.exec(stmt)).all():
+    for log, key_name, username, server_name, server_owner_id, pinned_name in (
+        await db.exec(stmt)
+    ).all():
         out.append(_request_row(
             log, key_name=key_name, username=username, server_name=server_name,
-            pinned_name=pinned_name, user_id=user_id,
+            pinned_name=pinned_name, server_owner_id=server_owner_id, user_id=user_id,
         ))
     return out
 
@@ -2785,7 +2818,8 @@ async def request_detail(
         ))
     row = (
         await db.exec(
-            select(RequestLog, ClientKey.name, User.username, Server.name, PinnedServer.name)
+            select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
+                   PinnedServer.name)
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
             .outerjoin(User, RequestLog.user_id == User.id)
             .outerjoin(Server, RequestLog.server_id == Server.id)
@@ -2795,8 +2829,8 @@ async def request_detail(
     ).first()
     if row is None:
         return None
-    log, key_name, username, server_name, pinned_name = row
+    log, key_name, username, server_name, server_owner_id, pinned_name = row
     return _request_row(
         log, key_name=key_name, username=username, server_name=server_name,
-        pinned_name=pinned_name, user_id=user_id,
+        pinned_name=pinned_name, server_owner_id=server_owner_id, user_id=user_id,
     )
