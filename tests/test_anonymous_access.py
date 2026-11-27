@@ -662,7 +662,8 @@ def test_a_key_row_holding_the_keyless_tier_degrades_rather_than_failing(monkeyp
     seen: list[tuple[int | None, int]] = []
 
     async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None,
-                           allowed=frozenset()):
+                           allowed=frozenset(), stand=None, hold_wait=None,
+                           key_id=None, waiting_bound=None):
         seen.append((user_id, rank))
         raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
 
@@ -725,7 +726,8 @@ def test_the_door_gives_a_keyless_request_no_priority_of_its_own(monkeypatch):
     seen: list[tuple[int | None, int]] = []
 
     async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None,
-                           allowed=frozenset()):
+                           allowed=frozenset(), stand=None, hold_wait=None,
+                           key_id=None, waiting_bound=None):
         seen.append((user_id, rank))
         raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
 
@@ -870,7 +872,8 @@ def test_a_keyless_body_is_capped_before_routing_and_a_key_is_not(monkeypatch):
     dispatched: list[str] = []
 
     async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None,
-                           allowed=frozenset()):
+                           allowed=frozenset(), stand=None, hold_wait=None,
+                           key_id=None, waiting_bound=None):
         dispatched.append("slot")
         raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
 
