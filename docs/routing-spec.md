@@ -78,8 +78,13 @@ machine-local verdicts now have no producer. Live: `scripts/queue_guard.py` SPEC
 evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. That is the number #497 closes, and it
 is pre-change: the live instance still runs a build from before #478, so the guard has no post-#497 window
 to read yet. Every row also carries `backlog_alt_startable=unknown`, so even the old number meant "a
-waiter was missed", not "missed avoidably" — the startability column is unpopulated on this path, which is
-#470.
+waiter was missed", not "missed avoidably" — the projection held no fact that the guard could reach.
+**#470 closes the read**: `GET /admin/api/v1/analytics/live` now carries each machine's `startability` map
+(model → state, `est_load_ms`, `retry_after_s`, owner-or-admin only), and SPEC-Q1 pairs it with the models
+the idle-fill rows wanted. The next live run therefore settles which of the two the `unknown` meant: if the
+projection holds a fact for the wanted model somewhere in the fleet, the old misses were avoidable and the
+fix is in the award; if it holds nothing anywhere, the gap is that this engine family never teaches
+residency, and an award order built on that read would inherit the same blindness.
 
 ## SPEC-Q2 — never park a request another candidate could start now
 
@@ -691,7 +696,9 @@ ladder's three (`key_priority`, `request_priority`, `caller_is_owner`), which la
 database, which is the wrong machine for a hosted router. A `None` therefore means *this row recorded
 nothing* (a keyless caller, a refusal with no machine, an older build) on both paths, and never *this reader
 cannot see it*. Thresholds come from the router being measured, and a number the reader could not read live is
-labelled as an assumed default. Read-only: ledger reads and three admin GETs.
+labelled as an assumed default. Read-only: ledger reads and four admin GETs (#470 added
+`/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
+one the engine never taught the router about).
 
 **Coverage of the 29 rules.** Twelve ids have a design-corpus test (`SPEC-Q1`, `SPEC-P1`, `SPEC-P2`,
 `SPEC-M1`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`, `SPEC-F2`, `SPEC-F3`, `SPEC-F4`, `SPEC-R1`, `SPEC-S1`), twelve

@@ -708,6 +708,97 @@ def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tm
         assert "backlog_verdict" in left, "#315's measurement is untouched by #397's downgrade"
 
 
+# --------------------------------------------------------------------------- the read an operator can make
+def test_the_published_snapshot_answers_every_pair_the_machine_has_a_fact_for():
+    """#470: `backlog_alt_startable` said `unknown` for 100 % of the fleet's idle-fill cases, and an
+    operator had no way to ask whether the projection held nothing for the pair or the shadow had
+    asked about another machine. The read publishes the whole claim map per machine, so the two are
+    distinguishable from outside the box."""
+    with _clean():
+        assert scheduler_registry.startability_snapshot(730) == {}, (
+            "a machine the projection has never seen reads empty, not a fabricated claim per model"
+        )
+        _mirror().note(730, "hot", START_RESIDENT)
+        _mirror().note(730, "cold", START_LOADABLE)
+        snapshot = scheduler_registry.startability_snapshot(730)
+        assert snapshot == {
+            "cold": {"state": START_LOADABLE, "est_load_ms": None, "retry_after_s": None},
+            "hot": {"state": START_RESIDENT, "est_load_ms": None, "retry_after_s": None},
+        }
+
+
+def test_the_snapshot_carries_the_price_and_the_wait_end_of_a_claim():
+    """`unknown` priced nothing; a state without its cost and its deadline prices almost nothing. #393's
+    award order reads `est_load_ms` and `retry_after_s` from the same object, so the published read has
+    to carry them or an operator is comparing a different question than the dispatcher answered.
+
+    A pair that holds only a cost history stays out of the map: #375's "absence is not a state" holds on
+    this read too, so `est_load_ms` travels with a claim and never appears as a bare price for a model
+    the machine makes no residency statement about.
+    """
+    with _clean():
+        now = time.monotonic()
+        _mirror().note(731, "cold", START_LOADABLE)
+        _mirror().note_load_ms(731, "cold", 4_000)
+        _mirror().note_load_ms(731, "cold", 6_000)
+        _mirror().note(731, "held-model", START_HELD, until=now + 30.0)
+        _mirror().note_load_ms(731, "history-only", 2_500)
+        snapshot = scheduler_registry.startability_snapshot(731)
+        assert snapshot["cold"] == {"state": START_LOADABLE, "est_load_ms": 5_000,
+                                   "retry_after_s": None}
+        held = snapshot["held-model"]
+        assert held["state"] == START_HELD
+        assert held["retry_after_s"] is not None and held["retry_after_s"] >= 1
+        assert "history-only" not in snapshot, "a cost history was published as if it were a claim"
+        assert _start(731, "history-only").state == START_UNKNOWN
+
+
+def test_the_snapshot_ranks_the_same_three_sources_as_the_dispatch_read():
+    """The published read is `startability()` per pair, not a second reader of the mirrors — which is
+    the rule that keeps an operator's picture from drifting away from the decision. A model in flight
+    is resident though the mirror holds no claim for it, and a model mid-probe is loading though nobody
+    has noted anything."""
+    with _clean():
+        sched = scheduler_registry.get(_server_row(732))
+        sched._occupy("in-flight", "")
+        sched.begin_probe("warming")
+        _mirror().note(732, "noted", START_RESIDENT)
+        snapshot = scheduler_registry.startability_snapshot(732)
+        assert snapshot["in-flight"]["state"] == START_RESIDENT
+        assert snapshot["warming"]["state"] == START_LOADING
+        assert snapshot["noted"]["state"] == START_RESIDENT
+        for model, fact in snapshot.items():
+            answer = _start(732, model)
+            assert fact == {"state": answer.state, "est_load_ms": answer.est_load_ms,
+                            "retry_after_s": answer.retry_after_s}, model
+
+
+def test_an_expired_claim_leaves_the_snapshot_rather_than_reading_as_a_state():
+    """A claim whose deadline has passed is no claim, and it must not linger in the published map as
+    `resident` — that is the drift the acceptance bar is about, only on the read an operator trusts most."""
+    with _clean():
+        now = time.monotonic()
+        _mirror().note(733, "was-hot", START_RESIDENT, until=now - 1.0)
+        _mirror().note(733, "still-hot", START_RESIDENT, until=now + 60.0)
+        snapshot = scheduler_registry.startability_snapshot(733)
+        assert list(snapshot) == ["still-hot"]
+
+
+def test_the_published_snapshot_is_always_a_dict_never_none():
+    """#470: the value an operator reads has to be countable.
+
+    `None` on a live row would mean "not measured", which is the same answer the absence of the
+    column gave for 73 idle-fill rows and is the finding #470 was written to remove. An empty map is
+    the positive statement — the projection holds no claim for this machine — and the guard's SPEC-Q1
+    check reads it as one, distinguishing it from a machine whose map is populated.
+    """
+    with _clean():
+        for server_id in (734, 735):
+            snapshot = scheduler_registry.startability_snapshot(server_id)
+            assert isinstance(snapshot, dict)
+            assert snapshot == {}
+
+
 # --------------------------------------------------------------------------- the layering rule
 def test_the_scheduler_side_never_imports_warmth():
     """The whole reason #397 is a projection rather than a read.

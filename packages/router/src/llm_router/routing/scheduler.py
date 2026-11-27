@@ -1222,6 +1222,37 @@ class SchedulerRegistry:
                                 retry_after_s=retry_after_s(fact.until))
         return Startability(fact.state, est_load_ms=est)
 
+    def startability_snapshot(self, server_id: int) -> dict[str, dict[str, Any]]:
+        """Every (model, answer) this machine has a fact for, in ledger-free live form (#470).
+
+        #397 wrote `backlog_alt_startable` to separate "a waiter was reachable here by rule" from
+        "this slot went unused while a request that could have run here sat elsewhere". On the live
+        fleet that column answered `unknown` for 100 % of the idle-fill cases (#470 measured 73, then
+        76 on a later window), and nothing an operator could read said whether the projection held
+        nothing for that pair or the shadow had asked about another machine. A read with no policy of
+        its own: it never invents a state, and the pair list is the union of what the mirror claims,
+        what is in flight here, and what is mid-probe — the three sources `startability` itself ranks.
+
+        Every entry is produced by `startability`, not assembled from the mirrors, so the numbers an
+        operator reads are the numbers the dispatcher decided with. That is the point of publishing
+        the read here rather than dumping `load_states`: a projection the reader cannot check against
+        the decision is a second truth (#227 rule 4's shape).
+        """
+        sched = self._by_server.get(server_id)
+        models = set(self.load_states.snapshot(server_id))
+        if sched is not None:
+            models.update(m for m, n in sched.active_by_model.items() if n > 0)
+            models.update(sched.probing)
+        out: dict[str, dict[str, Any]] = {}
+        for model in sorted(models):
+            start = self.startability(server_id, model)
+            out[model] = {
+                "state": start.state,
+                "est_load_ms": start.est_load_ms,
+                "retry_after_s": start.retry_after_s,
+            }
+        return out
+
     def get(self, server: Server) -> ServerScheduler:
         sched = self._by_server.get(server.id)
         if sched is None:

@@ -57,10 +57,12 @@ needs only an admin token — and does not carry the priority tier or the accoun
 so the two checks that need them report `nodata` with that reason rather than guessing. The gap is
 named in `SPEC-P1`'s output so a reader is never misled into thinking the ladder was checked.
 
-Nothing here writes anything: ledger reads, and three admin GETs on the API path — the request window,
-the server list (for `single_model_mode`), and `/settings` (so a threshold is quoted from the router
-being measured rather than assumed). The ledger path reads the persisted `Setting` rows for the same
-purpose, and says when a number is a shipped default rather than a live one.
+Nothing here writes anything: ledger reads, and four admin GETs on the API path — the request window,
+the server list (for `single_model_mode`), `/analytics/live` (for #470's startability projection, which
+is the read that tells an idle-fill `unknown` that was avoidable from one the engine never taught), and
+`/settings` (so a threshold is quoted from the router being measured rather than assumed). The ledger
+path reads the persisted `Setting` rows for the same purpose, and says when a number is a shipped
+default rather than a live one.
 """
 from __future__ import annotations
 
@@ -144,6 +146,12 @@ class Row:
     # that a reader may find missing on both paths: a row that consulted residency and refused a hold
     # names the rule, and #465 is about what that name means.
     residency_declined_by: str | None = None
+    # The model the shared backlog preferred (#315). #470 needs it: an `idle_fill` row does not name
+    # the machine whose slot went unused — the verdict rides the passed-over waiter's row — so the
+    # startability projection can only be paired by model, and this is the model to pair it with.
+    # Defaulted with the other optional reads: a router that has not written it answers None, which
+    # means "this build recorded nothing", not "no model was preferred".
+    backlog_alt_model: str | None = None
     key_priority: str | None = None
     request_priority: str | None = None
     caller_is_owner: bool | None = None
@@ -256,6 +264,7 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 warm_gate_ms=log.warm_gate_ms, latency_ms=log.latency_ms,
                 backlog_verdict=log.backlog_verdict,
                 backlog_alt_startable=log.backlog_alt_startable,
+                backlog_alt_model=log.backlog_alt_model,
                 admission_note=log.admission_note, pin_state=log.pin_state,
                 conversation_id=log.conversation_id,
                 key_priority=log.key_priority.value if log.key_priority else None,
@@ -322,6 +331,7 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     warm_gate_ms=item.get("warm_gate_ms"), latency_ms=item.get("latency_ms"),
                     backlog_verdict=item.get("backlog_verdict"),
                     backlog_alt_startable=item.get("backlog_alt_startable"),
+                    backlog_alt_model=item.get("backlog_alt_model"),
                     admission_note=item.get("admission_note"), pin_state=item.get("pin_state"),
                     conversation_id=item.get("conversation_id"),
                     # #471 landed these three on the row, so both readers measure the ladder. They are
@@ -361,6 +371,32 @@ async def _api_server_meta(base: str, token: str) -> dict[int, dict[str, Any]]:
     items = data if isinstance(data, list) else data.get("servers", [])
     return {int(s["id"]): {"name": s.get("name"), "single_model_mode": bool(s.get("single_model_mode"))}
             for s in items if s.get("id") is not None}
+
+
+async def _api_startability(base: str, token: str) -> dict[int, dict[str, dict[str, Any]]]:
+    """The live startability projection per machine, from `GET /analytics/live` (#470).
+
+    #397 wrote `backlog_alt_startable` to separate "reachable by rule" from "ready to run", and on the
+    live fleet it answered `unknown` for 100 % of the idle-fill cases (#470: 73 rows, then 76 on a
+    second window) — which priced nothing, because `unknown` covers "this engine publishes no load
+    state at all" and "the shadow asked about another machine" with the same word. This is the read
+    that separates them: the projection's whole claim map per machine, as the dispatcher reads it.
+
+    Empty is a finding, not a miss. A machine that served traffic in the window while its map is empty
+    is the blind case #397 was added to close; a machine with claims reads the states the award would
+    have seen today. The two are never collapsed: `None` (this fetch did not run, or the router is
+    older than #470) says the pairing was not measured.
+    """
+    import httpx
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.get(f"{base.rstrip('/')}/admin/api/v1/analytics/live",
+                             headers={"Authorization": f"Bearer {token}"})
+        r.raise_for_status()
+        data = r.json()
+    items = data if isinstance(data, list) else data.get("servers", [])
+    return {int(s["id"]): dict(s["startability"] or {}) for s in items
+            if s.get("id") is not None and isinstance(s.get("startability"), dict)}
 
 
 _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency_grace_s",
@@ -429,7 +465,7 @@ async def _db_server_meta(server_ids: Iterable[int]) -> dict[int, dict[str, Any]
 
 
 # --------------------------------------------------------------------------- SPEC-Q1
-def check_queue_shape(rows: list[Row]) -> Check:
+def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
     """SPEC-Q1: the fleet's one queue feeds any machine whose slot frees (#497 shipped it).
 
     The router compares its own pick against what one fleet-wide queue would have chosen (#315's
@@ -484,6 +520,39 @@ def check_queue_shape(rows: list[Row]) -> Check:
         key = r.backlog_alt_startable or "not_recorded"
         idle_startable_by_state[key] = idle_startable_by_state.get(key, 0) + 1
     starved = idle_rows
+    # #470: the projection read, reported beside the verdicts it can price. An `idle_fill` row names
+    # the model that was wanted (`backlog_alt_model`) but **not** the machine whose slot went unused —
+    # the verdict rides the passed-over waiter's row, and that waiter's own `server_id` is where it
+    # eventually ran. So the pairing is by model, across the machines the fleet has facts for: it
+    # answers #470's actual question, "does this projection hold anything for this model at all?",
+    # which is the line between reading 1 (the engine never teaches it, so `unknown` is permanent and
+    # the miss is unpriceable) and reading 2 (it does hold facts, so the `unknown` was about another
+    # pair or an expired claim, and the old misses were avoidable). Absent rather than empty when no
+    # projection was read at all — a `--data-dir` run has no live router to ask, and silence is not a
+    # finding about the fleet.
+    projection: dict[str, Any] | None = None
+    alt_models = sorted({r.backlog_alt_model for r in idle_rows if r.backlog_alt_model})
+    machines = [(sid, m) for sid, m in meta.items() if isinstance(m.get("startability"), dict)]
+    if alt_models and machines:
+        by_model: dict[str, dict[str, Any]] = {}
+        for model in alt_models:
+            states: dict[str, int] = {}
+            for _sid, m in machines:
+                fact = m["startability"].get(model)
+                if isinstance(fact, dict) and fact.get("state"):
+                    states[str(fact["state"])] = states.get(str(fact["state"]), 0) + 1
+            by_model[model] = {
+                "machines_with_a_fact": sum(states.values()),
+                "states": states,
+                "machines_claiming_now": sum(n for s, n in states.items()
+                                             if s in {"resident", "loading", "loadable"}),
+            }
+        blind = [m.get("name") or sid for sid, m in machines if not m["startability"]]
+        projection = {
+            "machines_read": len(machines),
+            "machines_with_no_claim": sorted(str(x) for x in blind),
+            "alt_models": by_model,
+        }
     order = {v: counts.get(v, 0) for v in ("owner_pass", "batch", "affinity")}
     metrics = {
         "evaluated": len(evaluated),
@@ -496,7 +565,47 @@ def check_queue_shape(rows: list[Row]) -> Check:
         "idle_fill_with_startable_alt": idle_startable,
         "idle_fill_alt_startable_by_state": idle_startable_by_state,
         "waited_ms_when_idle_filled": _pct(starved, lambda r: r.waited_ms),
+        # #470: only present when the projection was actually read. `None` would be a claim that the
+        # fleet holds no facts; absence says this run had no live router to ask.
+        **({"idle_fill_projection": projection} if projection else {}),
     }
+    hints = ([f"the {locality} locality row(s) predate #497 ({_share(locality, len(evaluated))} of the "
+              f"window): narrow the window to after the deploy, or compare against the pre-#497 count "
+              f"as the number the change closed"] if locality else
+             [f"{sum(order.values())} disagreement(s) are the rules the design keeps (SPEC-P1's rung, "
+              f"#98's batch, #154's family), not the queue shape SPEC-Q1 ruled away"] +
+             ([] if counts.get("same", 0) else [
+                 # No `same` row means no award was weighed against the fleet queue and agreed with it,
+                 # which on a warm fleet reads as a window with no queued awards rather than as a gap.
+                 "no `same` row here: every evaluated award disagreed, or the window held no served "
+                 "award that waited for a slot"
+             ]))
+    # #470: the startability half of the story. The ledger column said `unknown` for every idle-fill
+    # case and could not say which of two things it meant; the projection read tells them apart, and
+    # they lead to different work — one is a learning gap on that engine family, the other is a miss
+    # that was avoidable and only the row's missing machine id hides it.
+    if projection is not None:
+        for model, fact in sorted(projection["alt_models"].items()):
+            if fact["machines_with_a_fact"]:
+                hints.append(
+                    f"idle_fill asked `unknown` while the projection holds {fact['states']} for "
+                    f"{model} on {fact['machines_with_a_fact']} machine(s) now: #470's reading 2 — the "
+                    f"fact is learnable, so the verdict was about a pair the row does not name or a "
+                    f"claim that had expired, and the miss was avoidable in principle")
+            else:
+                hints.append(
+                    f"idle_fill asked `unknown` and the projection still holds nothing anywhere for "
+                    f"{model}: #470's reading 1 — the engine teaches the projection no residency, so "
+                    f"the old miss cannot be priced, and an award order built on that read would be "
+                    f"built on the same blindness")
+        if projection["machines_with_no_claim"]:
+            hints.append(
+                f"{len(projection['machines_with_no_claim'])} machine(s) carry traffic but no "
+                f"startability claim at all "
+                f"({', '.join(projection['machines_with_no_claim'])[:200]}): residency is not being "
+                f"learned on them")
+        else:
+            hints.append("every machine read carries at least one startability claim")
     return Check(
         spec="SPEC-Q1", title="one queue feeds every machine",
         ruling="One global queue feeding machines as slots free up (#386 ruling 1, built by #497).",
@@ -510,17 +619,7 @@ def check_queue_shape(rows: list[Row]) -> Check:
                  f"all {len(evaluated)} evaluated awards are of a shape #497 can produce: "
                  f"{counts.get('same', 0)} `same`, {sum(order.values())} order disagreement(s)"),
         metrics=metrics,
-        hints=([f"the {locality} locality row(s) predate #497 ({_share(locality, len(evaluated))} of the "
-                f"window): narrow the window to after the deploy, or compare against the pre-#497 count "
-                f"as the number the change closed"] if locality else
-               [f"{sum(order.values())} disagreement(s) are the rules the design keeps (SPEC-P1's rung, "
-                f"#98's batch, #154's family), not the queue shape SPEC-Q1 ruled away"] +
-               ([] if counts.get("same", 0) else [
-                   # No `same` row means no award was weighed against the fleet queue and agreed with it,
-                   # which on a warm fleet reads as a window with no queued awards rather than as a gap.
-                   "no `same` row here: every evaluated award disagreed, or the window held no served "
-                   "award that waited for a slot"
-               ])),
+        hints=hints,
     )
 
 
@@ -1878,7 +1977,7 @@ def check_score_persistence(rows: list[Row], *, gap_s: float, window_s: int = 30
 def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                boots: list[float] | None = None) -> list[Check]:
     checks = [
-        check_queue_shape(rows),
+        check_queue_shape(rows, meta),
         check_priority(rows, meta),
         check_model_thrash(rows, meta, args.knobs,
                            min_turns_per_swap=args.min_turns_per_swap,
@@ -2017,6 +2116,13 @@ def main() -> None:
             meta = await _api_server_meta(args.base, token)
             meta = {sid: m for sid, m in meta.items()
                     if not args.server or m["name"] in args.server or str(sid) in args.server}
+            # #470: the live projection rides the same meta dict. A machine the API does not answer
+            # for keeps no key rather than an empty map, so "not read" and "read, holds nothing" stay
+            # two different things in SPEC-Q1.
+            startability = await _api_startability(args.base, token)
+            for sid, m in meta.items():
+                if sid in startability:
+                    m["startability"] = startability[sid]
             # The ruling thresholds come from the router being measured, when it will tell us them.
             args.knobs = await _api_settings(args.base, token)
         else:

@@ -53,6 +53,7 @@ from llm_router.models import (
 from llm_router.monitor import analytics
 from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.scheduler import scheduler_registry
+from llm_router.routing.startability import START_LOADABLE, START_RESIDENT
 from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -62,6 +63,10 @@ OWNER_ONLY = (
     "connect_mode", "node_type", "max_concurrent", "single_model_mode", "serving_model",
     "owner_id", "owner", "active", "queued",
     "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
+    # #470: which models the engine has loaded, and what a load would cost, is the same question as
+    # `serving_model` answered one step earlier — so it travels with the load figures, not with the
+    # health a grantee needs in order to route to the machine.
+    "startability",
 )
 WINDOWED = (
     "requests", "served", "errors", "unsupported", "error_rate", "prompt_tokens",
@@ -161,6 +166,10 @@ def _seed(tag: str) -> dict:
             sched.active = LIVE["active"]
             sched.queued = LIVE["queued"]
             sched.current_model = SECRET_MODEL
+        # #470: the startability projection for the same machine, so a withheld `startability` is
+        # withheld and not merely empty — the same proof the live figures above are held to.
+        scheduler_registry.load_states.note(sid, SECRET_MODEL, START_RESIDENT)
+        scheduler_registry.load_states.note(sid, "peer-cold-model", START_LOADABLE)
         rt = metrics_registry.get(sid)
         rt.update(latency_ms=900.0, ttfb_ms=120.0, tps=42.0)
         rt.update(latency_ms=500.0, ttfb_ms=80.0, ok=False)

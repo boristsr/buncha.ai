@@ -87,6 +87,10 @@ OWNER_ONLY_SERVER_FIELDS: tuple[str, ...] = (
     # #333: the swap counters answer "is the router making this machine churn models?", which is a
     # statement about that machine's load just like `active` and `queued` beside them.
     "swaps_in_window", "swap_refusals", "swap_holds",
+    # #470: so does the startability projection — which models are resident here and what a load would
+    # cost is the same question answered one step earlier. A grantee routing to the machine needs to
+    # know it is reachable, not what its engine has loaded.
+    "startability",
     "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
 )
 
@@ -934,6 +938,15 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             # the swap cooldown passed over, and how many models are held out of a reload right now.
             # Live like the two above, and the operator's answer to "why am I getting 503s".
             **_swap_counters(s.id),
+            # #470: what this machine could *begin*, per model — #397's projection, in the same shape
+            # the dispatcher reads it. The ledger has carried `backlog_alt_startable` since #397 and on
+            # the live fleet answered `unknown` for every idle-fill case (#470: 73 rows, then 76), with
+            # no way from outside to tell "no fact for this pair" from "the shadow asked another
+            # machine". An empty map is the readable version of that finding — it means the projection
+            # holds no claim for this machine at all, which on an opaque engine is the honest answer and
+            # on one that publishes load state after serving turns is a gap to chase. Never a fabricated
+            # `loadable`: #375's rule that absence is not a state holds on the read too.
+            "startability": scheduler_registry.startability_snapshot(s.id),
             "ewma_ttfb_ms": round(m.ewma_ttfb_ms, 1) if m and m.ewma_ttfb_ms is not None else None,
             "ewma_latency_ms": round(m.ewma_latency_ms, 1) if m and m.ewma_latency_ms is not None else None,
             "ewma_tps": round(m.ewma_tps, 1) if m and m.ewma_tps is not None else None,

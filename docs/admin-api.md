@@ -864,7 +864,9 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
     statement about how their machine spends its capacity), `serving_model`, `owner_id`, `owner`,
     `active`, `queued`,
   `swaps_in_window`, `swap_refusals`, `swap_holds` (#333's swap counters — how often the router made
-  that engine change models is a statement about its load), `ewma_ttfb_ms`,
+  that engine change models is a statement about its load), `startability` (#470: which models this
+  machine could *begin* right now, per model — the same answer the dispatcher reads and a `backlog_alt_startable`
+  row was priced against, so it is the load question one step earlier), `ewma_ttfb_ms`,
   `ewma_latency_ms`, `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`,
   `errors`, `unsupported`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec). `owned`
   on the row says which case applies.
