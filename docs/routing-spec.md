@@ -155,7 +155,18 @@ and header disagree, with the tier winning, is the clamp working.
 **Today.** An anonymous principal has no key tier and is ordered below every keyed caller; the same rule
 removes its pins (`routing/pins.py`) and its conversation identity (`routing/conversation.py`) — #208.
 `routing/priority.py`.
-**Proves it.** Witness: `tests/test_anonymous_access.py::test_the_door_gives_a_keyless_request_no_priority_of_its_own`, `tests/test_anonymous_access.py::test_no_key_can_be_minted_with_the_keyless_tier`.
+**Proves it.** `tests/test_design_priority.py::test_a_keyless_caller_waits_behind_every_rung_the_ladder_has`
+— **green**: all six credentialed rungs queued on a 1-slot machine with the keyless caller enqueued
+**first**, so arrival can help it and the ladder alone can keep it last; awarded order is the ruled ladder
+plus `keyless`. `test_a_fleet_award_does_not_lift_a_keyless_caller_past_a_credentialed_one` — **green**:
+#497's shape, which postdates #208. The keyless caller stands at the head of the single fleet queue on the
+very machine whose slot frees, and a credentialed `low` waiter parked behind on the other box — allowed
+there, not parked there — still takes it. Checked by mutation both ways: moving `ANONYMOUS_RANK` into a
+credentialed rung makes the first test red, and confining the award to the waiter's own machine makes the
+second red, so neither is a photograph of the other.
+Witnesses: `tests/test_anonymous_access.py::test_the_door_gives_a_keyless_request_no_priority_of_its_own`,
+`tests/test_anonymous_access.py::test_no_key_can_be_minted_with_the_keyless_tier`,
+`tests/test_anonymous_access.py::test_a_keyless_waiter_never_takes_the_owner_rung`.
 
 ## SPEC-M1 — model time-slices: run a model long enough for its load to pay
 
@@ -733,7 +744,7 @@ request-level (real router and fake engines under uvicorn) for pinning, residenc
 must send its growing history (`chat(..., history=True)`), because that is what a prefix is.
 
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-R1
-- `tests/test_design_priority.py` — SPEC-P1, SPEC-P2
+- `tests/test_design_priority.py` — SPEC-P1, SPEC-P2, SPEC-P3
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
 - `tests/test_design_load_failure.py` — SPEC-R2
