@@ -184,6 +184,21 @@ class EngineSpec:
     different rule. The names are the rig's short ones, as in `fleet.model("m2")`; `FakeEngine`
     resolves them to the ids it actually serves.
 
+    `no_routes` and `probe_blind_routes` are the two shapes `SPEC-E3` needs, because the authority
+    ladder is about *how the router came to know* a surface is missing, and that difference only
+    exists if a box can be missing one. Both are spelled with the router's own route names
+    (`proxy/route_matrix.ROUTES`), which is the vocabulary the verdict rows store.
+    `no_routes` is a surface the box does not mount at all: the probe's `POST` and the origin's own
+    control path both answer `404`, which is the pair #310 accepts as a proven negative, so the
+    battery stores `unsupported` from `origin-answer` and #327 takes the box out of candidacy for
+    that surface. `probe_blind_routes` is the shape the ladder's *precedence* rules are written
+    against: the box does mount the surface and answers a real request, but it refuses the battery's
+    generation-free probe — a body carrying none of that surface's own fields — with a `404`. The
+    battery therefore records the same `unsupported` word from the same source, and the rule being
+    tested is what outranks it: a live answer from this engine (#233's memory, which
+    `proxy/eligibility.route_absent_servers` reads) reopens candidacy while the stored row keeps
+    saying absent.
+
     `native_load_state` makes this box one that publishes what it holds, which is the split the
     warm gate is built on (#103 Tier 1 vs Tier 2) and the whole of `SPEC-E4`: it answers an
     LM Studio-shaped `GET /api/v0/models` with a per-model `state` its OpenAI `/v1/models` list
@@ -205,6 +220,8 @@ class EngineSpec:
     unloadable_models: tuple[str, ...] = ()
     load_fail_ms: int = 300
     native_load_state: bool = False
+    no_routes: tuple[str, ...] = ()
+    probe_blind_routes: tuple[str, ...] = ()
 
 
 class FakeEngine:
@@ -255,7 +272,41 @@ class FakeEngine:
             cost += spec.cold_chain_ms / 1000.0
         return cost, swapped, re_prefilled
 
-    async def _complete(self, body: dict) -> tuple[int, dict]:
+    def _gap(self, body: dict, path: str) -> JSONResponse:
+        """Answer "no such route" in the engine's own words, and record that this box was asked.
+
+        Two things this has to do that FastAPI's default `404` cannot. It records the ask, because
+        `SPEC-E3`'s claims are about a machine the router *never reaches*, and the only evidence of
+        that is this box's own log: a design test asserts `asked_on(path)` is empty, which would read
+        empty for a box that never had a handler either. And it answers in a sentence that names
+        neither the path nor a model, which is the shape #310's rule accepts as a proven negative when
+        the origin's control path says the same thing — a reply blaming a model would leave the route
+        `unmeasured`, and `unmeasured` is the other entry of this pair (`SPEC-E2`), not this one.
+        """
+        now = time.monotonic()
+        self._seq += 1
+        self.timeline.append({
+            "seq": self._seq, "model": str(body.get("model") or ""), "chain": "",
+            "asked_at": now, "cost_s": 0.0, "model_swap": False, "re_prefill": False,
+            "end": now, "agent_turn": False, "load_failed": False, "path": path, "gap": True,
+        })
+        return JSONResponse(status_code=404, content={
+            "error": {"message": "no such route", "type": "invalid_request_error"}})
+
+    def _probe_only(self, route_name: str, body: dict) -> bool:
+        """True when this box refuses the battery's probe on `route_name`, and would answer a real ask.
+
+        The battery's body names a model and carries nothing that could generate (#310), so the one
+        thing missing from it is the field that surface's own schema demands. A box that answers `404`
+        to *that* body while answering a request that carries `input` is a mis-read route rather than an
+        absent one — which is the shape #233's live-answer rule and #327's pinned-caller exception
+        exist for, and the shape `SPEC-E3`'s precedence half cannot be tested without.
+        """
+        return route_name in self.spec.probe_blind_routes and not any(
+            key in body for key in ("input", "messages")
+        )
+
+    async def _complete(self, body: dict, path: str) -> tuple[int, dict]:
         """Answer one request: `(status, payload)`.
 
         A model named in `EngineSpec.unloadable_models` is the #312 case — the box spends
@@ -275,7 +326,7 @@ class FakeEngine:
             "seq": self._seq, "model": model, "chain": chain,
             "asked_at": time.monotonic(), "cost_s": cost,
             "model_swap": swapped, "re_prefill": re_prefilled, "end": None,
-            "agent_turn": "|" in text, "load_failed": False,
+            "agent_turn": "|" in text, "load_failed": False, "path": path,
         }
         self.timeline.append(entry)
         if model in self.unloadable:
@@ -337,7 +388,7 @@ class FakeEngine:
         @app.post("/v1/chat/completions")
         async def _chat(request: Request):
             body = await request.json()
-            status, info = await self._complete(body)
+            status, info = await self._complete(body, "/v1/chat/completions")
             if status != 200:
                 return JSONResponse(status_code=status, content=info)
             return {
@@ -353,19 +404,31 @@ class FakeEngine:
                 "served_by": self.spec.name,
             }
 
-        @app.post("/v1/responses")
-        async def _responses(request: Request):
-            body = await request.json()
-            status, info = await self._complete(body)
-            if status != 200:
-                return JSONResponse(status_code=status, content=info)
-            return {
-                "id": f"resp-{self.tag}-{info['n']}",
-                "object": "response",
-                "model": info["model"],
-                "output": [{"type": "message", "content": self.spec.name}],
-                "served_by": self.spec.name,
-            }
+        # The surface `SPEC-E3` is tested on, because it is the one this rig already speaks and the one
+        # that carries `previous_response_id`. Three shapes, and the difference between them is the whole
+        # entry: this box answers `404` on it (`no_routes` — proven absent, which removes the box from
+        # candidacy for that surface only), this box answers `404` to the battery and 200 to a real ask
+        # (`probe_blind_routes` — a verdict outranked by a live answer), or this box answers it.
+        if "responses" in self.spec.no_routes:
+            @app.post("/v1/responses")
+            async def _responses_gap(request: Request):
+                return self._gap(await request.json(), "/v1/responses")
+        else:
+            @app.post("/v1/responses")
+            async def _responses(request: Request):
+                body = await request.json()
+                if self._probe_only("responses", body):
+                    return self._gap(body, "/v1/responses")
+                status, info = await self._complete(body, "/v1/responses")
+                if status != 200:
+                    return JSONResponse(status_code=status, content=info)
+                return {
+                    "id": f"resp-{self.tag}-{info['n']}",
+                    "object": "response",
+                    "model": info["model"],
+                    "output": [{"type": "message", "content": self.spec.name}],
+                    "served_by": self.spec.name,
+                }
 
         return app
 
@@ -416,6 +479,18 @@ class FakeEngine:
 
     def served_models(self) -> list[str]:
         return [e["model"] for e in self.timeline]
+
+    def asked_on(self, path: str) -> list[dict[str, Any]]:
+        """What this box was actually asked on one upstream surface, in the order it was asked.
+
+        The route-authority rulings (#327, #233, #330) are claims about a *surface*, so the proof has to
+        read the engine's own record of that surface instead of inferring it from a status code the
+        caller saw. A router that excludes a host for a surface never reaches it, and "never reached" is
+        invisible in a ledger row — the row describes the caller's refusal, not the machine that was
+        spared. The battery's own probe appears here too when the box answers it, which is why the
+        assertions below count entries and read `agent_turn` rather than testing for emptiness alone.
+        """
+        return [e for e in self.timeline if e.get("path") == path]
 
     def reprefill_count(self) -> int:
         return sum(1 for e in self.timeline if e["re_prefill"])

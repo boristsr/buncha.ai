@@ -684,7 +684,20 @@ latency; the capability tier outranks warmth, and a proven-absent route outranks
 exclude and may skip a load; a `native-read` inference may cancel a probe and rank, never exclude; a
 declared word outranks a probe, a live answer outranks a stored verdict, and proven-absent removes the
 machine from candidacy (#305, #317, #327, #330).
-**Proves it.** Witness: `tests/test_route_knowledge.py::test_a_version_is_matched_only_where_the_table_was_measured_at_that_version`,
+**Proves it.** Design: `tests/test_design_route_authority.py::test_a_route_its_own_engine_proved_absent_takes_that_machine_out_of_the_running_for_that_route`
+— three boxes whose verdicts the battery *produced* rather than a test seeded (`EngineSpec.no_routes` is a
+surface a box genuinely does not mount, so its `404` pair is #310's proven negative; `EngineSpec.probe_blind_routes`
+mounts the surface but refuses the generation-free probe, storing the identical word on a box that answers
+real traffic). The ruled-out box is given the *faster* measured history, so the exclusion has to cost
+something, and the proof is read on the spared box's own request log — a host candidacy never reaches leaves
+no ledger row: its log holds the battery's probe and no client turn. The exclusion is then shown to be a fact
+about one surface, not a ban on the machine (the chat floor has no verdicts and that box still serves it), and
+the total case refuses with `endpoint_not_supported` naming which source said no (#330 scope 7). The
+precedence half is measured as traffic: the mis-read box is reopened by its own live answer, reached through
+the pinned-caller exception, and takes the next fleet-wide ask while its stored row still says `unsupported` —
+outranked, not rewritten. Checked by mutation in both directions: neutering `route_absent_servers` (always
+`{}`) reddens all three, and dropping #233's live-answer clause reddens the third alone.
+Witness: `tests/test_route_knowledge.py::test_a_version_is_matched_only_where_the_table_was_measured_at_that_version`,
 `tests/test_route_gap_memory.py::test_answering_the_route_otherwise_is_positive_knowledge`. The 2026-11-04
 amendments that widened this are themselves reversals of #305's narrower boundary, logged on #309.
 
@@ -776,6 +789,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
 - `tests/test_design_load_failure.py` — SPEC-R2
+- `tests/test_design_route_authority.py` — SPEC-E3
 - `tests/test_design_state.py` — SPEC-S1
 
 Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a
