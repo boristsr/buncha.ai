@@ -39,8 +39,8 @@ from babel.messages.catalog import Catalog
 from babel.messages.pofile import read_po, write_po
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from scripts.locale import author, briefs
 from scripts.locale import extract as extract_mod
-from scripts.locale import gen_pirate
 from scripts.locale.sync import check_plural_forms
 from sqlmodel import select
 
@@ -61,33 +61,96 @@ ENGLISH_MARKERS = {
     "/keys": ["Client Keys", "Create a key", "Your keys", "Sign out"],
     "/profile": ["Profile", "Change password", "Save language"],
 }
-# The same pages through Pirate: the greeting, the nav verb, and a function-word change inside a
-# sentence long enough that a word-for-word pass could not have produced it by accident.
-PIRATE_MARKERS = {
-    # The admin's own dashboard: the tiles whose label suffix only a non-admin sees are not here,
-    # because this fixture signs in as the bootstrap admin.
-    "/": ["Ahoy,", "Walk the plank", "Latest doings", "No servers in these waters",
-          "cover the last 24 hours, arrr"],
-    "/keys": ["Yer keys", "yer clients send to", "Make a key"],
-    # The profile page's own copy is not wrapped yet (Phase 1 is base chrome + dashboard + keys), so
-    # only the nav proves the locale reached this page.
-    "/profile": ["Walk the plank"],
+# The `/keys` page's own intro paragraph, held aside as a constant because it is 451 characters and
+# would swallow the table below it. It is kept as the message id and nothing else: `<code>`, `<em>` and
+# `<a href>` in one line, which makes it the best end-to-end proof on the page that a protected span
+# came through the author in place — a translated sentence that broke a tag would not match.
+KEYS_INTRO = (
+    'Keys authenticate the OpenAI-compatible requests your clients send to '
+    "<code>/v1</code>. A key's full value is shown once, at creation, and never again — "
+    'store it now; afterward only its prefix is kept. A program that <em>configures</em> '
+    'the router — registers servers, mints these keys, edits its own profile — needs an '
+    'agent token instead, on the <a href="/tokens">Tokens</a> page: those authenticate '
+    '<code>/admin/api/v1</code>, not <code>/v1</code>.'
+)
+# The message ids each page must serve in the reader's language. These are **ids, not translations**:
+# which copy a page has to translate comes from its templates and is stable, while what a locale's copy
+# looks like comes from its catalog and changes every time its author re-runs. A guard that names the
+# wording instead — as this one did, down to `Ye Olde Branding` — fails on a translation nobody called
+# wrong. `_branding_card` records exactly that: "the guard was steering by copy, which is the one thing
+# a locale is guaranteed to move".
+WRAPPED_ON = {
+    "/": ["Dashboard", "Recent activity", "Requests in flight", "No servers yet.",
+          "Metrics below cover the last 24 hours."],
+    "/keys": ["Client Keys", "Create a key", "Your keys", "Private — own servers only",
+              KEYS_INTRO],
+    # #391 wrapped every template, so this page's own copy is locale-served too — the nav alone is no
+    # longer the best this page can show.
+    "/profile": ["Change password", "Language", "Re-enter the new password to check for typos."],
 }
+# Copy whose *English* must be absent, not merely present next to its translation: a page showing both
+# did not switch. `Sign out` is the strongest case — one nav verb, on every page, and no translation of
+# anything else on the page contains it. `Dashboard` deliberately is not listed here: the same page
+# holds two other ids that begin with that word, so its absence could not be attributed to the switch.
+GONE_ON = {"/": ["Sign out"], "/keys": ["Sign out", "Your keys"], "/profile": ["Sign out"]}
+
+
+def _singular_translations() -> dict[str, str]:
+    """The catalog exactly as a render reads it: `english singular → translated singular`.
+
+    Through `i18n.load_catalog` and not `read_po`, because these are the page tests — what has to
+    match is what the renderer will look up, including its rule that a fuzzy guess is not a
+    translation. The deeper structural guards read the file themselves, because they compare a plural
+    entry's two halves.
+    """
+    catalog = i18n.load_catalog(i18n.PSEUDO_LOCALE)
+    return {**catalog.singular, **{key: forms[0] for key, forms in catalog.plural.items()}}
+
+
+def _pir(message_id: str) -> str:
+    """The committed Pirate text for a message id, so a test can assert a locale without quoting it.
+
+    Every guard in this file that once named a translation — `Board the ship`, `Tongue` — went red the
+    moment the catalog's author re-ran, which is the failure mode #391 wrote down: steering by copy.
+    Saying "the id the template asks for, in the language the page is rendered in" keeps the assertion
+    and drops the flavour.
+    """
+    translated = _singular_translations().get(message_id)
+    assert translated and translated != message_id, (
+        f"the committed pirate catalog has no translation for {message_id!r}; either the corpus moved "
+        "or this guard is quoting copy that no longer exists"
+    )
+    return translated
 
 
 def test_pirate_replaces_the_english_copy_on_every_wrapped_page():
+    """The locale reaches the wrapped pages, and the page's own catalog says what that looks like.
+
+    Every marker here is read from `locale/pir/messages.po` rather than written into this file, so the
+    assertion is the one that matters — *this page answers in the other language* — and re-authoring
+    the catalog cannot break it.
+    """
+    translated = _singular_translations()
     with TestClient(app) as client:
         _login(client)
-        for path, markers in PIRATE_MARKERS.items():
+        for path, msgids in WRAPPED_ON.items():
             page = client.get(f"{path}?lang=pir")
             assert page.status_code == 200, path
-            for marker in markers:
-                assert marker in page.text, f"{path} did not translate {marker!r}"
-            # English copy the pirate catalog has replaced, gone rather than doubled up.
-            assert "Sign out" not in page.text, path
+            for msgid in msgids:
+                assert msgid in translated, (
+                    f"{path} asks for {msgid!r}, which the catalog no longer answers — the template "
+                    f"re-worded it and this guard was not told"
+                )
+                assert translated[msgid] in page.text, (
+                    f"{path} showed {msgid!r} in English rather than {translated[msgid]!r}"
+                )
+            for msgid in GONE_ON.get(path, ()):
+                assert translated[msgid] != msgid
+                assert msgid not in page.text, f"{path} shows both {msgid!r} and its translation"
 
-_PLACEHOLDER = re.compile(r"%\([A-Za-z_][A-Za-z0-9_]*\)s|%\d*\.\d*[dsf]")
-_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*)?>")
+# A ticket reference a reader can see. The lookbehind keeps HTML entities out of the count: `&#8220;`
+# is a left quote, not `#8220`.
+_TRACKER_REF = re.compile(r"(?<!&)#\d{2,}")
 
 
 def _login(client: TestClient) -> None:
@@ -201,8 +264,9 @@ def test_anonymous_visitors_get_the_deployment_default():
     asyncio.run(set_runtime_setting("ui_locale", "pir"))
     try:
         with TestClient(app) as client:
-            assert "Board the ship" in client.get("/login").text
-            assert "Board the ship" not in client.get("/login?lang=en").text
+            sign_in = _pir("Sign in")
+            assert sign_in in client.get("/login").text
+            assert sign_in not in client.get("/login?lang=en").text
     finally:
         asyncio.run(reset_runtime_settings())
 
@@ -335,7 +399,7 @@ def test_the_browser_header_decides_for_a_visitor_who_never_chose():
     with TestClient(app) as client:
         page = client.get("/login", headers={"Accept-Language": "de-DE,pir;q=0.8"})
         assert '<html lang="pir">' in page.text
-        assert "Board the ship" in page.text
+        assert _pir("Sign in") in page.text
 
 
 def test_a_browser_header_naming_nothing_we_ship_changes_nothing():
@@ -418,7 +482,7 @@ def test_the_chrome_switch_works_with_no_account_at_all():
     with TestClient(app) as client:
         assert _post_locale(client, "pir", return_to="/login").headers["location"] == "/login"
         assert client.cookies.get("lr_locale") == "pir"
-        assert "Board the ship" in client.get("/login").text
+        assert _pir("Sign in") in client.get("/login").text
         assert _stored_locale() is None
 
 
@@ -511,7 +575,7 @@ def test_the_language_control_marks_what_is_actually_in_force():
             assert _selected_option(client.get("/keys").text) == "Automatic"
             client.get("/keys?lang=pir")
             assert _selected_option(client.get("/keys").text) == "Pirate English"
-            assert "Tongue" in client.get("/keys").text       # the chrome label in Pirate
+            assert _pir("Language") in client.get("/keys").text   # the chrome label, in Pirate
             _set_locale("en")
             assert _selected_option(client.get("/keys").text) == "English"
     finally:
@@ -643,10 +707,11 @@ def test_a_plural_entry_nobody_translated_is_counted_blank_not_complete(tmp_path
 
     Babel hands a plural entry nobody has written yet the string `("", "")`, and a tuple of two empty
     strings is **truthy** — so `bool(message.string)` called it settled in five places at once: the
-    generator skipped it as someone's finished work, coverage counted it, and the page got a hole in
-    the middle of a sentence (`…last  arrr.`) from a catalog printing 100 %. This is the shape the
-    corpus's first `{% pluralize %}` site (#391, `requests.html`) exposed, and the guard is written
-    against a hand-authored `.po` because that is the same file a real translator would leave behind.
+    author skipped it as someone's finished work, coverage counted it, and the page got a hole in
+    the middle of a sentence (a count with nothing after it) from a catalog printing 100 %. This is the
+    shape the corpus's first `{% pluralize %}` site (#391, `requests.html`) exposed, and the guard is
+    written against a hand-authored `.po` because that is the same file a real translator would leave
+    behind.
     """
     monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
     path = tmp_path / "pir" / i18n.CATALOG_FILENAME
@@ -686,27 +751,6 @@ def test_a_plural_entry_nobody_translated_is_counted_blank_not_complete(tmp_path
         i18n.reset_catalog_cache()
 
 
-def test_a_new_plural_reaches_the_generator_on_a_plain_fill():
-    """A plain fill — no `--reauthor` — must reach a plural extraction added since the last run.
-
-    `--reauthor` exists for entries a *person* settled, and an empty one is nobody's work, so the
-    generator skipping it was not the settle-protection working as designed: it was the truthy
-    `("", "")` read as finished. A new string has to be flavoured by the ordinary run, or every
-    wrapped page ships a hole until someone remembers to pass the flag.
-    """
-    pot = Catalog(locale="en")
-    pot.add(("last %(n)s hour", "last %(n)s hours"), locations=[("requests.html", 40)])
-    merged = Catalog(locale="pir")
-    merged.update(pot)
-    fresh = merged.get(("last %(n)s hour", "last %(n)s hours"))
-    assert fresh.string == ("", ""), "Babel changed the shape this guard is written against"
-    assert gen_pirate.fill(merged) == 1
-    after = merged.get(("last %(n)s hour", "last %(n)s hours"))
-    assert after.string[0] and after.string[1], after.string
-    assert all(form != source for form, source in zip(after.string, fresh.id, strict=True))
-    assert gen_pirate.unhandled(merged) == ()
-
-
 def test_the_pipeline_refuses_a_locale_whose_plural_rule_it_cannot_honour(tmp_path):
     """Three forms is Russian's or Arabic's rule, and `ngettext` here has only two to choose from.
 
@@ -742,7 +786,7 @@ def test_the_pipeline_refuses_a_locale_whose_plural_rule_it_cannot_honour(tmp_pa
 # --- the committed catalogs ----------------------------------------------------------------------
 
 def test_both_shipped_catalogs_are_complete():
-    """`en` is complete by construction; `pir` is complete because its generator has run.
+    """`en` is complete by construction; `pir` is complete because its author has run.
 
     A real language starts below 100 % and rises as its translator works — the same report names what
     is left, which is what makes a partly translated locale shippable rather than embarrassing.
@@ -779,111 +823,109 @@ def test_the_catalogs_and_the_corpus_agree_in_both_directions():
         )
 
 
-def test_the_pirate_catalog_keeps_every_placeholder_and_every_tag():
-    """A message id whose interpolation or element moved is a broken page, not a joke.
+def test_no_reader_facing_string_quotes_the_issue_tracker():
+    r"""A message id is what a reader sees, and `#216` is not an explanation to them.
 
-    `gen_pirate.pirate` holds these aside; this reads the *committed* file, so the guard catches a
-    generator change as well as a hand-edit.
+    #488 swept the references out of the corpus — tooltips, page blurbs, legends, confirmation
+    questions. This is the half of that work which keeps it swept: a new tooltip ending in a ticket
+    number fails here instead of shipping, because nothing else in the pipeline notices. One number
+    reads as a version, a bug count, or a broken character, and it always spends the room a tooltip
+    could have used for the answer.
+
+    Ticket references in **Jinja comments** are unaffected and stay: they are maintainer notes, and
+    extraction never sees them, which is what makes this test able to speak absolutely.
+
+    The lookbehind is load-bearing. `&#8220;` is an HTML entity and a bare `#\d+` matches inside it, so
+    without the guard this would report a "reference" in every tooltip that quotes a word — including
+    the templates #488 itself rewrote.
     """
-    catalog = i18n.load_catalog(i18n.PSEUDO_LOCALE)
-    for msgid, msgstr in catalog.singular.items():
-        assert _PLACEHOLDER.findall(msgid) == _PLACEHOLDER.findall(msgstr), msgid
-        assert _TAG.findall(msgid) == _TAG.findall(msgstr), msgid
+    offenders = []
+    for message in extract_mod.extract():
+        msgid = message.id
+        if not msgid:
+            continue
+        text = msgid[0] if isinstance(msgid, tuple) else msgid
+        if _TRACKER_REF.search(text):
+            where = sorted(message.locations)[0] if message.locations else ("?", 0)
+            offenders.append(f"{where[0].split('/')[-1]}:{where[1]}  {text[:110]}")
+    assert offenders == [], (
+        "reader-facing copy quotes the issue tracker (#488): \n  " + "\n  ".join(offenders)
+    )
 
 
-def test_no_pirate_entry_is_silently_english(tmp_path):
-    """Nothing in a generated catalog may render English — not even the ids that keep their word.
+def _committed_pirate() -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """The committed Pirate catalog as `(english forms, translated forms)` pairs.
 
-    This is the guard that catches the bug the generator was written into: Babel inserts a template's
-    `Message` objects by reference, so filling one locale used to write into the template and hand the
-    next locale English copy it had never produced. A complete catalog that renders English is exactly
-    what a pseudo-locale must not be able to be.
-
-    #388 removed the one allowance this test used to make. `unchanged == KEEP_ENGLISH` read as "the
-    exemption is behaving", while 51 of the 91 entries — every tile on the maintainer's dashboard —
-    were rendering English *by permission*, which is the same lie told tidily. Membership of the list
-    now buys a decoration instead, so nothing may come out identical, and the list is asserted for the
-    promise it actually makes: the word a person steers by survives byte-for-byte inside its own
-    translation.
+    Read with `read_po` rather than through `i18n.load_catalog` because the guards below compare a
+    plural entry's two halves, and `load_catalog` keys its plural map by the *English singular* — the
+    right shape for a render, which never asks which English sentence a translation answers, and the
+    wrong one for a checker that has to know.
     """
-    pot = extract_mod.extract()
-    generated = Catalog(locale=i18n.PSEUDO_LOCALE)
-    for message in pot:
-        if message.id:
-            generated[message.id] = message.clone()
-    gen_pirate.fill(generated)
-    assert gen_pirate.unhandled(generated) == ()
-    pairs = generated_by(generated)
-    unchanged = {msgid for msgid, msgstr in pairs.items() if msgid == msgstr}
-    assert unchanged == set(), sorted(unchanged)[:10]
-    # Every listed id is still something the corpus asks for; a decoration for a string no page
-    # renders would make the coverage number claim a translation nobody sees.
-    stale = sorted(entry for entry in gen_pirate.KEEP_ENGLISH if entry not in pairs)
-    assert not stale, f"KEEP_ENGLISH names ids the corpus no longer extracts: {stale}"
-    for entry in gen_pirate.NAV_NOUNS:
-        assert pairs[entry] == f"Ye Olde {entry}", entry
-    for entry in gen_pirate.MEASURE_LABELS:
-        assert pairs[entry] == f"{entry}, arrr", entry
-    for entry in gen_pirate.STATE_WORDS | gen_pirate.LANGUAGE_MODES:
-        assert pairs[entry] == f"{entry}, aye", entry
-    for entry in gen_pirate.FORM_LABELS:
-        assert pairs[entry] == f"Yer {entry}", entry
-    for entry in gen_pirate.CONTROL_VERBS:
-        assert pairs[entry] == f"{entry}, matey", entry
-    # And the file in the repo is what the generator produces today: a stale or hand-tuned catalog is
-    # a diff away from this assertion rather than a surprise on someone's next sync. A catalog left
-    # behind by an earlier rule set needs `sync --reauthor`, since `fill` protects settled entries by
-    # default and every entry here was settled by the last one.
-    committed = i18n.load_catalog(i18n.PSEUDO_LOCALE)
-    assert {**committed.singular, **{k: v[0] for k, v in committed.plural.items()}} == pairs
+    with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
+        catalog = read_po(handle, locale=i18n.PSEUDO_LOCALE)
+    pairs: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    for message in catalog:
+        if not message.id:
+            continue
+        sources = message.id if isinstance(message.id, tuple) else (message.id,)
+        strings = message.string if isinstance(message.string, tuple) else (message.string,)
+        pairs.append((tuple(str(one) for one in sources), tuple(str(one) for one in strings)))
+    return pairs
 
 
-def test_reauthor_rewrites_a_settled_entry_because_the_generator_owns_this_catalog():
-    """#388's mechanism: without it, a change of flavour could never reach the committed file.
+def test_the_committed_pirate_catalog_passes_every_check_the_author_applies():
+    """The shipped file, asked the same questions as an answer still in flight.
 
-    The rule that a settled entry is left alone protects *a person's* finished work. The Pirate
-    catalog's own header says it is generated and must not be hand-edited, so applying that rule
-    unconditionally froze the catalogue at whatever flavour the rules produced the first time — the
-    maintainer's plain-English tiles were each a *settled* entry, and each was therefore safe from the
-    re-run that would have flavoured it.
+    `scripts/locale/author.py` refuses an entry for each of these reasons; this asks them of the catalog
+    it wrote, so a change to the author's rules and a hand-edit into the file fail the same way. This file
+    used to carry four guards over these rules plus one for copy that renders English, each holding its
+    own copy of a rule. The copy for keep-terms looked only one way, which is how `Tokens` reading as
+    `Tok/s, arrr`, and four tooltips that counted tokens while claiming `Tok/s`, sat in a catalog
+    reporting 100 %. One implementation cannot have half of itself.
+
+    What the list is worth, rule by rule:
+
+    * **A placeholder, tag or entity that moved is a broken page, not a joke** — and order counts,
+      because `<code>fastest</code>` printed under the column that means cheapest is a page that lies.
+    * **`24 h` is not "a day"**, in either direction.
+    * **A term on the brief's keep list is not prose**, so it may not move in either direction: `Tok/s`
+      is what a column says the column holds.
+    * **A label stays a label** — #388's surviving half. The table a header heads breaks when the header
+      grows into a sentence.
+    * **Nothing may render English.** The failure is easy to make and hard to see — a model answering the
+      English because a line had nothing to flavour, a copy-through when a catalog is merged, a person
+      settling an entry by pasting the id — and each leaves a catalog reporting 100 % over an
+      untranslated page, which is the exact thing a second locale exists to make impossible. #388
+      removed the one exemption this used to allow: 51 of the 91 exempt entries, every tile on the
+      maintainer's dashboard, were untranslated *by permission*. Nothing is exempt now, and after #498
+      freed the model to rename what a header names and choose its own flavour, this is the rule that
+      did not loosen.
+    * **A plural entry's two forms must really differ.** Two flourishes is not a plural, so the words
+      the English adds only in its plural form may not appear in the translation of the singular.
     """
-    catalog = Catalog(locale=i18n.PSEUDO_LOCALE)
-    catalog.add("Servers", "Servers")  # settled by an earlier rule set
-    assert gen_pirate.fill(catalog) == 0
-    assert catalog["Servers"].string == "Servers"
-    assert gen_pirate.fill(catalog, reauthor=True) == 1
-    assert catalog["Servers"].string == "Ye Olde Servers"
+    brief = briefs.brief_for(i18n.PSEUDO_LOCALE)
+    assert brief is not None, "the locale has no brief, so there is no contract to check it against"
+    assert brief.keep_terms, "a locale with nothing to keep is a locale with no contract"
+    failures: list[str] = []
+    for sources, strings in _committed_pirate():
+        mismatch = author.plural_mismatch(sources, strings)
+        if mismatch:
+            failures.append(f"{sources[0][:60]!r}: {mismatch}")
+        for source, string in zip(sources, strings, strict=True):
+            for reason in author.check_pair(source, string, brief).reasons:
+                failures.append(f"{source[:60]!r}: {reason}")
+    assert failures == [], f"{len(failures)} entries fail the checks the author applies: {failures[:8]}"
 
 
-def test_the_generator_never_overwrites_a_settled_entry():
-    """Re-running after new strings must not destroy a translation somebody else wrote."""
-    catalog = Catalog(locale=i18n.PSEUDO_LOCALE)
-    catalog.add("Servers", "Servers")            # settled: a msgstr with no fuzzy flag
-    catalog.add("Keys", "Keys", flags=["fuzzy"])  # Babel's guess about moved English
-    catalog.add("Recent activity")               # nobody has written this yet
-    assert gen_pirate.fill(catalog) == 2
-    assert catalog["Servers"].string == "Servers"
-    assert catalog["Keys"].string == gen_pirate.pirate("Keys")
-    assert not catalog["Keys"].fuzzy
-    assert catalog["Recent activity"].string == "Latest doings"
+def test_the_pirate_catalog_says_who_authored_it():
+    """The header is the file's answer to "may I hand-edit this?", so it has to name the real author.
 
-
-def test_the_pirate_generator_reaches_the_copy_the_ticket_asked_for():
-    """Yarr, mateys, and dollars as doubloons — asserted on real ids, not on a sample sentence."""
-    assert gen_pirate.pirate("Welcome,") == "Ahoy, matey,"
-    assert gen_pirate.pirate("Sign out") == "Walk the plank"
-    assert gen_pirate.pirate("Your keys") == "Yer keys"
-    assert gen_pirate.pirate("Total costs") == "Total plunder"
-    assert gen_pirate.pirate("Costs") == "Plunder"
-    # Markup and interpolation come back untouched, and a label that is not on a keep-list gains no
-    # flourish it did not ask for.
-    assert gen_pirate.pirate("Revoke %(name)s?") == "Revoke %(name)s, matey?"
-    # The navigation nouns get the maintainer's own decoration from #388 — the word he steers by is
-    # still in there, and the pirate is unmistakable. `Priority` is a measurement that no word rule
-    # touches: a listed entry is decorated, never re-worded.
-    assert gen_pirate.pirate("Servers") == "Ye Olde Servers"
-    assert gen_pirate.pirate("Requests in flight") == "Requests in flight, arrr"
-    assert gen_pirate.pirate("Priority") == "Priority, arrr"
+    An entry hand-tuned into a catalog the next run overwrites is work nobody sees twice, which is why
+    both `sync` and `author` write this text and this test checks it is the current one.
+    """
+    with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
+        header = read_po(handle, locale=i18n.PSEUDO_LOCALE).header_comment
+    assert "scripts/locale/author.py" in header, header
 
 
 # --- the write paths ------------------------------------------------------------------------------
@@ -961,10 +1003,10 @@ def _branding_card(page: str) -> str:
     """The Branding card's markup, so a page-wide assertion cannot pass on another card's control.
 
     #391 took the anchor off `<h2>Branding</h2>` and onto the `<section>` that carries the control.
-    The heading is a message id now, so under `pir` it renders `Ye Olde Branding` and the old anchor
-    raised `ValueError` on a page that is otherwise answering perfectly — the guard was steering by
-    copy, which is the one thing a locale is guaranteed to move. Every card on this page is one
-    `<section class="settings-section">`, and the control's own `id` is markup the sweep does not
+    The heading is a message id now, so under `pir` it renders whatever that locale's catalog calls it
+    and the old anchor raised `ValueError` on a page that is otherwise answering perfectly — the guard
+    was steering by copy, which is the one thing a locale is guaranteed to move. Every card on this page
+    is one `<section class="settings-section">`, and the control's own `id` is markup the sweep does not
     touch, so bounding the slice by those two keeps the assertion card-local in any language.
     """
     control = page.index('id="ui_locale"')
@@ -1058,17 +1100,3 @@ def test_a_template_that_does_not_parse_is_reported_not_dropped_silently():
     from llm_router.admin.web import templates
 
     templates.env.parse("{% trans trimmed c=x %}a {{ c }} b{% endtrans %}")
-
-
-def generated_by(catalog: Catalog) -> dict[str, str]:
-    """A catalog's `msgid → msgstr` pairs, singular form only, header excluded."""
-    out: dict[str, str] = {}
-    for message in catalog:
-        if not message.id:
-            continue
-        if isinstance(message.id, tuple):
-            forms = message.string if isinstance(message.string, tuple) else (message.string,)
-            out[message.id[0]] = forms[0] if forms else ""
-        else:
-            out[message.id] = str(message.string or "")
-    return out

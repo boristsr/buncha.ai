@@ -557,6 +557,9 @@ class ModelCatalogOut(BaseModel):
     # Speed (#86): tokens/sec over a recent window for this model on this server, from served
     # requests. A rate is None when too few samples produced it (see `samples` / per-metric counts);
     # `ewma_tps` is the server's live smoothed rate. `window` is the look-back the rates cover.
+    # Prefill's numerator is the uncached prompt (#486) — `prompt_tokens` less what the engine served
+    # from its own prefix cache — so `prefill_samples` counts only the requests that had something to
+    # compute, and a row whose engine reports no cached count at all is measured on the whole prompt.
     prefill_tps: float | None = None
     decode_tps: float | None = None
     output_tps: float | None = None

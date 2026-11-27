@@ -19,6 +19,7 @@ catalogue instead of `web.py`'s private dictionaries.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
 import re
@@ -231,3 +232,43 @@ def test_the_advanced_tier_is_membership_only():
         claimed = {k for _n, _t, _b, ks in settings_catalog.ROUTING_GROUPS for k in ks}
         claimed |= set(settings_catalog.NOTIFY_ADVANCED_GROUP[3])
         assert key in claimed, f"{key} is demoted but belongs to no card"
+
+
+_TRACKER_REF = re.compile(r"(?<!&)#\d{2,}")
+
+
+def test_the_catalogues_prose_never_quotes_the_issue_tracker():
+    r"""#488's rule, applied to the second copy source.
+
+    The catalogue's sentences are a reader's tooltips (`data-tip` on every field) and the Notes column
+    of `docs/settings.md`, so a `#292` in one of them reads as a version number or a broken character.
+    The template guard in `tests/test_ui_locale.py` covers the corpus, but it works off *extracted*
+    message ids and this module's copy is not extracted, so nothing else would notice a reference
+    arriving here.
+
+    Docstrings and `#` comments are exempt and keep their references — they are where the ticket history
+    of a setting's wording belongs, and no reader renders them. That exemption is why this walks the
+    syntax tree rather than the file's text: in Python the character being looked for is also the
+    character that starts a comment.
+    """
+    source = (REPO / "packages" / "router" / "src" / "llm_router" / "settings_catalog.py")
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+
+    doc_lines: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = getattr(node, "body", [])
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                doc = body[0].value
+                if isinstance(doc.value, str):
+                    doc_lines.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
+
+    offenders = [
+        f":{node.lineno}  {node.value[:90]}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        and node.lineno not in doc_lines and _TRACKER_REF.search(node.value)
+    ]
+    assert offenders == [], (
+        "settings copy quotes the issue tracker to a reader (#488):\n  " + "\n  ".join(offenders)
+    )

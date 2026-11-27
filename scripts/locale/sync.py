@@ -1,6 +1,6 @@
-"""The catalog pipeline in one command (#353): extract → merge → fill → report.
+"""The catalog pipeline in one command (#353): extract → merge → report.
 
-`uv run python -m scripts.locale.sync` is the whole workflow:
+`uv run python -m scripts.locale.sync` is the merge half of the workflow:
 
 1. **Extract** with Babel and `babel.cfg`, writing `locale/messages.pot`. Message ids come from the
    corpus, never from a list someone keeps by hand — that is what makes "did we miss a string" a
@@ -9,14 +9,14 @@
    existing translations, records a changed message id as `previous msgid` so a re-worded English
    string keeps its translation, and moves an id that no longer renders into the catalog's obsolete
    set rather than deleting the translator's work.
-3. **Fill** what the locale's author produces. `en` gets the identity — the msgid *is* the English
-   text — and `pir` gets `scripts/locale/gen_pirate.py`. Both leave a settled entry (a `msgstr` with
-   no `fuzzy` flag) alone, so a human's finished translation survives a re-run, and both regenerate a
-   fuzzy one, which is Babel's guess about a changed English string rather than anyone's work.
-   `--reauthor` asks for every entry instead, which is the switch for a catalog whose author is a
-   generator: it is what lets a change of flavour reach the committed file rather than only the strings
-   added after it (#388).
-4. **Report** coverage per locale, the number `docs/development.md` quotes and the tests pin.
+3. **Report** coverage per locale, the number `docs/development.md` quotes and the tests pin, and name
+   the entries that came out identical to the English they were translated from.
+
+Writing the translations is not here. A person's catalog is written by a person, and a machine-authored
+one — any locale with a style brief in `scripts/locale/briefs.py` — by `scripts/locale/author.py`,
+which asks a Gemma and checks every answer (#498). `sync` merges new ids into such a catalog, leaves
+them blank, and tells you which command fills them: keeping the write in one place is what makes a
+catalog's diff reviewable, and it is why a run of the merge never depends on an endpoint being up.
 
 A locale in `i18n.SUPPORTED_LOCALES` with no directory is created here, untranslated: a language
 starts at 0 % and rises as its translator works, and the same report says what is left.
@@ -34,8 +34,8 @@ from babel.messages.pofile import read_po, write_po
 
 from llm_router import i18n
 
+from . import briefs
 from . import extract as extract_mod
-from . import gen_pirate
 
 
 def _fill_identity(catalog: Catalog, *, reauthor: bool = False) -> int:
@@ -59,12 +59,19 @@ def _fill_identity(catalog: Catalog, *, reauthor: bool = False) -> int:
     return filled
 
 
-# Each locale's catalog author: what fills an entry that has no translation yet. A locale absent from
-# this map is maintained by a person, so the sync merges new ids and leaves them empty for them to
-# write — which is how Chinese arrives in this repo without this file knowing anything about it.
+# What fills an entry that has no translation yet. Only the source locale is filled here, and it is
+# filled with itself: English translated as English, so `locale/en/messages.po` can be the record of the
+# corpus at 100 %.
+#
+# Every other locale is written elsewhere. A machine-authored one — any locale with a brief in
+# `briefs.py` — is written by `scripts/locale/author.py`, and a locale with no brief is a person's, whom
+# the sync serves new ids as blanks. Neither is filled here, and the reason is not tidiness: a merge that
+# called a model would make `sync`, and the tests that run it, depend on an endpoint being up, and it
+# would put two writers on one file. #498 replaced the third entry this map used to hold — a
+# word-substitution generator that could only ever produce Pirate, and which a real language could not
+# reuse for any part of its work.
 _FILLERS = {
     i18n.SOURCE_LOCALE: _fill_identity,
-    i18n.PSEUDO_LOCALE: gen_pirate.fill,
 }
 
 
@@ -92,13 +99,21 @@ def _load_or_create(locale: str, pot: Catalog) -> Catalog:
         with path.open("rb") as handle:
             catalog = read_po(handle, locale=locale)
         catalog.update(template)
-        return catalog
-    catalog = Catalog(locale=locale, project=pot.project, version=pot.version,
-                      msgid_bugs_address=pot.msgid_bugs_address)
-    catalog.update(template)
-    if locale == i18n.PSEUDO_LOCALE:
-        catalog.header_comment = "\n".join(gen_pirate.header_comments())
-    elif locale == i18n.SOURCE_LOCALE:
+    else:
+        catalog = Catalog(locale=locale, project=pot.project, version=pot.version,
+                          msgid_bugs_address=pot.msgid_bugs_address)
+        catalog.update(template)
+    brief = briefs.brief_for(locale)
+    if brief is not None:
+        # Owned by the brief, on every run whether the file existed or not: the header is where the file
+        # says who authors it, and a header pointing at a generator that no longer exists is a licence to
+        # hand-edit something the next run overwrites. `author.py` sets the same text, so the two writers
+        # agree.
+        catalog.header_comment = brief.header_comment
+    elif locale == i18n.SOURCE_LOCALE and not path.exists():
+        # English's header is authored once and never re-derived — it does not claim who owns the file,
+        # because the file is the corpus. A machine-authored locale's header *is* that claim, so it has
+        # to be rewritten each run rather than kept from whenever the file happened to be created.
         catalog.header_comment = (
             "# English (en) — the source language: every msgstr is the msgid (#353).\n"
             "# Generated by scripts/locale/sync.py; the page renders the msgid itself, so this\n"
@@ -124,13 +139,35 @@ def check_plural_forms(catalog: Catalog, path: Path) -> None:
         )
 
 
+def silently_english(catalog: Catalog) -> tuple[str, ...]:
+    """The translated entries that read exactly like the English they were translated from.
+
+    A complete catalog that renders English is the exact thing a machine-authored locale exists to make
+    impossible (#388), and the failure is easy to produce by accident: a model answering the English
+    because the sentence had nothing to flavour, a copy-through on merge, a person settling an entry by
+    pasting the id. So the list has to be empty for the run to write, and it is checked against the
+    catalog as it will be committed rather than as the writer remembers it.
+    """
+    silent: list[str] = []
+    for message in catalog:
+        if not message.id or not i18n.is_translated(message):
+            continue
+        if isinstance(message.id, tuple):
+            forms = message.string if isinstance(message.string, tuple) else (message.string,)
+            if all(form == source for form, source in zip(forms, message.id, strict=False)):
+                silent.append(message.id[0])
+        elif message.string == message.id:
+            silent.append(str(message.id))
+    return tuple(sorted(silent))
+
+
 def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> dict[str, i18n.Coverage]:
     """Run the pipeline and return each supported locale's coverage afterwards.
 
-    `reauthor` passes through to every locale's catalog author: rewrite every entry from the English
-    message id, rather than only the ones nobody has settled. It exists for a catalog whose author *is*
-    the generator — see `gen_pirate.fill` — because otherwise a change to the flavour can never reach
-    the committed file (#388).
+    `reauthor` passes through to the fillers, which after #498 means the source locale — where it is a
+    no-op by definition, since an entry's translation *is* its id. Re-authoring a catalog whose author is
+    a model is `scripts/locale/author.py --reauthor`, which is the command that can change a flavour; a
+    merge never rewrites anybody's finished sentence.
     """
     pot = extract_mod.extract()
     if write:
@@ -153,22 +190,17 @@ def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> 
             # the confusing combination `msgfmt` complains about. A locale this sync fills has
             # nothing left awaiting confirmation.
             catalog.fuzzy = False
-        if locale == i18n.PSEUDO_LOCALE:
-            # A generated locale is only evidence of a working pipeline if its entries are actually
-            # translations, so **nothing** may come out identical to its message id (#388). It used to
-            # be allowed on the ids `KEEP_ENGLISH` names, and that allowance is how every tile on the
-            # maintainer's dashboard rendered English inside a catalog reporting 100 %: the list bought
-            # a copy-through, and a copy-through is not a translation. Those ids now keep their English
-            # word *inside a decoration*, so refusing everything identical catches a group that lost
-            # its decoration style as well as a string nobody gave a rule.
-            silent = gen_pirate.unhandled(catalog)
+        brief = briefs.brief_for(locale)
+        if brief is not None:
+            silent = silently_english(catalog)
             if silent:
                 raise SystemExit(
                     f"{i18n.catalog_path(locale)}: {len(silent)} entries would render English in a "
                     f"catalog that claims to be translated: {silent[:5]}.\n"
-                    f"Give them a rule in scripts/locale/gen_pirate.py, or name them in one of its "
-                    f"groups — which decorates the English word, never copies it through. "
-                    f"If the file is stale from an earlier rule set, re-run with --reauthor."
+                    f"{locale} is authored by scripts/locale/author.py (--locale {locale}"
+                    + (" --only <text>" if len(silent) < 10 else "")
+                    + "); it translates these from the id and refuses to write one it "
+                    "cannot tell apart from the English."
                 )
         if write:
             path = i18n.catalog_path(locale)
@@ -189,6 +221,9 @@ def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> 
                     print(f"       untranslated: {msgid!r}")
                 if len(coverage.untranslated) > 5:
                     print(f"       … and {len(coverage.untranslated) - 5} more")
+                if brief is not None:
+                    print(f"       fill them with: uv run python -m scripts.locale.author "
+                          f"--locale {locale}")
     return coverages
 
 

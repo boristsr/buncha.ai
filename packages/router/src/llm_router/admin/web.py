@@ -1911,8 +1911,8 @@ async def _render_servers(
     owner_rows = (
         list((await db.exec(select(User).where(User.id.in_(owner_ids)))).all()) if owner_ids else []
     )
-    # #206: the owner's username is no longer rendered for a server the viewer does not own, so
-    # this only feeds the sharing editor's "exclude the owner" rule — no name map is built.
+    # #489 put the name back on a shared card, so this map serves that chip as well as the sharing
+    # editor's "exclude the owner" rule.
     owner_by_id = {u.id: u for u in owner_rows}
     # #292: which cards belong to an account that cannot route. Nothing about those server rows has
     # changed — a suspension excludes them from candidacy rather than switching them off — so the
@@ -1926,6 +1926,19 @@ async def _render_servers(
         else None
         for s in servers
         if not account_may_route(owner_by_id.get(s.owner_id))
+    }
+    # #489: the name on a shared card. #206 had this branch say "shared" and nothing more, on the
+    # reasoning that pairing an identity with a server the viewer has no rights on is what the REST
+    # surface refuses; the maintainer's ruling is that a grantee spends this machine's capacity and
+    # may want to know whose, and an account that would rather not be identified need not share.
+    # Names only, for the servers a viewer neither owns nor is an admin over — and only because
+    # `shared_owners` feeds the chip beside those cards, not because a grantee can act on it:
+    # `GET /admin/api/v1/servers/{foreign_id}` still answers 404, and every operating field on the
+    # row stays withheld (#206's read rule is unchanged apart from this name).
+    shared_owners = {
+        s.id: (owner_by_id[s.owner_id].username if s.owner_id in owner_by_id else None)
+        for s in servers
+        if not (user.is_admin or s.owner_id == user.id)
     }
     # #102/#140: candidates are search-driven per owned card (no share_q → grantees only;
     # share_q → a CANDIDATE_LIMIT shortlist); grantees always render so the no-JS submit preserves
@@ -1987,6 +2000,7 @@ async def _render_servers(
         share_more=share_more, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
         parked_owners=parked_owners,
+        shared_owners=shared_owners,
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,
         speed_min_samples=speed_min_samples, speed_min_text_tokens=speed_min_text_tokens,
         # #413: measured costs, in their own column beside the observed ones above.

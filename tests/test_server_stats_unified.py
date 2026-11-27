@@ -36,16 +36,20 @@ from llm_router.security import hash_password
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
-# The served-request primitives above, and the cells they must produce.
-SPEED_CELL = "2,000 / 20 / 18.2"
+# The served-request primitives above, and the cells they must produce. #489: the speed cell shows
+# prefill / decode. The end-to-end rate the seed also produces (100 tokens in 5.5 s → 18.2) is still
+# computed and still on the Analytics per-model table and each request's page; it is no longer drawn
+# in the shared cell, where it read as a near-duplicate of decode.
+SPEED_CELL = "2,000 / 20"
 LATENCY_CELL = "250 / 500 / 5,500"
 TOKENS_CELL = "3,000 / 300"
 
-# Column order of the shared table, so a test can quote a cell by position.
+# Column order of the shared table, so a test can quote a cell by position. #489 merged the two
+# failure columns into one cell printed `faults / gaps`, which is why this list is twelve long.
 COLS = (
-    "Server", "Status", "Active / Queued", "Serving", "Requests", "Errors", "Unsupported",
-    "In / Out tok", "Queue / TTFT / Latency avg", "Tok/s avg", "TTFT / Latency (EWMA)",
-    "Tok/s (EWMA)", "Pin · Warm",
+    "Server", "Status", "Active / Queued", "Serving", "Requests", "Errors / Unsupported",
+    "In / Out tok", "Queue / TTFT / Latency avg", "Tok/s avg", "TTFT / Latency (ms)",
+    "Tok/s (live)", "Pin · Warm",
 )
 
 
@@ -76,8 +80,9 @@ def _seed(tag: str) -> dict:
     B — enabled, single-model mode, *no* traffic in the window: a row of zeroes, not a missing row.
     C — disabled, one status-0 row carrying `error_class` (the engine never answered): it must
         count as an error even though `status >= 400` would miss it.
-    D — enabled, one served request plus one 404 route-gap attempt (#234): its Errors cell and error
-        rate stay at zero while the Unsupported column says the engine has no such route.
+    D — enabled, one served request plus one 404 route-gap attempt (#234): its fault count and error
+        rate stay at zero while the second number in its `Errors / Unsupported` cell says the engine
+        has no such route.
     Refusal — `server_id IS NULL` (#133): the router's admission decision, nobody's load.
     """
     admin_id = _ensure_admin()
@@ -158,7 +163,10 @@ def _stats_head(html: str) -> str:
 
 
 def _labels(head: str) -> list[str]:
-    return [re.sub(r"<[^>]+>", "", h).strip() for h in re.findall(r"<th[^>]*>(.*?)</th>", head)]
+    """Header text as a reader sees it: tags gone, and a tag that exists to break a line — the #489
+    heading's `<br>` — worth the space it takes on screen, so a label compares as one line."""
+    return [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h)).strip()
+            for h in re.findall(r"<th[^>]*>(.*?)</th>", head)]
 
 
 def _row(html: str, sid: int) -> list[str]:
@@ -204,22 +212,31 @@ def test_all_three_pages_use_the_same_column_labels():
     info = _seed(uuid.uuid4().hex[:8])
     pages = _pages(info)
     heads = {name: _labels(_stats_head(html)) for name, html in pages.items()}
-    # Identical labels, including the window each column names — not three vocabularies.
+    # Identical labels — not three vocabularies. #487 took the window out of them, so this compares
+    # whole labels where it used to compare everything before a ` (24 h)`.
     assert heads["dashboard"] == heads["servers"] == heads["analytics"]
     labels = heads["dashboard"]
-    assert [lab.split(" (")[0] for lab in labels[:4]] == list(COLS[:4])
-    for label in ("Requests (24 h)", "Errors (24 h)", "Unsupported (24 h)", "In / Out tok (24 h)",
-                  "Queue / TTFT / Latency avg (ms)", "Tok/s avg (24 h)",
-                  "TTFT / Latency (EWMA ms)", "Tok/s (EWMA)", "Pin · Warm"):
+    assert labels[:4] == list(COLS[:4])
+    for label in ("Requests", "Errors / Unsupported", "In / Out tok",
+                  "Queue / TTFT / Latency avg (ms)", "Tok/s avg",
+                  "TTFT / Latency (ms)", "Tok/s (live)", "Pin · Warm"):
         assert label in labels, label
+    # ...and the window in the one place #487 put it: above the table, once per page.
+    for page, html in pages.items():
+        assert "Every windowed column below covers the last <strong>24 h</strong>." in html, page
+        assert html.count("Every windowed column below covers") == 1, page
     # The two measurements that used to be confusable are labelled apart, and the page says so.
     legend = pages["dashboard"][pages["dashboard"].index("</table>"):]
-    for phrase in ("mean of per-request rates", "live estimate over the last few requests",
+    for phrase in ("mean of per-request rates", "exponentially weighted estimate over the last few requests",
                    "fewer than 3 served requests", "Out-of-queue refusals"):
-        assert phrase in legend[:1500], phrase
-    # #234: the legend names the two failure columns and says which one a route gap belongs to.
-    assert ('<strong>Unsupported</strong> counts the attempts an engine answered "no such route" to'
-            in pages["dashboard"])
+        # The bound keeps these in the opening vocabulary block rather than anywhere on the page.
+        # #486 grew the Tok/s sentence to name prefill's uncached basis, which pushes the fourth
+        # phrase past 1500; the bound moves with the copy, the intent does not.
+        assert phrase in legend[:1800], phrase
+    # #234, as #489 draws it: one cell of two counts, and the legend still separates them and still
+    # says the rate measures faults — the distinction survives the columns being merged.
+    assert '<strong>Errors / Unsupported</strong> is one cell holding two counts' in pages["dashboard"]
+    assert 'percentage under them is faults over' in pages["dashboard"]
 
 
 def test_analytics_no_longer_splits_a_server_across_two_tables():
@@ -244,14 +261,15 @@ def test_the_same_server_reads_the_same_way_on_every_page():
     assert cells[COLS.index("Active / Queued")] == "0 / 0 of 1"
     assert cells[COLS.index("Serving")] == "—"
     assert cells[COLS.index("Requests")] == "4"
-    assert cells[COLS.index("Errors")] == "1 25.0%"
+    # #489: one cell, `faults / gaps`, with the fault rate under it.
+    assert cells[COLS.index("Errors / Unsupported")] == "1 / 0 25.0%"
     assert cells[COLS.index("In / Out tok")] == TOKENS_CELL
     assert cells[COLS.index("Queue / TTFT / Latency avg")] == LATENCY_CELL
     assert cells[COLS.index("Tok/s avg")] == SPEED_CELL
     # No runtime state exists for a test server, so the live columns are dashes — and the
     # windowed average is a real number beside them, not a replacement for them.
-    assert cells[COLS.index("TTFT / Latency (EWMA)")] == "— / —"
-    assert cells[COLS.index("Tok/s (EWMA)")] == "—"
+    assert cells[COLS.index("TTFT / Latency (ms)")] == "— / —"
+    assert cells[COLS.index("Tok/s (live)")] == "—"
     # Pin hit rate is over dispatches that *had* a pin (hit/renewed), so the `created` row — a
     # first turn with nothing to hit — does not count against it; warm-ready is over all served.
     assert cells[COLS.index("Pin · Warm")] == "100% / 67%"
@@ -264,7 +282,7 @@ def test_a_server_with_no_traffic_shows_zeroes_and_stays_visible():
     assert rows["dashboard"] == rows["servers"] == rows["analytics"]
     cells = rows["dashboard"]
     assert cells[COLS.index("Requests")] == "0"
-    assert cells[COLS.index("Errors")] == "0 —"          # no attempts → no rate to claim
+    assert cells[COLS.index("Errors / Unsupported")] == "0 / 0 —"  # no attempts → no rate to claim
     assert cells[COLS.index("In / Out tok")] == "0 / 0"
     # #216: an unmeasured speed says so instead of printing three dashes that could be read as
     # "this engine is slow" — and the tooltip states the gate it is short of.
@@ -282,7 +300,7 @@ def test_a_failed_probe_or_transport_failure_counts_even_at_status_zero():
     assert rows["dashboard"] == rows["servers"] == rows["analytics"]
     cells = rows["dashboard"]
     assert cells[COLS.index("Requests")] == "1"
-    assert cells[COLS.index("Errors")] == "1 100.0%"
+    assert cells[COLS.index("Errors / Unsupported")] == "1 / 0 100.0%"
     # A failed attempt is not served work, so nothing is averaged over it. Latencies keep their
     # dashes (there is no served dispatch to average); the speed column names the gate (#216).
     assert cells[COLS.index("Queue / TTFT / Latency avg")] == "— / — / —"
@@ -297,7 +315,7 @@ def test_out_of_queue_refusals_are_not_a_servers_count():
     for name, html in pages.items():
         cells = _row(html, info["a"])
         assert cells[COLS.index("Requests")] == "4", name   # the 503 row is not A's
-        assert cells[COLS.index("Errors")] == "1 25.0%", name
+        assert cells[COLS.index("Errors / Unsupported")] == "1 / 0 25.0%", name
     # The disabled server's row proves the same for a server whose only row is a failure.
     assert _row(pages["analytics"], info["c"])[COLS.index("Requests")] == "1"
     # REST keeps reporting the same counts, so an agent and a page agree.
@@ -309,23 +327,24 @@ def test_out_of_queue_refusals_are_not_a_servers_count():
     assert (entry["prompt_tokens"], entry["completion_tokens"]) == (3000, 300)
 
 
-def test_a_route_gap_is_the_servers_unsupported_column_not_its_error_count():
+def test_a_route_gap_is_the_servers_second_number_not_its_fault_count():
     """#234: an engine's "no such route" answer is that server's capability number, not a fault.
 
-    Server D served one request and was answered 404 once for a route it does not mount. Its Errors
-    column and error rate describe the served request only; the new column carries the gap, so an
-    operator reading the error column is not told a chat-only host is broken. REST reports the same
-    pair in both per-server views, so an agent and the page agree.
+    Server D served one request and was answered 404 once for a route it does not mount. #234's rule
+    is that the gap must never move the fault count or the rate an operator judges a machine by, and
+    #489 keeps that rule inside a single cell by printing `0 / 1`: the two are shown, never summed.
+    REST reports the same numbers in both per-server views, so an agent and the page agree.
     """
     info = _seed(uuid.uuid4().hex[:8])
     pages = _pages(info)
     for name, html in pages.items():
         cells = _row(html, info["d"])
         assert cells[COLS.index("Requests")] == "2", name      # both attempts are in the total
-        assert cells[COLS.index("Errors")] == "0 0.0%", name   # the gap moves neither count nor rate
-        assert cells[COLS.index("Unsupported")] == "1", name
-        # A server nobody asked for a missing route reads a zero, not a dash: this is measured.
-        assert _row(html, info["a"])[COLS.index("Unsupported")] == "0", name
+        # the gap moves neither the fault count nor the rate — only the number after the slash
+        assert cells[COLS.index("Errors / Unsupported")] == "0 / 1 0.0%", name
+        # A server nobody asked for a missing route reads `0` in that second place, not a dash: the
+        # window was measured, and it found no gap.
+        assert _row(html, info["a"])[COLS.index("Errors / Unsupported")] == "1 / 0 25.0%", name
     with TestClient(app) as c:
         _login(c)
         routing = next(s for s in c.get("/admin/api/v1/analytics/routing/servers?window=24h").json()

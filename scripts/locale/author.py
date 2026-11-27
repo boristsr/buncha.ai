@@ -1,0 +1,1031 @@
+"""The catalog author (#498): a Gemma translates the corpus, and code checks every answer.
+
+This replaces the word-substitution generator that wrote `locale/pir/messages.po` — `you`→`ye`,
+`cost`→`plunder`, and ~430 message ids hand-named into decoration groups so a substitution could not
+rename a column header. That was a glosser, not a translator: every rule was English→Pirate, so it
+could not serve a real language, and every wrapped page added bookkeeping to a list nobody enjoys
+maintaining. The maintainer's replacement brief was *"make it use the same LLM as the document rewriter
+with Gemma and have it rewrite all the English stuff for pirate in pirate style"*, with the condition
+that decided the design:
+
+> I expect that all future translations will also use an LLM workflow, so this will also test the same
+> workflow.
+
+So there is **one** author and it is locale-agnostic. Everything specific to Pirate — its voice, the
+terms that are not prose, its examples, its catalog header — is a `Brief` in `briefs.py`. A second
+language is a second brief, or no brief at all: a person's catalog is filled by a person, and this code
+stays out of it.
+
+Three guarantees, each the same one the deterministic generator was built to give, re-formed for a model:
+
+* **A person's finished entry is never overwritten.** An entry with a `msgstr` and no `fuzzy` flag is
+  left alone; a fuzzy one is Babel's guess about moved English and is re-authored from the id.
+  `--reauthor` is for a catalog whose author is this tool end to end.
+* **Nothing ships that a model should not have been trusted with.** Each answer is checked *without a
+  model*: every `%(name)s`, every tag and entity back byte-identical and in the same order, every
+  number kept, no markup invented, the technical terms this locale must not translate still present, a
+  label not grown into a paragraph. A failure is fed back and retried; a failure that survives the
+  retries leaves the entry as it was and is reported. A re-worded interpolation is a broken page, and
+  an entry that renders English is a locale switch that does not work.
+* **Nothing renders the English unchanged.** #388 made that the acceptance test for the whole locale,
+  and it is the rule that survives here while the decoration rule around it did not: the maintainer's
+  review of the first model output was *"No vessels in the fleet is fine. Yer Keys would be fine"*,
+  which frees the model to rename what a label names and to choose its own flavour. What it may not do
+  is say nothing.
+
+The model is `scripts/docwriter/gemma.py`'s — the same endpoint, the same key resolution, the same
+`--model auto` list-matching as the copy pass — and the span discipline is `scripts/docwriter/spans.py`'s:
+non-prose is lifted into `[[Pn]]` before the model sees a string and put back after, so a model cannot
+re-punctuate an interpolation. Batched, because 1,124 entries at one call each is a slow afternoon and
+five strings answer in under a second once the model is warm. Cached, because a run of that length
+*will* be interrupted, and an interrupted run that restarts from nothing is a run nobody finishes.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+from babel.messages.catalog import Catalog, Message
+from babel.messages.pofile import read_po, write_po
+
+from llm_router import i18n
+from scripts.docwriter import gemma
+from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded, numbers
+
+from . import briefs
+from . import extract as extract_mod
+
+REPO = Path(__file__).resolve().parents[2]
+# The translation cache. `.cache` is git-ignored, which is the right home for build state that is not a
+# secret: `/tmp` is wiped by a reboot and takes the run's work with it, and beside the code it would
+# dirty `git status` for the next `git add -A`. It is keyed on (model, brief, English source), so a
+# stale hit cannot masquerade as a fresh translation — see `Brief.fingerprint`.
+CACHE_DIR = REPO / ".cache" / "locale-author"
+# The wholesale gate on a cache file: bump it when a check gets **stricter** and every entry starts over.
+# It is the coarse half of the answer — `load_cache` also re-runs the current checks on each stored
+# answer, which is what makes it safe to leave this number alone when a check only widens what it
+# accepts. What it guards against either way is the same: a catalog reporting 100 % under checks it was
+# never put through.
+RULES_VERSION = "498.4"
+
+DEFAULT_BATCH = 16
+# A batch's worth of source characters. The corpus's longest id is 1,381 characters, and sixteen of
+# those is a call that runs for two minutes or runs out of room; the budget gives an oversized tooltip
+# its own call without slowing the hundred two-word labels around it.
+BATCH_CHARS = 2200
+# Rounds of ask → check → feed the reason back. Two is usually enough; a third catches a model that
+# answered the previous ask's numbering.
+ATTEMPTS = 3
+
+# What is not prose in a UI message id, and must come back byte-for-byte. Ordered, first match wins:
+#
+# * `<code>…</code>` as a **whole element**, because inside it is a literal the router accepts
+#   (`fastest`, `queue_wait_timeout_s`) and translating it tells a reader to submit something the form
+#   will refuse. `<em>` and `<strong>` are the opposite — their contents *are* the copy — so those keep
+#   only their tags protected, and the words between them stay the model's to flavour.
+# * entities, which are part of the sentence: `&#8220;` is the quote a tooltip is quoting, not markup
+#   to tidy away.
+# * gettext interpolation, numeric specs included, and the doubled `%` a literal percent is written as
+#   — `saves %(pct)s%%` is one id in which neither mark may move.
+# * every other tag with its attributes, which is what keeps `<a href="…">` and its `</a>` around the
+#   words the model reorders.
+_PROTECTED = re.compile(
+    r"<code[^>]*>.*?</code>"
+    r"|&[a-zA-Z]+;|&#\d+;"
+    r"|%\([A-Za-z_][A-Za-z0-9_]*\)[-+ #0]*\d*(?:\.\d+)?[sdifo]"
+    r"|%%"
+    r"|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?>"
+)
+_PLACEHOLDER_RE = re.compile(r"\[\[P(\d+)\]\]")
+
+# A line of the model's answer: `1. text`, `1) text`, `1: text`, `[1] text`, optionally bulleted. The
+# number is only accepted when it is the next one expected, which is what keeps a translation that
+# legitimately *begins* with a number — `24 hours, arrr` — from being read as line 24. A line with no
+# number is a continuation of the one above it: models wrap a long tooltip, and they did not mean to
+# insert a line break.
+_ANSWER_LINE = re.compile(r"^\s*(?:[-*]\s*)?\[?(\d+)\]?[).:\s]\s*(.*)$")
+
+
+class AuthorError(RuntimeError):
+    """The run cannot go on: no brief, no endpoint, or an answer that cannot be lined up."""
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One catalog entry to author. A plural entry is one unit carrying both English forms."""
+
+    msgid: str | tuple[str, str]
+    forms: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        return str(self.forms[0])
+
+
+@dataclass(frozen=True)
+class Line:
+    """One string to translate. A plural entry contributes two, always asked and answered together."""
+
+    unit: str
+    form: int
+    forms: int
+    raw: str
+    guarded: Guarded
+
+    @property
+    def source(self) -> str:
+        """The English with its non-prose spans lifted: what the model is shown."""
+        return self.guarded.prose
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The deterministic check's answer about one translation, markers still in place.
+
+    ``hard`` is what makes the *page* wrong: a lost interpolation, an invented tag, a dropped number.
+    ``soft`` is what makes the *locale* wrong: an entry that renders English, a column header grown
+    into a sentence. Both are retried with the reason, and both block the entry if the reason survives
+    — the split is for the report, not a licence to ship the soft half.
+    """
+
+    hard: tuple[str, ...] = ()
+    soft: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.hard and not self.soft
+
+    @property
+    def reasons(self) -> tuple[str, ...]:
+        return (*self.hard, *self.soft)
+
+
+def protect(text: str) -> Guarded:
+    """Lift every non-prose span out of ``text``, leaving ``[[Pn]]`` markers behind."""
+    if _PLACEHOLDER_RE.search(text):
+        raise AuthorError(f"a message id cannot carry a [[Pn]] marker of its own: {text!r}")
+    spans: list[str] = []
+
+    def _sub(match: re.Match[str]) -> str:
+        spans.append(match.group(0))
+        return PLACEHOLDER.format(index=len(spans) - 1)
+
+    return Guarded(prose=_PROTECTED.sub(_sub, text), spans=tuple(spans))
+
+
+def validate(line: Line, answer: str, brief: briefs.Brief) -> Verdict:
+    """The check on one model answer, in the shape it comes back: markers still in place.
+
+    The restore is part of the check, so a caller cannot get a passing verdict for text it is not
+    allowed to put in the catalog. Everything past the restore is :func:`check_pair`, which is also what
+    judges the committed catalog.
+    """
+    try:
+        restored = line.guarded.restore(answer)
+    except ValueError as exc:
+        # The wording matters because it goes back to the model as feedback: `missing [[P0]]` on its
+        # own reads like a formatting complaint, and the mistake it names is usually that the model
+        # wrote the literal text the marker stands for.
+        shape = ""
+        if "duplicated" in str(exc):
+            # What this actually looks like in practice, on a short fragment out of context: the model
+            # answering `engine: [[P0]] [[P0]] engine, arrr` — two candidate wordings, because it was
+            # not sure which one it liked. Naming that is worth a sentence; "put every marker back"
+            # does not tell it the second one was the problem.
+            shape = (
+                " A line that uses a marker twice reads as two answers written on one line: choose "
+                "one wording and give only that."
+            )
+        return Verdict(hard=(
+            f"the markers were not carried back: {exc}. Put every `[[Pn]]` the line was given into "
+            f"your answer for that line — not the text it stands for, and never one it did not have"
+            f"{shape}",
+        ))
+    return check_pair(line.raw, restored, brief)
+
+
+def _without_spans(source: str, text: str) -> str:
+    """``text`` with every protected span of ``source`` taken out of it.
+
+    The shape the markup-character comparison needs: it asks what the translator *authored*, so only the
+    spans the English licensed may be excused. Lifting whatever spans ``text`` happens to hold would
+    excuse an invented `<b>` — the exact thing the check exists to catch.
+    """
+    out = text
+    for span in dict.fromkeys(_PROTECTED.findall(source)):
+        out = out.replace(span, "")
+    return out
+
+
+def check_pair(source: str, translated: str, brief: briefs.Brief) -> Verdict:
+    """Every check on a translation that is already in the shape a page renders.
+
+    Split out of :func:`validate` because a *committed catalog* holds restored text, not the model's
+    marker-bearing answer, and it has to be judged by the same rules that decided which answers could
+    be written into it. Four separate guards over the shipped file each carried a copy of one rule, and
+    the copy for keep-terms had only one direction in it — which is how twelve entries, `Tokens` among
+    them, sat in a catalog at 100 % claiming `Tok/s` for a count. One implementation cannot do that.
+
+    ``source`` and ``translated`` are compared as bytes, so a protected span whose *contents* moved —
+    `<code>fastest</code>` rendered under a column that means cheapest — is a failure here even though
+    the tag count and order are perfect.
+    """
+    hard: list[str] = []
+    soft: list[str] = []
+
+    if not translated.strip():
+        hard.append("the answer is empty")
+    expected_spans = _PROTECTED.findall(source)
+    written_spans = _PROTECTED.findall(translated)
+    if expected_spans != written_spans:
+        # Order and count are a markup contract, not a preference: `<a href="…">` belongs to its
+        # `</a>`, and a `<code>` moved between two code spans tells a reader to submit something the
+        # router will refuse.
+        if sorted(written_spans) == sorted(expected_spans):
+            hard.append("protected spans moved out of order")
+        else:
+            lost = Counter(expected_spans) - Counter(written_spans)
+            added = Counter(written_spans) - Counter(expected_spans)
+            if lost:
+                hard.append(f"protected spans lost: {', '.join(sorted(lost))}")
+            if added:
+                hard.append(f"markup the line never had: {', '.join(sorted(added))}")
+
+    lost = numbers(source) - numbers(translated)
+    added = numbers(translated) - numbers(source)
+    if lost:
+        hard.append(f"numbers dropped: {', '.join(sorted(lost))}")
+    if added:
+        hard.append(f"numbers added: {', '.join(sorted(added))}")
+
+    lost_terms = {term for term in brief.keep_terms if term in source and term not in translated}
+    if lost_terms:
+        hard.append(f"terms to keep were translated: {', '.join(sorted(lost_terms))}")
+    # The other direction, and the one that actually bit: `Tokens` came back as `Tok/s, arrr`, and four
+    # tooltips that said "completion tokens" said "completion Tok/s". A term on the keep list is a unit
+    # or a product name — it is not prose, so it may not move in *either* direction. Putting one in
+    # where the English had none makes a column state a measurement it does not hold, which is the same
+    # class of failure as a number appearing out of nowhere, and checked the same way.
+    added_terms = {
+        term for term in brief.keep_terms
+        if term in translated and term not in source and not brief.may_introduce(source, term)
+    }
+    if added_terms:
+        hard.append(
+            f"terms the English never used appeared: {', '.join(sorted(added_terms))} — the English's "
+            "own wording for that idea is the wording to keep; the keep list is only for terms it used"
+        )
+
+    # Only the translator's own characters, which means both sides have the *source's* spans taken out
+    # rather than each side having whatever spans it happens to hold lifted. A `<` that came back from a
+    # `<strong>` the English declared is not markup anyone added; a `<b>` the translator wrote stays in
+    # the text to be seen, even though the span pattern would otherwise match it and tidy it away.
+    written = _without_spans(source, translated)
+    already = set(_without_spans(source, source))
+    added_markup = [c for c in MARKUP_CHARS if c in written and c not in already]
+    if added_markup:
+        hard.append(f"markup characters added: {' '.join(added_markup)}")
+
+    if translated == source:
+        soft.append("the answer is the English unchanged")
+    # A longer echo, and the one the identical rule cannot see: on a tooltip the model often writes the
+    # wording it was given *and* the wording it prefers, on two lines, and the answer parser joins them
+    # into one entry. The result is not identical to the English, sits inside the length budget for a
+    # sentence, and puts two paragraphs on a page. 60 characters is where "contains the whole source"
+    # stops being an accident: `Yer Olde Servers` contains `Servers`, and a units header flavoured as the
+    # register asks — `Tok/s (live), arrr` — contains `Tok/s (live)`.
+    if len(source) >= 60 and source in translated:
+        hard.append(
+            "the answer carries the English sentence as well as the translation — pick one wording and "
+            "give only that"
+        )
+    budget = brief.budget(source)
+    if len(translated) > budget:
+        soft.append(f"too long for what it is: {len(translated)} characters, limit {budget}")
+    return Verdict(hard=tuple(hard), soft=tuple(soft))
+
+
+def system_prompt(brief: briefs.Brief) -> str:
+    """The brief as the model reads it: its voice, the register of the lines, and the contract."""
+    kept = ""
+    if brief.keep_terms:
+        shortened = "; ".join(
+            f"`{term}` stands for “{gloss}”" for term, gloss in sorted(brief.abbreviations.items())
+        )
+        licence = (
+            f" {shortened} — where the English writes that out, you may use the short form. Every other "
+            if shortened
+            else " "
+        )
+        kept = (
+            "- Some words are **not prose**: "
+            + ", ".join(f"`{term}`" for term in sorted(brief.keep_terms))
+            + ". Where the English uses one, put it back exactly as written,"
+            + licence
+            + "and never where the English said something else: these name a specific measurement or a "
+            "product, so swapping one in for the words the English used re-labels what the page is "
+            "showing.\n"
+        )
+    return (
+        f"You translate an admin interface's copy from English into {brief.language}.\n\n"
+        "The style you are writing in:\n"
+        f"{brief.voice}\n\n"
+        "About the lines you are given:\n"
+        f"{brief.register}\n"
+        f"{kept}"
+        "- A line may carry `[[Pn]]` markers. Each one stands for text that is not yours — a value the "
+        "program fills in, a literal inside `<code>`, an HTML tag, an entity. Every marker in a line "
+        "must appear in your answer for that line exactly once, wherever it reads best, and never "
+        "invent one.\n"
+        "- Say exactly what the English says: add no facts, features, limits or claims, drop nothing, "
+        "keep every number.\n"
+        "- Answer with the numbered lines only: one per input line, the same numbering, no preamble, no "
+        "quotes around a line, no markdown fence. **One answer per line** — a fragment given out of "
+        "context may invite two candidate wordings, and picking between them is your job, not the "
+        "reader's.\n"
+    )
+
+
+def user_prompt(lines: Sequence[Line], brief: briefs.Brief, feedback: Sequence[str] = ()) -> str:
+    """The numbered ask, with each line's protected spans spelled out under it.
+
+    The legend is **inline per line**, and that placement is the whole point. A batch-wide legend
+    numbered across all sixteen lines — which is what this used to be — describes markers the line does
+    not contain, because `Guarded.restore` checks each answer against *that line's* spans and nothing
+    else: a model following the legend would place `[[P7]]` where line 11 asked for `[[P0]]`, and the
+    check that is supposed to protect the interpolation is the one that refuses it. Say what each line's
+    own markers stand for and both sides of the contract agree.
+    """
+    parts = [
+        f"Translate each numbered line below into {brief.language}. One answer line per input line, "
+        "with the same numbering.",
+    ]
+    if brief.examples:
+        parts.append(
+            "Lines already in the target style, so you can hear the register:\n"
+            + "\n".join(f"EN  {src}\n    {out}" for src, out in brief.examples)
+        )
+    parts.append(
+        "Lines, each with what its own markers stand for:\n"
+        + "\n".join(_render(index, line) for index, line in enumerate(lines, 1))
+    )
+    if feedback:
+        parts.append(
+            "An earlier answer for some of these lines was rejected for the reasons below. Do not "
+            "repeat those mistakes:\n" + "\n".join(f"- {one}" for one in feedback)
+        )
+    return "\n\n".join(parts)
+
+
+def _render(index: int, line: Line) -> str:
+    """One ask line, with its own protected spans and, for a plural form, which count it serves.
+
+    The count note goes in the same parenthetical as the markers rather than at the end of the line:
+    the corpus's plural ids run to 450 characters and a bracket after one is where a model stops
+    reading — and the failure it names is the model answering both forms with the same sentence, which
+    is exactly what a line that long invites.
+    """
+    notes: list[str] = []
+    if line.guarded.spans:
+        notes.append(", ".join(
+            f"{PLACEHOLDER.format(index=span_index)} = {span}"
+            for span_index, span in enumerate(line.guarded.spans)
+        ))
+    if line.forms > 1:
+        notes.append(
+            "form {} of {}: this is what the page prints when the count is {}, so carry the count in "
+            "the words — a flourish on the end is not a plural".format(
+                line.form + 1, line.forms, "ONE thing" if line.form == 0 else "more than one",
+            )
+        )
+    out = [f"{index}. {line.source}"]
+    if notes:
+        out.append(f"   ({'; '.join(notes)})")
+    return "\n".join(out)
+
+
+def parse_answer(content: str, expected: int) -> list[str]:
+    """The model's answer as ``expected`` strings, or :class:`AuthorError` when it does not line up.
+
+    Alignment is verified rather than assumed, because a batched ask fails silently: a model that skips
+    line 4 hands every entry below it its neighbour's translation, and nothing about the resulting
+    catalog looks wrong.
+    """
+    text = content.strip()
+    if text.startswith("```"):
+        _, _, rest = text.partition("\n")
+        text = rest.rsplit("```", 1)[0]
+    found: list[str] = []
+    for raw in text.splitlines():
+        match = _ANSWER_LINE.match(raw)
+        if match and int(match.group(1)) == len(found) + 1:
+            found.append(match.group(2).strip())
+        elif found:
+            found[-1] = f"{found[-1]} {raw.strip()}".strip()
+    if len(found) != expected:
+        raise AuthorError(
+            f"the answer had {len(found)} lines for {expected} lines asked, so it does not line up"
+        )
+    return [_clean(one) for one in found]
+
+
+def _clean(text: str) -> str:
+    for quote in ('"', "'", "`"):
+        if text.startswith(quote) and text.endswith(quote) and len(text) > 1:
+            text = text[1:-1].strip()
+    return text
+
+
+def translate_lines(
+    lines: Sequence[Line],
+    *,
+    brief: briefs.Brief,
+    base_url: str,
+    api_key: str,
+    model: str,
+    timeout: float,
+    client: httpx.Client | None = None,
+    feedback: Sequence[str] = (),
+) -> list[str]:
+    """One call, one answer per line, with the markers still in the answers."""
+    source_chars = sum(len(line.source) for line in lines)
+    try:
+        answer = gemma.complete(
+            "",
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            context=f"Interface copy for {brief.language}.",
+            timeout=timeout,
+            client=client,
+            system=system_prompt(brief),
+            # A truncated answer is not a translation of the last line, it is half of one, and
+            # `complete` refuses that rather than returning it. The budget is the source's own size
+            # plus the slack a target language takes.
+            max_tokens=min(gemma.DOCUMENT_MAX_TOKENS, max(160, int(source_chars * 1.4) + 120)),
+            user_prompt=user_prompt(lines, brief, feedback),
+            # Above the docwriter's 0.3, which is what a clarity pass wants and would make a flavour
+            # pass read as the original with two words changed — the exact outcome #498 replaced.
+            temperature=0.85,
+        )
+    except gemma.RewriteError as exc:
+        raise AuthorError(str(exc)) from exc
+    return parse_answer(answer, len(lines))
+
+
+def author_lines(
+    lines: Sequence[Line],
+    *,
+    brief: briefs.Brief,
+    base_url: str,
+    api_key: str,
+    model: str,
+    timeout: float,
+    client: httpx.Client | None = None,
+    attempts: int = ATTEMPTS,
+) -> tuple[list[str | None], list[tuple[str, ...]], int]:
+    """Translate a batch and check every answer.
+
+    Returns one entry per line — the translation, or None where nothing the model gave passed — the
+    reasons a line was refused, empty for the lines that passed, and the number of completions the
+    batch asked for. That third number is what the run reports as its cost: a batch that failed once
+    and settled on the retry is two calls, and a reader budgeting against a loaded endpoint has to see
+    the two, not the batch.
+    """
+    accepted: list[str | None] = [None] * len(lines)
+    reasons: dict[int, tuple[str, ...]] = {}
+    asked = 0
+    for _attempt in range(attempts):
+        pending = [index for index, text in enumerate(accepted) if text is None]
+        if not pending:
+            break
+        ask = [lines[index] for index in pending]
+        feedback = [
+            f"“{line.raw}” was refused: {'; '.join(reasons[index])}"
+            for index, line in zip(pending, ask, strict=True)
+            if index in reasons
+        ]
+        asked += 1
+        try:
+            answers = translate_lines(
+                ask, brief=brief, base_url=base_url, api_key=api_key, model=model,
+                timeout=timeout, client=client, feedback=feedback,
+            )
+        except AuthorError as exc:
+            for index in pending:
+                reasons[index] = (str(exc),)
+            continue
+        for index, line, answer in zip(pending, ask, answers, strict=True):
+            verdict = validate(line, answer, brief)
+            if verdict.ok:
+                accepted[index] = line.guarded.restore(answer)
+            else:
+                reasons[index] = verdict.reasons
+        _drop_mismatched_plurals(lines, accepted, reasons)
+    # The reasons a line gathered on the way to being accepted are not a property of the result: a caller
+    # reading them would report a refusal for an entry that is in the catalog.
+    return (accepted,
+            [reasons.get(index, ()) if accepted[index] is None else ()
+             for index in range(len(lines))],
+            asked)
+
+
+def plural_mismatch(sources: Sequence[str], texts: Sequence[str]) -> str | None:
+    """Why a plural entry's forms do not really differ, or None when they genuinely do.
+
+    Two shapes are worth refusing, and neither is visible from one form on its own:
+
+    * **The same sentence twice**, which is a locale that cannot say *more than one*;
+    * **the same sentence wearing two flourishes** — `… models …, yarrr` and `… models …, arrr` — which
+      passes the first test and still prints `1 models`. A decoration is not a plural, so the words the
+      English adds *only* in its plural form (`models` where the singular says `model`) may not appear in
+      the translation of the singular form. For a locale whose plural mechanism is not `-s`, the English
+      word simply never shows up in its own translation, and the rule is silent.
+    """
+    if len(sources) < 2 or len(texts) < 2:
+        return None
+    if len({str(one) for one in texts}) == 1:
+        return "both plural forms came back as the same sentence"
+    singular, plural = sources[0], sources[1]
+    english_plural_words = _words(plural) - _words(singular)
+    leaked = english_plural_words & _words(str(texts[0]))
+    if leaked:
+        return (
+            f"the singular form uses the plural word {', '.join(sorted(leaked))}: a flourish on "
+            "the end of both forms is not a plural"
+        )
+    return None
+
+
+def _drop_mismatched_plurals(
+    lines: Sequence[Line],
+    accepted: list[str | None],
+    reasons: dict[int, tuple[str, ...]],
+) -> None:
+    """Un-accept a plural pair whose two forms do not really differ, so it is asked again.
+
+    The rule is :func:`plural_mismatch`, which the committed catalog is also checked against; this is
+    the half that applies it while the answer is still in flight, where a refusal can be re-asked.
+    """
+    by_unit: dict[str, list[int]] = {}
+    for index, line in enumerate(lines):
+        if line.forms > 1:
+            by_unit.setdefault(line.unit, []).append(index)
+    for indexes in by_unit.values():
+        if any(accepted[index] is None for index in indexes):
+            continue
+        why = plural_mismatch([lines[i].raw for i in indexes], [str(accepted[i]) for i in indexes])
+        if why:
+            for index in indexes:
+                accepted[index] = None
+                reasons[index] = (why,)
+
+
+def _words(text: str) -> set[str]:
+    """The word tokens of ``text``, lowercased, ignoring interpolation and punctuation."""
+    return set(re.findall(r"[a-z]+", text.lower()))
+
+
+def pack(units: Sequence[Unit], *, count: int, chars: int) -> list[list[Line]]:
+    """Group entries into batches, with each plural entry's two forms kept in the same one.
+
+    Two budgets, because they bound two different things: `count` is how many lines the model has to
+    hold aligned, and `chars` is how long the call is. An oversized entry gets a batch of its own
+    rather than being dropped, which is the only way the corpus's 1,381-character tooltip gets
+    translated at all.
+    """
+    batches: list[list[Line]] = []
+    current: list[Line] = []
+    current_chars = 0
+    for unit in units:
+        lines = [
+            Line(unit=unit.key, form=index, forms=len(unit.forms), raw=form, guarded=protect(form))
+            for index, form in enumerate(unit.forms)
+        ]
+        size = sum(len(line.source) for line in lines)
+        if current and (len(current) + len(lines) > count or current_chars + size > chars):
+            batches.append(current)
+            current, current_chars = [], 0
+        current.extend(lines)
+        current_chars += size
+    if current:
+        batches.append(current)
+    return batches
+
+
+# --- the catalog side ----------------------------------------------------------------------------
+
+def cache_path(locale: str) -> Path:
+    return CACHE_DIR / f"{locale}.json"
+
+
+def _still_accepted(entry: dict[str, object], brief: briefs.Brief) -> bool:
+    """Whether a cached answer still passes the checks that are running now.
+
+    The version stamp and the brief fingerprint say an answer was produced by *this* ask. They cannot say
+    it satisfies *today's* judge, and a run that adds a check would otherwise write answers straight out
+    of the cache that the new check exists to refuse — a catalog reporting 100 % under rules it never
+    passed, which is #388's exemption-list failure in a different file. Re-running the checks on load is
+    pure arithmetic over a thousand short strings, so the cache cannot outrun the code; `RULES_VERSION`
+    stays as the cheap wholesale gate for a change the pair alone does not describe.
+    """
+    sources, texts = entry.get("src"), entry.get("out")
+    if not isinstance(sources, list) or not isinstance(texts, list) or len(sources) != len(texts):
+        return False
+    english, written = [str(one) for one in sources], [str(one) for one in texts]
+    if plural_mismatch(english, written):
+        return False
+    return all(not check_pair(one, other, brief).reasons
+               for one, other in zip(english, written, strict=True))
+
+
+def load_cache(locale: str, *, model: str, brief: briefs.Brief) -> dict[str, dict[str, object]]:
+    """Cached translations, minus anything not answering *this* brief or passing *this* judge."""
+    path = cache_path(locale)
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"cache   {path}: unreadable ({exc}); starting fresh", file=sys.stderr)
+        return {}
+    if (
+        payload.get("model") != model
+        or payload.get("brief") != brief.fingerprint()
+        or payload.get("rules") != RULES_VERSION
+    ):
+        print(
+            f"cache   {path}: from model {payload.get('model')!r} under a different style brief or "
+            f"an older set of checks ({payload.get('rules')!r}), so nothing in it is an answer to "
+            "this ask"
+        )
+        return {}
+    entries = payload.get("entries")
+    if not isinstance(entries, dict):
+        return {}
+    before = len(entries)
+    for key in [one for one, value in entries.items() if not _still_accepted(value, brief)]:
+        del entries[key]
+    if before - len(entries):
+        print(
+            f"cache   {path}: {before - len(entries)} of {before} answers the current checks refuse, so "
+            "they are asked again"
+        )
+    return entries
+
+
+def save_cache(locale: str, entries: dict[str, dict[str, object]], *, model: str,
+               brief: briefs.Brief) -> None:
+    path = cache_path(locale)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "locale": locale,
+                "model": model,
+                "brief": brief.fingerprint(),
+                "rules": RULES_VERSION,
+                "entries": entries,
+            },
+            ensure_ascii=False,
+            indent=1,
+        ) + "\n",
+        encoding="utf-8",
+    )
+
+
+def units_to_author(catalog: Catalog, *, reauthor: bool, only: str | None) -> list[Unit]:
+    """Every entry this run is to author: the unsettled ones, the fuzzy ones, and all of them with ``reauthor``.
+
+    An entry with a `msgstr` and no `fuzzy` flag is settled — a person's finished work — and is left
+    alone. That rule is #353's and it still binds: re-running after a page is wrapped must not destroy
+    a translation somebody else wrote. A fuzzy entry is Babel's guess that the English moved and it
+    carried an older translation across, so re-authoring it is the point. `reauthor` is for a catalog
+    this tool owns end to end, which is what lets a change of *flavour* reach the committed file instead
+    of only the strings added after it (#388).
+    """
+    units: list[Unit] = []
+    for message in catalog:
+        if not message.id:
+            continue
+        forms = message.id if isinstance(message.id, tuple) else (message.id,)
+        key = str(forms[0])
+        if only and only.lower() not in key.lower():
+            continue
+        if i18n.is_translated(message) and not reauthor:
+            continue
+        units.append(Unit(msgid=message.id, forms=tuple(str(form) for form in forms)))
+    return units
+
+
+@dataclass
+class Report:
+    """What one run did, and everything it refused."""
+
+    locale: str
+    model: str
+    total: int
+    settled: int
+    from_cache: int = 0
+    translated: int = 0
+    refused: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    # Completions the run actually asked for, retries included, not the number of batches: a batch that
+    # needed two goes is two calls to the endpoint, and that is the number a loaded fleet is measured on.
+    calls: int = 0
+    # Wall clock of the run, set by :func:`author_catalog` before it returns. `calls` alone cannot answer
+    # "how long did that take", and the gap between the two is the interesting part: a cold pass moves
+    # fast, while a warm pass over the same handful of refusals can spend most of its minutes queued
+    # behind the traffic it is itself putting on a loaded router.
+    elapsed_s: float = 0.0
+    # `(english, translation)` for what this run wrote, so a run can be read before it is committed.
+    # Capped: the point is a feel for the register on a `--dry-run`, not a copy of the catalog, which
+    # the diff already shows.
+    preview: list[tuple[str, str]] = field(default_factory=list)
+
+    PREVIEW_LINES = 12
+
+    def _clock(self) -> str:
+        """Wall clock, and what the run authored per minute of it.
+
+        Reported apart from ``calls`` because the two separate sharply. A cold pass over the corpus is
+        ~80 calls and moves along; a warm pass over 24 refusals asks less and can still take longer,
+        because most of its minutes go to waiting in a loaded router's queue behind the traffic the run
+        itself is offering. Throughput counts **entries this run authored**, not lines — a plural pair
+        is one entry asked as two lines — and leaves out cache hits, which are arithmetic rather than
+        endpoint work, so the figure is time the model actually spent.
+        """
+        whole = round(self.elapsed_s)  # `round` of a float is already an int
+        clock = f"{whole} s" if whole < 60 else f"{whole // 60} m {whole % 60:02d} s"
+        if self.elapsed_s <= 0 or not self.translated:
+            return f"wall clock {clock}; nothing new was authored, so the time went on asking"
+        return f"wall clock {clock}; {self.translated} authored at {self.translated * 60 / self.elapsed_s:.1f}/min of model time"
+
+    def show(self) -> None:
+        # `total` counts every id; `settled`, `from_cache` and `translated` are what this run did *not*
+        # have to author. What is left over was neither: the model refused it and the entry kept the
+        # text it already had. Coverage cannot see that — a catalog carrying an older run's translation
+        # still reports 100 % — so the run's own summary says it, and a refused entry is never a
+        # silent pass.
+        carried = self.total - self.settled - self.from_cache - self.translated
+        print(
+            f"{self.locale}: {self.total} ids, {self.settled} settled and left alone, "
+            f"{self.from_cache} from the cache, {self.translated} translated in {self.calls} call(s)"
+            + (f", {carried} refused and kept what they had" if carried else "")
+        )
+        print(f"        {self._clock()}")
+        for english, translated in self.preview:
+            print(f"     {english[:48]!r} → {translated[:90]!r}")
+        for key, reasons in self.refused:
+            print(f"  refused  {key[:70]!r}: {'; '.join(reasons)}", file=sys.stderr)
+
+
+def author_catalog(
+    locale: str,
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    reauthor: bool = False,
+    only: str | None = None,
+    limit: int | None = None,
+    batch: int = DEFAULT_BATCH,
+    chars: int = BATCH_CHARS,
+    timeout: float = gemma.DEFAULT_TIMEOUT_S,
+    client: httpx.Client | None = None,
+    write: bool = True,
+    report_path: Path | None = None,
+) -> Report:
+    """Translate one locale's catalog, write it, and say exactly what was refused."""
+    brief = briefs.brief_for(locale)
+    if brief is None:
+        raise AuthorError(
+            f"{locale} has no style brief, so nobody has said what its copy is meant to sound like. "
+            f"Write one in scripts/locale/briefs.py, or translate the catalog by hand: a model with no "
+            f"brief invents a register, which is worse than English."
+        )
+    catalog = _merged(locale, extract_mod.extract(), brief)
+    units = units_to_author(catalog, reauthor=reauthor, only=only)
+    total = len([message for message in catalog if message.id])
+    if limit is not None:
+        units = units[:limit]
+    started = time.monotonic()
+    report = Report(locale=locale, model=model, total=total, settled=total - len(units), refused=[])
+
+    cache = load_cache(locale, model=model, brief=brief)
+    todo: list[Unit] = []
+    for unit in units:
+        cached = cache.get(unit.key)
+        cached_out = cached.get("out") if isinstance(cached, dict) else None
+        if (
+            isinstance(cached_out, list)
+            and cached.get("src") == list(unit.forms)
+            and all(isinstance(one, str) and one.strip() for one in cached_out)
+        ):
+            _apply(catalog, unit, [str(one) for one in cached_out])
+            report.from_cache += 1
+        else:
+            todo.append(unit)
+
+    unit_by_key = {unit.key: unit for unit in todo}
+    # The report is opened before the first call, so an interrupted run leaves the half it got written
+    # rather than nothing — the same reason the cache exists.
+    report_file = None
+    if report_path is not None:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_file = report_path.open("w", encoding="utf-8")
+        report_file.write("english\ttranslation\n")
+    try:
+        for lines in pack(todo, count=batch, chars=chars):
+            accepted, reasons, asked = author_lines(
+                lines, brief=brief, base_url=base_url, api_key=api_key, model=model,
+                timeout=timeout, client=client,
+            )
+            report.calls += asked
+            by_unit: dict[str, list[tuple[int, Line, str | None]]] = {}
+            for index, (line, text) in enumerate(zip(lines, accepted, strict=True)):
+                by_unit.setdefault(line.unit, []).append((index, line, text))
+                if report_file is not None:
+                    report_file.write(f"{line.raw}\t{text or ''}\n")
+            for key, triples in by_unit.items():
+                unit = unit_by_key[key]
+                forms = [text for _index, _line, text in triples]
+                if len(forms) == len(unit.forms) and all(form and form.strip() for form in forms):
+                    written = [str(form) for form in forms]
+                    _apply(catalog, unit, written)
+                    cache[unit.key] = {"src": list(unit.forms), "out": written}
+                    report.translated += 1
+                    if len(report.preview) < Report.PREVIEW_LINES:
+                        report.preview.append((unit.forms[0], written[0]))
+                else:
+                    why = tuple(
+                        reason
+                        for index, _line, text in triples
+                        if text is None
+                        for reason in reasons[index]
+                    )
+                    report.refused.append((key, why or ("no answer passed the checks",)))
+            if report_file is not None:
+                report_file.flush()
+            if write:
+                # Saved after every batch, not only at the end. A run of ~70 calls over a live endpoint
+                # *will* be interrupted — that is what the cache is for — and a cache written once at the
+                # finish line caches nothing that a killed run did.
+                save_cache(locale, cache, model=model, brief=brief)
+    finally:
+        if report_file is not None:
+            report_file.close()
+
+    if write:
+        path = i18n.catalog_path(locale)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # A locale this run authored has nothing awaiting anyone's confirmation, and a fuzzy header on a
+        # catalog that reports 100 % is the combination `msgfmt` complains about (#353).
+        catalog.fuzzy = False
+        with path.open("wb") as handle:
+            write_po(handle, catalog, width=78)
+        save_cache(locale, cache, model=model, brief=brief)
+    # Set last on purpose: the catalog write and the cache save are part of what a run costs, and the
+    # figure a reader compares against "how long did that take" is the whole of it.
+    report.elapsed_s = time.monotonic() - started
+    return report
+
+
+def _apply(catalog: Catalog, unit: Unit, forms: Sequence[str]) -> None:
+    """Write one entry's forms into the catalog, and stop it claiming to await a person's confirmation."""
+    message: Message | None = catalog.get(unit.msgid)
+    if message is None:
+        raise AuthorError(f"{unit.msgid!r} vanished from the catalog mid-run")
+    message.flags.discard("fuzzy")
+    message.string = tuple(forms) if len(forms) > 1 else forms[0]
+
+
+def _merged(locale: str, pot: Catalog, brief: briefs.Brief) -> Catalog:
+    """This locale's catalog, with the freshly extracted pot merged into it.
+
+    `sync._load_or_create` does the same merge. It is not shared so the author can run against a locale
+    `sync` has never created — which is the state a new language is in the moment its brief is written.
+    `Catalog.update` inserts a message the catalog has never seen **by reference**, which is precisely
+    how Pirate once ended up holding another locale's strings (#353), so the template is copied first.
+    """
+    template = Catalog(project=pot.project, version=pot.version,
+                       msgid_bugs_address=pot.msgid_bugs_address)
+    for message in pot:
+        if message.id:
+            template[message.id] = message.clone()
+    path = i18n.catalog_path(locale)
+    if path.exists():
+        with path.open("rb") as handle:
+            catalog = read_po(handle, locale=locale)
+    else:
+        catalog = Catalog(locale=locale, project=pot.project, version=pot.version,
+                          msgid_bugs_address=pot.msgid_bugs_address)
+    # Owned by the brief on every run, not only at creation: the header is where the file says who
+    # authors it, and a header pointing at a generator that no longer exists is a licence to hand-edit
+    # something the next run will overwrite.
+    catalog.header_comment = brief.header_comment
+    catalog.update(template)
+    return catalog
+
+
+# --- the command ----------------------------------------------------------------------------------
+
+def _setting(*names: str) -> str | None:
+    """The first of these environment variables that is set.
+
+    `DOCWRITER_*` is read as the fallback because that is the endpoint this tool is asked to use — the
+    same Gemma the copy pass goes to, with the same key — so an operator who configured one should not
+    have to configure the second. `LOCALE_AUTHOR_*` wins, so a translation run can be aimed at a
+    different model without moving the copy pass.
+    """
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return value.strip()
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.locale.author",
+        description="Author a locale's catalog with a Gemma, and check every answer (#498).",
+    )
+    parser.add_argument("--locale", default=i18n.PSEUDO_LOCALE, help="the locale to author (default: pir)")
+    parser.add_argument("--model", default=_setting("LOCALE_AUTHOR_MODEL", "DOCWRITER_MODEL")
+                        or gemma.DEFAULT_MODEL,
+                        help="'auto' picks this endpoint's Gemma, as the docwriter does")
+    parser.add_argument("--base-url", default=_setting("LOCALE_AUTHOR_BASE_URL", "DOCWRITER_BASE_URL")
+                        or gemma.DEFAULT_BASE_URL, help="the OpenAI-compatible endpoint to ask")
+    parser.add_argument("--api-key", default=_setting("LOCALE_AUTHOR_API_KEY", "DOCWRITER_API_KEY"),
+                        help="a client key for the proxy surface, never an admin token")
+    parser.add_argument("--key-file", default=_setting("LOCALE_AUTHOR_KEY_FILE", "DOCWRITER_KEY_FILE"),
+                        help="read the key from this file instead of the environment")
+    parser.add_argument("--timeout", type=float,
+                        default=float(_setting("LOCALE_AUTHOR_TIMEOUT") or gemma.DEFAULT_TIMEOUT_S),
+                        help="keep this above the endpoint's queue_wait_timeout_s (600 s default)")
+    parser.add_argument("--batch", type=int, default=DEFAULT_BATCH, help="entries per call")
+    parser.add_argument("--only", default=None, help="author only entries containing this text")
+    parser.add_argument("--limit", type=int, default=None, help="author at most this many entries")
+    parser.add_argument("--reauthor", action="store_true",
+                        help="re-translate every entry, not only the unsettled ones")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="translate and report, but write neither catalog nor cache")
+    parser.add_argument("--report", default=None, metavar="PATH",
+                        help="also write an english/translation table here, for reading the run over")
+    args = parser.parse_args(argv)
+
+    api_key = args.api_key
+    if not api_key and args.key_file:
+        try:
+            api_key = Path(args.key_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            parser.error(f"--key-file {args.key_file}: {exc}")
+    if not api_key:
+        parser.error(
+            "no client key: pass --api-key or --key-file, or set LOCALE_AUTHOR_API_KEY "
+            "(DOCWRITER_API_KEY is read too)"
+        )
+
+    try:
+        model = gemma.resolve_model(args.base_url, api_key, args.model, args.timeout)
+    except gemma.RewriteError as exc:
+        print(f"author: {exc}", file=sys.stderr)
+        return 1
+    print(f"author  {args.locale} from {gemma.api_origin(args.base_url)} using {model}")
+    print(f"        {args.batch} entries per call, timeout {args.timeout:g}s, "
+          f"{'no write' if args.dry_run else 'writing the catalog'}")
+
+    try:
+        report = author_catalog(
+            args.locale,
+            base_url=args.base_url,
+            api_key=api_key,
+            model=model,
+            reauthor=args.reauthor,
+            only=args.only,
+            limit=args.limit,
+            batch=args.batch,
+            timeout=args.timeout,
+            write=not args.dry_run,
+            report_path=Path(args.report) if args.report else None,
+        )
+    except AuthorError as exc:
+        print(f"author: {exc}", file=sys.stderr)
+        return 1
+    report.show()
+    i18n.reset_catalog_cache()
+    coverage = i18n.coverage(args.locale)
+    print(f"        {coverage.translated}/{coverage.total} ({coverage.percent:.0f} % translated)")
+    return 1 if report.refused else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -391,14 +391,18 @@ async def get_speed(
 
     Each rate is the mean of the per-request rates, gated on at least `min_samples` served requests
     that produced one, so a lone sample never ranks a model. Every group reports its own confidence
-    (`samples`, `prefill_samples`, `decode_samples`, `output_samples`), and the payload reports the
-    window's start (`window_start`) and both gates, so a caller can tell "too little traffic" apart
-    from "traffic that generated nothing measurable". The three lists are ranked by sample count and
-    cut at the top 50 groups.
+    (`samples`, `prefill_samples`, `decode_samples`, `output_samples`, plus `prefill_measured` and
+    `prefill_cached_reported` for the prefill basis), and the payload reports the window's start
+    (`window_start`) and both gates, so a caller can tell "too little traffic" apart from "traffic
+    that generated nothing measurable". The three lists are ranked by sample count and cut at the top
+    50 groups.
 
     `min_text_tokens` (#216) is the completion-token floor a request must clear to count towards the
     decode or output rate at all: a probe reply of one token measures scheduling, not generation.
-    Prefill is unaffected — it is measured on the prompt, which even a probe sends in full. Decode
+    Prefill is unaffected by that gate — it is measured on the prompt, which even a probe sends in
+    full — but its numerator is the **uncached** prompt (#486): the tokens the engine had to compute,
+    not the ones it read back from its own prefix cache. An engine that reports no cached count is
+    measured on the whole prompt, which `prefill_cached_reported = 0` makes visible. Decode
     additionally needs a real generation window (latency beyond time to first token), which only a
     streamed request that reports usage provides; a non-streamed request leaves the decode rate
     unmeasured rather than reporting the whole request as generation time.

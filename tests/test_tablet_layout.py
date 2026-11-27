@@ -2,13 +2,15 @@
 
 The admin UI had one width breakpoint (`max-width: 640px`) and a content column capped at 720 px at
 every viewport, so an iPad at 768–1024 px got the desktop layout — the same column a 27-inch monitor
-gets — and the desktop layout is what breaks there: the shared 13-column per-server table squeezed
-instead of scrolling, and up to five stat tiles crammed across 720 px with their values wrapping.
+gets — and the desktop layout is what breaks there: the shared per-server table squeezed instead
+of scrolling (thirteen columns then, twelve since #489 merged the two failure columns), and up to
+five stat tiles crammed across 720 px with their values wrapping.
 
 Commit 1 pinned the width contract: the pages whose content is a wide table opt into a wider column,
 the scroll wrapper now has a rule that makes it do something, and the tablet band exists with the tile
 and graph behaviour in it. Commit 3 pins the **keep-list** the maintainer chose on this ticket
-(comment 7480): eight columns visible in the 641–1100 px band, five behind a tap-to-expand row.
+(comment 7480): the glance-at columns visible in the 641–1100 px band — eight of thirteen, now
+seven of twelve after #489 merged the two failure columns — and five behind a tap-to-expand row.
 
 Pinned here is the contract, not the rendering: what the markup carries, what the stylesheet hides and
 where, and that an expansion repeats its own column's values rather than restating them. How it *feels*
@@ -167,14 +169,20 @@ def test_the_phone_breakpoint_is_untouched():
 
 
 # --------------------------------------------------------------------------- #219 commit 3: the keep-list
-# The maintainer's decision on this ticket (comment 7480): eight columns a tablet reader glances at,
+# The maintainer's decision on this ticket (comment 7480): the columns a tablet reader glances at,
 # five behind a tap-to-expand row, in the order they sit in the table. Pinned as the exact labels the
 # table serves, because the label is what says which window a figure covers and which measurement it
-# is — `Tok/s avg (24 h)` and `Tok/s (EWMA)` are not interchangeable (#204).
-KEEP = ["Server", "Status", "Active / Queued", "Serving", "Requests (24 h)", "Errors (24 h)",
-        "Unsupported (24 h)", "Tok/s avg (24 h)"]
-EXPAND = ["In / Out tok (24 h)", "Queue / TTFT / Latency avg (ms)", "TTFT / Latency (EWMA ms)",
-          "Tok/s (EWMA)", "Pin · Warm"]
+# is — `Tok/s avg` and `Tok/s (live)` are not interchangeable (#204). #487 is what lets a label be
+# a name again: the window now sits in one statement above the table instead of on six headers.
+#
+# #219 settled the split at eight of thirteen. #489 merged the two failure columns into one cell, so a
+# reader now glances at seven of twelve; the split itself is unchanged, since the same five figures
+# you read deliberately are still behind the expand control, and the maintainer asked for the merge
+# knowing it takes a column away.
+KEEP = ["Server", "Status", "Active / Queued", "Serving", "Requests",
+        "Errors / Unsupported", "Tok/s avg"]
+EXPAND = ["In / Out tok", "Queue / TTFT / Latency avg (ms)", "TTFT / Latency (ms)",
+          "Tok/s (live)", "Pin · Warm"]
 
 # The three pages that render the shared per-server table, all on the same 24 h window so the labels
 # above have one meaning (#204: a page contributes only the window it measured).
@@ -250,7 +258,15 @@ class _StatsParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         cls = dict(attrs).get("class", "")
-        if tag == "tr":
+        if tag == "br" and self._text is not None:
+            # #489: the merged `Errors / Unsupported` heading is written on two lines. A line break is
+            # one space to a label comparison, so the break survives normalisation instead of gluing
+            # `Unsupported` to `(24 h)`. `br` is a void element — html.parser calls both handlers for
+            # it — so this increment pairs with the existing decrement and keeps the cell-depth
+            # counter, which decides when a cell's text stops being collected, honest.
+            self._text.append(" ")
+            self._depth += 1
+        elif tag == "tr":
             self._cells = []
             self.rows.append((cls, self._cells))
         elif tag in ("th", "td") and self._cells is not None:
@@ -328,12 +344,12 @@ def _expansion(html: str) -> str:
     return body.group(1)
 
 
-def test_the_header_carries_eight_kept_columns_and_five_to_expand():
+def test_the_header_carries_the_kept_columns_and_five_to_expand():
     """The keep-list is what a reader sees without tapping, so it is pinned column by column, in order."""
     with _seeded_client() as c:
         for path in STATS_PAGES:
             headers = _headers(c.get(path).text)
-            assert len(headers) == 13, f"{path}: the shared table gained or lost a column"
+            assert len(headers) == 12, f"{path}: the shared table gained or lost a column"
             kept = [label for label, cls in headers if "tablet-hide" not in cls]
             hidden = [label for label, cls in headers if "tablet-hide" in cls]
             assert kept == KEEP, path
@@ -341,7 +357,7 @@ def test_the_header_carries_eight_kept_columns_and_five_to_expand():
 
 
 def test_the_columns_are_hidden_by_width_and_not_by_the_template():
-    """Desktop and the phone band get the same markup: hiding is a stylesheet rule, so the thirteen
+    """Desktop and the phone band get the same markup: hiding is a stylesheet rule, so all twelve
     columns are served everywhere and only the tablet band takes five of them out of sight."""
     with _seeded_client() as c:
         for path in STATS_PAGES:
@@ -349,7 +365,7 @@ def test_the_columns_are_hidden_by_width_and_not_by_the_template():
             for label in EXPAND:
                 assert label in html, f"{path} dropped {label} from the served markup"
             cells = _data_rows(html)[0]
-            assert len(cells) == 13, f"{path}: a data row lost a cell as well as a header"
+            assert len(cells) == 12, f"{path}: a data row lost a cell as well as a header"
             assert sum(1 for tag, cls, _ in cells if "tablet-hide" in cls) == 5, path
 
 
@@ -369,7 +385,7 @@ def test_the_band_hides_the_five_and_shows_the_expand_row():
 
 
 def test_the_phone_band_gains_no_part_of_the_keep_list():
-    """Below 641 px the table already scrolls and shows all thirteen columns (comment 7480)."""
+    """Below 641 px the table already scrolls and shows all twelve columns (comment 7480)."""
     css = _css(TestClient(app))
     phone = _media_bodies(css, "@media (max-width: 640px)")
     assert len(phone) == 2, "the phone block the ticket quotes is not the one it was written in"

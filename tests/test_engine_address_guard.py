@@ -616,7 +616,9 @@ def test_the_settings_copy_says_the_address_guard_is_a_separate_cause():
     from llm_router import settings_catalog
 
     help_text = settings_catalog.POSTURE_HELP[KEY]
-    assert "#289" in help_text
+    # #289's half of the story, in the sentence itself rather than as a citation: the address is asked
+    # again after the save, and a row it moved out of routing is not this switch's to restore.
+    assert "asked again on every health cycle" in help_text
     assert "does not bring it back" in help_text
 
 

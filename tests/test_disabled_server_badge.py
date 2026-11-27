@@ -319,10 +319,10 @@ def test_the_legend_says_what_the_badge_means():
             assert "out of rotation and who stopped it" in body, path
             assert "<strong>disabled</strong> is its owner's switch" in body, path
             assert "<strong>guard off</strong> the private-engine URL" in body, path
-            assert "<strong>address off</strong> the engine-address guard (#289)" in body, path
+            assert "<strong>address off</strong> the engine-address guard" in body, path
             # The sentence that keeps the two statements apart: a disabled engine still reads online,
             # because disabling is not a connection cut (#245).
-            assert "disabling is not a connection cut (#245, #348)" in body, path
+            assert "disabling is not a connection cut" in body, path
 
 
 # --------------------------------------------------------------------------- the poll
@@ -412,7 +412,7 @@ def test_a_grantee_sees_the_badge_and_still_not_the_owners_figures():
     assert _badge(body, sid)["label"] == "disabled"
     assert "not shown to you" in body                    # capacity and load stay withheld (#206)
     assert "*" in body                                   # and the windowed cells read `*`, not zero
-    assert peer_name not in body                         # not even who owns it (#206)
+    assert peer_name in body                             # #489: the owner's name is the grantee's
 
 
 def test_the_flag_stays_out_of_both_withheld_field_lists():

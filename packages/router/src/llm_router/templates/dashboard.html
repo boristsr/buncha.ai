@@ -26,15 +26,15 @@
   <section class="stats" id="live-state">
     {# #206: a server shared with the viewer reports no live state, so for a non-admin these
        tiles are the load on the servers they own — stated rather than implied. #}
-    <div class="stat" title="Requests the engines are answering right now, against each server's concurrency cap. Not a windowed count: it is the scheduler's live state, refreshed by the poll rather than by a reload (#115, #120).">
+    <div class="stat" title="Requests the engines are answering right now, against each server's concurrency cap. Not a windowed count: it is the scheduler's live state, refreshed by the poll rather than by a reload.">
       <span class="stat-value" id="live-active-total">{{ live_active }}</span>
       <span class="stat-label">{% trans %}Requests in flight{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
-    <div class="stat" title="Requests the router is holding a slot for but has not dispatched yet: waiting behind a server's concurrency cap or a warm-model gate (#103). This is queue depth, not queue wait — the wait itself is the Avg latency tiles below and the Wait column on the Requests page.">
+    <div class="stat" title="Requests the router is holding a slot for but has not dispatched yet: waiting behind a server's concurrency cap or a warm-model gate. This is queue depth, not queue wait — the wait itself is the Avg latency tiles below and the Wait column on the Requests page.">
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
       <span class="stat-label">{% trans %}Requests queued{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
-    <div class="stat" title="Realtime sockets open right now (#270). Not scheduler state: an idle session holds no slot and queues nothing, so the two tiles beside it can read 0 while a key is holding several sockets open — and every turn one of them later asks for takes a slot for its whole duration. Refused at the handshake past `realtime_max_sessions_per_key` (and `realtime_max_sessions_per_ip` when set).">
+    <div class="stat" title="Realtime sockets open right now. Not scheduler state: an idle session holds no slot and queues nothing, so the two tiles beside it can read 0 while a key is holding several sockets open — and every turn one of them later asks for takes a slot for its whole duration. Refused at the handshake past `realtime_max_sessions_per_key` (and `realtime_max_sessions_per_ip` when set).">
       <span class="stat-value" id="live-realtime-total">{{ live_realtime }}</span>
       <span class="stat-label">{% trans %}Realtime sessions{% endtrans %}{% if not user.is_admin %} {% trans %}from your keys{% endtrans %}{% endif %}</span>
     </div>
@@ -50,23 +50,23 @@
   {% endif %}
 
   <section class="stats">
-    <div class="stat" title="Every attempt logged in the last 24 hours, failures included, and out-of-queue refusals included (#133). A request that failed over logs one row per engine attempt, so this counts attempts rather than client calls (#66).">
+    <div class="stat" title="Every attempt logged in the last 24 hours, failures included, and out-of-queue refusals included. A request that failed over logs one row per engine attempt, so this counts attempts rather than client calls.">
       <span class="stat-value">{{ stats.total | nsep }}</span>
       <span class="stat-label">{% trans %}Requests (24h){% endtrans %}</span>
     </div>
-    <div class="stat" title="Failed attempts inside the same 24 hours that are somebody's fault — a slice of the Requests tile beside it, never an addition to it. Includes a transport failure where the engine never answered (#125) and refusals the router made before choosing a server (#133). An engine's &quot;no such route&quot; answer is not here; it is the tile beside it (#234).">
+    <div class="stat" title="Failed attempts inside the same 24 hours that are somebody's fault — a slice of the Requests tile beside it, never an addition to it. Includes a transport failure where the engine never answered and refusals the router made before choosing a server. An engine's &quot;no such route&quot; answer is not here; it is the tile beside it.">
       <span class="stat-value">{{ stats.errors | nsep }}</span>
       <span class="stat-label">{% trans %}Errors (24h){% endtrans %}</span>
     </div>
-    <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router failed over to a server that could answer and did not mark that host unhealthy for it (#234). Also a slice of the Requests tile, and excluded from the error rate beside it.">
+    <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object. The router failed over to a server that could answer and did not mark that host unhealthy for it. Also a slice of the Requests tile, and excluded from the error rate beside it.">
       <span class="stat-value">{{ stats.unsupported | nsep }}</span>
       <span class="stat-label">{% trans %}Unsupported routes (24h){% endtrans %}</span>
     </div>
-    <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals (#133) moves this too, even though no engine failed. Route gaps are out of the numerator (#234), so a fleet asked for a route it lacks does not read as a failing fleet.">
+    <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals moves this too, even though no engine failed. Route gaps are out of the numerator, so a fleet asked for a route it lacks does not read as a failing fleet.">
       <span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span>
       <span class="stat-label">{% trans %}Error rate{% endtrans %}</span>
     </div>
-    <div class="stat" title="Mean of the engine-side total time over every logged row in the window that recorded one, failures included — a failed attempt keeps the latency it did reach. The per-server table beside it averages served requests only, so the two numbers are not the same measurement (#204). Queue wait is not inside this (#211).">
+    <div class="stat" title="Mean of the engine-side total time over every logged row in the window that recorded one, failures included — a failed attempt keeps the latency it did reach. The per-server table beside it averages served requests only, so the two numbers are not the same measurement. Queue wait is not inside this.">
       <span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span>
       <span class="stat-label">{% trans %}Avg latency (ms){% endtrans %}</span>
     </div>
@@ -77,15 +77,15 @@
     {# #201: the token group. Cached/uncached input alone cannot price a window — output was
        already summed by analytics.summary() but never rendered here, so all four numbers plus
        their sum are shown, following the #112 separator convention. #}
-    <div class="stat" title="Prompt tokens the engines reported for the window (#201). An engine that reported no usage contributes nothing, so a busy window of engines without usage reporting reads low rather than wrong.">
+    <div class="stat" title="Prompt tokens the engines reported for the window. An engine that reported no usage contributes nothing, so a busy window of engines without usage reporting reads low rather than wrong.">
       <span class="stat-value">{{ stats.prompt_tokens | nsep }}</span>
       <span class="stat-label">{% trans %}Input (24h){% endtrans %}</span>
     </div>
-    <div class="stat" title="Of those prompt tokens, the ones an engine said it served from its own prompt cache (#66). It is a slice of the Input tile beside it, never extra volume. A window of engines that publish no cache counter reads 0 here, which is unknown rather than nothing cached (#159).">
+    <div class="stat" title="Of those prompt tokens, the ones an engine said it served from its own prompt cache. It is a slice of the Input tile beside it, never extra volume. A window of engines that publish no cache counter reads 0 here, which is unknown rather than nothing cached.">
       <span class="stat-value">{{ stats.cached_tokens | nsep }}</span>
       <span class="stat-label">{% trans %}Cached input (24h){% endtrans %}</span>
     </div>
-    <div class="stat" title="The Input tile minus the cached tile — the prompt the engine had to compute. It is only as good as the cache counter above it: where no engine reports one, the whole prompt lands here, so a 0 cached tile and an Input-sized Uncached tile mean no reporting, not a cache miss (#66).">
+    <div class="stat" title="The Input tile minus the cached tile — the prompt the engine had to compute. It is only as good as the cache counter above it: where no engine reports one, the whole prompt lands here, so a 0 cached tile and an Input-sized Uncached tile mean no reporting, not a cache miss.">
       <span class="stat-value">{{ stats.uncached_tokens | nsep }}</span>
       <span class="stat-label">{% trans %}Uncached input (24h){% endtrans %}</span>
     </div>
@@ -103,8 +103,7 @@
   <figure class="graph" id="hour-graph">{{ graph_svg | safe }}</figure>
   <p class="muted graph-legend">
     {% trans trimmed %}Bars: requests per minute (red = faults, amber = attempts an engine answered "no
-    such route" to, which the router failed over rather than treating as a failure of that server
-    (#234)) · dashed line: mean latency, own scale · minute buckets include the current (partial)
+    such route" to, which the router failed over rather than treating as a failure of that server) · dashed line: mean latency, own scale · minute buckets include the current (partial)
     minute.{% endtrans %}
   </p>
 
@@ -126,11 +125,11 @@
   <h2>{% trans %}Model speeds{% endtrans %}</h2>
   <p class="muted">
     {% trans trimmed %}<em>Tok/s avg</em> is this model's mean per-request rate on that server over the
-    last {{ speed_hours }} h, written prefill / decode / output — the same figures the Servers and
+    last {{ speed_hours }} h, written prefill / decode — the same figures the Servers and
     Models pages quote. <em>Served</em> counts the requests it answered in that window: with fewer than
     {{ speed_min_samples }} of them the row reads <em>cold</em> instead of a speed, and <em>no text</em>
     when fewer than that many of those replies generated at least {{ speed_min_text_tokens }} tokens —
-    a shorter reply measures scheduling, not generation (#216). Neither is a zero: a measured rate
+    a shorter reply measures scheduling, not generation. Neither is a zero: a measured rate
     prints as a number.{% endtrans %}
   </p>
   {% if model_speeds %}
@@ -138,10 +137,10 @@
     <table class="data model-speeds">
       <thead>
         <tr>
-          <th title="The model id a client pastes — the server's name, a slash, then the model (#207). A model on two servers is two rows here, because the two machines are not comparable.">{% trans %}Model{% endtrans %}</th>
+          <th title="The model id a client pastes — the server's name, a slash, then the model. A model on two servers is two rows here, because the two machines are not comparable.">{% trans %}Model{% endtrans %}</th>
           <th title="Which engine served it. Speed is measured per server, not per model, so the same model reads differently on each machine offering it.">{% trans %}Server{% endtrans %}</th>
-          <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than `cold` (#216).">{% trans %}Served{% endtrans %} ({{ speed_hours }} h)</th>
-          <th class="num" title="The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216).">{% trans %}Tok/s avg{% endtrans %} ({{ speed_hours }} h)</th>
+          <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than `cold`.">{% trans %}Served{% endtrans %} ({{ speed_hours }} h)</th>
+          <th class="num" title="The mean of each served request's own rate, written prefill / decode. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number.>{% trans %}Tok/s avg{% endtrans %} ({{ speed_hours }} h)</th>
         </tr>
       </thead>
       <tbody>
@@ -165,13 +164,13 @@
     <table class="data">
       <thead>
         <tr>
-          <th title="When the attempt was logged, in UTC; your browser rewrites it to local time once JavaScript runs (#40).">{% trans %}Time{% endtrans %}</th>
+          <th title="When the attempt was logged, in UTC; your browser rewrites it to local time once JavaScript runs.">{% trans %}Time{% endtrans %}</th>
           <th title="The model id as the client asked for it, before the router resolved it.">{% trans %}Model{% endtrans %}</th>
           <th title="The engine this attempt ran on, named where you can see that server's name; the id is always shown. An em dash means no server was chosen for this attempt.">{% trans %}Server{% endtrans %}</th>
-          <th title="The HTTP status this attempt ended with. A 0 is a transport failure — the engine never answered — not a status a client saw (#125).">{% trans %}Status{% endtrans %}</th>
-          <th title="The router's classification of the failure (#125): `upstream_5xx`, `upstream_4xx`, `transport_error`, `warm_probe_failed`, or an out-of-queue refusal class (#133). An em dash means the attempt succeeded.">{% trans %}Error class{% endtrans %}</th>
-          <th title="The engine's own time for this attempt, from dispatch to the completed response. This summary page leaves out the queue wait and the warm-handoff load window — the Requests page shows all three, and they add up to what the client waited (#211).">{% trans %}Latency{% endtrans %}</th>
-          <th title="Prompt and completion tokens as the engine reported them; an em dash means it reported none, which is not a zero (#159).">{% trans %}In / Out tok{% endtrans %}</th>
+          <th title="The HTTP status this attempt ended with. A 0 is a transport failure — the engine never answered — not a status a client saw.">{% trans %}Status{% endtrans %}</th>
+          <th title="The router's classification of the failure: `upstream_5xx`, `upstream_4xx`, `transport_error`, `warm_probe_failed`, or an out-of-queue refusal class. An em dash means the attempt succeeded.">{% trans %}Error class{% endtrans %}</th>
+          <th title="The engine's own time for this attempt, from dispatch to the completed response. This summary page leaves out the queue wait and the warm-handoff load window — the Requests page shows all three, and they add up to what the client waited.">{% trans %}Latency{% endtrans %}</th>
+          <th title="Prompt and completion tokens as the engine reported them; an em dash means it reported none, which is not a zero.">{% trans %}In / Out tok{% endtrans %}</th>
           <th title="Whether the reply came back as a stream. A streamed request's latency is measured to its last chunk, so a long reply is not necessarily a slow engine.">{% trans %}Streamed{% endtrans %}</th>
         </tr>
       </thead>

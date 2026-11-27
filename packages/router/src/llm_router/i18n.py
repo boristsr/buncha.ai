@@ -6,8 +6,8 @@ something like chinese and other languages will eventually use."* So the mechani
 ordinary one — Babel extraction, one `.po` per locale, gettext lookup at render — and Pirate is only
 its first committed catalog. Nothing translates English text at request time by transforming it: a
 render-time transform would bypass extraction, catalogs, translator tooling and the coverage metric,
-which is the half of the pipeline Chinese needs (`scripts/locale/gen_pirate.py` runs at authoring
-time, and a browser asking for `pir` reads an ordinary catalog).
+which is the half of the pipeline Chinese needs (`scripts/locale/author.py` translates a catalog at
+authoring time, and a browser asking for `pir` reads an ordinary catalog).
 
 Four rules this module is built around:
 
@@ -150,7 +150,7 @@ def is_translated(message: Any) -> bool:
     """Whether one catalog entry carries text in **every form the render would ask it for**.
 
     One question, five askers: `load_catalog` and `coverage` here, and `scripts/locale/sync.py`'s
-    identity filler and `scripts/locale/gen_pirate.py`'s `fill` / `unhandled` at authoring time. They
+    identity filler and `scripts/locale/author.py`'s todo list and coverage check at authoring time. They
     each wrote their own `bool(message.string)`, and for the corpus's first plural site that shared
     test was wrong in the one direction that hides itself: Babel hands a message id nobody has
     translated yet the string `("", "")`, and **a tuple of two empty strings is truthy**. The entry

@@ -227,6 +227,8 @@ def complete(
     system: str | None = None,
     max_tokens: int | None = None,
     block: bool = False,
+    user_prompt: str | None = None,
+    temperature: float = 0.3,
 ) -> str:
     """The rewritten text (placeholders intact), or :class:`RewriteError`.
 
@@ -236,8 +238,20 @@ def complete(
 
     ``model="auto"`` is resolved against the endpoint's own ``/v1/models`` here rather than in the CLI, so
     the value a caller passes always names this endpoint.
+
+    ``user_prompt`` replaces the prompt builder wholesale, for a caller that needs the *same call* —
+    model, guard against a truncated answer, the wrapper a chat model tends to add stripped off — with a
+    different ask shape. That is what `scripts/locale/author.py` does: it translates a numbered batch of
+    UI strings, which is neither the node brief nor the document brief. ``prose``, ``context`` and
+    ``feedback`` are then the caller's business and go unused.
+
+    ``temperature`` defaults to the docwriter's 0.3, which is what a clarity pass wants and what every
+    existing call gets. A flavour pass wants something above it: the same rewrite at 0.3 reads as the
+    original with two words changed, which is exactly the outcome #498 replaced.
     """
-    prompt = build_block_prompt if block else build_user_prompt
+    if user_prompt is None:
+        build = build_block_prompt if block else build_user_prompt
+        user_prompt = build(prose, context, max_words, feedback)
     if max_tokens is None:
         max_tokens = DOCUMENT_MAX_TOKENS if block else DEFAULT_MAX_TOKENS
     own = client is None
@@ -248,9 +262,9 @@ def complete(
             "model": model,
             "messages": [
                 {"role": "system", "content": system or (DOCUMENT_SYSTEM_PROMPT if block else SYSTEM_PROMPT)},
-                {"role": "user", "content": prompt(prose, context, max_words, feedback)},
+                {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0.3,
+            "temperature": temperature,
             "max_tokens": max_tokens,
         }
         response = http.post(

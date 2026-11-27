@@ -182,7 +182,7 @@ def test_the_knob_is_runtime_editable_labelled_and_helped():
     help_text = SETTING_MEANINGS["signup_ip_limit_per_min"]
     assert "429" in help_text and "Retry-After" in help_text
     assert "token back" in help_text  # the refund, which is what keeps an office exit safe
-    assert "#290" in help_text
+    assert "no identity exists yet" in help_text  # why the cap is per address, not per username
 
 
 def test_the_page_puts_it_in_the_security_card_not_the_catch_all():

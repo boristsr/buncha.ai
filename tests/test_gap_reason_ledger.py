@@ -207,7 +207,7 @@ def test_the_requests_page_names_the_reason_beside_the_error_class():
         page = c.get("/requests?window=1").text
 
     # The header explains the column, because a bare `route_answered` means nothing to an operator.
-    assert "Why this host was asked for a route it does not mount (#234)" in page
+    assert "Why this host was asked for a route it does not mount" in page
     for word in sorted(GAP_REASONS):
         assert f"`{word}`" in page, f"the tooltip skips {word}"
 

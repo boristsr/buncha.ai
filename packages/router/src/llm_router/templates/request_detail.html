@@ -13,7 +13,7 @@
 
   {% if row.masked %}
     <div class="flash flash-info">
-      {% trans trimmed %}This is another account's request that ran on a server you own (#206). Its timings and token counts are yours — that is your load — and the account and key behind it are not, so neither is named here.{% endtrans %}
+      {% trans trimmed %}This is another account's request that ran on a server you own. Its timings and token counts are yours — that is your load — and the account and key behind it are not, so neither is named here.{% endtrans %}
     </div>
   {% endif %}
 
@@ -33,7 +33,7 @@
       <tr>
         <th>{% trans %}Route gap reason{% endtrans %}</th>
         <td>{{ row.gap_reason }}
-          <div class="hint">{% trans trimmed %}Why the router asked this host for a route it does not mount (#234).{% endtrans %}</div>
+          <div class="hint">{% trans trimmed %}Why the router asked this host for a route it does not mount.{% endtrans %}</div>
         </td>
       </tr>
     {% endif %}
@@ -41,7 +41,7 @@
       <tr>
         <th>{% trans %}Admission note{% endtrans %}</th>
         <td><code>{{ row.admission_note }}</code>
-          <div class="hint">{% trans trimmed %}Which hosts admission ruled out on the way to this refusal, as <code>server_id:reason</code> pairs (#341). This is the column that answers "why was nothing available", and it is written on refusal rows only.{% endtrans %}</div>
+          <div class="hint">{% trans trimmed %}Which hosts admission ruled out on the way to this refusal, as <code>server_id:reason</code> pairs. This is the column that answers "why was nothing available", and it is written on refusal rows only.{% endtrans %}</div>
         </td>
       </tr>
     {% endif %}
@@ -76,7 +76,7 @@
     <tr>
       <th>{% trans %}Server{% endtrans %}</th>
       <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}
-        {% if row.server_id is none and row.error_class %}<div class="hint">{% trans trimmed %}No server: the router answered this attempt itself, before choosing one (#133).{% endtrans %}</div>{% endif %}
+        {% if row.server_id is none and row.error_class %}<div class="hint">{% trans trimmed %}No server: the router answered this attempt itself, before choosing one.{% endtrans %}</div>{% endif %}
       </td>
     </tr>
     <tr>
@@ -94,7 +94,7 @@
     <tr>
       <th>{% trans %}Load window{% endtrans %}</th>
       <td>{{ row.warm_gate_ms | nsep }} ms
-        <div class="hint">{% trans trimmed %}The warm gate on a single-model machine: slot acquired to dispatch, with the slot held the whole time (#211). An em dash means no gate ran; 0 means the model was already resident.{% endtrans %}</div>
+        <div class="hint">{% trans trimmed %}The warm gate on a single-model machine: slot acquired to dispatch, with the slot held the whole time. An em dash means no gate ran; 0 means the model was already resident.{% endtrans %}</div>
       </td>
     </tr>
     <tr>
@@ -104,7 +104,7 @@
     <tr>
       <th>{% trans %}Total{% endtrans %}</th>
       <td>{{ row.latency_ms | nsep }} ms
-        <div class="hint">{% trans trimmed %}Wait, load and total are three consecutive windows, so they add up to what the client waited (#211).{% endtrans %}</div>
+        <div class="hint">{% trans trimmed %}Wait, load and total are three consecutive windows, so they add up to what the client waited.{% endtrans %}</div>
       </td>
     </tr>
   </table>
@@ -116,7 +116,7 @@
       <td>{{ row.prompt_tokens | nsep }}
         ({% trans %}cached{% endtrans %} {{ row.cached_tokens | nsep }} /
          {% trans %}uncached{% endtrans %} {{ row.uncached_tokens | nsep }})
-        <div class="hint">{% trans trimmed %}An em dash means the engine reported nothing, which is never read as a zero (#159).{% endtrans %}</div>
+        <div class="hint">{% trans trimmed %}An em dash means the engine reported nothing, which is never read as a zero.{% endtrans %}</div>
       </td>
     </tr>
     <tr><th>{% trans %}Out{% endtrans %}</th><td>{{ row.completion_tokens | nsep }}</td></tr>
@@ -131,7 +131,7 @@
     <tr><th>{% trans %}Model state{% endtrans %}</th><td>{{ row.model_status or '—' }}</td></tr>
   </table>
 
-  <h2>{% trans %}Shared-backlog shadow{% endtrans %} (#315, #397)</h2>
+  <h2>{% trans %}Shared-backlog shadow{% endtrans %}</h2>
   {% if row.backlog_verdict %}
     <table class="data kv">
       <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.backlog_verdict }}</td></tr>
@@ -150,7 +150,7 @@
       <tr>
         <th>{% trans %}Could it start there?{% endtrans %}</th>
         <td>{{ row.backlog_alt_startable or '—' }}
-          <div class="hint">{% trans trimmed %}What this machine could actually have done with the preferred model — <code>resident</code>, <code>loading</code>, <code>loadable</code>, <code>held</code>, <code>refused</code> or <code>unknown</code> (#397). It is the difference between a machine that was under-used and one that was idle for a reason, and it is recorded, never acted on.{% endtrans %}</div>
+          <div class="hint">{% trans trimmed %}What this machine could actually have done with the preferred model — <code>resident</code>, <code>loading</code>, <code>loadable</code>, <code>held</code>, <code>refused</code> or <code>unknown</code>. It is the difference between a machine that was under-used and one that was idle for a reason, and it is recorded, never acted on.{% endtrans %}</div>
         </td>
       </tr>
       <tr>
@@ -161,10 +161,10 @@
       </tr>
     </table>
   {% else %}
-    <p class="muted">{% trans trimmed %}Not evaluated for this attempt: the switch is off, nothing was waiting anywhere in the fleet when this slot freed, the request took a slot without queueing, or the row predates #315. Absent is not "the two queues agree".{% endtrans %}</p>
+    <p class="muted">{% trans trimmed %}Not evaluated for this attempt: the switch is off, nothing was waiting anywhere in the fleet when this slot freed, the request took a slot without queueing, or the row was written before this was recorded. Absent is not "the two queues agree".{% endtrans %}</p>
   {% endif %}
 
-  <h2>{% trans %}Eviction shadow{% endtrans %} (#344)</h2>
+  <h2>{% trans %}Eviction shadow{% endtrans %}</h2>
   {% if row.shadow_evict_verdict %}
     <table class="data kv">
       <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.shadow_evict_verdict }}</td></tr>
@@ -186,17 +186,17 @@
       </tr>
     </table>
   {% else %}
-    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this is not a single-model host, the wanted model was already resident, nothing else was resident, or the row predates #344.{% endtrans %}</p>
+    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this is not a single-model host, the wanted model was already resident, nothing else was resident, or the row was written before this was recorded.{% endtrans %}</p>
   {% endif %}
 
-  <h2>{% trans %}Rotation-lease shadow{% endtrans %} (#381)</h2>
+  <h2>{% trans %}Rotation-lease shadow{% endtrans %}</h2>
   {% if row.shadow_lease_verdict %}
     <table class="data kv">
       <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.shadow_lease_verdict }}</td></tr>
       <tr>
         <th>{% trans %}Model held or released{% endtrans %}</th>
         <td>{{ row.shadow_lease_owner or '—' }}
-          <div class="hint">{% trans trimmed %}The model the grace rule keeps this machine on while its burst is still arriving, or the one it hands over to once the burst closes. Recorded, never acted on: the machine went where #333's guard and #400's quiet period sent it.{% endtrans %}</div>
+          <div class="hint">{% trans trimmed %}The model the grace rule keeps this machine on while its burst is still arriving, or the one it hands over to once the burst closes. Recorded, never acted on: the machine went where the swap guard and its quiet period sent it.{% endtrans %}</div>
         </td>
       </tr>
       <tr>
@@ -211,7 +211,7 @@
         <td>
           {% if row.shadow_lease_wait_ms is not none %}{{ row.shadow_lease_wait_ms | nsep }} ms{% else %}—{% endif %}
           {% if row.shadow_lease_waiters is not none %}({{ row.shadow_lease_waiters | nsep }} waiting){% endif %}
-          <div class="hint">{% trans trimmed %}The waiting on this machine belonging to the model the answer declines to serve — the one being asked for while the machine is held, the one being pushed out on a hand-over. Same machine, not the whole fleet: #393's shared backlog is what turns it into fleet-wide demand.{% endtrans %}</div>
+          <div class="hint">{% trans trimmed %}The waiting on this machine belonging to the model the answer declines to serve — the one being asked for while the machine is held, the one being pushed out on a hand-over. Same machine, not the whole fleet: shared backlog is what turns it into fleet-wide demand.{% endtrans %}</div>
         </td>
       </tr>
       <tr>
@@ -223,10 +223,10 @@
       </tr>
     </table>
   {% else %}
-    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this is not a single-model host, the wanted model was already resident, nothing else was resident for the machine to hand over, or the row predates #381. Absent is not "the rule would have let it go".{% endtrans %}</p>
+    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this is not a single-model host, the wanted model was already resident, nothing else was resident for the machine to hand over, or the row was written before this was recorded. Absent is not "the rule would have let it go".{% endtrans %}</p>
   {% endif %}
 
-  <h2>{% trans %}Pin-displacement shadow{% endtrans %} (#352)</h2>
+  <h2>{% trans %}Pin-displacement shadow{% endtrans %}</h2>
   {% if row.flip_verdict %}
     <table class="data kv">
       <tr><th>{% trans %}Verdict{% endtrans %}</th><td>{{ row.flip_verdict }}</td></tr>
@@ -242,10 +242,10 @@
       </tr>
     </table>
   {% else %}
-    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this attempt had no pin, the pinned server could start it at once, or the row predates #352.{% endtrans %}</p>
+    <p class="muted">{% trans trimmed %}Not evaluated: the switch is off, this attempt had no pin, the pinned server could start it at once, or the row was written before this was recorded.{% endtrans %}</p>
   {% endif %}
 
-  <h2>{% trans %}Conversation and residency{% endtrans %} (#165)</h2>
+  <h2>{% trans %}Conversation and residency{% endtrans %}</h2>
   {% if row.conversation_id %}
     <table class="data kv">
       <tr>
@@ -278,7 +278,7 @@
         {% endif %}
       {% else %}
         <tr>
-          <td colspan="2" class="muted">{% trans trimmed %}The residency shadow did not weigh this dispatch (#165 Phase 2b), so it has no hold and no saving to report.{% endtrans %}</td>
+          <td colspan="2" class="muted">{% trans trimmed %}The residency shadow did not weigh this dispatch, so it has no hold and no saving to report.{% endtrans %}</td>
         </tr>
       {% endif %}
       {% if row.residency_wait_ms is not none %}
@@ -286,13 +286,13 @@
            say what a hold would have cost; these say what this one cost, and what stopped it where
            a hold was considered and refused. #}
         <tr>
-          <th title="{% trans trimmed %}What this request actually waited before a slot was taken (#439). #441 re-asks the planner while it waits, so a pair that frees early — the resident's reply finished, or its grace ran out — releases the caller then, and the figure here is the time really spent, not the one first proposed.{% endtrans %}">
+          <th title="{% trans trimmed %}What this request actually waited before a slot was taken. The router re-asks the planner while it waits, so a pair that frees early — the resident's reply finished, or its grace ran out — releases the caller then, and the figure here is the time really spent, not the one first proposed.{% endtrans %}">
             {% trans %}Held for residency{% endtrans %}</th>
           <td>{{ row.residency_wait_ms | nsep }} ms{% if row.residency_saved_ms %} <span class="muted">({% trans saved=(row.residency_saved_ms / 1000) | round(1) %}buying about {{ saved }} s of warm prefix{% endtrans %})</span>{% endif %}</td>
         </tr>
         {% if row.residency_declined_by %}
           <tr>
-            <th title="{% trans trimmed %}The rule that let this request through although a conversation held the machine (#439). `grace-elapsed` means its reply had finished and it did not come back in time; `window-elapsed` means it had already owned the machine for its whole run (#441).{% endtrans %}">
+            <th title="{% trans trimmed %}The rule that let this request through although a conversation held the machine. `grace-elapsed` means its reply had finished and it did not come back in time; `window-elapsed` means it had already owned the machine for its whole run.{% endtrans %}">
               {% trans %}Hold declined by{% endtrans %}</th>
             <td><code>{{ row.residency_declined_by }}</code></td>
           </tr>
@@ -302,7 +302,7 @@
            residency was never consulted and a row where it was consulted and refused to hold are
            different facts, and only one of them is about this machine's schedule (#66). #}
         <tr>
-          <td colspan="2" class="muted">{% trans trimmed %}Residency enforcement was never asked about this dispatch (#439): the fleet-wide switch is off, or this request's server is not flagged to hold conversations here. This is "not measured", not "nothing to protect".{% endtrans %}</td>
+          <td colspan="2" class="muted">{% trans trimmed %}Residency enforcement was never asked about this dispatch: the fleet-wide switch is off, or this request's server is not flagged to hold conversations here. This is "not measured", not "nothing to protect".{% endtrans %}</td>
         </tr>
       {% endif %}
     </table>

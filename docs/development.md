@@ -283,16 +283,18 @@ the split starts to feel wrong, re-measure with `uv run pytest -q --durations=0`
 table; the numbers above are from the 2026-11-06 run recorded on #354.
 
 - **`conftest.py` sets the environment before the app is imported**: an isolated temp data dir
-  (`/tmp/opencode/llm_router_tests`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
+  (`/tmp/opencode/llm_router_tests/<checkout-slug>-<8-hex>`, one per checkout — override with
+  `LLM_ROUTER_TEST_DATA_DIR`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
   a fixed secret key, disabled email deliverability, a short keep-alive, and `env_file` disabled so a
   developer's real `.env` cannot leak in. It also tombstones leftover active servers after each test
   so reused fixed names never collide. Tests read the bootstrap creds from
   `os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_*"]`.
-- **One pytest session at a time (#148).** conftest takes an exclusive `flock` on
+- **One pytest session per data directory (#148).** conftest takes an exclusive `flock` on
   `.pytest.lock` inside that data dir and holds it for the process lifetime; a second concurrent run
-  exits immediately with `another pytest session is using /tmp/opencode/llm_router_tests`. Run test
-  batches sequentially, and do **not** wrap `pytest` in an outer `flock` on the same file — the lock
-  is already held, so the wrapper conflicts with itself.
+  **on the same directory** exits immediately with `another pytest session is using …`. The directory
+  is keyed on the checkout's path, so two agents working in two worktrees run at the same time and
+  only queue against each other when they are in the same checkout. Do **not** wrap `pytest` in an
+  outer `flock` on the same file — the lock is already held, so the wrapper conflicts with itself.
 - **A fresh world per test module (#148).** Before each module the schema is dropped and recreated
   and every in-memory structure keyed by server id is cleared — scheduler, metrics, last-used,
   conversation, residency, pins, warmth (including its event-loop-bound locks), health failure state —
@@ -514,7 +516,7 @@ ticket's, which is what #109 does when it lands a pass. #108's census is the rec
 cover today; #291 is what keeps that census from quietly going stale. The release procedure below runs
 this pass as one of its steps.
 
-### Translating UI copy (#353): extract → merge → fill → coverage
+### Translating UI copy (#353): extract → merge → author → coverage
 
 AGENTS.md's language rule says English is the source of truth and every other language is *translated
 off it*, never a parallel copy. #353 makes that mechanical: the message ids a page asks for are
@@ -526,23 +528,30 @@ measured number rather than a claim.
 | `packages/router/src/llm_router/i18n.py` | The runtime half: the locale chain, catalog loading, `gettext`/`ngettext`, coverage |
 | `packages/router/src/llm_router/locale/` | One `messages.po` per language — committed, because a catalog is authored work. The `messages.pot` `sync` writes alongside them is a local build artifact: `*.pot` is ignored and it has never been tracked, and the English catalog is the committed corpus a reviewer diffs, holding every message id as both msgid and msgstr (#392) |
 | `babel.cfg` (repo root) | What extraction reads: the wrapped templates only |
-| `scripts/locale/` | `extract.py` (the corpus walk), `sync.py` (merge, fill, coverage), and the Pirate catalog author `gen_pirate.py` |
+| `scripts/locale/extract.py` | The corpus walk: what the templates actually ask for |
+| `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations |
+| `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
+| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498) |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
 
-The one command is `uv run python -m scripts.locale.sync` — extract, merge into every supported
-locale, run that locale's filler, print coverage. `--check` reports coverage and catalog drift without
-writing, and `tests/test_ui_locale.py` holds both directions of agreement between the catalogs and the
-corpus, so a template string nobody was told about is a failing test rather than an untranslated hole.
-`--reauthor` rewrites **every** entry from the English id instead of only the unsettled ones, which is
-the switch for a catalog whose author is a generator: the filler's "leave a settled entry alone" rule
-protects a person's finished work, and applied unconditionally to `pir` it froze the catalog at
-whatever flavour the rules produced first (#388).
+Two commands, in this order:
+
+```bash
+uv run python -m scripts.locale.sync            # extract, merge new ids, report coverage
+uv run python -m scripts.locale.author --locale pir   # translate what is blank, checking every answer
+```
+
+`sync` never calls a model and never rewrites a finished entry, so it runs anywhere and a run of it is
+a reviewable diff of *structure*. `--check` reports coverage and catalog drift without writing.
+`tests/test_ui_locale.py` holds both directions of agreement between the catalogs and the corpus, so a
+template string nobody was told about is a failing test rather than an untranslated hole.
 
 **Adding a language is three edits, and no render change:** one entry in `i18n.SUPPORTED_LOCALES`, a
 `locale/<lang>/messages.po` (the sync creates the directory untranslated, so it starts at 0 % and rises
-as its translator works), and — if you want it filled automatically rather than by a person — a filler
-in `scripts/locale/sync.py:_FILLERS`. A locale with no filler is left for a human, which is how Chinese
-arrives without this pipeline knowing anything about it.
+as its translator works), and — if it is to be filled by a model rather than by a person — a `Brief` in
+`scripts/locale/briefs.py`. A locale with no brief is a person's catalog: `sync` merges new ids into it,
+leaves them blank, and names the command that would fill them. That is how Chinese arrives without this
+pipeline knowing anything about its language.
 
 Four rules that are the design, not details:
 
@@ -554,17 +563,24 @@ Four rules that are the design, not details:
 * **A missing entry falls back to the English id, never to a blank label**, so a partly translated
   language ships as a working page plus a coverage number. `fuzzy` entries are not rendered: that flag
   means a person has to confirm the guess.
-* **A present entry must never equal the English.** `sync` refuses to write a `pir` catalog holding one
-  (`gen_pirate.unhandled` is the list), because a complete catalog that renders English is the exact
-  thing a pseudo-locale exists to make impossible — and it is not a hypothetical: #388 found 51 of the
-  91 entries doing it, including every tile on the maintainer's dashboard, because the guard used to
-  allow identical copy on the ids `gen_pirate.KEEP_ENGLISH` named. Those ids keep the word a person
-  steers by, and they keep it **inside a decoration** (`Ye Olde Servers`, `Requests in flight, arrr`)
-  rather than by copying English through. That is the maintainer's policy, stated as the acceptance
-  test for the whole locale: *"to be ovious that it is working as expected while being usable for me
-  where i don't speak another language"*. **Decoration, not substitution** — copy that could be
-  mistaken for English has not proved the switch works, and a reader who cannot tell which page they
-  are on has lost what they were checking.
+* **A present entry must never equal the English.** `sync` refuses to write a machine-authored catalog
+  holding one (`silently_english` is the list), because a complete catalog that renders English is the
+  exact thing a pseudo-locale exists to make impossible — and it is not a hypothetical: #388 found 51 of
+  the 91 entries doing it, including every tile on the maintainer's dashboard, because the guard used to
+  allow identical copy on a named list of ids. Nothing is exempt now. What #498 changed is the rule
+  *around* it: the older generator also required the English word to survive byte-for-byte inside a
+  decoration (`Ye Olde Servers`), and reviewing the first model output the maintainer relaxed that —
+  *"No vessels in the fleet is fine. Yer Keys would be fine"*. So renaming what a label names, and any
+  flavour, are free; **what must not happen is copy that says nothing**, and a label that grew into a
+  paragraph. That is the maintainer's policy, stated as the acceptance test for the whole locale: *"to
+  be ovious that it is working as expected while being usable for me where i don't speak another
+  language"*. `tests/test_ui_locale.py` asserts both against the committed file — and it names *message
+  ids*, never translations, so re-running the author cannot break a guard that had quietly become a
+  quotation of last week's flavour (#391's `_branding_card` lesson, applied here). Its mechanical half is
+  a single guard that runs the author's own `check_pair` over every entry of the shipped file, so a rule
+  added to the author judges the catalog in the same commit it lands in. That file used to hold four
+  guards, each carrying its own copy of one rule, and the copy for keep-terms looked only one way — which
+  is how twelve entries sat in a catalog reporting 100 % while claiming a rate where the English counted.
 * **The chain is `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` →
   `en`, and it never refuses.** An unknown language is an English page, not a 400, because a browser
   extension appending `?lang=fr` must not break the admin UI. The two middle rungs came from #353's
@@ -578,6 +594,77 @@ Four rules that are the design, not details:
   this build ships a catalog for, so a browser full of untranslated languages changes nothing, and it
   sits below every explicit choice and above `ui_locale`: a pick must not be undone by a header, and
   the default is the thing autodetect replaces for people who never picked.
+
+#### The catalog author (#498)
+
+Pirate used to be written by `scripts/locale/gen_pirate.py`: 1,014 lines of word-substitution rules
+(`you`→`ye`, `cost`→`plunder`) plus ~430 message ids hand-named into six decoration groups so a
+substitution could not rename a column header. It was a glosser rather than a translator — every rule
+was English→Pirate, so no real language could reuse any of it, and every wrapped page added bookkeeping.
+#498 replaced it with a model, on the maintainer's condition that *"all future translations will also
+use an LLM workflow, so this will also test the same workflow"*. So the author is locale-agnostic and a
+locale's voice is data: `Brief` in `briefs.py`.
+
+```bash
+uv run python -m scripts.locale.author --locale pir            # fill what is blank
+uv run python -m scripts.locale.author --locale pir --reauthor # re-translate everything
+uv run python -m scripts.locale.author --only "Tok/s"          # re-run one refusal
+```
+
+The model is the docwriter's: `scripts/docwriter/gemma.py`, the same endpoint, the same
+`LOCALE_AUTHOR_*`/`DOCWRITER_*` key resolution, the same `--model auto` list-matching. A run reads like
+this:
+
+1. **Corpus** from `extract.py`, exactly as `sync` sees it, merged with the locale's existing catalog.
+2. **Spans lifted** — every `%(name)s`, numeric format spec, HTML entity and tag, and each whole
+   `<code>` element, replaced by `[[Pn]]` before the model sees the line (`scripts/docwriter/spans.py`'s
+   discipline). `<em>` and `<strong>` keep only their tags, because the words between them *are* the copy.
+3. **Batched ask** — 16 entries per call (a 2,200-character budget gives the corpus's 1,381-character
+   tooltip a call of its own), at `temperature 0.85`; the brief's voice is the system prompt and the
+   protected spans are spelled out in a legend, so a marker is not a mystery glyph.
+4. **Deterministic check** of each answer, without a model: every span back byte-identical and in the
+   same order, no span invented and none whose *contents* moved, every number kept, nothing identical to
+   the English and nothing that carries the English sentence *as well as* the translation (the shape a
+   model hedges with on a long tooltip — two wordings on two lines, which the answer parser joins into
+   one entry), a length bound that depends on whether the id reads as a label or a sentence, and the
+   brief's `keep_terms` neither lost nor introduced. The last is what a column says it holds: a `Tok/s`
+   where the English said "tokens" prints a rate under a count. `Brief.abbreviations` is the one
+   exception, because the difference is real and only a person can state it — `tokens per second` may
+   become `Tok/s`, `Tokens` may not, so each keep term that is short for something carries that phrase.
+5. **Retry with the reason** up to three rounds, re-asking only the lines that failed. A plural entry's
+   two forms are checked *together* too, because that is the only way to see the two failures the per-
+   line checks cannot: both forms answering one sentence, and one sentence wearing two flourishes
+   (`… models …, yarrr` / `… models …, arrr` passes every per-line check and still prints `1 models`). A
+   failure that survives the retries **leaves the entry as it was and is reported**, and the command
+   exits non-zero: a locale missing one string is a smaller bug than a page with a re-worded
+   interpolation on it.
+6. **Cache** in `.cache/locale-author/<locale>.json`, keyed on (model, brief fingerprint, the version of
+   the checks, English source) and saved after every batch, so an interrupted run resumes and a re-run
+   pays only for what changed. A change to a brief reopens every entry by design — an answer obtained
+   under the old voice is not an answer to the new one. A change to a **check** does not have to reopen
+   them, because `load_cache` runs the current checks over every stored answer and drops the ones that no
+   longer pass: a rule added after a run cannot be bypassed by text that arrived before it, which is
+   #388's exemption-list failure in a different file. `RULES_VERSION` stays as the cheap wholesale gate
+   for a change the stored pair alone does not describe.
+
+`--reauthor` is the switch #388 introduced and it still means the same thing: without it, a change of
+flavour could never reach a committed catalog, because every entry in it is "settled". Without the
+switch, an entry a person settled is never overwritten — that rule is #353's and it binds for a locale
+whose translator is a person.
+
+**The summary says what the run cost**, in `wall clock … N authored at M/min of model time`. Calls and
+minutes come apart enough that both are needed: the first pass over Pirate's 1,124 ids was ~80 calls and
+about twenty minutes on a quiet endpoint, while a warm pass over the last few refusals asks a tenth of
+that and can still take longer, because its minutes go to waiting behind the load the run itself puts on
+the router. Cached entries are excluded from the rate, so the figure is time the model spent. This is
+also why `--timeout` stays above `queue_wait_timeout_s`: the author is a client like any other, and a
+run that hangs up mid-queue leaves the server's half burning.
+
+**A run that exits non-zero is an ordinary run, not a broken one.** Sampling variance leaves a percent
+or so of a full corpus refusing all three asks — a two-word label the model answers with its own
+English — and every one of those entries is worth re-asking in a pass of its own. Re-run the same
+command: the good answers come from the cache at no cost, only the refusals hit the endpoint, and the
+smaller batch asks them out of the neighbourhood that swamped them. Two or three passes land 100 %.
 
 Out of scope in #353, and each its own follow-up: the remaining templates (**#391**, now shipped: all
 20 carry `{% trans %}`/`_()`, measured 0 of 20 holding none — the pages a signed-out visitor sees are

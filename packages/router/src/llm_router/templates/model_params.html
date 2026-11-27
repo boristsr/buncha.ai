@@ -3,7 +3,7 @@
 {% block content %}
   <h1>{% trans %}Model Params{% endtrans %}</h1>
   <p class="muted">
-    {% trans trimmed %}Optional per-model generation defaults, one field per knob (#152). A value you type becomes that model's default for requests that leave the field unset — what your client sends always wins (#150). A blank field shows the grey <em>Default</em> placeholder, and the router injects <em>nothing</em> for it.{% endtrans %}
+    {% trans trimmed %}Optional per-model generation defaults, one field per knob. A value you type becomes that model's default for requests that leave the field unset — what your client sends always wins. A blank field shows the grey <em>Default</em> placeholder, and the router injects <em>nothing</em> for it.{% endtrans %}
   </p>
   <p class="muted">
     {% trans trimmed %}A health check never rewrites stored defaults, so they survive re-discovery. Extras with no field of their own, such as <code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields that define the request itself (<code>model</code>, <code>messages</code>, <code>input</code>, <code>prompt</code>, <code>stream</code>, <code>previous_response_id</code>) cannot carry a default.{% endtrans %}
@@ -11,8 +11,8 @@
 
   {% if server_filter %}
     {# #391: the anchor stays inside the message rather than being split out. Its position is part of
-       the sentence, and gen_pirate already holds `<a href>` aside byte-for-byte, so a locale gets the
-       whole thought and the link keeps its target. #}
+       the sentence, and `scripts/locale/author.py` holds `<a href>` aside byte-for-byte, so a locale
+       gets the whole thought and the link keeps its target. #}
     <p class="muted">{% trans %}Filtered to one server — <a href="/model-params">show all servers</a>.{% endtrans %}</p>
   {% endif %}
 

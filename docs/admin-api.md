@@ -861,7 +861,7 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   already learns from the `shared` card's badge and must not lose on the Dashboard.
 - **Withheld (arrives as `null`, never `0`)**: `connect_mode`, `node_type`, `max_concurrent`,
   `single_model_mode`, `residency_enabled` (#439, same reasoning as #98: it is the owner's
-    statement about how their machine spends its capacity), `serving_model`, `owner_id`, `owner`,
+    statement about how their machine spends its capacity), `serving_model`, `owner_id`,
     `active`, `queued`,
   `swaps_in_window`, `swap_refusals`, `swap_holds` (#333's swap counters — how often the router made
   that engine change models is a statement about its load), `startability` (#470: which models this
@@ -875,17 +875,23 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   through a tunnel agent says how the machine is wired up, and routing does not need it. The
   degraded **retry time** (`backoff_until`, "next probe after …") is withheld on the same rule —
   a grantee sees that the engine is unreachable, not when its owner's next probe runs.
+- **Named to a grantee since #489, though:** the owner's username (`owner`). A grantee spends that
+  machine's capacity, so "whose system am I routing to?" is a fact they act on — the maintainer's
+  ruling was that an account unwilling to be identified to the people it shares with need not share.
+  It is the name and nothing beside it: `owner_id` and every field above stay withheld.
 - **REST:** `/analytics/live` and `/analytics/dashboard` return the trimmed rows, and the
   dashboard's in-flight / queued totals sum only servers the caller owns. `GET
   /admin/api/v1/servers/{foreign_id}` keeps its `404` (`_get_owned`), so a grantee cannot read a
   foreign server's settings, engine URL, key state or model list through the API at all.
 - **Web pages:** the dashboard, Servers and Analytics render a non-owned row's live cells as
   `not shown to you` and its measured columns as `*` (#230 — an em dash is reserved for "nothing in
-  the window to measure", so a withheld figure cannot read as an unmeasured one), tag it `shared`
-  **without the owner's username**, and drop its `single-model` badge. A foreign server's model list
+  the window to measure", so a withheld figure cannot read as an unmeasured one), tag it
+  `shared · <username>` — #489 reversed #206's clause that the owner's name is theirs to know, so a
+  grantee can see whose machine they are routing to — and drop its `single-model` badge. A foreign
+  server's model list
   is reduced to the ids plus `routable` / `hidden` — no load state, context length, capabilities,
   cost or tokens/sec — and its *Recent errors (24h)* table is not rendered. An **admin** sees all of
-  it, including which user owns the server (`shared · <username>`), because admins act on the fleet.
+  it, including which user owns the server, because admins act on the fleet.
 - **Other tenants in a server owner's window:** an owner's analytics scope includes requests other
   accounts made on their servers, because the counts, tokens and timings *are* their load. What is
   theirs is the traffic; what is not is the identity behind it (#206). `/analytics/users` and
@@ -1986,9 +1992,11 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   answered the question asked. Each chart bar on the Analytics page is a link to the bucket it is
   drawn for, so clicking the 13:00 bar re-reads every tile, table and breakdown over 13:00 to 14:00
   UTC; past two days a bar is a whole day, and clicking it reads that day. While a fixed period
-  stands, every label that would have printed an hour count prints the bounds instead, because a
-  duration in a column header would quote a number the page did not measure (#204/#216's rule that a
-  label states the period its figures cover). The period survives the page's own links — the Errors-only
+  stands, the statement above the per-server table that names the window names those bounds instead,
+  and so does every tooltip that quotes a horizon — a duration would quote a number the page did not
+  measure (#204/#216's rule that a figure states the period it covers; #487 put that statement in one
+  place above the table rather than on each numeric header, which is what removed the "label" from
+  the sentence this paragraph used to write). The period survives the page's own links — the Errors-only
   toggle and the Requests page both keep the bounds rather than slipping back to a window.
 - `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
   snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",
@@ -2107,14 +2115,20 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 - `GET /analytics/speed?window=24h&min_samples=3&min_text_tokens=8` — tokens-per-second at three
   granularities (#86): `models` (per model), `servers` (per server), and `server_models` (per
   model-on-server, grouped by the concrete model actually served). Each entry carries `prefill_tps`,
-  `decode_tps`, `output_tps` and the sample counts behind them (`samples`, `decode_samples`,
-  `output_samples`). A rate is `null` until `min_samples` served requests produced one, so a lone
-  request never ranks a model. `min_text_tokens` (#216) is the second gate, on the *content* of a
-  sample: a reply below it is excluded from the decode and output rates and from their counts,
-  because a one-token answer measures scheduling rather than generation. Prefill is unaffected — it
-  is measured on the prompt. Both gates are echoed in the response
-  (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart from "traffic
-  that generated nothing measurable".
+  `decode_tps`, `output_tps` and the sample counts behind them (`samples`, `prefill_samples`,
+  `decode_samples`, `output_samples`). A rate is `null` until `min_samples` served requests produced
+  one, so a lone request never ranks a model. `min_text_tokens` (#216) is the second gate, on the
+  *content* of a sample: a reply below it is excluded from the decode and output rates and from their
+  counts, because a one-token answer measures scheduling rather than generation. Prefill is unaffected
+  by that gate — it is measured on the prompt. Its numerator is the **uncached** prompt (#486): the
+  reported `prompt_tokens` less the tokens the engine served from its own prefix cache, which cost it
+  no computation, so `prefill_samples` can be below the requests that had a prompt and a first token
+  (a request whose whole prompt was cached has no prefill to measure — its first byte is a cache
+  lookup). `prefill_measured` counts those requests and `prefill_cached_reported` how many of them
+  carried a cached count at all; `0` there means the engine reports none, so the rate fell back to
+  the whole prompt and is not comparable with a machine that does report them. Both gates are echoed
+  in the response (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart
+  from "traffic that generated nothing measurable".
 - `GET /analytics/dashboard?minutes=60` — the composite payload the live dashboard page polls every
   5 s (#120): the window's per-minute series (throughput bars, red error slice, latency line) plus
   the current in-flight / queued tiles and the per-server rows the stats table renders. The SSR page
