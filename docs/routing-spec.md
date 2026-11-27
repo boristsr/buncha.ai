@@ -285,11 +285,18 @@ which order they are fixed. A verbatim record is needed before a residency chang
 `conv_residency_window_s = 60` — cannot fire while the same pair of conversations keeps changing hands, so
 the hold runs to `conv_residency_hold_cap_s = 300`. `routing/residency.py`; #446 is open.
 **Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
-router being measured, and the endings recorded on the rows. `tests/sim_fleet.py` charges an agent for
-holding a machine (`cold_chain_ms` per new conversation), so "held too long" is a number.
+router being measured, and the endings recorded on the rows — the cap ending is read from
+`residency_declined_by: hold-cap-reached`, written by the router since #473 item 2, and only falls back to
+"wait >= 98 % of the cap" for rows an older build wrote, saying which way it counted.
+`tests/sim_fleet.py` charges an agent for holding a machine (`cold_chain_ms` per new conversation), so
+"held too long" is a number.
 **Measured:** **gap** — 101 holds, median 63.8 s, **22 ran to the 300 s cap**, against 22 `grace-elapsed`
-and 30 `window-elapsed`. Read with SPEC-F1: the loneliest held caller watched 19 other turns from 14
+and 30 `window-elapsed`. Those 22 were counted from the wait column, because the ending had no reason
+attached to it at all — #473 item 2's finding, and the reason the row now records
+`hold-cap-reached`. Read with SPEC-F1: the loneliest held caller watched 19 other turns from 14
 conversations inside its own hold — "the machine stops changing hands" is a property of who else is asking.
+The gap itself is #446's, and unbuildable until the maintainer reads the three findings as "a reasonable
+time" or not.
 
 ### SPEC-H2 — the reason a hold was declined must describe the arrival
 

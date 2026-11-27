@@ -134,10 +134,19 @@ HOLD_DECLINED_WINDOW = "window-elapsed"        # fair interleaving has already r
 HOLD_DECLINED_GRACE = "grace-elapsed"          # the resident finished and did not come back (#441)
 HOLD_DECLINED_CAP_SPENT = "cap-spent"          # its turn has already cost the fleet the hold cap
 HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the cache it protects
+# #473 item 2: this arrival was held for the *whole* ceiling — `conv_residency_hold_cap_s` — and was
+# admitted because it had paid it. Kept apart from `cap-spent`, which is about the resident's
+# in-flight claim, because the two answer different questions about different requests: `cap-spent`
+# says "this pair owed no hold, its turn spent the claim", `hold-cap-reached` says "this caller
+# waited the maximum the router allows and was let through anyway". That ending was happening at
+# volume (22 holds in 24 h on the live fleet) with no reason on the row at all, which is why
+# `scripts/queue_guard.py` SPEC-H1 had to infer it from `residency_wait_ms` instead of reading it.
+HOLD_DECLINED_HOLD_CAP = "hold-cap-reached"    # this caller's own hold ran out its ceiling (#473)
 
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
+    HOLD_DECLINED_HOLD_CAP,
 )
 
 

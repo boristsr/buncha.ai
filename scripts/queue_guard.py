@@ -1105,18 +1105,28 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     for r in rows:
         if r.residency_declined_by:
             declined[r.residency_declined_by] = declined.get(r.residency_declined_by, 0) + 1
-    at_cap = [r for r in holds if (r.residency_wait_ms or 0) >= cap_ms * 0.98]
+    # #473 item 2 made this a read rather than an inference: a hold that ran out its own ceiling now
+    # answers `hold-cap-reached`. The timing read stays beside the verdict as a cross-check, because a
+    # window full of holds at the cap with no verdict recorded means the rows were written by an older
+    # build — which is exactly the state this check used to have to report as "22 holds at the cap,
+    # `cap-spent` 0 times" and could not distinguish from a mechanism that never had a chance to fire.
+    cap_verdicts = [r for r in holds if r.residency_declined_by == "hold-cap-reached"]
+    at_cap_timing = [r for r in holds if (r.residency_wait_ms or 0) >= cap_ms * 0.98]
+    at_cap = cap_verdicts or at_cap_timing
     total_hold_wait = sum(r.residency_wait_ms or 0 for r in holds)
     gate_fired = declined.get("price", 0)
     source = ("live settings" if knobs.get("conv_residency_hold_cap_s")
               else "assumed default (this reader cannot see the running router's settings)")
 
     # -- H1: the hold is meant to be a short intervention, and grace/window are how it ends ----------
-    ends = {k: declined.get(k, 0) for k in ("grace-elapsed", "window-elapsed", "cap-spent")}
+    ends = {k: declined.get(k, 0) for k in
+            ("grace-elapsed", "window-elapsed", "cap-spent", "hold-cap-reached")}
     h1_metrics = {
         "holds": len(holds),
         "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
         "holds_at_cap": len(at_cap),
+        "holds_at_cap_recorded": len(cap_verdicts),
+        "holds_at_cap_by_timing": len(at_cap_timing),
         "cap_s": cap_s, "cap_source": source,
         "hold_endings": ends,
         "total_hold_wait_ms": total_hold_wait,
@@ -1132,22 +1142,33 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
             hints=["widen the window", "residency needs `conv_residency_enabled` to hold anything"],
         )
     else:
+        unrecorded = len(at_cap_timing) - len([r for r in at_cap_timing
+                                               if r.residency_declined_by == "hold-cap-reached"])
+        counted = ("read from `hold-cap-reached`" if cap_verdicts
+                   else "inferred from `residency_wait_ms` >= 98 % of the cap: these rows were written "
+                        "before #473 item 2 recorded the ending, so the build is older than the "
+                        "instrument")
         h1 = Check(
             spec="SPEC-H1", title="a hold ends when the machine stops changing hands",
             ruling="A hold is a short intervention: grace and window release are how it ends, and the "
                    "cap is what it hits when neither can fire (#446).",
-            how="hold waits against `conv_residency_hold_cap_s`, and `grace-elapsed` / `window-elapsed` "
-                "/ `cap-spent` recorded in the window",
+            how="holds whose wait ended at `conv_residency_hold_cap_s` — the `hold-cap-reached` verdict "
+                "where a row carries it, the timing read otherwise — against the `grace-elapsed` / "
+                "`window-elapsed` / `cap-spent` endings recorded in the window",
             verdict=GAP if at_cap else INFO,
             summary=(f"{len(holds)} hold(s) waited {_fmt_ms(h1_metrics['hold_wait_ms']['p50'])} median; "
                      f"{len(at_cap)} of them ran to the {cap_s:.0f} s cap, for "
-                     f"{total_hold_wait / 1000.0:.1f} s of caller time; endings recorded: "
+                     f"{total_hold_wait / 1000.0:.1f} s of caller time, {counted}; endings recorded: "
                      + ", ".join(f"{k} {v}" for k, v in ends.items())),
             metrics=h1_metrics,
             hints=([f"{len(at_cap)} hold(s) reached the cap: on a saturated machine grace and window "
                     f"release cannot fire, which is #446"] if at_cap else
                    ["no hold reached the cap in this window: the cap being unused is not the mechanism "
-                    "being correct, it is this window's offered load"]),
+                    "being correct, it is this window's offered load"] +
+                   ([f"{unrecorded} hold(s) waited to the cap without recording `hold-cap-reached`: "
+                     f"rows from before #473 item 2 landed, or an ending this vocabulary still does not "
+                     f"write"] if cap_verdicts and unrecorded else []),
+                   ),
         )
 
     # -- H2: a decline reason has to describe the request it is written on ----------------------------

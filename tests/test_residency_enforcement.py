@@ -69,6 +69,7 @@ from llm_router.routing.residency import (
     HOLD_DECLINED_CAP_SPENT,
     HOLD_DECLINED_CAPACITY,
     HOLD_DECLINED_GRACE,
+    HOLD_DECLINED_HOLD_CAP,
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_WINDOW,
     ResidencyHold,
@@ -714,8 +715,11 @@ def test_a_hold_abandons_when_the_caller_leaves():
             cap_ms=300_000, disconnect_check=_already_gone)
 
     # The caller was gone before the first slice: the hold costs nothing, and the ledger records the
-    # 0 it actually spent rather than the 5,000 ms someone asked for.
-    assert asyncio.run(_go()) == 0
+    # 0 it actually spent rather than the 5,000 ms someone asked for. Leaving is not a decline of
+    # anything, so no reason rides the row (#473 item 2: only the ceiling writes one).
+    held = asyncio.run(_go())
+    assert held.waited_ms == 0
+    assert held.ended_by is None
 
 
 def test_a_hold_measures_what_it_actually_waited():
@@ -738,13 +742,39 @@ def test_a_hold_measures_what_it_actually_waited():
 
     async def _go():
         start = time.monotonic()
-        waited = await _await_residency_hold(_ask, cap_ms=300_000, disconnect_check=None)
-        return waited, asks["n"], time.monotonic() - start
+        held = await _await_residency_hold(_ask, cap_ms=300_000, disconnect_check=None)
+        return held, asks["n"], time.monotonic() - start
 
-    waited, asked, elapsed = asyncio.run(_go())
+    held, asked, elapsed = asyncio.run(_go())
     assert asked >= 3, "the hold did not re-ask, so an early release cannot happen"
-    assert waited < 1_000, f"the caller slept the planned wait, not the one it spent: {waited} ms"
+    assert held.waited_ms < 1_000, (
+        f"the caller slept the planned wait, not the one it spent: {held.waited_ms} ms")
     assert 0.4 <= elapsed < 1.2
+    # The pair freed, which is not a decline: the reason column stays empty for a release.
+    assert held.ended_by is None
+
+
+def test_a_hold_that_runs_out_its_ceiling_says_so():
+    """#473 item 2: the cap ending is a recorded verdict, not a figure a reader infers.
+
+    Measured on the live fleet: 22 holds waited the full 300 s in 24 h and `cap-spent` — the only
+    ceiling reason the vocabulary had — was recorded **0 times**, because that reason describes the
+    *resident's* stale in-flight claim, not this caller's wait. So SPEC-H1's check had to call a row
+    "at the cap" whenever `residency_wait_ms` was within 2 % of the setting, which is a threshold on
+    a measured clock standing in for a decision that was never written down. Here the loop says which
+    way it ended, and the guard can read it.
+    """
+    from llm_router.proxy.router import _await_residency_hold
+
+    async def _go():
+        return await _await_residency_hold(
+            lambda: ResidencyHold(5_000, None, None, None),  # never releases
+            cap_ms=400, disconnect_check=None)
+
+    held = asyncio.run(_go())
+    assert held.ended_by == HOLD_DECLINED_HOLD_CAP, (
+        f"a hold that spent its ceiling recorded no ending: {held}")
+    assert 400 <= held.waited_ms < 700, f"the ceiling was not a ceiling: {held.waited_ms} ms"
 
 
 # --------------------------------------------------------------------------- the acting path

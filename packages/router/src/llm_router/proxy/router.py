@@ -46,6 +46,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
@@ -79,7 +80,12 @@ from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
 from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
-from ..routing.residency import EvictionDecision, ResidencyHold, residency_planner
+from ..routing.residency import (
+    EvictionDecision,
+    HOLD_DECLINED_HOLD_CAP,
+    ResidencyHold,
+    residency_planner,
+)
 from ..routing.scheduler import (
     QueueRefusal,
     ResidencyStand,
@@ -379,10 +385,31 @@ def _model_family(sm: ServerModel | None, path: str, model: str) -> str:
     return _PATH_FAMILIES.get(path, "chat")
 
 
+class HoldWait(NamedTuple):
+    """What a residency hold cost, and how it ended (#473 item 2).
+
+    `waited_ms` is what the caller actually spent, which is the figure the ledger records: a caller
+    that abandoned a 300 s hold after 4 s spent 4 s, and the fleet's residency cost is the sum of
+    those, not the sum of the ceilings.
+
+    `ended_by` names the reason the waiting stopped **when the waiting is what stopped it** — today
+    only `hold-cap-reached`, this caller's own ceiling. A pair that freed, and a caller that left,
+    are not declines of anything, and both are visible in the number alone. The ceiling is the one
+    ending a reader cannot recover from `residency_wait_ms` without guessing: on the live fleet 22
+    holds in 24 h ran to it with nothing written on the row, so
+    `scripts/queue_guard.py` SPEC-H1 inferred it from "wait >= 98 % of the cap" — a threshold on the
+    wrong clock, since the wait is measured from the first ask and the cap is what the caller spent,
+    so a slow event loop and a genuine ceiling read the same.
+    """
+
+    waited_ms: int
+    ended_by: str | None = None
+
+
 async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
                                 cap_ms: int,
                                 disconnect_check: Callable[[], Awaitable[bool]] | None,
-                                stand: ResidencyStand | None = None) -> int:
+                                stand: ResidencyStand | None = None) -> HoldWait:
     """Wait out a residency hold (#439), in slices, **re-asking**, and stop the moment the pair frees.
 
     #441 is why this re-asks rather than sleeping one number. The first version asked once and slept
@@ -404,10 +431,14 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
     that is the pair being claimable, and it is also how a planner fault releases the caller — a
     residency error must never become a stalled request.
 
-    Returns the milliseconds actually waited, so the ledger records what was spent rather than what
-    was planned: a caller that abandons a 300 s hold after 4 s spent 4 s, and a caller released two
-    seconds into its grace spent two. The fleet's residency cost is the sum of those, not the sum of
-    the ceilings.
+    Returns a `HoldWait`: the milliseconds actually waited, so the ledger records what was spent
+    rather than what was planned — a caller that abandons a 300 s hold after 4 s spent 4 s, and a
+    caller released two seconds into its grace spent two — plus, for the one ending the number
+    cannot show, the reason the waiting stopped. Only the ceiling sets that: a pair that freed and a
+    caller that left are both legible in `waited_ms`, and #439 admits a caller that paid its ceiling,
+    so the row otherwise says "waited 300 s" and leaves a reader to guess whether the mechanism ever
+    had a chance to release it (#446 is exactly that question, and 22 holds a day is not evidence
+    either way until the row says which way it ended).
 
     `stand` (#473 item 1) is the caller's place in the queue, stamped here with the instant it will next
     re-ask. A machine holding its next slot for this waiter has no other way to know when the release it
@@ -418,17 +449,16 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
     while True:
         hold = ask()
         if hold is None or not hold.wait_ms:
-            break
+            return HoldWait(int((time.monotonic() - started) * 1000), None)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         if elapsed_ms >= cap_ms:
-            break
+            return HoldWait(elapsed_ms, HOLD_DECLINED_HOLD_CAP)
         if disconnect_check is not None and await disconnect_check():
-            break
+            return HoldWait(int((time.monotonic() - started) * 1000), None)
         pause_ms = min(_HOLD_POLL_MS, cap_ms - elapsed_ms)
         if stand is not None:
             stand.reask_at = time.monotonic() + pause_ms / 1000.0
         await asyncio.sleep(pause_ms / 1000.0)
-    return int((time.monotonic() - started) * 1000)
 
 
 _HOLD_POLL_MS = 250  # disconnect granularity while held: responsive, and cheap next to a 300 s ceiling
@@ -479,8 +509,11 @@ class _Ctx:
     # `residency_wait_ms` is what this caller actually waited before a slot was taken (0 when
     # residency was consulted and the arrival was allowed through — a continuation of the resident,
     # or a conversation below the floor). `residency_declined_by` is the rule that refused a hold
-    # that was considered. All three stay None when residency was never consulted, which keeps "not
-    # evaluated" distinct from "evaluated and admitted" (#66).
+    # that was considered — and, since #473 item 2, the rule that *ended* one: a caller held to the
+    # ceiling of its own patience answers `hold-cap-reached`, which is the only way a reader can tell
+    # "the wait ran out" from "the pair freed late" without guessing at the wait figure.
+    # All three stay None when residency was never consulted, which keeps "not evaluated" distinct
+    # from "evaluated and admitted" (#66).
     residency_wait_ms: int | None = None
     residency_saved_ms: int | None = None
     residency_declined_by: str | None = None
@@ -2447,7 +2480,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     async def _hold_then_open() -> None:
                         # Awaited by `acquire_slot` after the entry is parked, so the caller's queue timeout,
                         # its disconnect poll and its grant all start when the hold ends, not when it began.
-                        ctx.residency_wait_ms = await _await_residency_hold(
+                        held = await _await_residency_hold(
                             _reask,
                             cap_ms=get_settings().conv_residency_hold_cap_s * 1000,
                             # Same switch as the queue's own disconnect polling (#169): a deployment that
@@ -2457,6 +2490,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                               if get_settings().cancel_queued_on_disconnect else None),
                             stand=stand,
                         )
+                        ctx.residency_wait_ms = held.waited_ms
+                        # #473 item 2: the caller's own ceiling ended the hold, so the row says so. It can
+                        # never overwrite a first-answer decline, because the planner returns a wait and a
+                        # refusal never — every wait-bearing answer passes None for `declined_by` — so on a
+                        # row that actually waited this column was empty until now, which is precisely how
+                        # #446's question ("did the mechanism have a chance to release, or did the clock
+                        # simply run out?") had to be answered by guessing from the wait.
+                        if held.ended_by is not None:
+                            ctx.residency_declined_by = held.ended_by
                         # Released, or cap-spent — #439 already rules that a caller that paid the ceiling is
                         # admitted. Either way the stand opens, and nothing else would notice: no slot has
                         # been freed, no probe has ended, nobody has arrived, and the waiter is the ladder's
