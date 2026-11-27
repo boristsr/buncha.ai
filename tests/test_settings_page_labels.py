@@ -145,7 +145,11 @@ def test_page_renders_display_names_instead_of_raw_keys():
     html = _page()
     for label in (
         "Server name", "Agent container name", "Public URL", "Allow private engine URLs",
-        "Allow public signup", "Auto-approve signups", "Per-server queue factor",
+        "Allow public signup", "Auto-approve signups", "Global queue depth",
+        # SPEC-R1 retired "Per-server queue factor" (#393 comment 14939), so this list carries the two
+        # queue controls that exist now: the one line every server shares, and the per-key bound on how
+        # much of it one credential may occupy (#342).
+        "Per-key queue depth",
         "Cold prefill cost", "Fast-node throughput threshold", "Gotify priority",
         "Conversation pin TTL", "Secure cookies",
     ):
