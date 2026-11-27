@@ -32,11 +32,13 @@ Four entries, and what the corpus says about each in today's code:
   — still counts **96 runs past a slice boundary** in 24 h (24 h to 2026-11-26 07:31 UTC) on machines bounding nothing,
   including one conversation holding a 1-slot machine for **112 consecutive replies**, 1,230 s of engine
   time inside a 1,412 s run, on a pair shared by 67 conversations (#472, `box-anon`).
-* **SPEC-F2** — *priority outranks the slice order.* **Contradicted, by the residency path** — measured
-  here and not before. A High request that arrives while a residency hold is in play waits the hold and
-  then queues *behind* the medium traffic it should outrank: 5th of 7 served, against 2nd of 7 on the
-  same fleet with residency off. That is #473's "waiting costs a caller its standing" in its sharpest
-  form, and the only thing in this file that is not an unbuilt feature.
+* **SPEC-F2** — *priority outranks the slice order.* **Implemented, since #473 item 1 (2026-11-27).**
+  It used to be contradicted by the residency path, measured here and not before: a High request that
+  arrived while a residency hold was in play waited the hold and then queued *behind* the medium traffic
+  it should outrank — 5th of 7, against 2nd of 7 on the same fleet with residency off. The fix is that a
+  held caller now takes its place in the queue **before** it pays the hold (`ResidencyStand`), and
+  `ServerScheduler._stand_head` will not hand that machine's next slot to lower-ranked traffic while the
+  best-ranked candidate for it is mid-hold. Both rigs now agree at **second of seven**.
 * **SPEC-F3** — *the slice boundary beats the connection pin, deliberately.* **The units are ruled**
   (#480, 2026-11-26): 8 replies or `conv_residency_window_s`, whichever comes first, never before 3
   replies — so a boundary is now something a test can be written against, and
@@ -267,10 +269,11 @@ async def test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_
 
 
 async def test_rank_orders_the_queue_when_no_hold_is_in_play():
-    """SPEC-F2 control: the queue itself does honour rank, so the red test above is about the hold.
+    """SPEC-F2 control: the queue itself does honour rank, so the test above is about the hold.
 
-    Green today. Without it, the test above could be read as "the queue never orders by rank", which is
-    not what is measured.
+    Green on both rigs now. It stays because it names the half that was never broken: without it, a
+    red on the rig above could be read as "the queue never orders by rank", which is not what is
+    measured — the loss used to happen before the queue, in the hold sitting in front of it (#473).
     """
     keys = (KeySpec(label="caller"), KeySpec(label="boss", priority=KeyPriority.high))
     async with sim_fleet(**_fleet(residency=False, keys=keys)) as fleet:
