@@ -209,6 +209,14 @@ class EngineSpec:
     5206), while silence only ranks it last — and the difference is invisible unless a box can be
     silent on purpose. Omit both lists for a box that reports nothing at all.
 
+    `loaded` is the model this box **already holds when the fleet boots**, spelled with the rig's short
+    name. A box does not have to be served a turn to be warm: an operator who left a model resident is the
+    state #366 recorded the hard way (a machine nobody routed to has no served turn, and a router that only
+    learns residency from admissions cannot see it). Nothing router-side is written by this field — it moves
+    the box's own residency, so a native box answers `loaded` for that id on `/api/v0/models`, the router
+    reaches `ModelStatus.ready` by reading that answer, and the first ask for it is warm rather than a swap.
+    A box with the field unset holds nothing at boot, which is what every other rig in this corpus assumes.
+
     `native_load_state` makes this box one that publishes what it holds, which is the split the
     warm gate is built on (#103 Tier 1 vs Tier 2) and the whole of `SPEC-E4`: it answers an
     LM Studio-shaped `GET /api/v0/models` with a per-model `state` its OpenAI `/v1/models` list
@@ -230,6 +238,7 @@ class EngineSpec:
     unloadable_models: tuple[str, ...] = ()
     load_fail_ms: int = 300
     native_load_state: bool = False
+    loaded: str | None = None
     no_routes: tuple[str, ...] = ()
     probe_blind_routes: tuple[str, ...] = ()
     reports: tuple[str, ...] = ()
@@ -263,7 +272,14 @@ class FakeEngine:
                            for m in spec.unloadable_models}
         self.app = self._build()
         self.timeline: list[dict[str, Any]] = []
-        self._last_model: str | None = None
+        # `EngineSpec.loaded`: the box holds this model before anyone asks it for anything. Set after
+        # `_build` is impossible (the handlers close over `self`), so it is set here, and the native
+        # publish reads `_last_model` on every call — a box that booted warm answers `loaded` for it
+        # with no router-side write and no served turn.
+        self._last_model: str | None = (
+            None if spec.loaded is None
+            else (spec.loaded if spec.loaded in self.model_names else f"{uid}-{spec.loaded}")
+        )
         self._last_chain: str | None = None
         # Models this box is bringing up right now. `_last_model` is set as a turn *starts*, which is
         # right for the swap cost but wrong for a load-state publish: a box mid-load is `loading`, not
