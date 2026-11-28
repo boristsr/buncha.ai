@@ -56,6 +56,7 @@ from ..routing.shared_backlog import (
     VERDICTS as BACKLOG_VERDICTS,
 )
 from ..routing.scheduler import scheduler_registry
+from ..routing.warm_wait import VERDICTS as WARM_WAIT_VERDICTS
 from ..routing.warmth import swap_counters as _swap_counters
 
 # A second `Server` binding for the #352 shadow reads. A displacement row names two machines — the
@@ -2101,7 +2102,37 @@ async def routing_digest(
         "evict": await _verdict_counts(db, RequestLog.shadow_evict_verdict, EVICT_VERDICTS, conds),
         "backlog": await _verdict_counts(db, RequestLog.backlog_verdict, BACKLOG_VERDICTS, conds),
         "lease": await _verdict_counts(db, RequestLog.shadow_lease_verdict, LEASE_VERDICTS, conds),
+        "warm_wait": await _verdict_counts(db, RequestLog.warm_wait_verdict, WARM_WAIT_VERDICTS, conds),
     }
+
+    # #475's two sides, on the rows that carry a verdict. The split is the whole point of the section:
+    # a wait figure is either a projection from that machine's own queue depth and measured mean served
+    # time, or the one-second floor the router answers with when nobody is queued ahead of it, and a
+    # `wait-cheaper` count computed over floors is a count of comparisons against the shortest wait the
+    # estimate may claim. Each mean is taken over the rows that carry that side, so an unpriced
+    # population never reads as a cheap one (#66): `AVG` ignores the NULLs it was not given.
+    warm_wait_totals = (await db.exec(
+        select(
+            _flag(RequestLog.warm_wait_drain_measured.is_(True)),
+            _flag(RequestLog.warm_wait_drain_measured.is_(False)),
+            func.avg(RequestLog.warm_wait_ms),
+            func.avg(case((RequestLog.warm_wait_drain_measured.is_(True), RequestLog.warm_wait_ms),
+                          else_=None)),
+            func.avg(RequestLog.warm_wait_cost_ms),
+        ).where(*conds, RequestLog.warm_wait_verdict.is_not(None))
+    )).one()
+
+    def _ms(value: Any) -> int | None:
+        """Milliseconds as a whole number, `None` kept as `None` rather than as 0 (#66)."""
+        return None if value is None else round(float(value))
+
+    out["verdicts"]["warm_wait"].update({
+        "drain_measured": int(warm_wait_totals[0] or 0),
+        "drain_floor": int(warm_wait_totals[1] or 0),
+        "mean_wait_ms": _ms(warm_wait_totals[2]),
+        "mean_wait_ms_measured_drain": _ms(warm_wait_totals[3]),
+        "mean_cost_ms": _ms(warm_wait_totals[4]),
+    })
 
     # #315's cross-tab, and the one column that decides whether #397's acting commit has evidence yet.
     # `backlog_alt_startable` says what the machine could actually have done with the waiter the shared
@@ -2733,6 +2764,24 @@ def _request_row(
         # difference between under-use and a machine that was idle for a reason. Null where the
         # question was not asked (#66), and on every row written before #397.
         "backlog_alt_startable": log.backlog_alt_startable,
+        # #475: SPEC-Q2's start-vs-wait shadow on this dispatch — where the start-now order sent the
+        # request to a machine that could begin it while another one already held the model and was
+        # mid-turn, the row carries both sides of that choice. `warm_wait_ms` is that other machine's
+        # projected drain (#362's own `Retry-After` estimate, which counts what is queued ahead and not
+        # the turn already running, so it is optimistic about waiting) and `warm_wait_cost_ms` is what
+        # rebuilding this request's prompt on the machine chosen was expected to cost at #165's rate
+        # (one rate across a fleet whose engines differ, per #438, so it is optimistic the other way).
+        # `warm_wait_drain_measured` says which kind of figure the wait is — `true` a projection from
+        # that box's own queue depth and measured mean served time, `false` the one-second floor a box
+        # with nobody queued ahead of it answers with — which is what keeps a ratio over floors from
+        # reading as a ratio over measurements. The verdict names which side won, or `unpriced` when one
+        # side could not be read at all, so an unpriced population never reads as agreement. Four figures
+        # and not five: the spared machine's **id** stays on the ledger, because this is a counterfactual
+        # machine — one the router deliberately did not use — and a second machine's identity is #206's
+        # to decide about, not a shadow's. Null where no such trade was observed (#66).
+        "warm_wait_verdict": log.warm_wait_verdict,
+        "warm_wait_ms": log.warm_wait_ms, "warm_wait_cost_ms": log.warm_wait_cost_ms,
+        "warm_wait_drain_measured": log.warm_wait_drain_measured,
         # #355: SPEC-C1's shadow half on a chained turn — what the request's own body carried, what
         # replaying that history on a stranger machine would cost, and how able the rest of this
         # key's fleet was to start the chain's model. Every one describes the **shape** of a body the
@@ -2861,7 +2910,18 @@ async def recent_requests(
     is the row whose wait ran out — the `server_id` there stays NULL (#133) and the verdict is what
     makes that silence readable. Null on every row where no question was asked (#66): the switch off,
     nothing waiting anywhere in the fleet at that instant, the request taking a slot without queueing,
-    or a waiter that recorded no allowed-server rule."""
+    or a waiter that recorded no allowed-server rule.
+
+    #475 adds SPEC-Q2's start-vs-wait shadow's four (`warm_wait_verdict`, `warm_wait_ms`,
+    `warm_wait_cost_ms`, `warm_wait_drain_measured`): where the start-now order sent this request to a
+    machine that could begin it while another already held the model and was mid-turn, what that other
+    machine was projected to free up in, and what rebuilding this request's prompt here was expected to
+    cost. They describe the router's own admission decision, so they survive masking like the six above.
+    The spared machine's id is the one part of the shadow this listing does not publish: it names a
+    machine the router deliberately did not use, and a second machine's identity is #206's to decide
+    about, so the count of machines left warm is a ledger number. Null where no such trade was
+    observed (#66): the switch off, nothing warm-but-busy in the candidate list, or a build before
+    #475."""
     conds = _window([], since, user_id, until, include_router_work=True)
     if errors_only:
         # The listing is the one view that shows the router's own attempts (#334), and a pre-warm

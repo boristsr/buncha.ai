@@ -1617,6 +1617,7 @@ _DIGEST_SWITCHES = (
     ("chain reconstructability #355", "chain_shadow_enabled"),
     ("eviction #344", "model_evict_shadow_enabled"),
     ("rotation lease #381", "lease_shadow_enabled"),
+    ("start now or wait #475", "warm_wait_shadow_enabled"),
     ("residency #165", "conv_shadow_enabled"),
     ("conversation telemetry #165", "conv_telemetry_enabled"),
 )

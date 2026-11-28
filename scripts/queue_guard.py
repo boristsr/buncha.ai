@@ -15,10 +15,11 @@ Run it when you want a number, not on a schedule:
     python -m scripts.queue_guard --baseline out.json                       # what moved since then
     python -m scripts.queue_guard --strict                                  # exit 1 on any gap
 
-Twelve checks, one per ruled behaviour, sharing their ids with the corpus and with
+Thirteen checks, one per ruled behaviour, sharing their ids with the corpus and with
 `docs/routing-spec.md` so a ticket, a test and a live number all name the same thing:
 
   SPEC-Q1  one global queue feeding the machines as slots free up
+  SPEC-Q2  what the start-now order gives up on a machine that already holds the model (#475)
   SPEC-P1  the ladder: owner lifts a request one tier and no further
   SPEC-M1  model lease: a machine keeps its model for a lease, not for one request (SPEC-M4's
            ping-pong prevention is measured in the same check, from the service side)
@@ -53,9 +54,11 @@ Each check states the ruling, the measurement, and a verdict:
 Two data paths, because the two ways to reach a router see different amounts. The **ledger** path
 (`--data-dir`) reads SQLite directly, as `scripts/thrash_report.py` does, and gets every column. The
 **API** path reads `GET /admin/api/v1/analytics/requests`, which works against a remote router and
-needs only an admin token — and does not carry the priority tier or the account that owns a machine,
-so the two checks that need them report `nodata` with that reason rather than guessing. The gap is
-named in `SPEC-P1`'s output so a reader is never misled into thinking the ladder was checked.
+needs only an admin token — and does not carry the priority tier, the account that owns a machine, or
+the second machine #475's start-vs-wait shadow left warm, so the two checks that need the first two
+report `nodata` with that reason rather than guessing, and SPEC-Q2 states on its own line that its
+machine count is a ledger-path number. The gap is named in `SPEC-P1`'s output so a reader is never
+misled into thinking the ladder was checked.
 
 Nothing here writes anything: ledger reads, and four admin GETs on the API path — the request window,
 the server list (for `single_model_mode`), `/analytics/live` (for #470's startability projection, which
@@ -156,6 +159,15 @@ class Row:
     request_priority: str | None = None
     caller_is_owner: bool | None = None
     router_work: bool = False
+    # #475: the two sides of one start-now admission, as the dispatcher recorded them. Read with
+    # `.get`-style defaults like the #471 trio above: a router older than #475 answers None, and the
+    # honest reading of that is "this build recorded nothing", not "no warm machine was starved".
+    # `warm_wait_spared_server_id` is carried by the ledger path only — see `_read_api` for why.
+    warm_wait_verdict: str | None = None
+    warm_wait_spared_server_id: int | None = None
+    warm_wait_ms: int | None = None
+    warm_wait_cost_ms: int | None = None
+    warm_wait_drain_measured: bool | None = None
 
     @property
     def served(self) -> bool:
@@ -271,6 +283,12 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 request_priority=log.request_priority.value if log.request_priority else None,
                 caller_is_owner=(log.user_id is not None and owner_id is not None
                                  and log.user_id == owner_id) if owner_id is not None else None,
+                # #475: both sides of one start-now admission, and which kind of wait figure the drain
+                # is. The ledger is the only place the spared machine's own id lives.
+                warm_wait_verdict=log.warm_wait_verdict,
+                warm_wait_spared_server_id=log.warm_wait_spared_server_id,
+                warm_wait_ms=log.warm_wait_ms, warm_wait_cost_ms=log.warm_wait_cost_ms,
+                warm_wait_drain_measured=log.warm_wait_drain_measured,
                 # The router's own housekeeping is not traffic: a pre-warm load would otherwise look
                 # like a caller that paid a load and waited for nothing.
                 router_work=log.error_class == "prewarm_load",
@@ -342,6 +360,15 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     request_priority=item.get("request_priority"),
                     caller_is_owner=item.get("caller_is_owner"),
                     router_work=bool(item.get("router_work")),
+                    # #475's four figures, read like the #471 trio: absent means "this build recorded
+                    # nothing". The spared machine's id is deliberately not on this listing — the
+                    # counterfactual machine is one the router chose not to use, and naming a second
+                    # machine's identity is #206's line to decide, not a shadow's — so the guard's
+                    # machine count is a ledger-path number and says so.
+                    warm_wait_verdict=item.get("warm_wait_verdict"),
+                    warm_wait_ms=item.get("warm_wait_ms"),
+                    warm_wait_cost_ms=item.get("warm_wait_cost_ms"),
+                    warm_wait_drain_measured=item.get("warm_wait_drain_measured"),
                 )
                 if row.router_work:
                     continue
@@ -618,6 +645,112 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
                  if locality else
                  f"all {len(evaluated)} evaluated awards are of a shape #497 can produce: "
                  f"{counts.get('same', 0)} `same`, {sum(order.values())} order disagreement(s)"),
+        metrics=metrics,
+        hints=hints,
+    )
+
+
+# --------------------------------------------------------------------------- SPEC-Q2
+def check_start_or_wait(rows: list[Row]) -> Check:
+    """SPEC-Q2: what the start-now order gives up on a machine that already holds the model.
+
+    #314's rule answers *can this machine begin the request this instant* and never asks *what does
+    beginning here cost*, so a box holding the model resident while it finishes someone else's turn
+    always loses to an idle one. That is sound when the alternative is a model load — #312's premise —
+    and unexamined when the alternative is **one turn**. #475 is the examination: on every admission
+    that passed such a machine over, the row carries that machine's projected drain beside the expected
+    cost of rebuilding this request's prompt on the machine that was chosen. Nothing is dispatched
+    differently; the two figures are only recorded.
+
+    Which side won is the column `warm_wait_verdict`, and the check counts it. The two figures are
+    estimates whose errors run in **opposite** directions, so the share below is read as a direction and
+    never as a price: the wait is #362's own `Retry-After` estimate read with the spared machine's own
+    queue depth — it counts what is queued ahead and not the turn already running, so it is optimistic
+    about waiting — and the rebuild is #165's one fleet-wide `conv_prefill_ms_per_kchar`, which #438
+    measured 4.7× too cheap for one box, so it is optimistic about starting. `warm_wait_drain_measured`
+    separates the two kinds of wait figure: `true` is that box's depth times its measured mean served
+    time, `false` is #362's one-second floor, which is what a box with nobody queued ahead of it answers
+    with. A ratio computed over floors is a ratio against the shortest wait the estimate may claim, so
+    the measured and floor populations are reported apart, and the `wait-cheaper` count is a **lower
+    bound** on how often waiting was the cheap side.
+
+    `unpriced` is kept as its own class: a request the conversation instrument could not price (telemetry
+    off, or a body that carried no chain) was still an admission that passed a warm machine over, and
+    folding those rows into either verdict would make the share a number over a subset nobody chose.
+
+    The ruling names no bound to compare against — #475's balance half is open, and it waits on #397's
+    startability projection and #438's measured prefill rate — so a window that answers this is `info`,
+    not `match`. The spared machine's **id** rides the ledger only: the admin listing publishes the four
+    figures and not a second machine's identity, because the counterfactual machine is one the router
+    deliberately did not use, and naming it would say something about sharing that the row's own
+    `server_id` does not (#206). So the machine count appears on the ledger path and is absent on the
+    API path, which is stated in the summary rather than left as a missing key.
+    """
+    traded = [r for r in rows if r.warm_wait_verdict]
+    if not traded:
+        return Check(
+            spec="SPEC-Q2", title="waiting on a warm box, against starting on an idle one",
+            ruling="never park a request another candidate could start now (#314); #475 ruled that what "
+                   "that order costs on a resident-but-busy machine is measured before it is balanced.",
+            how="count of #475's start-vs-wait shadow verdicts, each carrying the spared machine's "
+                "projected drain and the rebuild price the chosen machine paid",
+            verdict=NODATA,
+            summary="no row in this window passed a warm machine over, so the trade was never offered",
+            hints=["`warm_wait_shadow_enabled` is on by default — if the fleet has no rows at all the "
+                   "build predates #475 or the switch was turned off",
+                   "the shape this measures is narrow by design: a request had to be sent to a machine "
+                   "that could start it while another one already held the model and was mid-turn"],
+        )
+    counts: dict[str, int] = {}
+    for r in traded:
+        counts[r.warm_wait_verdict] = counts.get(r.warm_wait_verdict, 0) + 1
+    priced = [r for r in traded if r.warm_wait_cost_ms is not None]
+    waited = sum(1 for r in traded if r.warm_wait_verdict == "wait-cheaper")
+    measured = [r for r in traded if r.warm_wait_drain_measured]
+    floored = [r for r in traded if r.warm_wait_drain_measured is False]
+    spared = {r.warm_wait_spared_server_id for r in traded if r.warm_wait_spared_server_id is not None}
+    metrics = {
+        "rows_in_window": len(rows),
+        "admissions_that_spared_a_warm_box": len(traded),
+        "share_of_rows": _share(len(traded), len(rows)),
+        "verdicts": counts,
+        "wait_cheaper_share": _share(waited, len(priced)),
+        "unpriced": counts.get("unpriced", 0),
+        "drain_measured": len(measured),
+        "drain_floor": len(floored),
+        "waited_ms_measured_drain": _pct(measured, lambda r: r.warm_wait_ms),
+        "waited_ms_floor_drain": _pct(floored, lambda r: r.warm_wait_ms),
+        "rebuild_cost_ms": _pct(priced, lambda r: r.warm_wait_cost_ms),
+    }
+    if spared:
+        metrics["machines_left_warm_and_idle"] = len(spared)
+    hints: list[str] = []
+    if not measured:
+        hints.append("every wait figure here is #362's one-second floor, so `wait_cheaper_share` is "
+                     "counting comparisons against the shortest wait the estimate may claim: read the "
+                     "measured population before drawing anything from the ratio")
+    if floored and measured:
+        hints.append(f"{len(measured)} projection(s) against {len(floored)} floor(s): the ratio over the "
+                     f"measured ones is the number worth baselining")
+    if counts.get("unpriced") and not priced:
+        hints.append("no row carried a rebuild price — `conv_telemetry_enabled` off, or no chain on the "
+                     "request — so this window says nothing about which side was cheaper")
+    if len(spared) > 1:
+        hints.append(f"{len(spared)} machines were passed over while warm: this is how often the order "
+                     f"left a resident box standing, which is the count #475's balance half needs")
+    return Check(
+        spec="SPEC-Q2", title="waiting on a warm box, against starting on an idle one",
+        ruling="never park a request another candidate could start now (#314); #475 ruled that what that "
+               "order costs on a resident-but-busy machine is measured before it is balanced, because "
+               "both figures are estimates and #438/#397 have to become measurements first.",
+        how="count of #475's start-vs-wait verdicts, with the spared machine's projected drain "
+            "(#362's estimate) against the rebuild price #165's rate puts on the chosen machine",
+        verdict=INFO,
+        summary=(f"{len(traded)} of {len(rows)} rows passed a warm machine over: {waited} read "
+                 f"`wait-cheaper`, {counts.get('start-cheaper', 0)} read `start-cheaper`, "
+                 f"{counts.get('unpriced', 0)} could not be priced; {len(measured)} wait figure(s) are "
+                 f"projections and {len(floored)} are the one-second floor"
+                 + ("" if spared else "; the spared machines themselves are named on the ledger only")),
         metrics=metrics,
         hints=hints,
     )
@@ -2107,6 +2240,7 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                boots: list[float] | None = None) -> list[Check]:
     checks = [
         check_queue_shape(rows, meta),
+        check_start_or_wait(rows),
         check_priority(rows, meta),
         check_model_thrash(rows, meta, args.knobs,
                            min_turns_per_swap=args.min_turns_per_swap,

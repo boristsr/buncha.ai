@@ -96,10 +96,20 @@ busy candidate stays the fallback; `queue_full` falls through instead of answeri
 **What the rule does not see (#475).** A *resident-but-busy* machine loses to a *loadable-but-idle* one, and
 the grouping never asks what the idle start costs — which is sound, because #312's premise behind the rule
 is about a **model load** ("a load dwarfs generation speed") and not about a prefix re-prefill. Whether
-waiting one turn for the warm machine beats paying a re-prefill elsewhere is unruled and unmeasured; #352's
-`flip_*` columns already watch the same trade from the pin's side, and #475 is the instrument that puts the
-two numbers beside each other.
-**Proves it.** Witness: `tests/test_start_now_admission.py::test_startable_candidates_go_first_and_each_group_keeps_its_order`, `tests/test_shared_backlog_shadow.py::test_a_busy_engines_batch_order_is_counted_apart_from_its_gate`. No design-corpus test yet: the rule is currently green enough that a corpus test would photograph it rather than challenge it.
+waiting one turn for the warm machine beats paying a re-prefill elsewhere is unruled, and the maintainer
+ruled on 2026-11-28 that it is **measured before it is balanced**: #475 records both sides of every such
+admission and dispatches nothing. The wait is #362's own drain estimate for the machine passed over
+(`routing/scheduler.py::queue_full_hint`), the rebuild is #165's one fleet-wide prefill rate over the chain
+the request carries, and `routing/warm_wait.py` holds the vocabulary — `start-cheaper` / `wait-cheaper` /
+`unpriced`, with no `too-close` band because how much estimation error to forgive is a policy and the ticket
+asked for a count. The two errors run in opposite directions (the wait is optimistic about waiting, the rate
+#438 measured 4.7× too cheap is optimistic about starting), so the ratio is a direction-finder until #438
+and #397 make the halves measurements. `warm_wait_drain_measured` separates the projections from #362's
+one-second floor, which is what a machine with nobody queued ahead of it answers with — a share taken over
+floors is a share of comparisons against the shortest wait the estimate may claim, so the floor population
+lowers the bound rather than setting it. Live: `scripts/queue_guard.py` SPEC-Q2, and the Routing digest's
+`start now or wait (#475)` section.
+**Proves it.** Behaviour witness: `tests/test_start_now_admission.py::test_startable_candidates_go_first_and_each_group_keeps_its_order`, `tests/test_shared_backlog_shadow.py::test_a_busy_engines_batch_order_is_counted_apart_from_its_gate`. Instrument: `tests/test_warm_wait_shadow.py` — the verdict vocabulary and its tie rule, the spared-machine filter against a candidate a load would be needed for, the columns' nullability and the no-foreign-key ruling on the machine they name, the migration's round trip, and four fleet shapes (both sides recorded, a chain priced above the wait, a turn the conversation instrument cannot price, nothing recorded where no warm box was spared) with the switch-off half run in the same fleet as the recording half. No design-corpus test yet: the rule is currently green enough that a corpus test would photograph it rather than challenge it.
 
 ## SPEC-Q3 — a queue timeout is terminal
 

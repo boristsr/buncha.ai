@@ -129,6 +129,31 @@ def render_text(report: dict) -> str:
             "on for a while: it changes nothing and shows what residency scheduling would have done.)"
         )
 
+    # #475: SPEC-Q2's blind spot, priced over the scope. Printed unconditionally rather than only where
+    # trades exist, because "the order never had to be weighed here" and "the build predates the
+    # instrument" are both facts about this fleet, and a missing line is the one reading that is wrong.
+    sow = report["start_or_wait"]
+    lines.append(
+        f"Start now or wait (#475): {sow['reading']} | {sow['trades']} admissions passed a warm box over"
+        f" ({', '.join(f'{v} {n}' for v, n in sow['verdicts'].items())})"
+        f" | {sow['priced']} priced: waiting would have been cheaper on {sow['wait_cheaper_share']}"
+        f" | waits read {sow['drain_measured']} projected"
+        f" (mean {_fmt(sow['mean_wait_ms_measured_drain'], ' ms')})"
+        f" / {sow['drain_floor']} at the 1 s floor"
+        f" | rebuild price mean {_fmt(sow['mean_cost_ms'], ' ms')}"
+    )
+    if sow["priced"] and sow["priced"] < sow["min_trades"]:
+        lines.append(
+            f"  (Only {sow['priced']} priced trade(s): the share needs {sow['min_trades']} before it says"
+            " anything about this fleet, so the reading stays `too-few-trades`.)"
+        )
+    elif sow["trades"] and sow["drain_floor"] and not sow["drain_measured"]:
+        lines.append(
+            "  (Every wait here is #362's one-second floor — no passed-over box had anyone queued ahead"
+            " of it — so `wait-cheaper` means 'cheaper than a second', not 'cheaper than the turn in"
+            " flight'. The ratio is a direction-finder until the fleet is loaded enough to project.)"
+        )
+
     # #439: the acting half, printed beside the shadow rather than instead of it. A machine with
     # enforcement off reports 0 evaluated and no line, so an A/B reads as one fleet report where the
     # enforced box states what it paid and the others state only what was predicted for them.
@@ -247,6 +272,29 @@ def render_text(report: dict) -> str:
                         refused += (f" — left {_fmt(enf['saved_declined_ms'], ' ms')} of prefix"
                                     " unprotected")
                     lines.append(refused)
+            sow = s.get("start_or_wait") or {}
+            if sow.get("trades"):
+                # Only printed where a trade really was recorded, so a server that never had the shape
+                # does not spend a line saying so; the scope line above already carries the fleet figure.
+                lines.append(
+                    f"    start now or wait: {sow['reading']} | this machine got the request while a warm"
+                    f" box was passed over {sow['trades']} time(s)"
+                    f" ({', '.join(f'{v} {n}' for v, n in sow['verdicts'].items())})"
+                    f" | waits {sow['drain_measured']} projected"
+                    f" / {sow['drain_floor']} at the 1 s floor"
+                    f" | rebuild price mean {_fmt(sow['mean_cost_ms'], ' ms')}"
+                )
+            po = s.get("passed_over") or {}
+            if po.get("times"):
+                # The other side of the same row set: this box held the model and was not chosen. The two
+                # figures read against each other — a machine paid for in rebuilds elsewhere while its
+                # own warmth went unused is where #475's balance question actually bites.
+                lines.append(
+                    f"    left warm and unused: passed over {po['times']} time(s)"
+                    f" ({po['drain_measured']} while someone was queued ahead,"
+                    f" mean {_fmt(po['mean_wait_ms_measured_drain'], ' ms')}"
+                    f"; {po['drain_floor']} with nobody ahead, at the 1 s floor)"
+                )
         lines.append("")
 
     pairs = [p for p in report["pairs"] if p["served_identity"]][:10]

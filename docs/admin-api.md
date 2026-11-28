@@ -2350,6 +2350,24 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   reads beside one written after it. Nothing is dispatched differently either way: `backlog_shadow_enabled`
   is on by default so the comparison accrues against live traffic, and the commit that dispatches from a
   shared backlog is a separate one, sequenced behind a measured window.
+- Start now, or wait for warm (#475) is recorded the same way and **dispatches nothing** either. Where
+  §5's startability order sent a request to a machine that could begin it this instant, ahead of one that
+  already holds the model and is finishing someone else's turn, four columns put both sides of that choice
+  on the row that made it: `warm_wait_ms` is the machine passed over — its projected time to free up, from
+  the router's own `Retry-After` estimate (#362) read with that machine's own queue depth, which counts
+  what is queued ahead and **not** the turn already running, so it is optimistic about waiting —
+  `warm_wait_cost_ms` is what rebuilding this request's prompt on the machine chosen was expected to cost
+  at `conv_prefill_ms_per_kchar` (#165), one rate across a fleet whose engines differ (#438), so it is
+  optimistic the other way; `warm_wait_drain_measured` says which kind of figure the wait is (`true` that
+  box's depth times its measured mean served time, `false` the one-second floor a box with nobody queued
+  ahead of it answers with), so a ratio over measured drains can be read apart from a ratio against floors;
+  and `warm_wait_verdict` — `start-cheaper` / `wait-cheaper` / `unpriced` — names which side won, or says
+  one side could not be read at all, which keeps an unpriced population from reading as agreement. The
+  spared machine's own id is **not** published here: it names a machine the router deliberately did not
+  use, and a second machine's identity is #206's to decide about, so the count of machines left warm is a
+  ledger number. Null means no such trade was observed (#66): the switch
+  (`warm_wait_shadow_enabled`, on by default) off, no candidate that held the model and was merely busy, or
+  a build before #475.
 
 ### Routing digest (`GET /digest`, web page) — one window read as text (#408)
 

@@ -374,6 +374,23 @@ def digest_text(
     lines.append("  " + _verdict_line("rotation lease (#381)      ", verdicts["lease"],
                                       verdicts["lease"]["verdicts"]))
     _append_lease_lines(lines, verdicts["lease"], digest["per_server"])
+    # #475: SPEC-Q2's blind spot, in the two lines that let a no-shell deployment answer it. The verdict
+    # counts are the headline — how many admissions paid a start instead of waiting one turn, and of those
+    # how many paid more than the wait would have cost — and the split underneath is what keeps the ratio
+    # honest: a wait figure is either a projection from that machine's own queue and measured turn time, or
+    # the one-second floor the router answers with when nobody is queued ahead of it. A `wait-cheaper`
+    # count taken mostly over floors is a count of comparisons against the shortest wait the estimate may
+    # claim, which is why the two populations are printed rather than averaged together.
+    warm_wait = verdicts["warm_wait"]
+    lines.append("  " + _verdict_line("start now or wait (#475)   ", warm_wait,
+                                      warm_wait["verdicts"]))
+    if warm_wait["evaluated"]:
+        lines.append(
+            f"      waits read {human_ms(warm_wait['mean_wait_ms'])} mean"
+            f" ({_count(warm_wait['drain_measured'])} projected"
+            f" at {human_ms(warm_wait['mean_wait_ms_measured_drain'])},"
+            f" {_count(warm_wait['drain_floor'])} at the 1 s floor);"
+            f" rebuild price {human_ms(warm_wait['mean_cost_ms'])} mean")
     conv = verdicts["conversation"]
     if conv["rows"]:
         lines.append(f"  conversations     judged {_count(conv['shadow_evaluated'])} rows"

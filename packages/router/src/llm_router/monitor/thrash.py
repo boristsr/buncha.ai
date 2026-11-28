@@ -63,6 +63,8 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import RequestLog, Server
+from ..routing.warm_wait import VERDICT_UNPRICED, VERDICT_WAIT_CHEAPER
+from ..routing.warm_wait import VERDICTS as WARM_WAIT_VERDICTS
 from .analytics import _mean, _window
 
 # Columns the report aggregates over, in a fixed tuple order.
@@ -77,10 +79,18 @@ _THRASH_COLS = (
     # #439: what enforcement actually spent on this machine, as opposed to what the shadow above
     # predicted. The A/B the acting path exists for is this against that, on the same server.
     RequestLog.residency_wait_ms, RequestLog.residency_saved_ms, RequestLog.residency_declined_by,
+    # #475: the other trade this machine's admission made — the warm box it was sent past, how long that
+    # box was projected to free up, and what rebuilding this client's prompt here was priced at. Read
+    # per machine because the question is per machine: a fleet where the order costs nothing on one box
+    # and pays a rebuild on another is not one number, and #475's balance half has to be decided on the
+    # split rather than the mean.
+    RequestLog.warm_wait_verdict, RequestLog.warm_wait_spared_server_id,
+    RequestLog.warm_wait_ms, RequestLog.warm_wait_cost_ms, RequestLog.warm_wait_drain_measured,
 )
 (_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED, _QUEUE,
  _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE, _ENGINE,
- _RS_WAIT, _RS_SAVED, _RS_DECL) = range(22)
+ _RS_WAIT, _RS_SAVED, _RS_DECL,
+ _WW_VERDICT, _WW_SPARED, _WW_WAIT, _WW_COST, _WW_MEASURED) = range(27)
 
 # Prompt-size bands (tokens) for the cached-ratio regime view. None = open-ended top band.
 _SIZE_BANDS: tuple[tuple[int, int | None], ...] = (
@@ -115,6 +125,11 @@ _PREFIX_MIN_CHARS = _PREFILL_MIN_CHARS
 _PREFIX_MIN_REBUILTS = 2  # one rebuild is an anecdote; §3's regime is a repeated pattern
 _PREFIX_GROWTH_SHARE = 0.5  # most continuations growing: the prefix is being built, not reused
 _FLOOR_LADDER = (4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144)
+# #475: the start-vs-wait share is drawn from two estimates, so a ratio over a handful of trades is an
+# anecdote about two rows rather than a reading of a machine. Same discipline as `_REGIME_MIN_ROWS`:
+# the counts are always printed, but the share — the number that would decide a policy — needs a
+# population behind it, and below this floor the report says `too-few-trades` instead of a ratio.
+_START_OR_WAIT_MIN_TRADES = 5
 
 
 def _band(size_tokens: int) -> int:
@@ -460,6 +475,100 @@ def _enforcement_view(rows: list[tuple]) -> dict:
     }
 
 
+def _int_mean(values: list[float]) -> int | None:
+    """`_mean` rounded to whole milliseconds.
+
+    The thrash report prints integers everywhere else (`saved_ms`, `added_wait_ms`, `wait_ms`), and a
+    CLI line carrying `2666.7 ms` reads as a different kind of figure from the `4700 ms` beside it. The
+    rounding is done here rather than in the render so the JSON and the text cannot disagree.
+    """
+    mean = _mean(values)
+    return int(mean) if mean is not None else None
+
+
+def _start_or_wait_view(rows: list[tuple]) -> dict:
+    """The #475 trade on this machine, from both sides: what it paid to start, and what it declined to wait for.
+
+    SPEC-Q2 (#314) sends a request to a machine that can begin it now in preference to one that already
+    holds the model but is mid-turn, and it never asks what that preference costs. `warm_wait_*` is the
+    pair of estimates #475 writes at each such admission, and this is the per-machine rollup of them —
+    per machine because the balance question is per machine: a fleet that loses nothing on one box and
+    pays a rebuild on another is not one number, and averaging them would be the first way to hide the
+    finding the ticket exists to produce.
+
+    Three things are kept apart, because folding any of them into the others manufactures a reading:
+    the verdict counts (including `unpriced`, a trade whose rebuild could not be priced at all); the
+    share taken **only over priced rows**, which is the ratio #475 asks to be printed; and inside the
+    wait figures, the projections against #362's one-second floor. A `wait-cheaper` majority drawn
+    mostly from floors is a majority of comparisons against the shortest wait the estimate may claim,
+    so `reading` refuses to name a majority until `min_trades` priced rows exist.
+
+    Nothing here changes an admission: `reading` is a description of what was recorded, and #475's
+    balance half is a separate ruling that needs #438 and #397 to stop being estimates first.
+    """
+    traded = [r for r in rows if r[_WW_VERDICT] is not None]
+    counts: dict[str, int] = dict.fromkeys(WARM_WAIT_VERDICTS, 0)
+    for r in traded:
+        counts[r[_WW_VERDICT]] = counts.get(r[_WW_VERDICT], 0) + 1
+    priced = [r for r in traded if r[_WW_COST] is not None]
+    measured = [r for r in traded if r[_WW_MEASURED]]
+    floored = [r for r in traded if r[_WW_MEASURED] is False]
+    share = round(counts[VERDICT_WAIT_CHEAPER] / len(priced), 3) if priced else None
+    if not traded:
+        reading = "not-measured"  # switch off, a build before #475, or the shape never happened here
+    elif not priced:
+        reading = "no-priced-trade"  # every trade was `unpriced`: nothing to compare the wait against
+    elif len(priced) < _START_OR_WAIT_MIN_TRADES:
+        reading = "too-few-trades"
+    elif share > 0.5:
+        reading = "waiting-cheaper-on-most"
+    elif share < 0.5:
+        reading = "starting-cheaper-on-most"
+    else:
+        reading = "even"
+    return {
+        "trades": len(traded),
+        "verdicts": counts,
+        "priced": len(priced),
+        "unpriced": counts[VERDICT_UNPRICED],
+        "wait_cheaper_share": share,
+        "reading": reading,
+        "min_trades": _START_OR_WAIT_MIN_TRADES,
+        "drain_measured": len(measured),
+        "drain_floor": len(floored),
+        "mean_wait_ms": _int_mean([float(r[_WW_WAIT]) for r in traded if r[_WW_WAIT] is not None]),
+        "mean_wait_ms_measured_drain": _int_mean(
+            [float(r[_WW_WAIT]) for r in measured if r[_WW_WAIT] is not None]),
+        "mean_cost_ms": _int_mean([float(r[_WW_COST]) for r in priced if r[_WW_COST] is not None]),
+    }
+
+
+def _passed_over_view(rows: list[tuple]) -> dict:
+    """How often this machine was the warm box an admission sent a request past (#475).
+
+    The other half of the same columns, read from the spared machine's side instead of the chosen one:
+    `warm_wait_spared_server_id` names the box that already had the model resident and was passed over,
+    so a machine can be busy serving and still be the box the fleet keeps not using. That is the shape
+    #475's balance half has to be argued about — a machine whose warmth goes unused is where waiting
+    would have been the cheap side — and it cannot be read from the per-machine rollup above, which
+    groups rows by the machine that was *chosen*.
+
+    `mean_wait_ms` here is what this box was projected to free up in those trades, so a reader can tell
+    "passed over while genuinely busy" (a long projection) from "passed over while idle" (the floor):
+    the second is the order working as intended, the first is the case the rule was never priced for.
+    """
+    spared = [r for r in rows if r[_WW_SPARED] is not None]
+    measured = [r for r in spared if r[_WW_MEASURED]]
+    return {
+        "times": len(spared),
+        "drain_measured": len(measured),
+        "drain_floor": len(spared) - len(measured),
+        "mean_wait_ms": _int_mean([float(r[_WW_WAIT]) for r in spared if r[_WW_WAIT] is not None]),
+        "mean_wait_ms_measured_drain": _int_mean(
+            [float(r[_WW_WAIT]) for r in measured if r[_WW_WAIT] is not None]),
+    }
+
+
 def _calibrate(interruptions: list[dict], served_identity_rows: list[tuple]) -> tuple[list[dict], int | None]:
     """Residency-floor sweep over the size ladder (§6: calibrated, never preset blind).
 
@@ -592,6 +701,14 @@ async def thrash_report(
                 # deliberately wider than `swap_ms`: only the loads that interrupted a conversation
                 # are attributed to thrash, while this is what the gate actually cost the server.
                 srv["gate_ms"] += r[_GATE]
+    # #475: the same rows grouped from the other side. A trade is recorded on the row of the machine the
+    # admission *chose*, but it names a second machine — the warm one it passed over — and that machine
+    # is a different server from the group its own rows fall in. Indexing by the spared id is what makes
+    # "which boxes the fleet keeps not using" answerable per machine.
+    spared_rows: dict[int, list[tuple]] = defaultdict(list)
+    for r in rows:
+        if r[_WW_SPARED] is not None:
+            spared_rows[r[_WW_SPARED]].append(r)
 
     calibration, recommended_floor = _calibrate(
         [ev for a in analyses.values() for ev in a["interruptions"]], served_identity
@@ -656,6 +773,13 @@ async def thrash_report(
             # paid for them, and the rules that declined a hold where one was considered. Sits beside
             # `shadow` so an A/B on one server reads as one line: predicted against measured.
             "enforcement": _enforcement_view(srv["rows"]),
+            # #475: the start-now / wait-for-warm trade, this machine on both sides of it. `start_or_wait`
+            # is where it was the machine that got the request; `passed_over` is where it was the warm box
+            # the fleet sent the request past. The two are separate keys because they are separate claims:
+            # one says what this machine paid for a start, the other says how much of its warmth went
+            # unused, and a reader has to be able to hold them against each other on the same card.
+            "start_or_wait": _start_or_wait_view(srv["rows"]),
+            "passed_over": _passed_over_view(spared_rows.get(sid, [])),
             "recommendation": recommendation,
         })
     servers.sort(key=lambda d: d["avoided_ms"], reverse=True)
@@ -696,6 +820,10 @@ async def thrash_report(
     # decision should rest on rather than the counterfactual. Same rows, same window, so the two
     # lines differ only in whether the rule was consulted before dispatching or replayed after.
     enforcement = _enforcement_view(rows)
+    # #475: SPEC-Q2's blind spot priced over the whole scope, so the fleet-level ratio the ticket asks
+    # to be printed is reachable from this offline miner as well as from the panel and the guard. The
+    # per-server keys above are where the split lives; this one is the headline.
+    start_or_wait = _start_or_wait_view(rows)
     enforced_names = [str(s["server_name"] or s["server_id"]) for s in servers
                       if s["enforcement"]["evaluated_dispatches"]]
     ready = [str(s["server_name"] or s["server_id"]) for s in servers
@@ -746,6 +874,10 @@ async def thrash_report(
         "enforce_ratio": _ENFORCE_RATIO,
         "floor_calibration": calibration,
         "shadow": shadow,
+        # #475: SPEC-Q2's blind spot priced over this scope. Printed even when `trades` is 0, because a
+        # fleet that never had to make the choice and a build predating the instrument are different
+        # facts, and a missing key could not tell them apart (#66).
+        "start_or_wait": start_or_wait,
         # #439: the acting half, alongside the counterfactual. Empty-ish (`evaluated_dispatches: 0`)
         # until a server has `residency_enabled` on and the fleet switch is on — which is the state
         # every deployment is in today, so this key costs nothing and answers the question "has

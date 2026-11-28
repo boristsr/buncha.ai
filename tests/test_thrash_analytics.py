@@ -65,6 +65,7 @@ from llm_router.routing.residency import (  # noqa: E402
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
 )
+from llm_router.routing.warm_wait import observe  # noqa: E402
 from llm_router.security import hash_password  # noqa: E402
 
 DEAD_ENGINE = "http://127.0.0.1:59996"
@@ -826,6 +827,194 @@ def test_the_cli_prints_the_measured_half_only_where_it_ran():
     plain = asyncio.run(_seed())
     quiet_text = cli.render_text(_report([plain["hot_id"], plain["calm_id"]]))
     assert "enforced residency" not in quiet_text.lower()
+
+
+async def _seed_start_or_wait() -> dict:
+    """#475's five columns, on a fleet whose trades are hand-countable.
+
+    `starter` is the machine admissions chose — the one that could begin the request now — and it carries
+    every trade row, because that is where the router writes them. `warmer` and `warmer2` are the warm
+    boxes that were passed over: they have rows of their own, but no verdict on them, so a per-machine
+    report can say "this machine was the one left idle-filling past" separately from "this machine paid a
+    rebuild". `few` and `blind` exist to make the report's two refusals reachable: a share drawn from too
+    few priced trades, and trades that were never priced at all.
+
+    Every figure asserted below is computed by hand from the rows, so a change in what the instrument
+    writes, or in which side of the trade the rollup reads, moves a number here rather than silently
+    changing what an operator reads.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=f"sow-admin-{suffix}", password_hash=hash_password("sowpass12345"),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+
+        boxes = {}
+        for name in ("starter", "warmer", "warmer2", "few", "blind"):
+            srv = Server(owner_id=admin.id, name=f"{name}-{suffix}", connect_mode=ConnectMode.direct,
+                         engine_url=DEAD_ENGINE, share_scope=ShareScope.owner)
+            s.add(srv)
+            await s.commit()
+            await s.refresh(srv)
+            boxes[name] = srv
+
+        def trade(server: Server, spared: Server | None, *, wait: int | None, cost: int | None,
+                  measured: bool | None, conv: str) -> RequestLog:
+            """One admission, in the shape the acting path writes it.
+
+            `verdict` is not hand-written here: `routing/warm_wait.observe` derives it from the two
+            figures, which is what keeps this seed honest — a rollup test should not be able to pass
+            against a ledger combination the router itself could never have produced.
+            """
+            obs = observe(spared_server_id=spared.id, wait_ms=wait, cost_ms=cost,
+                          drain_measured=measured)
+            return RequestLog(
+                user_id=admin.id, server_id=server.id, model_requested="big", model_resolved="big",
+                status=200, conversation_id=conv, conv_turn_no=1, conv_chain_chars=8_000,
+                prompt_tokens=4_000, cached_tokens=0, ttft_ms=900, latency_ms=2_000, streamed=True,
+                warm_wait_verdict=obs.verdict,
+                warm_wait_spared_server_id=spared.id,
+                warm_wait_ms=wait, warm_wait_cost_ms=cost, warm_wait_drain_measured=measured,
+            )
+
+        def plain(server: Server, conv: str) -> RequestLog:
+            return RequestLog(
+                user_id=admin.id, server_id=server.id, model_requested="big", model_resolved="big",
+                status=200, conversation_id=conv, conv_turn_no=1, conv_chain_chars=8_000,
+                prompt_tokens=4_000, cached_tokens=0, ttft_ms=900, latency_ms=2_000, streamed=True,
+            )
+
+        # `starter`: five priced trades (the minimum the share may be drawn from) and one unpriced.
+        # waits 2,000 / 1,000 / 1,000 / 1,000 / 4,000 / 2,000 against rebuild prices 6,000 / 1,500 /
+        # 900 / 500 / 3,000 / none → 2 wait-cheaper, 3 start-cheaper, 1 unpriced, and 3 of the six
+        # waits are projections while 3 are #362's one-second floor.
+        s.add_all([
+            trade(boxes["starter"], boxes["warmer"], wait=2_000, cost=6_000, measured=True, conv="a"),
+            trade(boxes["starter"], boxes["warmer"], wait=1_000, cost=1_500, measured=False, conv="b"),
+            trade(boxes["starter"], boxes["warmer"], wait=1_000, cost=900, measured=False, conv="c"),
+            trade(boxes["starter"], boxes["warmer"], wait=1_000, cost=500, measured=False, conv="d"),
+            trade(boxes["starter"], boxes["warmer"], wait=4_000, cost=3_000, measured=True, conv="e"),
+            trade(boxes["starter"], boxes["warmer2"], wait=2_000, cost=None, measured=True, conv="f"),
+        ])
+        # The warm boxes serve too — and none of their own rows carry a verdict, because on them the
+        # order did not have to choose.
+        s.add_all([plain(boxes["warmer"], "g"), plain(boxes["warmer"], "h"),
+                   plain(boxes["warmer2"], "i")])
+        # `few`: two priced trades only. The share is computable (0.5) and still must not be read. Each
+        # conversation is unique here and everywhere above: a pair carrying two turns would start
+        # contending, and a row counted as an interruption would change the thrash economics this seed is
+        # also used beside.
+        s.add_all([
+            trade(boxes["few"], boxes["warmer"], wait=1_000, cost=1_500, measured=False, conv="j1"),
+            trade(boxes["few"], boxes["warmer"], wait=1_000, cost=500, measured=False, conv="k1"),
+        ])
+        # `blind`: a trade with nothing to compare the wait against — and deliberately **no conversation
+        # identity**, the shape a non-chat dispatch leaves. The instrument cannot price what it never
+        # identified, and keeping this row outside the identity set is what proves the miner's fleet
+        # figure is taken over every row rather than over the conversation subset: a rollup that quietly
+        # narrowed itself to chat traffic would report a trade population the router never saw.
+        s.add(trade(boxes["blind"], boxes["warmer"], wait=1_000, cost=None, measured=False, conv=None))
+        await s.commit()
+        return {"suffix": suffix, **{k: v.id for k, v in boxes.items()}}
+
+
+def test_the_start_or_wait_share_is_drawn_over_priced_trades_only():
+    """#475's ratio, and the two populations a share would otherwise silently merge.
+
+    The headline claim is "waiting would have been cheaper on N of M trades". M is not the number of
+    trades: an `unpriced` row is one where the rebuild had no price at all, so counting it as a trade
+    the order won would be counting a question nobody answered. And the waits themselves are two kinds
+    of figure — a projection from the spared box's own queue, and #362's one-second floor — which the
+    rollup keeps split rather than averaged, because a majority taken mostly over floors is a majority
+    against the shortest wait the estimate may claim.
+    """
+    seed = asyncio.run(_seed_start_or_wait())
+    report = _report(server_ids=[seed["starter"], seed["warmer"]])
+    sow = report["start_or_wait"]
+
+    assert sow["trades"] == 6
+    assert sow["verdicts"] == {"start-cheaper": 3, "wait-cheaper": 2, "unpriced": 1}
+    assert sow["priced"] == 5 and sow["unpriced"] == 1
+    # 2 of 5 *priced*, not 2 of 6: the unpriced trade is reported, not folded in.
+    assert sow["wait_cheaper_share"] == 0.4
+    assert sow["reading"] == "starting-cheaper-on-most"
+    assert sow["drain_measured"] == 3 and sow["drain_floor"] == 3
+    # Both wait populations, printed apart so a reader can see which kind a comparison was made against.
+    assert sow["mean_wait_ms"] == 1_833        # 11,000 ms over all 6 trades, to whole milliseconds
+    assert sow["mean_wait_ms_measured_drain"] == 2_666  # 8,000 ms over the 3 projections only
+    assert sow["mean_cost_ms"] == 2_380        # 11,900 ms over the 5 priced rows
+
+    # Fewer priced trades than the floor, and the reading refuses to name a majority even though the
+    # share is a clean 0.5 — two rows are not a finding about a machine.
+    few_blind = _report(server_ids=[seed["few"], seed["blind"]])
+    few = _server(few_blind, seed["few"])
+    assert few["start_or_wait"]["priced"] == 2
+    assert few["start_or_wait"]["wait_cheaper_share"] == 0.5
+    assert few["start_or_wait"]["reading"] == "too-few-trades", "a 2-row ratio must not read as a verdict"
+    # A machine whose every trade was unpriced says so, rather than reporting a 0 % majority.
+    blind = _server(few_blind, seed["blind"])
+    assert blind["start_or_wait"]["trades"] == 1 and blind["start_or_wait"]["priced"] == 0
+    assert blind["start_or_wait"]["reading"] == "no-priced-trade"
+
+
+def test_a_machine_can_be_busy_and_still_be_the_one_left_warm():
+    """The same columns read from the spared box's side (#475).
+
+    Grouping rows by `server_id` puts every trade on the machine that was *chosen*, so per-machine
+    numbers alone can never answer the question #475's balance half has to be argued from: how often
+    was this box — the one holding the model — the box the fleet did not use. `passed_over` answers it,
+    and splits the same way again by whether that box was passed over while someone was queued ahead of
+    it (the case the rule was never priced for) or with nobody ahead (where passing it over is the
+    order working as intended).
+    """
+    seed = asyncio.run(_seed_start_or_wait())
+    report = _report(server_ids=[seed["starter"], seed["warmer"], seed["warmer2"]])
+
+    warmer = _server(report, seed["warmer"])
+    # None of this box's own rows carry a trade ...
+    assert warmer["start_or_wait"]["trades"] == 0
+    assert warmer["start_or_wait"]["reading"] == "not-measured"
+    # ... and yet it is the box five of the six trades in scope were made against, one of them by
+    # `few` and one by `blind`: the spared rows live on other machines' rows, which is exactly why this
+    # half cannot be read off the per-machine rollup above.
+    po = warmer["passed_over"]
+    assert po["times"] == 5
+    assert po["drain_measured"] == 2 and po["drain_floor"] == 3
+    assert po["mean_wait_ms"] == 1_800          # 9,000 ms over 5
+    assert po["mean_wait_ms_measured_drain"] == 3_000  # 2 projections: 2,000 and 4,000
+    # The other warm box was passed over once, on the unpriced trade.
+    warmer2 = _server(report, seed["warmer2"])
+    assert warmer2["passed_over"] == {"times": 1, "drain_measured": 1, "drain_floor": 0,
+                                      "mean_wait_ms": 2_000, "mean_wait_ms_measured_drain": 2_000}
+
+
+def test_the_cli_prints_the_trade_even_where_it_was_never_offered():
+    """Absence has to be printed, not left out: a fleet that never had to choose and a build predating
+    the instrument are different facts, and a missing line cannot tell them apart (#66)."""
+    seed = asyncio.run(_seed_start_or_wait())
+    text = cli.render_text(_report(server_ids=[seed["starter"], seed["warmer"], seed["warmer2"],
+                                               seed["few"], seed["blind"]]))
+    assert "Start now or wait (#475):" in text
+    # 9 trades fleet-wide (6 + 2 + 1), 7 of them priced: wait-cheaper on 3.
+    assert "9 admissions passed a warm box over" in text
+    assert "7 priced: waiting would have been cheaper on 0.429" in text
+    assert "waits read 3 projected" in text and "6 at the 1 s floor" in text
+    assert "rebuild price mean 1,985 ms" in text or "rebuild price mean 1985 ms" in text
+    # Per machine, both sides: what this box paid to be chosen, and how often it was the warmth unused.
+    assert "start now or wait: starting-cheaper-on-most" in text
+    assert "left warm and unused: passed over 8 time(s)" in text
+    assert "(2 while someone was queued ahead, mean 3000 ms; 6 with nobody ahead, at the 1 s floor)" in text
+
+    quiet = cli.render_text(_report(server_ids=[seed["warmer"], seed["warmer2"]]))
+    assert "Start now or wait (#475): not-measured | 0 admissions passed a warm box over" in quiet
+    # The two refusals get their own sentences, because a bare `too-few-trades` reads like a fault.
+    few_text = cli.render_text(_report(server_ids=[seed["few"]]))
+    assert "Start now or wait (#475): too-few-trades" in few_text
+    assert "the share needs 5 before it says anything" in few_text
 
 
 def test_a_request_page_says_what_a_hold_cost_and_what_refused_one():

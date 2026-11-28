@@ -152,6 +152,13 @@ def _seed() -> dict:
                     pin_state="hit", model_status="ready",
                     flip_verdict="no_alt",
                     backlog_verdict="same", backlog_alt_count=0,
+                    # #475: the trade today's order makes silently. This request went to A while B held
+                    # the model and was mid-turn; B was projected to free up in 2 s (its own queue depth
+                    # times its measured mean served time), and rebuilding this chain on A was priced at
+                    # 6 s, so waiting would have been the expensive side. Both figures, and the flag
+                    # saying the wait is a projection rather than the one-second floor.
+                    warm_wait_verdict="start-cheaper", warm_wait_spared_server_id=server_b.id,
+                    warm_wait_ms=2_000, warm_wait_cost_ms=6_000, warm_wait_drain_measured=True,
                     conversation_id=CONV_A, conv_turn_no=3, conv_prefix_blocks=2,
                     conv_chain_chars=4_000, shadow_conv_eligible=True,
                     shadow_hold_ms=60_000, shadow_saved_ms=1_234,
@@ -179,11 +186,17 @@ def _seed() -> dict:
                     shadow_lease_age_ms=45_000,
                 ),
                 # The stranger's own machine: invisible to the A owner, so it is the row the scope test
-                # expects to find *not* in their digest.
+                # expects to find *not* in their digest. #475: the other side of that shadow — B was
+                # chosen over A, which held the model but was mid-turn with nobody queued ahead of it, so
+                # its wait is the one-second floor (`warm_wait_drain_measured` false), and the rebuild
+                # price on B was 1.5 s: waiting would have been cheaper. This is the row type #475 exists
+                # to count.
                 "served_b_stranger": _row(
                     user_id=stranger.id, key_id=stranger_key.id, server_id=server_b.id,
                     status=200, latency_ms=600, ttft_ms=300, queue_wait_ms=50,
                     prompt_tokens=30, completion_tokens=10,
+                    warm_wait_verdict="wait-cheaper", warm_wait_spared_server_id=server_a.id,
+                    warm_wait_ms=1_000, warm_wait_cost_ms=1_500, warm_wait_drain_measured=False,
                 ),
                 # Refusals: null-server rows (#133). One at the ceiling #409 ships, so the deepest
                 # bucket has a row in it, and one under a name nothing can serve, so a starved model has
@@ -206,10 +219,16 @@ def _seed() -> dict:
                     server_id=None, status=499, error_class=CLIENT_CANCELLED,
                     queue_wait_ms=7_000, latency_ms=7_000,
                 ),
-                # A machine's own fault, and an engine's "no such route" answer (#234).
+                # A machine's own fault, and an engine's "no such route" answer (#234). #475: the trade
+                # was observed here too — the order passed a warm machine over and the startable one then
+                # answered 5xx — but there was no chain to price, so the verdict is `unpriced`: a row that
+                # happened, kept apart from the two verdicts so the ratio is not taken over a subset
+                # nobody chose (#66). Engine-failure rows carry the shadow for this reason.
                 "engine_5xx": _row(
                     user_id=stranger.id, key_id=stranger_key.id, server_id=server_b.id,
                     status=502, error_class="upstream_5xx", queue_wait_ms=100, latency_ms=300,
+                    warm_wait_verdict="unpriced", warm_wait_spared_server_id=server_a.id,
+                    warm_wait_ms=1_000, warm_wait_cost_ms=None, warm_wait_drain_measured=False,
                 ),
                 "route_gap": _row(
                     user_id=stranger.id, key_id=stranger_key.id, server_id=server_b.id,
@@ -474,6 +493,53 @@ def test_digest_reports_what_a_shadow_actually_judged():
     assert idle["max_alt_count"] == 4 and idle["avg_alt_count"] == 4.0
 
 
+def test_digest_prices_waiting_on_a_warm_box_against_paying_the_start():
+    """#475: SPEC-Q2's blind spot gets a line a deployment with no shell can read out of a chat window.
+
+    Three rows in this dataset passed a warm machine over: one where waiting cost more than the start
+    did (measured drain, so a real projection), one where waiting would have been cheaper (the wait is
+    #362's one-second floor, because nobody was queued ahead), and one where the engine then answered 5xx
+    and there was no chain to price at all. The verdict counts are the number the ruling asked for; the
+    split underneath is what stops it being read as a price — a `wait-cheaper` share taken mostly over
+    floors is a share of comparisons against the shortest wait the estimate may claim.
+
+    The means are each taken over the rows that carry that side, which is the point of the third row: an
+    unpriced trade must not pull the rebuild mean toward zero, because "no price" and "a cheap start" are
+    different facts (#66).
+    """
+    warm = _digest()["verdicts"]["warm_wait"]
+
+    assert warm["evaluated"] == 3
+    assert warm["verdicts"] == {"start-cheaper": 1, "wait-cheaper": 1, "unpriced": 1}
+    assert warm["drain_measured"] == 1 and warm["drain_floor"] == 2
+    assert warm["mean_wait_ms"] == 1_333
+    assert warm["mean_wait_ms_measured_drain"] == 2_000, \
+        "the projection on its own: averaging it with two floors would hide which figures were measured"
+    assert warm["mean_cost_ms"] == 3_750, "over the two rows that carried a price, not over all three"
+
+    text = _text()
+    verdict_line = next(line for line in text.splitlines()
+                        if "start now or wait (#475)" in line and "judged" in line)
+    assert "judged 3 rows: start-cheaper 1, wait-cheaper 1, unpriced 1" in verdict_line
+    figures = next(line for line in text.splitlines() if "waits read" in line)
+    assert "1 projected at 2.0s" in figures and "2 at the 1 s floor" in figures
+    assert "rebuild price 3.8s" in figures
+
+    # And the absence, printed rather than counted as agreement: a switch off and a fleet that never
+    # offered the trade leave the same line here and different ones everywhere else.
+    blank = copy.deepcopy(_digest())
+    blank["verdicts"]["warm_wait"] = {
+        "evaluated": 0, "verdicts": dict.fromkeys(
+            blank["verdicts"]["warm_wait"]["verdicts"], 0),
+        "drain_measured": 0, "drain_floor": 0, "mean_wait_ms": None,
+        "mean_wait_ms_measured_drain": None, "mean_cost_ms": None,
+    }
+    rendered = digest_text(blank, period="in the last 24 hours", switches={})
+    blank_line = next(line for line in rendered.splitlines() if "start now or wait (#475)" in line)
+    assert "not measured" in blank_line, "a window that judged nothing must not read as a clean bill"
+    assert "waits read" not in rendered
+
+
 def test_digest_prices_the_conversations_a_lease_would_hold():
     """#381's lease ceiling and #355's chain-yield trigger are both chosen from these figures."""
     conv = _digest()["verdicts"]["conversation"]
@@ -541,7 +607,7 @@ def test_a_window_with_no_traffic_reports_nothing_measured_not_zero():
     totals = digest["totals"]
     assert totals["requests"] == 0 and totals["served"] == 0
     assert totals["first_ts"] is None and totals["last_ts"] is None
-    for name in ("flip", "evict", "backlog", "lease"):
+    for name in ("flip", "evict", "backlog", "lease", "warm_wait"):
         assert digest["verdicts"][name]["evaluated"] == 0
     assert digest["verdicts"]["conversation"]["rows"] == 0
     assert digest["queue_wait"]["all"]["rows"] == 0
@@ -727,6 +793,42 @@ def test_detail_row_carries_the_conversation_and_shadow_columns_the_listing_adde
     for key, value in view.items():
         if key in listed:
             assert listed[key] == value, key
+
+
+def test_the_listing_publishes_the_trade_and_not_the_machine_the_router_declined_to_use():
+    """#475's row-level surface, and the one field that deliberately does not ride with it.
+
+    The four figures — verdict, projected wait, rebuild price, and which kind of figure that wait is —
+    are facts about the router's own decision, the same kind `backlog_verdict` and
+    `backlog_alt_startable` are, so they cross the masking line. The fifth column is not that kind of
+    fact: `warm_wait_spared_server_id` names a machine the router chose **not** to use, a counterfactual
+    box, and a second machine's identity is #206's ruling to decide about. So the listing says what the
+    order cost and stays silent about which box it declined, and the count of machines left warm and
+    idle stays a ledger number that only the guard can read.
+
+    Both surfaces are checked because they share `_request_row`: a listing that dropped the spared id
+    while the detail page leaked it would be the same bug #439's shared-builder test exists to catch.
+    """
+    info = seed()
+    traded = _run(lambda s: analytics.recent_requests(
+        s, since=info["since"], limit=100, user_id=None))
+    row = next(r for r in traded if r["id"] == info["served_a_owner_id"])
+    assert row["warm_wait_verdict"] == "start-cheaper"
+    assert row["warm_wait_ms"] == 2_000 and row["warm_wait_cost_ms"] == 6_000
+    assert row["warm_wait_drain_measured"] is True
+    assert "warm_wait_spared_server_id" not in row, \
+        "the listing publishes the decision, not the counterfactual machine"
+
+    view = _run(lambda s: analytics.request_detail(
+        s, log_id=info["served_a_owner_id"], user_id=None))
+    assert view["warm_wait_verdict"] == "start-cheaper"
+    assert "warm_wait_spared_server_id" not in view
+
+    # A row where no trade happened reads NULL on all four, rather than as a zero wait and a won order
+    # (#66): "the shape never occurred here" and "waiting was cheaper" must not be the same sentence.
+    quiet = next(r for r in traded if r["id"] == info["cold_a_stranger_id"])
+    assert quiet["warm_wait_verdict"] is None and quiet["warm_wait_ms"] is None
+    assert quiet["warm_wait_cost_ms"] is None and quiet["warm_wait_drain_measured"] is None
 
 
 # --------------------------------------------------------------------------- the surfaces
