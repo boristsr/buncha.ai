@@ -13,6 +13,13 @@ and assert the rescue, the rows, and the backoff bounds.
 #126 adds `stream: true` twins of each non-stream assertion: the rescue, the pause, the
 passthrough and the transport-error accounting must hold identically at the pre-first-delta
 boundary, where a stream client could otherwise be left half-served.
+
+#512 changed *how the pause is measured*. The upper bounds here used to be whole-request wall
+clock, which carries the candidate walk, admission, the engine round trip and the client's own
+round trip: it crossed its ceiling on a machine still busy with the simulated-fleet files that run
+just before this one, and a request that normally lands in ~0.1 s read as "paused anyway". The
+pause is a router-side act between two dispatches, so it is now measured between the two engine
+arrivals — see `_gaps`. Lower bounds stay as they were: a pause that ran cannot make them false.
 """
 from __future__ import annotations
 
@@ -244,6 +251,23 @@ async def _stream(h, model: str) -> tuple[int, str, str, float]:
     return status, ctype, body, time.monotonic() - t0
 
 
+def _gaps(h) -> list[float]:
+    """Seconds between consecutive attempts, timed at the engines (#512).
+
+    Every test here boots its own two engines and sends exactly one request, so every recorded
+    hit belongs to that request's attempt chain. Both mock engines are asyncio tasks in *this*
+    process (`_start`), so their `time.monotonic()` stamps are comparable with each other and with
+    the router's clock: arrival-to-arrival is the router's inter-attempt pause plus the first
+    engine's handling time, and nothing client-side. A gap is therefore a measurement of the act
+    the setting controls, where the whole-request clock was a proxy for it.
+
+    A candidate whose listener is gone records no arrival at all, so this cannot see the pause
+    before the first attempt after a transport error; those tests keep the wall-clock bound.
+    """
+    arrivals = sorted(hit["at"] for hits in h["hits"] for hit in hits)
+    return [later - earlier for earlier, later in zip(arrivals, arrivals[1:])]
+
+
 # --------------------------------------------------------------------------- non-stream rescue
 async def test_nonstream_5xx_is_rescued_by_the_second_server_after_a_pause():
     """Engine A 500s the request; before the first byte reaches the client the router
@@ -255,7 +279,8 @@ async def test_nonstream_5xx_is_rescued_by_the_second_server_after_a_pause():
             r, elapsed = await _chat(h, model)
         assert r.status_code == 200 and r.json()["served_by"] == "B", r.text
         assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1  # each engine attempted once
-        assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
+        assert _gaps(h) and _gaps(h)[0] >= 0.4, f"no bounded pause between attempts ({_gaps(h)})"
+        assert elapsed >= _gaps(h)[0], "the pause ran after the first byte reached the client"
         rows = await _log_rows(model)
         assert [(row.server_id, row.status, row.error_class) for row in rows] == [
             (h["servers"][0], 500, "upstream_5xx"),   # attempt 1: the engine 500, logged
@@ -272,10 +297,14 @@ async def test_failover_with_zero_backoff_skips_the_pause():
     h = await _boot_two(model, {"fail": True}, {})
     try:
         with _settings(failover_backoff_s=0.0):
-            r, elapsed = await _chat(h, model)
+            r, _elapsed = await _chat(h, model)
         assert r.status_code == 200 and r.json()["served_by"] == "B", r.text
-        assert elapsed < 0.35, f"paused anyway ({elapsed:.3f}s)"
         assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
+        gaps = _gaps(h)
+        assert len(gaps) == 1, gaps
+        # The bound is the pause this setting is switched off from: 0.4 s in its twin test. A
+        # dispatch-to-dispatch gap under a tenth of that can only mean no sleep ran.
+        assert gaps[0] < 0.25, f"paused anyway ({gaps[0]:.3f}s between attempts)"
     finally:
         await _teardown(h)
 
@@ -288,11 +317,15 @@ async def test_both_servers_failing_passes_through_the_last_engines_answer():
     h = await _boot_two(model, {"fail": True}, {"fail": True})
     try:
         with _settings(failover_backoff_s=0.4):
-            r, elapsed = await _chat(h, model)
+            r, _elapsed = await _chat(h, model)
         assert r.status_code == 500, r.text
         assert "B-fail" in r.text  # passthrough of the last-attempted candidate's body
         assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1  # each engine hit exactly once
-        assert 0.4 <= elapsed < 0.85, f"pause count wrong ({elapsed:.3f}s)"  # one pause only
+        gaps = _gaps(h)
+        # One gap, one pause's length: a second pause would need a third attempt, and a pause
+        # after the last candidate would show as elapsed without a gap to match it.
+        assert len(gaps) == 1, f"attempt count wrong: {gaps}"
+        assert 0.4 <= gaps[0] < 0.8, f"pause count wrong ({gaps[0]:.3f}s between attempts)"
         rows = await _log_rows(model)
         assert [(row.server_id, row.status, row.error_class) for row in rows] == [
             (h["servers"][0], 500, "upstream_5xx"),
@@ -322,7 +355,8 @@ async def test_stream_failover_before_first_delta_rescues_to_the_streaming_engin
                 elapsed = time.monotonic() - t0
         assert "Hello" in body and "[DONE]" in body, body
         assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
-        assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
+        assert _gaps(h) and _gaps(h)[0] >= 0.4, f"no bounded pause between attempts ({_gaps(h)})"
+        assert elapsed >= _gaps(h)[0], "the pause ran after the first delta reached the client"
         rows = await _log_rows(model)
         assert [(row.server_id, row.status, row.error_class) for row in rows] == [
             (h["servers"][0], 500, "upstream_5xx"),
@@ -342,6 +376,9 @@ async def test_transport_error_attempt_is_looked_up_and_rescued_with_a_pause():
         with _settings(failover_backoff_s=0.4):
             r, elapsed = await _chat(h, model)
         assert r.status_code == 200 and r.json()["served_by"] == "B", r.text
+        # Wall clock, deliberately: a candidate whose listener is gone records no arrival, so
+        # `_gaps` has nothing to measure the pause against here. The bound is a lower one, which
+        # #512 leaves alone — a pause that ran cannot make it false.
         assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
         rows = await _log_rows(model)
         assert [(row.server_id, row.status, row.error_class) for row in rows] == [
@@ -360,11 +397,13 @@ async def test_stream_zero_backoff_skips_the_pause():
     h = await _boot_two(model, {"fail": True}, {"stream_ok": True})
     try:
         with _settings(failover_backoff_s=0.0):
-            status, ctype, body, elapsed = await _stream(h, model)
+            status, ctype, body, _elapsed = await _stream(h, model)
         assert status == 200 and "text/event-stream" in ctype, (status, ctype)
         assert "Hello" in body and "[DONE]" in body, body
-        assert elapsed < 0.35, f"paused anyway ({elapsed:.3f}s)"
         assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
+        gaps = _gaps(h)
+        assert len(gaps) == 1, gaps
+        assert gaps[0] < 0.25, f"paused anyway ({gaps[0]:.3f}s between attempts)"
     finally:
         await _teardown(h)
 
@@ -377,12 +416,14 @@ async def test_stream_both_servers_failing_passes_through_the_last_answer():
     h = await _boot_two(model, {"fail": True}, {"fail": True})
     try:
         with _settings(failover_backoff_s=0.4):
-            status, ctype, body, elapsed = await _stream(h, model)
+            status, ctype, body, _elapsed = await _stream(h, model)
         assert status == 500, body
         assert "event-stream" not in ctype  # the failure lands pre-delta, never mid-stream
         assert "B-fail" in body  # passthrough of the last-attempted candidate's body
         assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
-        assert 0.4 <= elapsed < 0.85, f"pause count wrong ({elapsed:.3f}s)"  # one pause only
+        gaps = _gaps(h)
+        assert len(gaps) == 1, f"attempt count wrong: {gaps}"
+        assert 0.4 <= gaps[0] < 0.8, f"pause count wrong ({gaps[0]:.3f}s between attempts)"
         rows = await _log_rows(model)
         assert [(row.server_id, row.status, row.error_class) for row in rows] == [
             (h["servers"][0], 500, "upstream_5xx"),
@@ -404,6 +445,8 @@ async def test_stream_transport_error_attempt_is_rescued_with_a_pause():
             status, ctype, body, elapsed = await _stream(h, model)
         assert status == 200 and "text/event-stream" in ctype, (status, ctype)
         assert "Hello" in body and "[DONE]" in body, body
+        # Wall clock for the same reason as the non-stream twin: engine A's listener is gone
+        # before the attempt, so no arrival exists to measure the pause from.
         assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
         rows = await _log_rows(model)
         assert [(row.server_id, row.status, row.error_class) for row in rows] == [
