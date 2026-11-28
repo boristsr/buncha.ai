@@ -642,11 +642,30 @@ Witnesses: `tests/test_warm_guard.py::test_a_failed_load_is_remembered_so_no_wai
 ## SPEC-R3 — a caller who hangs up stops the router's work
 
 **Rule.** [SPEC-R3](routing-principles.md).
-**Status:** implemented, guarded as behaviour.
+**Status:** implemented, design-proven (#517).
 **Today.** `proxy/router.py`: a client socket close cancels the waiter out of the queue, and #322 extended
 it mid-attempt — the abandoned dispatch returns its slot, names the caller, and records `499
-client_cancelled` rather than a transport failure, with no failover and no health penalty.
-**Proves it.** Witness: `tests/test_client_cancel.py::test_client_socket_close_cancels_queued_waiter`,
+client_cancelled` rather than a transport failure, with no failover and no health penalty. The boundary is
+stated in the code that pays for it: the step is cancelled, the response and the client are closed, the slot
+is released, the row is written, and the walk ends — "the engine's side of what follows is the engine's
+business".
+**Proves it.** Design: `tests/test_design_departure.py` — four proofs on booted engines, each with a control
+in the same fleet. `test_a_vanished_caller_ends_the_walk_and_its_row_names_the_machine_it_held` measures
+**whose clock the walk ran on**: a 1500 ms turn whose caller gives up at 300 ms is recorded at the caller's
+time and not the engine's, and the same rig with #322's switch off books that abandoned turn as a `200` at
+the full turn cost — which is what the rule prevents, and what makes the first assertion a measurement.
+`test_an_abandoned_turn_is_never_asked_of_the_machine_that_was_idle` is the no-failover half the one-machine
+witnesses cannot state: two boxes advertise the model, one is asked, and the spared box's **own engine log**
+shows it was never asked at all — a candidate never reached writes no ledger row anywhere, so this is only
+visible on the box. `test_a_flaky_caller_cannot_damage_the_standing_a_machine_earned` gives the box served
+turns first, so it arrives with a real EWMA and a non-empty outcome window, then hangs up three times; the
+figures are bit-identical afterwards and the machine still takes traffic.
+`test_the_slot_a_vanished_turn_held_is_the_next_callers` reads the reclaimed capacity as the *next* caller's
+`queue_wait_ms` rather than as a scheduler counter reaching zero. Checked by mutation four ways (each
+reddening a named test: counting the abandon as an engine fault, failing over on it, keeping its slot,
+booking it as a `502`) and green under two controls that neuter the neighbouring paths — #361's gate-wait
+attribution and #169's queued cancel — so the file is reading #322's dispatch watch and neither.
+Witnesses kept: `tests/test_client_cancel.py::test_client_socket_close_cancels_queued_waiter`,
 `tests/test_client_cancel.py::test_abandoned_dispatch_returns_its_slot_and_names_the_caller`. Note the
 record-keeping half is deliberately kept: `499` rows retain `server_id` and real `warm_gate_ms`, so a
 departed caller's admission cost is visible.
@@ -865,15 +884,19 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
 - `tests/test_design_load_failure.py` — SPEC-R2
+- `tests/test_design_departure.py` — SPEC-R3
 - `tests/test_design_route_authority.py` — SPEC-E3
 - `tests/test_design_state.py` — SPEC-S1
+- `tests/test_design_warmth.py` — SPEC-E1
+- `tests/test_design_prewarm.py` — SPEC-M2
 
 Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a
 mechanism still works.
 
 **Live guards.** `scripts/queue_guard.py` answers the same questions from a running router's ledger, on
 demand — not on a schedule, because "has the pattern changed in practice" is asked less often than a test is
-run. Twelve checks, sharing their ids: `SPEC-Q1`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`,
+run. Twenty-six checks over thirteen ids — several ids are read twice, because the same rule is asked from
+two sides — sharing their ids: `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`,
 `SPEC-F1`, `SPEC-F3`, `SPEC-F2`, `SPEC-R1`, `SPEC-S1`.
 
 ```bash
@@ -896,17 +919,17 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 29 rules.** Twenty ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
-`SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`, `SPEC-R2`, `SPEC-S1`,
-`SPEC-E1`, `SPEC-E3`, `SPEC-E4`); thirteen are read by a live guard check — the ones `scripts/queue_guard.py`
+**Coverage of the 29 rules.** Twenty-one ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
+`SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R3`, `SPEC-S1`,
+`SPEC-E1`, `SPEC-E3`, `SPEC-E4`); thirteen are read by a live guard check — the ids `scripts/queue_guard.py`
 declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`,
-`SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both. The remaining ten have no simulated proof.
-Four are guarded as **behaviour** only, by the witness tests named in their entries —
-`SPEC-E2`, `SPEC-E5`, `SPEC-R3`, `SPEC-R4` — which keep the behaviour from breaking but cannot say the
-design is met. Four have a witness test *and* a live read: `SPEC-Q2`, `SPEC-M3`, and `SPEC-H2`, whose design
-half waits on #438's price rather than on a rig. Two — `SPEC-H1` and `SPEC-H3` — are read **only** by the
-guard, because what they rule on is what a hold costs under real traffic, which a simulated fleet cannot
-say.
+`SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
+The eight with no simulated proof split three ways. Four are guarded as **behaviour** only, by the witness
+tests named in their entries — `SPEC-E2`, `SPEC-E5`, `SPEC-M3`, `SPEC-R4` — which keep the behaviour from
+breaking but cannot say the design is met. Four are read live and not by a rig: `SPEC-Q2`, and
+`SPEC-H1`–`H3` — the last three because what they rule on is what a hold costs under real traffic, which a
+simulated fleet cannot say. And `SPEC-M3` is a witness entry whose boundary is still an open decision
+(#403), so a rig built today would be measuring a bound that does not exist yet.
 No id is without a proof of some kind:
 `SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
 `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.
