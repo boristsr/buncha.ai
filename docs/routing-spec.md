@@ -673,11 +673,30 @@ departed caller's admission cost is visible.
 ## SPEC-R4 — a refusal never exposes another tenant's machine
 
 **Rule.** [SPEC-R4](routing-principles.md).
-**Status:** implemented, guarded as behaviour.
+**Status:** implemented, design-proven (#520).
 **Today.** Refusal bodies are message ids resolved per language (#353) and name no shared server's load
 state; the machines ride the log line. A note may name a machine only where it is the one this caller should
 wait on (#341).
-**Proves it.** Witness: `tests/test_admission_note.py::test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt`,
+**Proves it.** Design: `tests/test_design_refusal_opacity.py` — six proofs, each on a **two-tenant** fleet,
+because both witnesses below ran one tenant (the admin owned the machines *and* the key) and so never measured
+another account's machine. `alice` holds one box and `bob` a box shared to everyone; `carol` joins the naming
+proof with a box shared to nobody. Every proof reads both sides of the ruling: the caller's body, and the row
+the same request left. A full queue is refused in byte-identical words whether the full boxes are alice's own
+or bob's — the comparison is what makes it a measurement of the tenant boundary rather than of the wording —
+with `Retry-After` kept and no machine named, while the row is null-server and its `admission_note` names the
+full hosts. A wait that ran out behind bob's residency lease, and a swap the cooldown declines, quote nothing
+about what bob's box is holding while their rows carry #381's `shadow_lease_owner` (the resident model itself).
+The naming exception's outer edge is measured from three sharing shapes: each key names the boxes it may use
+and no other, so a box shared to nobody appears in exactly one body. A parked account (#292) answers with its
+state and its remedy, not with a server id or a username and not with a `Retry-After`; the last rung, the
+router quoting a transport failure, is checked for the engine's `host:port`, which #289 keeps private. Checked
+by mutation, nine ways: naming the full machines, dropping their `Retry-After`, blanking the row's note,
+naming the machine a waiter sat behind, dropping the residency from its row, building the route sentence from
+every host of the model instead of this key's authorized ones, naming the parked server, naming the engine's
+address in the `502`, and naming the model a machine is kept on each redden exactly one named proof; four
+controls stay green — #342's per-key bound, #381's verdict column, #344's eviction verdict, and the operator
+log line, none of which this corpus reads.
+Witness: `tests/test_admission_note.py::test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt`,
 `tests/test_admission_note.py::test_a_capacity_refusal_names_the_offline_machine_the_caller_is_not_told_about`.
 
 ## SPEC-S1 — what a machine is good at should survive a restart
@@ -901,6 +920,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
 - `tests/test_design_load_failure.py` — SPEC-R2
 - `tests/test_design_departure.py` — SPEC-R3
+- `tests/test_design_refusal_opacity.py` — SPEC-R4
 - `tests/test_design_route_authority.py` — SPEC-E3
 - `tests/test_design_capability_silence.py` — SPEC-E2
 - `tests/test_design_state.py` — SPEC-S1
@@ -936,13 +956,13 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 29 rules.** Twenty-two ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
-`SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R3`, `SPEC-S1`,
+**Coverage of the 29 rules.** Twenty-three ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
+`SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
 `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`); thirteen are read by a live guard check — the ids
 `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
 `SPEC-C1`, `SPEC-H1`–`H3`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
-The seven with no simulated proof split three ways. Three are guarded as **behaviour** only, by the witness
-tests named in their entries — `SPEC-E5`, `SPEC-M3`, `SPEC-R4` — which keep the behaviour from breaking but
+The six with no simulated proof split three ways. Two are guarded as **behaviour** only, by the witness
+tests named in their entries — `SPEC-E5`, `SPEC-M3` — which keep the behaviour from breaking but
 cannot say the design is met. Four are read live and not by a rig: `SPEC-Q2`, and
 `SPEC-H1`–`H3` — the last three because what they rule on is what a hold costs under real traffic, which a
 simulated fleet cannot say. And `SPEC-M3` is a witness entry whose boundary is still an open decision
