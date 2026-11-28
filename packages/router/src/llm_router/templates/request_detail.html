@@ -255,6 +255,14 @@
         </td>
       </tr>
       <tr><th>{% trans %}Turn{% endtrans %}</th><td>{{ row.conv_turn_no | nsep }}</td></tr>
+      {% if row.conv_parent_verdict is not none %}
+      <tr>
+        <th>{% trans %}Named parent{% endtrans %}</th>
+        <td>{{ row.conv_parent_verdict }}
+          <div class="hint">{% trans trimmed %}What the previous_response_id the caller supplied said about this identity. The parent is evidence about the conversation, never a claim on a machine: no pin, hold or route was decided by it.{% endtrans %}</div>
+        </td>
+      </tr>
+      {% endif %}
       <tr><th>{% trans %}Prefix blocks{% endtrans %}</th><td>{{ row.conv_prefix_blocks | nsep }}</td></tr>
       <tr><th>{% trans %}Chain length{% endtrans %}</th><td>{{ row.conv_chain_chars | nsep }} chars</td></tr>
       {% if row.shadow_conv_eligible is not none %}

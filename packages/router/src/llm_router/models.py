@@ -704,6 +704,20 @@ class RequestLog(SQLModel, table=True):
     conv_turn_no: int | None = None
     conv_prefix_blocks: int | None = None
     conv_chain_chars: int | None = None
+    # What a caller-supplied `previous_response_id` said about *this* row's identity (#514, from
+    # #476's ruling that a supplied parent is evidence, not only a route). The parent is read as a
+    # fact about the conversation, never as a claim: it moves no pin, no residency hold and no
+    # candidate, and §6.8's hard route is decided by `routing/sticky.py` without consulting this.
+    # `confirmed` — the parent's recorded conversation and this row's fingerprint agree. `resolved`
+    # — the body gave the fingerprint nothing to read (a Responses turn carries `input`, not
+    # `messages`), so the identity on this row came from the parent. `diverged` — the caller named a
+    # parent and a chain the router itself recognised said something else; the inferred identity
+    # stands and this verdict is the record of the disagreement, which is what keeps #442 readable
+    # when identity is claimed rather than inferred. `unseen` — a parent was named that this caller
+    # has no usable record of (unknown,
+    # expired, or another key's, which #141 makes unusable: an id is not a credential); the inferred
+    # identity stands untouched. NULL means no parent was supplied, never "the parent disagreed".
+    conv_parent_verdict: str | None = None
     # Residency scheduling shadow decision (#165 Phase 2b), recorded at dispatch and never acted
     # on: whether this request would have interrupted a conversation worth holding on that engine,
     # how long the protection window would have held it, what re-prefill that protection would have
@@ -1193,6 +1207,16 @@ class ResponseState(SQLModel, table=True):
     server_id: int = Field(foreign_key="server.id", index=True)
     key_id: int | None = Field(default=None, foreign_key="clientkey.id")
     model: str
+    # The conversation identity the router resolved for the turn that produced this response id
+    # (#514, #476's ruling that a supplied parent counts as *evidence*). A follow-up that names
+    # this id is the router's own record of which conversation the caller means, which is what a
+    # `/v1/responses` turn otherwise never has: the identity fingerprint reads `messages`, and a
+    # Responses body carries `input`. Both are NULL on a row written before #514, and on a turn
+    # whose identity was never computed — "not recorded", never a guessed identity (#66). Nothing
+    # here is a claim: residency, pins and the route matrix keep reading their own records, and
+    # `key_id` is what keeps another owner's id from supplying an identity to this caller (#141).
+    conversation_id: str | None = None
+    conv_turn_no: int | None = None
     created_at: datetime = Field(default_factory=utcnow)
     expires_at: datetime
 

@@ -75,7 +75,9 @@ from ..models import (
 from ..names import public_id, split_prefixed
 from ..routing import chain_shadow, displacement, lease, sticky, warm_wait, warmth
 from ..routing.chain_shadow import ChainShadow
-from ..routing.conversation import ConvIdentity, conversation_registry
+from ..routing.conversation import (
+    ConvIdentity, IdentityResolution, chain_from_body, conversation_registry, resolve_identity,
+)
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
@@ -497,10 +499,24 @@ class _Ctx:
     warm_gate_ms: int | None = None
     # #165 Phase 1: conversation identity for the log (None when the instrument is off or the
     # body carries no canonicalizable chat messages). Instrument only — routing never reads these.
+    # Since #514 these four are the *resolved* identity: what the messages said, unless the caller
+    # named a parent that filled a gap the messages left — then the row follows the parent. Where a
+    # named parent disagrees with a chain the router recognised, the messages keep the identity.
+    # Either way `conv_parent_verdict` records which of those happened.
     conversation_id: str | None = None
     conv_turn_no: int | None = None
     conv_prefix_blocks: int | None = None
     conv_chain_chars: int | None = None
+    # #514: what the caller's `previous_response_id` contributed to the identity above — see
+    # `routing/conversation.resolve_identity`. NULL when no parent was named, which is not the same
+    # answer as "the parent agreed".
+    conv_parent_verdict: str | None = None
+    # The fingerprint's own id, kept beside the resolved one because the residency planner tracks
+    # which conversation physically held a machine's prefix, and a parent the router was told about
+    # is not evidence about an engine's cache. #514's boundary: a supplied parent never becomes a
+    # residency claim, so this — never `conversation_id` — is what `note_completion` is given. NULL
+    # when nothing was inferred, exactly as before #514.
+    conv_fingerprint_id: str | None = None
     # #165 Phase 2b shadow residency decision for this attempt (None = shadow off / no
     # conversation identity). Recorded only: nothing here changes an admission decision.
     shadow_conv_eligible: bool | None = None
@@ -721,9 +737,14 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # #165 Phase 1 instrument: the conversation this request continues, its turn number,
         # the matched known-prefix depth, and the chain's canonicalized size — the raw material
         # for thrash analysis and the residency-eligibility signal. NULL when the instrument is
-        # off or the body is not a chat request (#66: never a fabricated 0).
+        # off or the body is not a chat request (#66: never a fabricated 0). Since #514 they are the
+        # *resolved* identity: the messages decide, unless a named parent fills a gap they left,
+        # and `conv_parent_verdict` below says which of those this row is.
         "conversation_id": ctx.conversation_id, "conv_turn_no": ctx.conv_turn_no,
         "conv_prefix_blocks": ctx.conv_prefix_blocks, "conv_chain_chars": ctx.conv_chain_chars,
+        # #514: how much of the identity above the caller's `previous_response_id` decided. NULL when
+        # no parent was named — "not asked", not "the parent agreed" (#66).
+        "conv_parent_verdict": ctx.conv_parent_verdict,
         # #165 Phase 2b: the residency counterfactual evaluated at this dispatch — what a
         # protection window would have held and saved. NULL unless the shadow is on, so an
         # untouched deployment reads "not evaluated" rather than "no protection needed" (#66).
@@ -782,7 +803,7 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
     # no-op, and a planner fault must never affect the response (§8 Phase-2 contract).
     try:
         residency_planner.note_completion(
-            ch.server.id, resolved, ctx.conversation_id, ok=status < 400, latency_ms=latency_ms
+            ch.server.id, resolved, ctx.conv_fingerprint_id, ok=status < 400, latency_ms=latency_ms
         )
     except Exception:  # shadow telemetry is never allowed to break a request
         pass
@@ -849,7 +870,7 @@ def _record_refusal(
     principal: KeyPrincipal, requested: str, virtual_profile: str | None,
     *, status: int, error_class: str, model_resolved: str | None = None,
     request_priority: KeyPriority | None = None, queue_wait_ms: int | None = None,
-    conv: ConvIdentity | None = None, streamed: bool, admission_note: str | None = None,
+    identity: IdentityResolution | None = None, streamed: bool, admission_note: str | None = None,
     flip_verdict: str | None = None, flip_pinned_server_id: int | None = None,
     flip_cost_ms: int | None = None,
     shadow_evict_verdict: str | None = None, shadow_evict_model: str | None = None,
@@ -934,10 +955,13 @@ def _record_refusal(
         # #165 Phase 1: refusals carry the conversation identity too — a conversation that
         # *waited* (queue_full/queue_timeout/client_cancelled) is exactly what Phase 2's thrash
         # analysis must see alongside the served rows. (#133's null-server semantics unchanged.)
-        "conversation_id": conv.conversation_id if conv else None,
-        "conv_turn_no": conv.turn_no if conv else None,
-        "conv_prefix_blocks": conv.prefix_blocks if conv else None,
-        "conv_chain_chars": conv.chain_chars if conv else None,
+        # Since #514 this is the resolved identity, so a refusal says the same thing about which
+        # conversation the caller meant as the row a served turn of the same chain would.
+        "conversation_id": identity.conversation_id if identity else None,
+        "conv_turn_no": identity.turn_no if identity else None,
+        "conv_prefix_blocks": identity.prefix_blocks if identity else None,
+        "conv_chain_chars": identity.chain_chars if identity else None,
+        "conv_parent_verdict": identity.parent_verdict if identity else None,
         # #352: the displacement verdict for the wait this refusal ended, if one was weighed.
         "flip_verdict": flip_verdict, "flip_pinned_server_id": flip_pinned_server_id,
         "flip_cost_ms": flip_cost_ms,
@@ -1181,7 +1205,12 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
         # A keyless turn records no chain (#208): a response id is a capability, and recording it
         # against no key would let any later stranger replay it and be routed to this server.
         if isinstance(rid, str) and rid and resolved and not ctx.principal.is_anonymous:
-            await sticky.record(rid, ch.server.id, ctx.principal.key_id, resolved)
+            # The chain records the identity this turn resolved to (#514), so the next turn that names
+            # this id has the router's own record of which conversation the caller meant — including a
+            # turn whose identity came *from* its parent, which is how a `/v1/responses` chain keeps
+            # counting turns when nothing here ever fingerprinted its messages.
+            await sticky.record(rid, ch.server.id, ctx.principal.key_id, resolved,
+                                conversation_id=ctx.conversation_id, conv_turn_no=ctx.conv_turn_no)
 
 
 def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, slot: Slot):
@@ -2144,6 +2173,10 @@ def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
         "warm_gate_ms": ctx.warm_gate_ms,
         "conversation_id": ctx.conversation_id, "conv_turn_no": ctx.conv_turn_no,
         "conv_prefix_blocks": ctx.conv_prefix_blocks, "conv_chain_chars": ctx.conv_chain_chars,
+        # #514: an estimate row carries the verdict too, because the request named a parent and that
+        # is a fact about the conversation the estimate is for (#133's "the row the decision is read
+        # for" discipline).
+        "conv_parent_verdict": ctx.conv_parent_verdict,
     })
 
 
@@ -2188,10 +2221,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # anonymous stranger hitting one model would merge into a single "conversation" whose turn
         # counts and residency numbers describe nobody's actual chat.
         if get_settings().conv_telemetry_enabled and not principal.is_anonymous:
-            messages = payload.get("messages")
-            if isinstance(messages, list) and messages and all(isinstance(m, dict) for m in messages):
+            # #514: read the conversation out of whichever wire shape it arrived in. `messages` is
+            # canonicalized exactly as before, so every existing identity witness is untouched; `input`
+            # is read only on the surface that defines it as conversation input, because that is the
+            # surface `previous_response_id` belongs to — without it a chain's first link had no
+            # identity for its children to be resolved against, and on any other surface `input` means
+            # something else.
+            chain = chain_from_body(payload, conversation_surface=path in RESPONSES_FAMILY)
+            if chain is not None:
                 try:
-                    conv = conversation_registry.lookup(principal.key_id, requested, messages)
+                    conv = conversation_registry.lookup(principal.key_id, requested, chain)
                 except Exception:  # telemetry must never break a request
                     conv = None
 
@@ -2250,8 +2289,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # a request that reaches an engine: that request was served by a host that was not excluded.
     trace = AdmissionTrace()
 
+    # #514 (#476's ruling: "Should `previous_response_id` feed conversation identity? Yes: a supplied
+    # parent counts as evidence"). The parent is read here, once, before either branch below decides
+    # what to do with it as a *route* — so the identity half does not depend on whether the route half
+    # honoured it, which is the distinction #476's ruling is made of. A body that names a parent the
+    # router has no record of still reaches this line, and still only ever becomes `unseen` on the row.
+    parent_state = await sticky.lookup(db, str(prev_id)) if prev_id else None
+    identity = resolve_identity(
+        conv,
+        sticky.parent_evidence(parent_state, principal_key_id=principal.key_id,
+                               anonymous=principal.is_anonymous),
+        named_parent=bool(prev_id))
+
     if path in RESPONSES_FAMILY and prev_id:
-        state = await sticky.lookup(db, str(prev_id))
+        state = parent_state
         if state is None:
             raise OpenAIAPIError(
                 400, "Unknown previous_response_id", "invalid_request_error",
@@ -2277,7 +2328,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     _record_refusal(
                         principal, logged_model, None, status=exc.status,
                         error_class=exc.code or "server_error", model_resolved=state.model,
-                        request_priority=request_priority, conv=conv, streamed=stream,
+                        request_priority=request_priority, identity=identity, streamed=stream,
                         admission_note=_admission_note_of(trace),
                         chain_shadow=await _shadow_chain(
                             db, principal, payload, state.model, endpoint.protocol,
@@ -2332,7 +2383,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         _record_refusal(
                             principal, logged_model, None, status=exc.status,
                             error_class=exc.code or "server_error",
-                            request_priority=request_priority, conv=conv, streamed=stream,
+                            request_priority=request_priority, identity=identity, streamed=stream,
                             admission_note=_admission_note_of(trace),
                         )
                     raise
@@ -2359,10 +2410,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                virtual_profile=logged_model if profile is not None else None, path=path,
                engine_path=engine_path,
                pinned_id=pinned_id, sticky=sticky_route,
-               conversation_id=conv.conversation_id if conv else None,
-               conv_turn_no=conv.turn_no if conv else None,
-               conv_prefix_blocks=conv.prefix_blocks if conv else None,
-               conv_chain_chars=conv.chain_chars if conv else None, trace=trace,
+               # #514: the resolved identity, not the raw fingerprint — the row names the conversation
+               # the caller meant, and `conv_parent_verdict` says what the named parent decided about
+               # it. `conv_fingerprint_id` is the registry's own answer, which is the only one the
+               # residency planner is ever shown.
+               conversation_id=identity.conversation_id, conv_turn_no=identity.turn_no,
+               conv_prefix_blocks=identity.prefix_blocks, conv_chain_chars=identity.chain_chars,
+               conv_parent_verdict=identity.parent_verdict,
+               conv_fingerprint_id=conv.conversation_id if conv else None,
+               trace=trace,
                chain_shadow=chain_verdict)
     if count_estimate:
         # §9's answer for a fleet with no count route, taken before the walk because #327 excludes those
@@ -2872,7 +2928,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 model_resolved=ch.model if requested is not None else None,
                 request_priority=ctx.request_priority,
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
-                conv=conv, streamed=stream,
+                identity=identity, streamed=stream,
                 admission_note=_admission_note_of(ctx.trace),
                 # #352: this wait is the thing a flip would have removed, so the verdict about the
                 # pinned machine belongs on the row that paid for staying. The two machines can be

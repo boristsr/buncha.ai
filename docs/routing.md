@@ -205,6 +205,17 @@ Affinity **overrides** the ranking rather than joining it:
   built — `chain_shadow_enabled` records what a chained turn's body carried, what replaying it would
   cost, and how able the rest of the key's fleet was to start the model (§10) — and the moving half
   waits on #411's hand-over price.
+  **#476's ruling also settled a smaller question: a supplied parent counts as *evidence* for
+  conversation identity (#514).** The route half above is unchanged by it. What changed is that a named
+  parent is read once, before either routing branch runs, and its recorded conversation is allowed to
+  speak to which conversation this request continues — confirming what the message fingerprint already
+  inferred, or supplying an identity where the body carries `input` rather than `messages` and the
+  fingerprint therefore had nothing to read. Where a parent disagrees with a chain the router itself
+  recognised, the inferred identity stands and the disagreement is what gets recorded
+  (`conv_parent_verdict`, §10) — evidence, not proof. Evidence only, in the rest of it too: it moves no
+  pin, no lease, no residency hold and no candidate, the residency planner is still shown the
+  fingerprint's own id, and a parent belonging to another key supplies nothing at all — an id is not a
+  credential (#141).
 * A connection pin (`routing/pins.py`, `pin_ttl_s` = `600`) is a **preference**, and jumps to the
   front only when it is eligible, ready, and **worth jumping** (#122): a pinned server with no
   headroom for this model, a queue already full, or **any** waiter already parked on it loses the pin
@@ -914,7 +925,8 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `auth_source` | `key` or `anonymous` (#208) — a keyless row is *known* to have had no credential, unlike a row an older router wrote. |
 | `key_priority`, `request_priority` | §9. |
 | `cached_tokens` | #159 — the re-prefill economics everything else here is measured against. |
-| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. |
+| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. Since #514 they carry the **resolved** identity: what the message chain said, unless the caller named a `previous_response_id` whose recorded conversation says otherwise. |
+| `conv_parent_verdict` | #514 (#476's ruling that a supplied parent is evidence, not only a route): what the `previous_response_id` the caller supplied contributed to the identity above — `confirmed` (it matches what the chain inferred), `resolved` (the body carried `input`, not `messages`, so the identity came from the parent), `diverged` (the caller named a parent and a chain the router itself recognised said otherwise; the inferred identity stands and the row records the disagreement), `unseen` (a parent this caller has no usable record of — unknown, expired, or another key's, which #141 makes unusable). NULL means no parent was named, which is not "the parent agreed". Records only: no pin, lease, hold or candidate reads it, and `routing/sticky.py`'s hard route is decided without it. |
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
 | `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by` | #439 Phase 3's acting half, written only where a hold could have been made — `conv_residency_enabled` (`false`) on **and** this request's server flagged `residency_enabled` (`false`). The wait is what this caller actually waited **before** a slot was taken (0 when residency was consulted and the arrival went straight through) — spent, not the figure the planner first proposed, since #441 re-asks in slices and a pair that frees early releases the caller then. The saved figure is the re-prefill the hold was buying, and `residency_declined_by` names the rule that refused a hold that was considered — and since #465 each one says whose conversation it measured: `resident-below-floor` (the **resident's** chain is
 shorter than `conv_residency_floor_chars`, so the prefix worth protecting is small. The floor is a

@@ -37,7 +37,7 @@ from llm_router.models import (
 )
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.router import _record_refusal
-from llm_router.routing.conversation import ConvIdentity, conversation_registry
+from llm_router.routing.conversation import ConvIdentity, IdentityResolution, conversation_registry
 from llm_router.routing.log_writer import flush_logs
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 
@@ -172,7 +172,8 @@ def _chain_len(messages: list[dict]) -> int:
                for m in messages)
 
 
-IDENTITY_COLS = ("conversation_id", "conv_turn_no", "conv_prefix_blocks", "conv_chain_chars")
+IDENTITY_COLS = ("conversation_id", "conv_turn_no", "conv_prefix_blocks", "conv_chain_chars",
+                 "conv_parent_verdict")
 
 
 # --------------------------------------------------------------------------- tests
@@ -297,8 +298,13 @@ async def test_refusal_rows_carry_conversation_identity():
         privacy_mode=False, is_admin=False, client_ip="127.0.0.1",
     )
     conv = ConvIdentity(conversation_id="abc123def4567890", turn_no=4, prefix_blocks=2, chain_chars=52000)
+    # #514: a refusal row carries the *resolved* identity, and the parent verdict rides with it. Built
+    # here with no parent, which is the shape a queue refusal on an ordinary chat turn has.
+    resolved = IdentityResolution(conversation_id=conv.conversation_id, turn_no=conv.turn_no,
+                                  prefix_blocks=conv.prefix_blocks, chain_chars=conv.chain_chars,
+                                  parent_verdict=None)
     _record_refusal(principal, "some-model", None, status=504, error_class="queue_timeout",
-                    request_priority=KeyPriority.medium, queue_wait_ms=700, conv=conv,
+                    request_priority=KeyPriority.medium, queue_wait_ms=700, identity=resolved,
                     streamed=False)  # #215: every refusal names its transport; this one is JSON
     _record_refusal(principal, "some-model", None, status=504, error_class="queue_timeout",
                     request_priority=KeyPriority.medium, queue_wait_ms=100,

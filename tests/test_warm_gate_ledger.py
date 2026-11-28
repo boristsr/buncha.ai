@@ -157,7 +157,15 @@ ERROR_WINDOW_REVISION = "e4c7a9d2b5f8"
 # asked this question cannot describe a trade nobody weighed, and "the order gave nothing up" has to stay
 # distinguishable from "the order was right" (#66).
 WARM_WAIT_REVISION = "a7d4e6c9b2f8"
-HEAD_REVISION = WARM_WAIT_REVISION
+# #514's one nullable column on `requestlog` — `conv_parent_verdict`, what the `previous_response_id`
+# the caller supplied contributed to the identity the row already names — and the two nullable columns
+# on `responsestate` that make a parent readable: `conversation_id` and `conv_turn_no`, the identity the
+# turn that minted the id resolved to. A chain written before this revision has NULL in both, which is
+# "not recorded" rather than an identity of turn 0, and its hard route works untouched. Nullable with no
+# default and no backfill like every instrument before them: a row whose caller named no parent must read
+# as "not asked", never as a verdict the router never reached (#66).
+PARENT_EVIDENCE_REVISION = "b3e8d1c7a4f2"
+HEAD_REVISION = PARENT_EVIDENCE_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -314,6 +322,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#491 did not extend #355's revision"
     assert revisions[WARM_WAIT_REVISION] == ERROR_WINDOW_REVISION, \
         "#475 did not extend #491's revision"
+    assert revisions[PARENT_EVIDENCE_REVISION] == WARM_WAIT_REVISION, \
+        "#514 did not extend #475's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

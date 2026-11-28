@@ -9,7 +9,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-27 03:46+1100\n"
+"POT-Creation-Date: 2026-11-29 09:43+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -2480,7 +2480,7 @@ msgstr "No requests logged in the logbook yet, arrr."
 
 #: packages/router/src/llm_router/templates/digest.html:2
 #: packages/router/src/llm_router/templates/digest.html:7
-#: packages/router/src/llm_router/templates/request_detail.html:316
+#: packages/router/src/llm_router/templates/request_detail.html:324
 msgid "Routing digest"
 msgstr "The routing digest"
 
@@ -4552,31 +4552,45 @@ msgstr ""
 msgid "Turn"
 msgstr "A turn"
 
-#: packages/router/src/llm_router/templates/request_detail.html:258
+#: packages/router/src/llm_router/templates/request_detail.html:260
+msgid "Named parent"
+msgstr "Yer named captain"
+
+#: packages/router/src/llm_router/templates/request_detail.html:262
+msgid ""
+"What the previous_response_id the caller supplied said about this identity."
+" The parent is evidence about the conversation, never a claim on a machine:"
+" no pin, hold or route was decided by it."
+msgstr ""
+"What the previous_response_id the caller supplied spat about this identity."
+" The captain be proof o' the parley, never a claim on a vessel: no pin, "
+"hold or route was decided by it."
+
+#: packages/router/src/llm_router/templates/request_detail.html:266
 msgid "Prefix blocks"
 msgstr "Prefix blocks, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:259
+#: packages/router/src/llm_router/templates/request_detail.html:267
 msgid "Chain length"
 msgstr "Chain length, matey"
 
-#: packages/router/src/llm_router/templates/request_detail.html:262
+#: packages/router/src/llm_router/templates/request_detail.html:270
 msgid "Hold would help?"
 msgstr "A hold be helpin', matey?"
 
-#: packages/router/src/llm_router/templates/request_detail.html:266
+#: packages/router/src/llm_router/templates/request_detail.html:274
 msgid "Hold"
 msgstr "The hold"
 
-#: packages/router/src/llm_router/templates/request_detail.html:270
+#: packages/router/src/llm_router/templates/request_detail.html:278
 msgid "Re-prefill saved"
 msgstr "Re-prefill saved, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:275
+#: packages/router/src/llm_router/templates/request_detail.html:283
 msgid "Conversation interrupted"
 msgstr "Chat interrupted"
 
-#: packages/router/src/llm_router/templates/request_detail.html:281
+#: packages/router/src/llm_router/templates/request_detail.html:289
 msgid ""
 "The residency shadow did not weigh this dispatch, so it has no hold and no "
 "saving to report."
@@ -4584,7 +4598,7 @@ msgstr ""
 "The residency shadow did not weigh this dispatch, so it has no hold and no "
 "savin' to report."
 
-#: packages/router/src/llm_router/templates/request_detail.html:289
+#: packages/router/src/llm_router/templates/request_detail.html:297
 msgid ""
 "What this request actually waited before a slot was taken. The router re-"
 "asks the planner while it waits, so a pair that frees early — the "
@@ -4596,16 +4610,16 @@ msgstr ""
 "resident's reply finished, or its grace ran out — releases the caller then,"
 " and the figure here be the time really spent, not the one first proposed."
 
-#: packages/router/src/llm_router/templates/request_detail.html:290
+#: packages/router/src/llm_router/templates/request_detail.html:298
 msgid "Held for residency"
 msgstr "Held for residency, yarrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:291
+#: packages/router/src/llm_router/templates/request_detail.html:299
 #, python-format
 msgid "buying about %(saved)s s of warm prefix"
 msgstr "spendin' about %(saved)s s o' warm prefix"
 
-#: packages/router/src/llm_router/templates/request_detail.html:295
+#: packages/router/src/llm_router/templates/request_detail.html:303
 msgid ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "
@@ -4617,11 +4631,11 @@ msgstr ""
 "time; `window-elapsed` means it had already owned the machine for its whole"
 " run, arrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:296
+#: packages/router/src/llm_router/templates/request_detail.html:304
 msgid "Hold declined by"
 msgstr "Hold scuttled by"
 
-#: packages/router/src/llm_router/templates/request_detail.html:305
+#: packages/router/src/llm_router/templates/request_detail.html:313
 msgid ""
 "Residency enforcement was never asked about this dispatch: the fleet-wide "
 "switch is off, or this request's server is not flagged to hold "
@@ -4631,7 +4645,7 @@ msgstr ""
 "switch be off, or this request's hull be not flagged to hold parleys here. "
 "This be \"not measured\", not \"nothin' to protect\", matey."
 
-#: packages/router/src/llm_router/templates/request_detail.html:310
+#: packages/router/src/llm_router/templates/request_detail.html:318
 msgid ""
 "No conversation identity on this row: the door does not carry one, the "
 "telemetry is off, or the request was the first turn of something the router"
@@ -4641,7 +4655,7 @@ msgstr ""
 "off, or the request was the first turn of somethin' the router could not "
 "identify, yarr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:314
+#: packages/router/src/llm_router/templates/request_detail.html:322
 msgid "Back to the request log"
 msgstr "Back to the plunder log"
 

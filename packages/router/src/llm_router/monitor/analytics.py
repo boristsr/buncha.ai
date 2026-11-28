@@ -2807,6 +2807,11 @@ def _request_row(
         # they were weighed against.
         "conversation_id": log.conversation_id, "conv_turn_no": log.conv_turn_no,
         "conv_prefix_blocks": log.conv_prefix_blocks, "conv_chain_chars": log.conv_chain_chars,
+        # #514: whether a `previous_response_id` the caller supplied backed this identity, resolved it,
+        # contradicted it, or was a name the router has no record of. NULL means no parent was named —
+        # the difference between "the caller said nothing about a conversation" and "the caller agreed
+        # with what the router inferred" (#66).
+        "conv_parent_verdict": log.conv_parent_verdict,
         # `shadow_conv_eligible` says the residency question was asked and answered false or true; NULL
         # means it was never asked (#66). `shadow_hold_ms`/`shadow_saved_ms` are the two sides of the
         # hold #381's lease is priced from, and `shadow_interrupt_id` names the conversation a load

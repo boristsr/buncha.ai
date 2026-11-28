@@ -65,6 +65,114 @@ class ConvIdentity:
     chain_chars: int
 
 
+# What a caller-supplied `previous_response_id` contributed to one row's identity (#514).
+# #476's ruling: "Should `previous_response_id` feed conversation identity? Yes: a supplied parent
+# counts as evidence." The four verdicts are the whole vocabulary, and all four describe the *row*:
+# none of them is read by a pin, a lease, a residency hold or a candidate, and §6.8's hard route is
+# decided in `routing/sticky.py` without consulting any of them.
+PARENT_VERDICTS = ("confirmed", "resolved", "diverged", "unseen")
+
+
+@dataclass
+class ParentEvidence:
+    """The router's own record of the conversation a named parent belongs to.
+
+    Built only from a `ResponseState` this caller owns and that actually has an identity recorded on
+    it — so an id the router has never seen, an expired one, or another key's id carries nothing here
+    (#141: an id is not a credential). `turn_no` is the parent's own turn, which the resolution reads
+    as one less than this turn's.
+    """
+
+    conversation_id: str
+    turn_no: int
+
+
+@dataclass
+class IdentityResolution:
+    """Which conversation this request's row will name, and what the named parent contributed to it.
+
+    `prefix_blocks` and `chain_chars` always describe the body the router itself read — the fingerprint
+    of what was sent — so a row whose verdict is `diverged` still shows the chain the router recognised
+    in the body it was arguing about, and a row with nothing to fingerprint (`resolved` from no body at
+    all) leaves both NULL rather than borrowing the parent's size it cannot see (#66).
+    """
+
+    conversation_id: str | None
+    turn_no: int | None
+    prefix_blocks: int | None
+    chain_chars: int | None
+    parent_verdict: str | None
+
+
+def resolve_identity(inferred: ConvIdentity | None, parent: ParentEvidence | None, *,
+                     named_parent: bool) -> IdentityResolution:
+    """Combine what the messages say with what the caller says, as evidence rather than proof.
+
+    The rule, in the order it decides:
+
+    * no parent named → the inferred identity, verdict NULL. Nothing changed, and NULL is not "agreed".
+    * parent named, no usable record of it → the inferred identity, verdict `unseen`. A parent the
+      router has never seen is still a fact about this request, and still not an identity: inventing one
+      from an unrecorded id would let any caller mint conversations, which is the same mistake #208
+      closed for anonymous traffic.
+    * parent's conversation is the one the fingerprint already found → `confirmed`. The corroboration is
+      the point of recording it: a later reader can tell an identity two sources agree on from one the
+      router guessed.
+    * the inference is **ambiguous** — nothing to read at all, or a brand-new identity that resumed no
+      known chain and shares no known prefix → the identity follows the caller and continues the
+      parent's turn: `resolved`. This is the shape #442 was about: a body carrying only the new turn, or
+      a short or re-worded one, says nothing about what it continues, and the caller has just said.
+      Nothing is being overruled here, because there was nothing to overrule — the router had no
+      inference of its own, and a chain whose first link was read from a `messages` body now hands its
+      children an identity through its own records.
+    * parent and a **firm** inference disagree → the inferred identity stands and the disagreement is
+      the verdict: `diverged`. This is the exact edge "evidence, not proof" rules. A parent the caller
+      named corroborates an inference and fills a gap; it does not outvote a chain the router itself
+      recognised, because a string the caller typed is not a fact about this body's history — it is a
+      claim about one, and #141 already ruled that an id is not a credential. #442's finding is served
+      by the record rather than by the override: the row shows that the caller's chain and the router's
+      chain were not the same chain, which is the measurement that ticket asked for. What a divergence
+      costs nobody: this function reads values and writes none, so both identities keep their own
+      registry record and neither gains a hold, a pin or a defence from the verdict.
+
+    Pure by construction: it takes the inferred identity and the parent record as values, mutates
+    neither registry nor argument, and can be tested without a fleet.
+    """
+    if not named_parent:
+        return IdentityResolution(
+            inferred.conversation_id if inferred else None,
+            inferred.turn_no if inferred else None,
+            inferred.prefix_blocks if inferred else None,
+            inferred.chain_chars if inferred else None,
+            None)
+    if parent is None:
+        return IdentityResolution(
+            inferred.conversation_id if inferred else None,
+            inferred.turn_no if inferred else None,
+            inferred.prefix_blocks if inferred else None,
+            inferred.chain_chars if inferred else None,
+            "unseen")
+    if inferred is not None and inferred.conversation_id == parent.conversation_id:
+        return IdentityResolution(inferred.conversation_id, inferred.turn_no,
+                                  inferred.prefix_blocks, inferred.chain_chars, "confirmed")
+    # The two cases #476's ruling separates. An inference that resumed nothing — a brand-new identity
+    # sharing no known prefix — is the router guessing, which is exactly where #442 says the guess can
+    # be wrong; a body carrying only the new turn says nothing about what it continues, and the caller
+    # has just said. An inference that resumed a known chain, or found known prefix under it, is the
+    # router's own evidence about this conversation, and a parent that disagrees with *that* is a
+    # contradiction the row has to show rather than a gap it gets to fill.
+    ambiguous = inferred is None or (inferred.turn_no == 1 and inferred.prefix_blocks == 0)
+    if ambiguous:
+        return IdentityResolution(
+            parent.conversation_id, parent.turn_no + 1,
+            inferred.prefix_blocks if inferred else None,
+            inferred.chain_chars if inferred else None,
+            "resolved")
+    return IdentityResolution(
+        inferred.conversation_id, inferred.turn_no,
+        inferred.prefix_blocks, inferred.chain_chars, "diverged")
+
+
 @dataclass
 class _Conv:
     conversation_id: str
@@ -73,6 +181,50 @@ class _Conv:
     block_ends: list[str]  # chain hashes at its completed block boundaries (its tree nodes)
     turn_no: int
     last_seen: float
+
+
+def chain_from_body(payload: dict, *, conversation_surface: bool) -> list[object] | None:
+    """The conversation this body carries, whatever wire shape it arrived in (#514).
+
+    #165's fingerprint read `messages`, which is a Chat-Completions and `/v1/messages` field. A
+    `/v1/responses` turn carries `input` instead — a string, or a list of items — and so the surface
+    that *owns* `previous_response_id` was the one surface whose turns had no conversation identity to
+    carry. That is why the parent evidence #514 adds had nothing to attach to: a chain's first link has
+    to have an identity before a later turn can be told it continues one.
+
+    `conversation_surface` says whether the route this body arrived on is one whose body *is* a
+    conversation. It is not a detail: `input` is the text to embed on `/v1/embeddings` and the new turn
+    of a chat on `/v1/responses`, and a field only means what the surface that defines it says it means.
+    Reading an embeddings body as a one-turn conversation would give every embedding request a
+    conversation identity and a turn count, which is the fabricated-identity mistake #208 closed for
+    keyless traffic wearing a different hat. `messages` is read on any route, exactly as before #514.
+
+    Shapes, in the order they are read:
+
+    * `messages` — a list of objects, unchanged: the same canonical bytes as before #514, so every
+      existing identity witness is byte-identical.
+    * `input` as a string — one user turn. This is what a client that carries only the new turn sends,
+      and it is deliberately *not* read as a continuation: the history lives on the machine holding the
+      parent, and `resolve_identity` decides whether the caller's parent resolves it.
+    * `input` as a list — the items themselves. They are canonicalized exactly like messages
+      (sorted keys, compact JSON), so a re-sent history under `input` resumes the same conversation,
+      which is the `messages+items` shape #355's `routing/chain_shadow` prices a replay of.
+
+    None means "this body carries no conversation the fingerprint can read" — a multipart upload, a
+    moderation body, an `input` of a type nothing here can canonicalize. That is the existing NULL
+    discipline, not a zero (#66).
+    """
+    messages = payload.get("messages")
+    if isinstance(messages, list) and messages and all(isinstance(m, dict) for m in messages):
+        return messages
+    if not conversation_surface:
+        return None
+    items = payload.get("input")
+    if isinstance(items, str):
+        return [{"role": "user", "content": items}] if items else None
+    if isinstance(items, list) and items and all(isinstance(i, dict) for i in items):
+        return items
+    return None
 
 
 def _canonical(message: object) -> str | None:

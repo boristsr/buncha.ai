@@ -231,8 +231,10 @@ first; #407 (no off value) is a symptom of the same shape.
 slices it by **conversation** on replies-or-clock. They are the same bounded claim with two subjects — floor,
 window, grace, in-flight exemption, release to a waiter when the claim has less than that left — but they are
 **two implementations**, not one primitive: `routing/warmth.py` holds the model lease and
-`routing/residency.py` the conversation slice, each keyed to its own subject, because whether the two should
-share a bounded-claim primitive is #476's open question and this commit does not answer it. The numbers are
+`routing/residency.py` the conversation slice, each keyed to its own subject. Whether the two should share a
+bounded-claim primitive was #476's open question when this landed; comment 15147 settled it the way they
+already were — three records kept, one primitive shared — so the split is now a fact to unify against
+rather than an open argument. The numbers are
 the maintainer's, not an implementation's.
 **Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **green**: 12 agent turns on one box took **4** model loads, **3.00 turns per load**, every agent's four turns served, no refusals; the same rig with `model_lease_s: 0` is the control that still measures **12 loads for 12 turns**. `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **green** (the rotation keeps the *wait* fair while the residence test above pays for the loads); `test_a_wanted_model_is_not_handed_over_inside_its_lease` — **green**: on a one-slot box with two continuously-wanted models the box served **20 turns of `m1`, then 20 of `m2`** — one hand-over, at **1.970 s** against a lease scaled to **1.80 s** (180 s at 1/100) — for **2 loads across 40 turns**; `test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends` — **green control** (the silence release must stay a release: a lease bounds a *wanted* model and must not become a floor under a quiet one). Live: `scripts/queue_guard.py` SPEC-M1 reads each residence's wall clock and each hand-over's justification — `handovers_after_silence` against `handovers_under_lease` — plus `warm_gate_ms` as the price of the changes (#211); its live half has to be re-read once a build with this in it is deployed.
 **Measured:** **nodata** (24 h to 2026-11-26 04:50 UTC, this instance, 4,174 rows, 8 machines with traffic) — only `box-anon` runs in the ruled shape, and it served 4 turns in the window, below the guard's 5-turn floor; the seven machines carrying real traffic have `single_model_mode` off (`discovery_single_model_verdict`, #255), which is #470. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur — `box-anon` changed resident model **104** times in those 24 h, and the guard does not read it: it is not a single-model machine, so it is not the shape the ruling is about.
@@ -321,7 +323,8 @@ authored number by default.
 
 **Rule.** [SPEC-C1](routing-principles.md).
 **Status:** partial — the reading half #355's ruling asks for is built and records nothing but a shape
-(2026-11-27); contradicted on the hint half, and the moving half is not built.
+(2026-11-27), as is #476's identity half (#514, 2026-11-29); contradicted on the hint half, and the moving
+half is not built.
 **Today.** `previous_response_id` is a hard route: `routing/displacement.py` states the chain is "out of
 scope and stays a hard constraint" — one candidate machine, `503 sticky_target_unavailable` when that server
 is offline or disabled (`proxy/router.py`), never a flip candidate. Resumability is bounded by `conv_ttl_s`
@@ -338,12 +341,22 @@ five: a chained turn has exactly one candidate, so the row's own `queue_wait_ms`
 machine holding the prefix. Nothing on the acting path reads any of it, §6.8's hard route is untouched, and
 **no conversation content is stored** — the columns describe a body the router read and immediately threw
 away, which is the privacy half of the ruling. The moving half waits on #411's hand-over price.
-**Whether it stays a separate mechanism is open (#476).** The chain, the pin and a residency hold are three
-claims on a warm machine, keyed on three different objects — a response id the client named, a credential,
-and a conversation the router inferred — and they fail differently: a pin's machine holds only warmth, which
-another machine can repay by paying a prefill, while a chain's machine holds the parent response itself, and
-`proxy/router.py` strips `previous_response_id` from a forwarded body rather than send an id the target
-engine never produced.
+**Whether it stays a separate mechanism is ruled (#476, comment 15147, 2026-11-28): three records, one
+primitive.** The chain, the pin and a residency hold are three claims on a warm machine, keyed on three
+different objects — a response id the client named, a credential, and a conversation the router inferred —
+and they fail differently: a pin's machine holds only warmth, which another machine can repay by paying a
+prefill, while a chain's machine holds the parent response itself, and `proxy/router.py` strips
+`previous_response_id` from a forwarded body rather than send an id the target engine never produced. No
+unification and no `strength` field: what they share is the bounded-claim primitive, and the guarantee that a
+displacement rule safe for a preference can never fire on a hard route is kept structurally, by their being
+different tables. Factoring that primitive out of residency enforcement is what #476 now carries as code work.
+**A supplied parent is evidence for identity (#514), the other half of that ruling.** The route half above is
+unchanged. `routing/conversation.py`'s `resolve_identity` decides in one pure function what the named parent
+contributed to the conversation the row names — `confirmed`, `resolved`, `diverged`, `unseen` — and the
+verdict lands on `RequestLog.conv_parent_verdict` for a reader to aggregate, which is the measurement #442
+asked for. Evidence only, mechanically: the residency planner is handed the fingerprint's own id
+(`conv_fingerprint_id`), `routing/sticky.py` decides the hard route without consulting a verdict, and a parent
+record is read only for the key that owns it (#141).
 **Proves it.** `tests/test_design_thrash.py::test_a_chain_returns_to_the_machine_that_holds_its_prefix` —
 **green control** (the pin's purpose must not regress while the hard route is relaxed);
 `test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone` — **xfail (SPEC-C1)**.
@@ -351,6 +364,14 @@ The reading half: `tests/test_chain_shadow.py` — the four body shapes and the 
 (`messages` against `messages+items`, a one-item list against a resent history), what may be priced and
 what must stay NULL, the ranking that aggregates another machine's ability, and three turns through the
 real router that record a chained turn and move it nowhere.
+The identity half of #476's ruling (#514):
+`tests/test_design_parent_evidence.py::test_a_turn_carrying_only_its_new_turn_is_resolved_by_its_parent`
+(a body that says nothing about what it continues is resolved by the parent it named),
+`test_a_firm_inference_is_not_outvoted_by_a_named_parent` (a chain the router recognised is not settled by
+a string the caller typed — that is what "evidence, not proof" means mechanically), and
+`test_a_resolved_identity_is_never_what_the_residency_machinery_holds` (the row may name the parent's
+conversation while the residency planner still holds the fingerprint's, read from the machinery's own
+`shadow_interrupt_id` rather than restated).
 Live:
 `scripts/queue_guard.py` SPEC-C1 — holds against what they saved, chain-death refusals, and turn gaps
 against the `warm_gate_ms` a resumption paid.
@@ -901,7 +922,7 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 | Ticket | Asks | Where it touches |
 |---|---|---|
 | #475 | Is waiting one turn on a warm machine ever cheaper than starting now on a machine that must re-prefill? | SPEC-Q2's blind spot, and the price #480's slice boundary pays. #438 and #466 are the measurements it needs: the shadow charges a hold three turns and credits one re-prefill, and `conv_residency_enforce_ratio` is 0.0 live |
-| #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3. The recommendation on the ticket is to keep the three keys separate and share only the bounded-claim primitive; **no ruling recorded yet** |
+| #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3 — **answered (comment 15147, 2026-11-28)**: keep the three records, share only the bounded-claim primitive, and a supplied parent is corroborating evidence for identity rather than proof or a claim. The identity half shipped as #514; what the ticket carries now is the primitive build, which is code work |
 | #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — making it bind turns a refusal the caller could have had into a queue wait |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |
@@ -948,6 +969,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_state.py` — SPEC-S1
 - `tests/test_design_warmth.py` — SPEC-E1
 - `tests/test_design_prewarm.py` — SPEC-M2
+- `tests/test_design_parent_evidence.py` — SPEC-C1
 
 Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a
 mechanism still works.
