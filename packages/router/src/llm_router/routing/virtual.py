@@ -7,12 +7,16 @@ to try first:
   fastest → highest EWMA tokens/sec in the pool
   custom  → pool order (custom ranking is a future extension — §15)
 
-An optional per-model cost acts as a tie-breaker for `any`/`fastest`. Warm models are
-preferred within `any`/`fastest` (§6.9); `best` preserves the admin's explicit order.
+An optional per-model cost acts as a tie-breaker for `any`/`fastest`. The capability tier and
+warmth come first inside `any`/`fastest` (§6.9, #519); `best` preserves the admin's explicit
+order, which eligibility has already put in capability order.
 """
 from __future__ import annotations
 
 from ..models import ModelStatus, Server, ServerModel, VirtualStrategy
+from ..proxy.eligibility import capability_penalty
+from ..proxy.protocols import OPENAI
+from ..proxy.requirements import Requirements
 from .metrics import metrics_registry
 from .scheduler import scheduler_registry
 
@@ -40,21 +44,31 @@ def _tps(server: Server) -> float:
 
 
 def order_pool(
-    candidates: list[tuple[Server, ServerModel]], strategy: VirtualStrategy
+    candidates: list[tuple[Server, ServerModel]], strategy: VirtualStrategy,
+    requirements: Requirements | None = None, protocol: str = OPENAI,
 ) -> list[tuple[Server, ServerModel]]:
-    """Order a pool of concrete candidates by the profile's resolution strategy."""
+    """Order a pool of concrete candidates by the profile's resolution strategy.
+
+    `requirements` and `protocol` (#519) carry §6.9's capability tier through the strategies
+    that re-sort. Eligibility has already put a pool in capability order, and `best`/`custom`
+    return it as it arrived, so the tier survives there on its own; `any` and `fastest` build a
+    new order out of warmth, load and throughput, and would otherwise drop the tier exactly as
+    `rank_candidates` did before #519.
+    """
     if strategy in (VirtualStrategy.best, VirtualStrategy.custom):
         return list(candidates)  # admin pool order is the ranking
 
     if strategy == VirtualStrategy.any:
         return sorted(
             candidates,
-            key=lambda t: (_WARM_TIER.get(t[1].status, 2), -_headroom_ratio(t[0], t[1].model_id),
+            key=lambda t: (capability_penalty(t[1], protocol, requirements),
+                           _WARM_TIER.get(t[1].status, 2), -_headroom_ratio(t[0], t[1].model_id),
                            _cost(t[1]), t[0].id or 0),
         )
 
     # fastest: warm first, then highest throughput, then cost tie-breaker.
     return sorted(
         candidates,
-        key=lambda t: (_WARM_TIER.get(t[1].status, 2), -_tps(t[0]), _cost(t[1]), t[0].id or 0),
+        key=lambda t: (capability_penalty(t[1], protocol, requirements),
+                       _WARM_TIER.get(t[1].status, 2), -_tps(t[0]), _cost(t[1]), t[0].id or 0),
     )

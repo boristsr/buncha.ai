@@ -3,9 +3,16 @@
 score = w_tps·norm(ewma_tps) + w_lat·(1−norm(ewma_latency)) + w_err·(1−error_rate)
       + w_load·headroom + w_node·node_affinity
 
-Warm-model preference (§6.9) is applied as a primary sort tier (ready before loading
-before unloaded), so a warm node always beats a cold one when both are eligible; the
-score orders candidates within the same warm tier.
+Two sort tiers precede the score (§6.9). The capability penalty is the outer one — a host
+whose engine answered a required flag true outranks one that stayed silent, whatever their
+numbers — and warmth is the next (ready before loading before unloaded). The score orders
+candidates within the same tier.
+
+Both tiers have to be here, and not only in `eligibility`. Eligibility sorts the candidate
+list by `(capability penalty, warm, server id)` and then hands it to this function, which
+sorts it again: the last sort is the order the walk dispatches in, so a tier scoring does not
+mention is a tier that was never applied (#519, measured by flipping only the order two
+servers were created in).
 """
 from __future__ import annotations
 
@@ -13,10 +20,13 @@ from dataclasses import dataclass
 
 from ..config import get_settings
 from ..models import KeyPriority, ModelStatus, NodeType, Server, ServerModel
+from ..proxy.eligibility import capability_penalty
+from ..proxy.protocols import OPENAI
+from ..proxy.requirements import Requirements
 from .metrics import metrics_registry
 from .scheduler import scheduler_registry
 
-# Lower tier = warmer. Used as the primary sort key (§6.9).
+# Lower tier = warmer. Used as a sort key below the capability tier (§6.9).
 _WARM_TIER = {ModelStatus.ready: 0, ModelStatus.loading: 1, ModelStatus.unloaded: 2}
 
 
@@ -27,6 +37,7 @@ class Scored:
     score: float
     warm_tier: int
     active: int
+    cap_tier: int = 0  # 0 when the engine answered every required flag, 1 when nobody said
 
 
 def _headroom(server: Server, model: str = "") -> tuple[float, int]:
@@ -77,7 +88,8 @@ def _normalize(values: list[float], value: float | None, invert: bool) -> float:
 
 
 def rank_candidates(
-    candidates: list[tuple[Server, ServerModel]], request_priority: KeyPriority
+    candidates: list[tuple[Server, ServerModel]], request_priority: KeyPriority,
+    requirements: Requirements | None = None, protocol: str = OPENAI,
 ) -> list[Scored]:
     if not candidates:
         return []
@@ -93,6 +105,7 @@ def rank_candidates(
             "err": rt.error_rate_1h() if rt else 0.0,
             "headroom": headroom, "active": active,
             "warm": _WARM_TIER.get(sm.status, 2),
+            "cap": capability_penalty(sm, protocol, requirements),
         })
     tps_vals = [f["tps"] for f in feats if f["tps"] is not None]
     lat_vals = [f["lat"] for f in feats if f["lat"] is not None]
@@ -113,10 +126,11 @@ def rank_candidates(
         )
         scored.append(Scored(
             server=f["server"], model=f["sm"], score=score,
-            warm_tier=f["warm"], active=f["active"],
+            warm_tier=f["warm"], active=f["active"], cap_tier=f["cap"],
         ))
 
-    # Warm tier first, then score desc, then fewest active, then server id (a stable
-    # stand-in for the plan's "then random" so routing is deterministic and testable).
-    scored.sort(key=lambda x: (x.warm_tier, -x.score, x.active, x.server.id or 0))
+    # Capability tier first, then warm tier, then score desc, then fewest active, then server
+    # id (a stable stand-in for the plan's "then random" so routing is deterministic and
+    # testable). §6.9's order, in the one sort that decides what the walk tries (#519).
+    scored.sort(key=lambda x: (x.cap_tier, x.warm_tier, -x.score, x.active, x.server.id or 0))
     return scored

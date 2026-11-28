@@ -199,6 +199,16 @@ class EngineSpec:
     `proxy/eligibility.route_absent_servers` reads) reopens candidacy while the stored row keeps
     saying absent.
 
+    `reports` and `denies` are what a box says about itself on its own `/v1/models` entry — the
+    capability flags it answers `true` to, and the ones it answers `false` to, spelled with the
+    router's own normalized names (`tools`, `vision`, `audio`, `embedding`, `reasoning`,
+    `structured_output`). Discovery reads them through `normalize_capabilities`, the same path an
+    oMLX or llama.cpp box really answers on, so the verdict is the engine's and not the test's. A
+    flag named in neither list is a flag nobody answered, which is the third state and the whole of
+    `SPEC-E2`: an answered `false` takes the box out of candidacy for that request (#64 comment
+    5206), while silence only ranks it last — and the difference is invisible unless a box can be
+    silent on purpose. Omit both lists for a box that reports nothing at all.
+
     `native_load_state` makes this box one that publishes what it holds, which is the split the
     warm gate is built on (#103 Tier 1 vs Tier 2) and the whole of `SPEC-E4`: it answers an
     LM Studio-shaped `GET /api/v0/models` with a per-model `state` its OpenAI `/v1/models` list
@@ -222,6 +232,8 @@ class EngineSpec:
     native_load_state: bool = False
     no_routes: tuple[str, ...] = ()
     probe_blind_routes: tuple[str, ...] = ()
+    reports: tuple[str, ...] = ()
+    denies: tuple[str, ...] = ()
 
 
 class FakeEngine:
@@ -356,6 +368,13 @@ class FakeEngine:
                 row: dict[str, Any] = {"id": name, "object": "model", "owned_by": "sim"}
                 if self.spec.context_length:
                     row["context_length"] = self.spec.context_length
+                # #518: an engine's own capability answer, in the shape `normalize_capabilities`
+                # reads off a real `/v1/models` entry. A box that names neither list carries no
+                # `capabilities` key at all, which is the oMLX shape #64 wrote the silence rule for.
+                reported = dict.fromkeys(self.spec.reports, True)
+                reported.update(dict.fromkeys(self.spec.denies, False))
+                if reported:
+                    row["capabilities"] = reported
                 data.append(row)
             return {"object": "list", "data": data}
 

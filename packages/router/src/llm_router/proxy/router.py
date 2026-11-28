@@ -1870,11 +1870,22 @@ def _caller_named_server(requested: str | None, profile: object | None,
 async def _order_choices(
     cands: list[tuple[Server, ServerModel]], profile, request_priority: KeyPriority,
     principal: KeyPrincipal, requested: str,
+    requirements: Requirements | None = None, protocol: str = OPENAI,
 ) -> tuple[list[Choice], int | None]:
+    """Turn eligibility's candidate list into the order the walk will try.
+
+    `requirements` and `protocol` (#519): eligibility sorted that list by §6.9's capability
+    tier, and both orderings below sort it again — by the score, or by the pool's strategy. A
+    tier this function does not carry is a tier the request never sees, so the tier is passed
+    down instead of left behind. A request with no requirement gives every candidate tier 0,
+    which is the order as it was.
+    """
     if profile is not None:
-        choices = [Choice(s, sm.model_id, sm) for (s, sm) in order_pool(cands, profile.strategy)]
+        choices = [Choice(s, sm.model_id, sm)
+                   for (s, sm) in order_pool(cands, profile.strategy, requirements, protocol)]
     else:
-        choices = [Choice(sc.server, sc.model.model_id, sc.model) for sc in rank_candidates(cands, request_priority)]
+        choices = [Choice(sc.server, sc.model.model_id, sc.model)
+                   for sc in rank_candidates(cands, request_priority, requirements, protocol)]
 
     # PIN (§6.4): a valid pin jumps to the front when eligible, ready, and not saturated.
     pinned_id = pin_table.get(principal.key_id, requested)
@@ -2341,7 +2352,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 profile = requested = None
         if cands is not None:
             choices, pinned_id = await _order_choices(
-                cands, profile, request_priority, principal, logged_model)
+                cands, profile, request_priority, principal, logged_model,
+                requirements, endpoint.protocol)
 
     ctx = _Ctx(principal=principal, requested=logged_model, request_priority=request_priority,
                virtual_profile=logged_model if profile is not None else None, path=path,

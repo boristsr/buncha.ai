@@ -773,7 +773,9 @@ async def resolve_candidates_full(
     form. A ``server/`` prefix pins to that server; a ``username/`` prefix resolves that user's
     shared profile; a bare id matches concrete models first, then a uniquely-named profile.
     The returned order is the eligibility/warm baseline; the routing engine layers scoring
-    (§6.3) or the profile strategy (§6.5) on top. Raises 404 when the model is unknown, or 503 +
+    (§6.3) or the profile strategy (§6.5) on top. The capability tier is not one of the things
+    that may be layered away: §6.9 puts it ahead of both, so `rank_candidates` and `order_pool`
+    re-derive it and sort by it first (#519). Raises 404 when the model is unknown, or 503 +
     Retry-After when it is cached only on a currently unavailable server (#32). ``protocol``
     (#192 Seam B) narrows candidacy to servers speaking that wire protocol — servers that do
     not are not even seen by the 503 classification, so a cross-protocol request 404s.
