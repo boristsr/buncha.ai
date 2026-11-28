@@ -499,6 +499,19 @@ class FakeEngine:
     def served_models(self) -> list[str]:
         return [e["model"] for e in self.timeline]
 
+    def unload_all(self) -> None:
+        """The box pushes out what it holds, and says so on every surface it publishes.
+
+        `SPEC-E5`'s edge case: an LM Studio worker restarts, or an operator unloads the resident
+        model, and the native publish answers `not-loaded` for every advertised id. The residency the
+        flag was inferred from is gone, and nothing router-side is touched here — so a proof that the
+        flag survives this is measuring the router's own one-way rule, not a value the rig left in a
+        column. The resident prefix goes with the model, as it does on a restart.
+        """
+        self._last_model = None
+        self._last_chain = None
+        self._loading.clear()
+
     def asked_on(self, path: str) -> list[dict[str, Any]]:
         """What this box was actually asked on one upstream surface, in the order it was asked.
 

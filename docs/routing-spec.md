@@ -863,11 +863,32 @@ and folding a missing answer into `loaded` reddens it on the second. Witness:
 ### SPEC-E5 — inference about a one-model machine only ever turns the flag on
 
 **Rule.** [SPEC-E5](routing-principles.md).
-**Status:** implemented, guarded as behaviour.
+**Status:** implemented, design-proven (#521).
 **Today.** `proxy/single_model.py`: discovery may set `single_model_mode` true and never false, and every
 surface where naming the value is a decision stamps `single_model_human_set_at`, after which inference
-refuses to run.
-**Proves it.** Witness: `tests/test_single_model_inference.py::test_a_human_stamped_flag_is_never_touched_by_the_first_fingerprint`,
+refuses to run. The flag it writes is what #98's model gate obeys on every admission, so an inferred
+verdict changes the fleet's shape rather than only a column.
+**Proves it.** Design: `tests/test_design_one_model_inference.py` — five proofs on a booted one-box fleet
+whose box publishes LM Studio's `GET /api/v0/models` (`EngineSpec.native_load_state`), so the residency the
+verdict is built from is the box's own answer and never an overlay the rig wrote onto the row. Each proof
+reads the **engine's clock**, because "one model at a time" is a claim about what a box was asked to hold at
+once: a ledger row describes the caller, and the flag itself would be a column read back to itself. The
+unbound fleet serves m1 and m2 inside one another's windows with no queue wait, so a verdict that turns
+nothing on cannot bind traffic; the forced cycle that turns the flag on then puts m2's first ask — client turn
+or #103's warm-up probe — after m1's turn ends, and serves it with `queue_wait_ms` rather than refusing it
+(#98 defers a swap, it does not reject the caller), with one attributable audit row (`actor_id` NULL,
+`engine_inference`). Two cycle kinds on one engine answer decide opposite fleets: the health loop's ordinary
+cycle writes nothing and leaves both slots usable, the forced cycle closes them. After the box stops
+reporting residency at all (`unload_all`) the flag stays on with #255's contradiction sentence and the fleet
+still serialises — one-way as continuing behaviour, not a value sitting in a column — and with
+`single_model_human_set_at` set the identical evidence writes nothing and the person's shape is what traffic
+sees. Checked by mutation, six ways (#521): #98's gate dropped from the arrival door, inference allowed to
+lower the flag, the human-stamp guard dropped, inference run on cached cycles, the contradiction sentence not
+appended, and the inferred write made unattributable — each reddens exactly the proofs that claim that clause,
+and the two mutations that first reddened a second clause were rewritten to break one. Four controls stay
+green: the gate's shared-backlog pick, #400's quiet hold (this rig turns the lease off, so nothing here may
+lean on it), #381's shadow verdict column, and the `queue_full` operator log line.
+Witness: `tests/test_single_model_inference.py::test_a_human_stamped_flag_is_never_touched_by_the_first_fingerprint`,
 `tests/test_single_model_inference.py::test_lmstudio_that_cannot_answer_is_a_stated_absence`.
 
 ---
@@ -923,6 +944,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_refusal_opacity.py` — SPEC-R4
 - `tests/test_design_route_authority.py` — SPEC-E3
 - `tests/test_design_capability_silence.py` — SPEC-E2
+- `tests/test_design_one_model_inference.py` — SPEC-E5
 - `tests/test_design_state.py` — SPEC-S1
 - `tests/test_design_warmth.py` — SPEC-E1
 - `tests/test_design_prewarm.py` — SPEC-M2
@@ -956,17 +978,16 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 29 rules.** Twenty-three ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
+**Coverage of the 29 rules.** Twenty-four ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
 `SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
-`SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`); thirteen are read by a live guard check — the ids
+`SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); thirteen are read by a live guard check — the ids
 `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
 `SPEC-C1`, `SPEC-H1`–`H3`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
-The six with no simulated proof split three ways. Two are guarded as **behaviour** only, by the witness
-tests named in their entries — `SPEC-E5`, `SPEC-M3` — which keep the behaviour from breaking but
-cannot say the design is met. Four are read live and not by a rig: `SPEC-Q2`, and
-`SPEC-H1`–`H3` — the last three because what they rule on is what a hold costs under real traffic, which a
-simulated fleet cannot say. And `SPEC-M3` is a witness entry whose boundary is still an open decision
-(#403), so a rig built today would be measuring a bound that does not exist yet.
+The five with no simulated proof split two ways. One is guarded as **behaviour** only, by the witness tests
+named in its entry — `SPEC-M3` — which keeps the behaviour from breaking but cannot say the design is met, and
+whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that does not
+exist yet. The other four are read live and not by a rig: `SPEC-Q2`, and `SPEC-H1`–`H3` — the last three
+because what they rule on is what a hold costs under real traffic, which a simulated fleet cannot say.
 No id is without a proof of some kind:
 `SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
 `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.
