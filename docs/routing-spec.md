@@ -674,11 +674,33 @@ least tested as *design*.
 ### SPEC-E1 — warm beats score
 
 **Rule.** [SPEC-E1](routing-principles.md).
-**Status:** implemented, guarded as behaviour.
+**Status:** implemented, design-proven (#515).
 **Today.** `routing/scoring.py` ranks a warm candidate above an eligible cold one regardless of EWMA
-latency; the capability tier outranks warmth, and a proven-absent route outranks both.
-**Proves it.** Witness: `tests/test_routing_units.py::test_scoring_warm_beats_cold_even_if_cold_is_faster`,
-`tests/test_capability_routing.py::test_the_capability_tier_outranks_the_warm_preference`.
+latency: `_WARM_TIER` is the primary sort key and the score orders candidates only *within* a tier. The
+capability tier outranks warmth, and a proven-absent route outranks both (`SPEC-E3`).
+**Proves it.** Design: `tests/test_design_warmth.py::test_a_warm_box_keeps_the_traffic_when_the_cold_box_is_measured_faster`
+— and the rig is the difficult part, because two mechanisms put a warm machine first: this tier, and #314's
+startability door (`proxy/router.py::_prefer_startable`), which sends candidates that can begin the request
+this instant ahead of those that can only queue. A cold candidate can never start now, so with an idle warm
+box both agree and the tier is unobservable: flattening it changes nothing, and a proof written there would
+stay green with the rule broken. The one place on traffic where the door is silent is **when no candidate
+can start now** — `_prefer_startable` returns the list untouched — so the fleet puts the warm box mid-turn
+and the cold box unresident, and the choice becomes which machine's queue to wait in. Residency is *earned*
+(the first turn pays a warm-gate probe, read on the engine's own log, on a box that publishes load state so
+§6.9's best-effort `ready` default never enters the rig), the cold box is then given a measured history 11×
+better on latency and throughput through the router's own registry, and the ruling is read on both sides:
+the request waits in the warm box's queue and is served there, and the cold box pays **nothing** — no
+client turn, no gate probe, no model load — which is the half no comparator can state, because a candidate
+never reached leaves no row anywhere. Checked by mutation three ways (tier flattened, tier inverted, score
+promoted above the tier) and by a control in the other direction: neutering `_prefer_startable` leaves both
+tests green, which is what proves this file reads SPEC-E1 rather than #314.
+`tests/test_design_warmth.py::test_the_warm_preference_ends_when_the_model_is_no_longer_resident` is the
+other edge: the tier rewards *residency*, not the machine that once served, so loading a second model on the
+warm box — which pushes the first out — hands the traffic to the faster cold box with its own load, and a
+stale resident verdict reddens it.
+Witness: `tests/test_routing_units.py::test_scoring_warm_beats_cold_even_if_cold_is_faster`,
+`tests/test_capability_routing.py::test_the_capability_tier_outranks_the_warm_preference` (the capability
+boundary the ruling concedes, which this fleet does not model).
 
 ### SPEC-E2 — absence of evidence is not evidence of absence
 
