@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import os
 import socket
 import time
@@ -265,7 +266,7 @@ def _gaps(h) -> list[float]:
     before the first attempt after a transport error; those tests keep the wall-clock bound.
     """
     arrivals = sorted(hit["at"] for hits in h["hits"] for hit in hits)
-    return [later - earlier for earlier, later in zip(arrivals, arrivals[1:])]
+    return [later - earlier for earlier, later in itertools.pairwise(arrivals)]
 
 
 # --------------------------------------------------------------------------- non-stream rescue
