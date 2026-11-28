@@ -55,6 +55,9 @@ SETTING_LABELS: dict[str, str] = {
     # #315: the shared-backlog shadow sits on this card because its subject is the queue itself — it
     # measures what one fleet-wide queue would have dispatched, and moves nothing.
     "backlog_shadow_enabled": "Shared-backlog shadow",
+    # #475: named beside the queueing shadows above because it measures an admission decision the same
+    # way — record what the order gave up, change nothing.
+    "warm_wait_shadow_enabled": "Start-vs-wait shadow",
     "pin_ttl_s": "Conversation pin TTL",
     "conv_telemetry_enabled": "Conversation telemetry",
     "conv_block_chars": "Fingerprint block size",
@@ -250,6 +253,13 @@ ROUTING_HELP: dict[str, str] = {
     "cancel_inflight_on_disconnect": "Stop a request whose **engine call is already running** as soon as its client disconnects: the router closes the connection to the engine, gives the slot back at once and logs the request as 499 client_cancelled without counting it against the server or trying another machine. The watch covers that dispatched call, not every second a request holds a slot: on a single-model server the warm-handoff gate can wait out `warm_probe_timeout_s` before the engine is ever asked, and that wait is not cancelled here — whether it should be is still an open question. What this switch does fix is what such a wait leaves recorded: a caller that hangs up inside the gate is logged as 499 client_cancelled carrying that attempt's `warm_gate_ms`, rather than a 502 charged to an engine that was only warming. Closing is the whole obligation — a tunnel server's agent receives the cancel with that close and the engine decides what to do about its own generation. This is what stops a caller who timed out from holding a slot until the engine's own read timeout runs out; measurement on this fleet found a machine spending most of its engine time on requests nobody was waiting for. A streaming response needs no switch here, because the web server already ends that task when its client goes. Turn off to let a dispatched request run to the end exactly as it did before this switch existed — it changes what the watch acts on, not how a departed caller's row is classified.",
     "client_disconnect_poll_s": "How often, in seconds, a request checks whether its client is still connected — while it is queued and while its engine is still answering. It polls because ASGI delivers the disconnect message only to the code reading that connection, and nobody is reading it while the request waits. A change here applies to requests already waiting.",
     "backlog_shadow_enabled": "Shared-backlog shadow: on, at every freed slot the router also works out what one fleet-wide queue would have handed this machine — the best-ranked waiting request that is allowed on this machine and whose model this machine may take now — and records in the request log how that differs from the request this machine's own queue chose. The verdict names the rule whose removal made the difference: the owner's priority on its own server, a busy engine's same-model batch, the same-family preference at a drain, the fact that each machine only ever looks at its own queue, or a slot that went unused while a request waiting elsewhere was entitled to it. Nothing is dispatched differently either way: no request moves, waits longer, or changes machine. This is how the proposed fleet-wide queue is measured before it is adopted, because it changes two written rules — a request whose wait ran out is not retried elsewhere, and an owner's requests take their own server's drain first — and the evidence that no request's wait gets worse can only come from a fleet that is really running. Off asks nothing and those five request-log columns stay empty, which reads \"not evaluated\" rather than \"no difference found\".",
+    # #475: written to sit right after the shared-backlog shadow above, because a reader who understood
+    # that one has the right frame for this: a decision the router already makes, measured without being
+    # changed. The wording has to keep both estimates sounding like estimates — the wait is a drain
+    # projection, the rebuild is one global rate — and say which way each is wrong, because a reader who
+    # trusts either number as a price will move traffic on it. No ticket references (#488): the reader of
+    # this line is an operator looking at a Settings page, not the person who opened the ticket.
+    "warm_wait_shadow_enabled": "Start-vs-wait shadow: on, whenever the router sends a request to a machine that can start it immediately rather than to one that already has the model loaded but is finishing someone else's turn, it records both sides of that choice in the request log — how long the loaded machine was projected to free up, and what rebuilding this client's prompt on the machine actually chosen was expected to cost. The verdict names which side was cheaper, or says that one side could not be priced at all. Nothing is reordered, delayed or dispatched differently either way: the router still prefers the machine that can start now. The question this measures is whether waiting one turn on a machine that already holds your conversation is sometimes cheaper than rebuilding your prompt somewhere else, and it has never been answered, which is why both figures are kept as estimates rather than as a price — the wait projection counts what is queued ahead and not the turn already running, and the rebuild uses one rate for the whole fleet where engines differ. Every recorded wait also says whether anything was measured to produce it or whether it is the one-second floor the router answers with when a machine has nobody queued ahead of it. Off asks nothing and those five request-log columns stay empty, which reads \"not evaluated\" rather than \"the order was right\".",
     "pin_ttl_s": "How long a client key's requests for one model id keep going back to the server that served them, so that server's cache stays warm. Each request restarts the countdown; a pin survives a restart and is dropped at once if the server goes offline. It is a preference, not a guarantee: a pinned server whose model is no longer ready, that is out of free slots, or that already has others queued, is not jumped ahead of an idle one.",
     "conv_telemetry_enabled": "Conversation identity telemetry: the router fingerprints each chat request's message chain and records in the request log which conversation it continues, its turn number and its size. This is measurement for conversation-aware scheduling, and nothing in routing reads it. Off means nothing is hashed and those request-log columns stay empty rather than showing a zero.",
     "conv_block_chars": "Conversation telemetry: roughly how many message characters make one fingerprint block. Blocks are cut at message boundaries and stand in for the cached prefix a later request could reuse, so a smaller value spots shared prefixes more finely and a larger one keeps the recorded tree smaller.",
@@ -530,7 +540,9 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "Who may be admitted without a credential and what such a request may send, how many "
         "requests the router holds, where they wait, and when it refuses instead of queueing — plus "
         "the realtime sockets and the turn backlog that hold a server slot without ever being a "
-        "request, and the shadow of what one queue for the whole fleet would have dispatched.",
+        "request, and the two shadows that measure an admission decision without making one: what one "
+        "queue for the whole fleet would have dispatched, and what choosing a machine that can start "
+        "now gave up on one that is already warm.",
         (
             "queue_global_depth", "queue_per_key_depth",
             "queue_wait_timeout_s",
@@ -539,7 +551,7 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "anonymous_max_request_body_bytes",
             "rate_limit_per_ip_per_min", "family_affinity_max_wait_s",
             "cancel_queued_on_disconnect", "cancel_inflight_on_disconnect",
-            "client_disconnect_poll_s", "backlog_shadow_enabled",
+            "client_disconnect_poll_s", "backlog_shadow_enabled", "warm_wait_shadow_enabled",
             "realtime_max_sessions_per_key", "realtime_max_sessions_per_ip",
             "realtime_max_queued_events",
         ),
@@ -693,6 +705,11 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # for a measurement, not a knob an operator needs in their first week. The card keeps its place on
     # the default page — unlike the residency and flip cards, only this one key demotes.
     "backlog_shadow_enabled",
+    # #475's start-vs-wait shadow joins it on the same card for the same reason: a kill switch on a
+    # measurement is not a first-week knob. It defaults **on** so the count #475 asked for is being
+    # collected by every deployment by default, and demoting the switch is what keeps an operator who
+    # never asked about the trade from having to read about it.
+    "warm_wait_shadow_enabled",
     # #381's rotation lease is the same instrument, and it is demoted for the same reason — a kill
     # switch on a shadow is not a first-week knob — with the one difference worth saying out loud: it
     # defaults **on**, where the residency and eviction shadows default off. The card it demotes from is

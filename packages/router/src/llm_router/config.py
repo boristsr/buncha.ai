@@ -535,6 +535,20 @@ class Settings(BaseSettings):
     # measurement of a rule that is live rather than of a rule being weighed. Off asks nothing and leaves the six columns NULL, which reads "not
     # evaluated" (#66), and costs nothing.
     lease_shadow_enabled: bool = True
+    # SPEC-Q2's blind spot, measured (#475). #314's order puts a candidate that can start this request
+    # this instant ahead of one that could only queue it, and it never asks what that start costs — so a
+    # machine with the model **resident** but finishing another caller's turn always loses to an idle one
+    # that will have to rebuild this client's prompt. The maintainer ruled on 2026-11-28 that the trade is
+    # measured before it is balanced: at each dispatch where such a warm machine was passed over, record
+    # how long it was projected to free up (#362's own drain estimate) beside what the chosen start costs
+    # (#165's prefill rate), and print one number — how many admissions paid a start to avoid a wait, and
+    # how many of those waits were shorter than the cost paid to avoid them. That number is what decides
+    # whether SPEC-Q2 gains a second sentence; nothing here reorders, delays or dispatches a request
+    # differently, so routing is identical either way. On by default for the same reason as the shadows
+    # above: the ruling's evidence has to come from rows a live fleet produced, and the read is counters
+    # the admission gate already trusts. Off asks nothing and leaves the four `warm_wait_*` columns NULL,
+    # which reads "not evaluated" (#66), and costs nothing.
+    warm_wait_shadow_enabled: bool = True
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

@@ -73,7 +73,7 @@ from ..models import (
     utcnow,
 )
 from ..names import public_id, split_prefixed
-from ..routing import chain_shadow, displacement, lease, sticky, warmth
+from ..routing import chain_shadow, displacement, lease, sticky, warm_wait, warmth
 from ..routing.chain_shadow import ChainShadow
 from ..routing.conversation import ConvIdentity, conversation_registry
 from ..routing.last_used import last_used_registry
@@ -92,6 +92,7 @@ from ..routing.scheduler import (
     ResidencyStand,
     Slot,
     acquire_slot,
+    queue_full_hint,
     queue_full_retry_after,
     scheduler_registry,
     watch_client_disconnect,
@@ -530,6 +531,22 @@ class _Ctx:
     flip_verdict: str | None = None
     flip_pinned_server_id: int | None = None
     flip_cost_ms: int | None = None
+    # #475: the start-now / wait-for-warm trade this dispatch made, read from the order #314 built and
+    # recorded beside it. Set once per request, before the first candidate is tried, from the same
+    # startability read the order was built from: `warm_wait_spared_server_id` is the machine with this
+    # model resident that the order passed over, `warm_wait_ms` is how long it was projected to free up,
+    # `warm_wait_cost_ms` is what the chosen machine's rebuild was expected to cost, and the verdict says
+    # which side was cheaper or whether one side could not be priced. None across all four when no trade
+    # was observed — the switch off, one candidate, nothing resident-but-busy to spare — which is "not
+    # evaluated" rather than "the order was right" (#66).
+    warm_wait_verdict: str | None = None
+    warm_wait_spared_server_id: int | None = None
+    warm_wait_ms: int | None = None
+    warm_wait_cost_ms: int | None = None
+    # Whether `warm_wait_ms` is a projection (that machine's depth times its measured mean served time)
+    # or #362's one-second floor. Stored beside the figure so a reader can tell which population the
+    # comparison was made over. None with the rest of the group when no trade was observed.
+    warm_wait_drain_measured: bool | None = None
     # SPEC-C1's shadow half (#355 comment 13434) for **this chained turn**, evaluated from the body
     # the router already parsed and thrown away. The ruling is that a `previous_response_id` chain
     # may re-home only when the conversation can be reconstructed, and that reconstruction is judged
@@ -721,6 +738,16 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # (#66), and no verdict here moved, delayed, or reordered anything.
         "flip_verdict": ctx.flip_verdict, "flip_pinned_server_id": ctx.flip_pinned_server_id,
         "flip_cost_ms": ctx.flip_cost_ms,
+        # #475: the trade #314's order just made — which machine this dispatch passed over while it still
+        # had the model resident, how long that machine was projected to free up, and what the machine it
+        # chose instead is expected to pay rebuilding this client's prompt. This row's own `server_id` is
+        # the chosen machine, so both sides of the choice sit together and read against each other exactly
+        # as #352's flip pair does. NULL unless a trade was observed (#66), and no verdict here moved,
+        # delayed, or reordered anything.
+        "warm_wait_verdict": ctx.warm_wait_verdict,
+        "warm_wait_spared_server_id": ctx.warm_wait_spared_server_id,
+        "warm_wait_ms": ctx.warm_wait_ms, "warm_wait_cost_ms": ctx.warm_wait_cost_ms,
+        "warm_wait_drain_measured": ctx.warm_wait_drain_measured,
         # #344: the eviction counterfactual for this candidate — what was resident here, what pushing
         # it out costs the conversation that comes back, and what queueing that load removes. On a row
         # that reached an engine it says what this dispatch spent; on a refusal it says what the router
@@ -1475,6 +1502,70 @@ def _prefix_cost_ms(chain_chars: int | None) -> int | None:
     if chain_chars is None:
         return None
     return int(chain_chars / 1000.0 * get_settings().conv_prefill_ms_per_kchar)
+
+
+def _shadow_warm_wait(ctx: _Ctx, choices: list[Choice], engine_path: str | None) -> None:
+    """#475: ask, once per request, what the order #314 just built gave up.
+
+    Called at the same dispatch boundary as `_shadow_displacement` and for the same reason — the
+    question is about the choice the order is about to make, so it has to be asked of the same candidate
+    list with the same startability rule (`_startable_flags`) that the order was built from. Once per
+    request rather than once per candidate, so a failover to a second machine does not report a trade the
+    first machine's admission already made.
+
+    Records only: `ctx.warm_wait_*` is written and nothing here reorders, delays, or moves a request.
+    The trade is narrow on purpose. A candidate counts as *spared* only when #314 put someone else ahead
+    of it **and** this model is `ready` on it — a machine that already has the model resident and lost
+    only to being busy. Anything else was passed over for a reason the rule already weighs deliberately:
+    a model that is not resident means the alternative to waiting really is the minutes-long load #312's
+    premise was written about, and counting it here would bury the case #475 is looking for in verdicts
+    where waiting was obviously the wrong answer. When several such machines were passed over, the one
+    recorded is the one projected to free up soonest, which is the most favourable to waiting and so the
+    hardest version of the question to answer.
+
+    Returns without recording when the switch is off, when there is nothing to reorder, when the first
+    candidate could not start this request this instant (so `_prefer_startable` left the order alone and
+    no choice was made), or when no passed-over candidate had the model resident. An absent verdict means
+    "not evaluated", never "the order was right" (#66).
+    """
+    if not get_settings().warm_wait_shadow_enabled or len(choices) < 2:
+        return
+    flags = _startable_flags(choices, engine_path)
+    if not flags[0]:
+        return  # nothing was startable: the order is #314's untouched ranking, and nobody was spared
+    spared: tuple[int, int, bool] | None = None  # (server_id, wait_ms, measured?) of the soonest-to-free one
+    for ch, ok in zip(choices, flags, strict=True):
+        if ok or ch.sm is None or ch.sm.status != ModelStatus.ready:
+            continue
+        sched = scheduler_registry.peek(ch.server.id)
+        if sched is None:
+            # No scheduler means no queue and no slots held, which makes such a candidate startable
+            # anyway; it cannot be the machine the order passed over, so there is nothing to time.
+            continue
+        # #362's own estimate, read with this machine's own depth (`depth_ahead=None`): the router tells a
+        # refused caller this number, so a shadow that quietly modelled the in-flight turn as well would
+        # be a second truth about the same machine (#227 rule 4). It is the whole-seconds floor that makes
+        # a box with one turn in flight and nobody queued read `1000`, and that resolution is part of what
+        # gets read back, not a rounding to hide. Which kind of figure it is comes back with it.
+        hint_s, measured = queue_full_hint(sched)
+        wait_ms = hint_s * 1000
+        if spared is None or wait_ms < spared[1]:
+            spared = (ch.server.id, wait_ms, measured)
+    if spared is None:
+        return
+    obs = warm_wait.observe(
+        spared_server_id=spared[0], wait_ms=spared[1],
+        cost_ms=_prefix_cost_ms(ctx.conv_chain_chars), drain_measured=spared[2],
+    )
+    ctx.warm_wait_verdict = obs.verdict
+    ctx.warm_wait_spared_server_id = obs.spared_server_id
+    ctx.warm_wait_ms = obs.wait_ms
+    ctx.warm_wait_cost_ms = obs.cost_ms
+    ctx.warm_wait_drain_measured = obs.drain_measured
+    log.info("warm_wait_shadow", key_id=ctx.principal.key_id, model=ctx.requested,
+             chosen_server_id=choices[0].server.id, spared_server_id=obs.spared_server_id,
+             verdict=obs.verdict, wait_ms=obs.wait_ms, cost_ms=obs.cost_ms,
+             drain_measured=obs.drain_measured)
 
 
 async def _chain_alternates(db: AsyncSession, principal: KeyPrincipal, model: str,
@@ -2300,6 +2391,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # the pinned machine the same startability question that order was built from, and writes only
     # the verdict onto the context the recorders already read.
     _shadow_displacement(ctx, choices, engine_path, rank)
+
+    # #475: the start-now / wait-for-warm shadow, asked of the same order #314 just built. #314's rule
+    # answers "can this machine begin the request now" and never asks "what does beginning here cost", so
+    # this is the missing half of that same decision written down rather than changed: which machine with
+    # the model already resident was passed over, how long it was projected to free up, and what the
+    # machine chosen instead is expected to pay rebuilding this client's prompt. Records only — the order
+    # is #314's and remains exactly what #314 built.
+    _shadow_warm_wait(ctx, choices, engine_path)
 
     # #315: the machines this request may be served on, read once from the candidate list §4 built and
     # recorded on the waiter when it queues. Eligibility has already applied the hard rules — a

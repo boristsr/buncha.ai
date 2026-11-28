@@ -1410,6 +1410,25 @@ class SchedulerRegistry:
 scheduler_registry = SchedulerRegistry()
 
 
+def queue_full_hint(sched: ServerScheduler, depth_ahead: int | None = None) -> tuple[int, bool]:
+    """The estimate and its provenance: seconds until a slot may open here, and whether anything was measured to get them.
+
+    `queue_full_retry_after` answers the caller's question, where only the number is wanted. #475's
+    shadow needs the second half, because its verdict compares this projection against a rebuild price
+    and a projection that is the floor is not the same kind of figure as one that came from this machine's
+    own queue depth and its measured mean served time. The two are returned together rather than
+    recomputed by the caller (#227's rule: one place decides what a number means), and the acting path is
+    unchanged — `queue_full_retry_after` is this function's first element.
+    """
+    depth = sched.queued if depth_ahead is None else depth_ahead
+    runtime = metrics_registry.peek(sched.server_id)
+    mean_ms = runtime.ewma_latency_ms if runtime is not None else None
+    if depth <= 0 or mean_ms is None or mean_ms <= 0:
+        return 1, False
+    ceiling = max(1, int(get_settings().queue_wait_timeout_s))
+    return max(1, min(math.ceil(depth * mean_ms / 1000.0), ceiling)), True
+
+
 def queue_full_retry_after(sched: ServerScheduler, depth_ahead: int | None = None) -> int:
     """#362: seconds until a slot may open on this server, from what the router can already read.
 
@@ -1440,13 +1459,7 @@ def queue_full_retry_after(sched: ServerScheduler, depth_ahead: int | None = Non
     A server that has served nothing yet has nothing to say, so the answer stays 1 — the floor, and
     never less than what this refusal answered before (#66: an unmeasured value is not guessed).
     """
-    depth = sched.queued if depth_ahead is None else depth_ahead
-    runtime = metrics_registry.peek(sched.server_id)
-    mean_ms = runtime.ewma_latency_ms if runtime is not None else None
-    if depth <= 0 or mean_ms is None or mean_ms <= 0:
-        return 1
-    ceiling = max(1, int(get_settings().queue_wait_timeout_s))
-    return max(1, min(math.ceil(depth * mean_ms / 1000.0), ceiling))
+    return queue_full_hint(sched, depth_ahead)[0]
 
 
 def key_waiting_bound(waiting_bound: int | None) -> int:

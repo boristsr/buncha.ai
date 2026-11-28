@@ -102,8 +102,13 @@ def test_every_demoted_key_is_claimed_by_a_group():
     grouped = {k for _n, _t, _b, keys in settings_catalog.ROUTING_GROUPS for k in keys}
     grouped |= set(settings_catalog.NOTIFY_ADVANCED_GROUP[3])
     assert set(settings_catalog.ADVANCED_KEYS) <= grouped, "a demoted key belongs to no card"
-    # The tier is a subset, not the whole surface: most keys stay on the default page.
-    assert len(settings_catalog.ADVANCED_KEYS) < len(RUNTIME_SETTINGS) // 2
+    # The tier is a subset, not the whole surface: most keys stay on the default page. Written as a
+    # doubling rather than `len(ADVANCED_KEYS) < len(RUNTIME_SETTINGS) // 2` because the floor division
+    # makes an odd total one key stricter than the rule states — 56 demoted of 113 is a minority
+    # (49.6 %), yet `56 < 113 // 2` is false. #475's `warm_wait_shadow_enabled` is what made the two
+    # readings disagree: adding one demoted knob to an odd registry tripped a boundary the assertion was
+    # never meant to draw.
+    assert 2 * len(settings_catalog.ADVANCED_KEYS) < len(RUNTIME_SETTINGS)
 
 
 def test_the_switches_an_operator_may_need_stay_on_the_default_page():

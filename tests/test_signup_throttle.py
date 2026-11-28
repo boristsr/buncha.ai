@@ -537,8 +537,10 @@ def test_the_documented_rules_match_the_code():
     # `fleet_wide_queue_enabled`, and #342's per-key waiting bound back to (136, 112), and SPEC-R1
     # (#393 comment 14939) back to (135, 111) by retiring the per-machine waiting cap
     # `queue_per_server_factor` — and #355's chain-reconstructability shadow back to (136, 112), one
-    # field defaulting on like the other shadows — which is what `test_docs_currency.py` derives).
-    assert "Of the 136 settings fields, 112 are runtime-editable" in deployment
+    # field defaulting on like the other shadows — and #475's start-vs-wait shadow to (137, 113), the
+    # same shape again: one records-only field, default on — which is what `test_docs_currency.py`
+    # derives).
+    assert "Of the 137 settings fields, 113 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

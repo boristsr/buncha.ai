@@ -720,4 +720,4 @@ def test_the_revision_chain_stays_linear():
     """
     from llm_router.schema_gate import head_revision
 
-    assert head_revision() == "e4c7a9d2b5f8"  # #491
+    assert head_revision() == "a7d4e6c9b2f8"  # #475

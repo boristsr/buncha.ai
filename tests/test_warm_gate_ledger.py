@@ -149,7 +149,15 @@ CHAIN_SHADOW_REVISION = "d8e4b2a9c1f7"
 # Nullable with no default and no backfill like every column before them: a row written before the
 # column cannot describe a window nobody counted, and an empty window is "not measured", not zero.
 ERROR_WINDOW_REVISION = "e4c7a9d2b5f8"
-HEAD_REVISION = ERROR_WINDOW_REVISION
+# #475's five nullable columns on `requestlog` — `warm_wait_verdict`, `warm_wait_spared_server_id`,
+# `warm_wait_ms`, `warm_wait_cost_ms`, `warm_wait_drain_measured`. They put both sides of one admission
+# decision on the row that made it: how long the machine with the model already resident was projected to
+# free up, and what rebuilding the prompt on the machine actually chosen was expected to cost. Nullable
+# with no default and no backfill like every shadow before them: a row written by a router that never
+# asked this question cannot describe a trade nobody weighed, and "the order gave nothing up" has to stay
+# distinguishable from "the order was right" (#66).
+WARM_WAIT_REVISION = "a7d4e6c9b2f8"
+HEAD_REVISION = WARM_WAIT_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -304,6 +312,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#355 did not extend #342's revision"
     assert revisions[ERROR_WINDOW_REVISION] == CHAIN_SHADOW_REVISION, \
         "#491 did not extend #355's revision"
+    assert revisions[WARM_WAIT_REVISION] == ERROR_WINDOW_REVISION, \
+        "#475 did not extend #491's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

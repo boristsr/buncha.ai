@@ -226,6 +226,16 @@ it would have been served from. A machine whose model the router has not proven 
 startable: the alternative to queueing behind a warm server is paying a load, and a load dwarfs
 generation speed (#312's premise).
 
+**What that order gives up is now measured, and still not weighed** (`warm_wait_shadow_enabled`,
+**`true` by default**, #475). The re-grouping answers *can this machine begin the request now* and never
+asks *what does beginning here cost*, so a machine holding the model resident while it finishes someone
+else's turn always loses to an idle one. That is right when the alternative is a load, and unexamined
+when the alternative is one turn. The shadow puts both sides of that choice on the row that made it — the
+machine passed over, how long it was projected to free up, and what rebuilding this request's prompt on
+the machine chosen was expected to cost (§10) — and dispatches nothing, because the two figures are
+estimates whose errors run in opposite directions until #438 makes the rebuild rate a measurement and
+#397's projection publishes. Until they do, the columns are evidence of a direction, not a price.
+
 **What the ranking costs per request.** `proxy/route_matrix.py::load_matrices` is one batched read of
 the verdict rows per request (#332's move from one JSON document per server to a row per route),
 `inactive_owner_ids` is one query (#292), and the capability view is computed per candidate from two
@@ -918,6 +928,7 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
 | `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
 | `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, `backlog_alt_startable` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. `backlog_alt_startable` (#397) says what this machine could have done with that waiter's model. Records only. |
+| `warm_wait_verdict`, `warm_wait_spared_server_id`, `warm_wait_ms`, `warm_wait_cost_ms`, `warm_wait_drain_measured` | #475's start-vs-wait shadow (`warm_wait_shadow_enabled`, **`true` by default**): where §5's startability order sent this request to a machine that could begin it now rather than to one that already holds the model but is finishing someone else's turn, the row carries both sides of that choice — the machine passed over, how long it was projected to free up, and what rebuilding this request's prompt on the machine actually chosen was expected to cost. The wait is #362's own `Retry-After` estimate read with that machine's own queue depth (whole seconds, and counting what is queued ahead rather than the turn already running, so it flatters waiting); the cost is #165's `conv_prefill_ms_per_kchar` over the chain this request carries (one rate across a fleet whose engines differ, per #438, so it flatters starting). `warm_wait_drain_measured` says which kind of figure the wait is — `true` when it was that box's queue depth times its measured mean served time, `false` when it is the one-second floor answered with when nothing was measured — so the ratio can be read over the measured population alone rather than over a comparison against the shortest wait the estimate may claim. The verdict — `start-cheaper` / `wait-cheaper` / `unpriced` — says which side won, or that one side could not be read at all, which is what keeps an unpriced population from reading as agreement. Null means no such trade was observed. Records only. |
 | `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. |
 
 `error_class` values a report must classify, grouped by what they mean:
@@ -1302,6 +1313,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `cancel_inflight_on_disconnect` | `true` | §8 — #322's watch over the **dispatched engine call**; not the warm gate's wait, whose abandoned row #361 classifies as `client_cancelled` (#360 owns the wait) |
 | `client_disconnect_poll_s` | `0.25` | §8 — the one cadence both watches share |
 | `backlog_shadow_enabled` | `true` | §6 — #315's shared-backlog counterfactual, record-only |
+| `warm_wait_shadow_enabled` | `true` | §5/§10 — #475: what §5's startability order gave up on a machine already warm, record-only |
 | `score_w_tps` | `0.35` | §5 |
 | `score_w_lat` | `0.2` | §5 |
 | `score_w_err` | `0.15` | §5 |

@@ -135,7 +135,13 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 229 * KB,  # #355: the pin-displacement card gained the chain-reconstructability shadow
+    "/settings": 237 * KB,  # #475: the queueing card gained its second admission shadow,
+    # `warm_wait_shadow_enabled` — label, checkbox, and the tooltip that says which two figures the
+    # router now writes on a row where it chose a machine that could start now over one that already
+    # holds the model, and why neither is a price. 234,496 bytes before it, 236,302 after (+1,806), so
+    # the ceiling moves to the nearest KB above what this tree measures, with 1,139 bytes of headroom.
+    # The growth is the knob and its copy, which is what the ticket asked for; nothing was shortened to
+    # fit. #355: the pin-displacement card gained the chain-reconstructability shadow
     # — its label, its checkbox, and the tooltip that names the four body shapes, the NULL-versus-0
     # reading, and the privacy boundary that is why the columns describe a body rather than hold one.
     # 230,439 bytes before it, 233,865 after (+3,426), so the ceiling stands at 229 KB — the nearest

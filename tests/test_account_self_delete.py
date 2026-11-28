@@ -708,8 +708,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #355's chain-reconstructability shadow takes it back to (136, 112): one field, default **on**,
     # because the evidence its ruling is waiting for can only come from a live fleet. Records-only, so
     # the count moves without any behaviour moving with it — the same shape as #381's lease shadow.
+    # #475's start-vs-wait shadow takes it to (137, 113) for the same reason once more: one field,
+    # default **on**, five nullable columns, and nothing in the admission order moved.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (136, 112)
+    assert (fields, runtime) == (137, 113)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

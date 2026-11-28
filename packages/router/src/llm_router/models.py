@@ -754,6 +754,38 @@ class RequestLog(SQLModel, table=True):
     flip_verdict: str | None = None
     flip_pinned_server_id: int | None = None
     flip_cost_ms: int | None = None
+    # SPEC-Q2's blind spot, measured (#475, recorded and never acted on). #314's order puts a machine
+    # that can start this request now ahead of one that could only queue it, and it never asks what the
+    # start costs — so a machine with this model **resident** but finishing someone else's turn loses to
+    # an idle one that would have to rebuild this client's prompt. These five columns put both sides of
+    # that choice on the row that made it. `warm_wait_verdict` is the vocabulary `routing/warm_wait`
+    # defines (`start-cheaper` / `wait-cheaper` / `unpriced`): whether the wait the admission avoided was
+    # worth more or less than the rebuild it paid, or whether one side could not be read at all.
+    # `warm_wait_spared_server_id` is the warm machine that was passed over — by definition not
+    # `server_id`, which is the machine that answered — and it is the starved side of the trade, so it is
+    # a bare id with no foreign key like `flip_pinned_server_id` above: a grouping reference for the
+    # counterfactual, never joined to render a name (#206 masks a machine the viewer does not own), and
+    # never a link a server removal has to maintain. `warm_wait_ms` is that machine's projected drain,
+    # taken from #362's own `Retry-After` estimate read with its own queue depth — whole seconds, because
+    # that is the resolution of the figure the router already publishes, and it counts what is queued
+    # ahead without the turn already in flight, so it is optimistic about waiting. `warm_wait_cost_ms` is
+    # #165's prefill rate over the chain this request carries — the same figure the residency,
+    # displacement and chain shadows quote — and it is optimistic the other way: #438 measured that rate
+    # 4.7× too cheap for one box. The two errors run opposite, which is what makes this pair evidence of
+    # a direction rather than a price. `warm_wait_drain_measured` says which kind of figure the wait is:
+    # True when it was that machine's queue depth times its measured mean served time, False when it is
+    # #362's one-second floor — the answer a machine with nobody queued ahead of it, or one that has never
+    # served anything, gives. Stored rather than inferred by the reader, because a wait priced at the
+    # shortest value the estimate is allowed to claim is not the same evidence as a measured drain, and
+    # the ratio #475 asks to be printed has to be readable over the measured population alone. All five
+    # are NULL unless the trade was observed, so a deployment that never had one reads "not evaluated"
+    # rather than "the order was right" (#66), and nothing here reordered, delayed or dispatched a single
+    # request differently.
+    warm_wait_verdict: str | None = None
+    warm_wait_spared_server_id: int | None = None
+    warm_wait_ms: int | None = None
+    warm_wait_cost_ms: int | None = None
+    warm_wait_drain_measured: bool | None = None
     # Resident-model eviction shadow (#344, #165's Phase 3), evaluated at the same dispatch boundary
     # and never acted on: on a single-model machine warm on some *other* model, would pushing that
     # model out to load this request's model be worth the swap, and what would it cost? The verdict

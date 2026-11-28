@@ -104,7 +104,9 @@ async def test_every_column_the_model_has_can_be_written_by_a_queued_row():
              "shadow_saved_ms": 120, "shadow_interrupt_id": "int-1", "flip_verdict": "displaced",
              "flip_pinned_server_id": 3, "flip_cost_ms": 900, "shadow_evict_verdict": "evict",
              "shadow_evict_model": "other", "shadow_evict_cost_ms": 800,
-             "shadow_evict_saved_ms": 1200, "shadow_evict_waiters": 2, "backlog_verdict": "batch"}
+             "shadow_evict_saved_ms": 1200, "shadow_evict_waiters": 2, "backlog_verdict": "batch",
+             "warm_wait_verdict": "wait-cheaper", "warm_wait_spared_server_id": 4,
+             "warm_wait_ms": 1000, "warm_wait_cost_ms": 3200, "warm_wait_drain_measured": False}
     _enqueue({"ts": datetime.now(UTC), "streamed": False, **named})
 
     rows = await _rows()

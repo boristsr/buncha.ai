@@ -1064,8 +1064,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # so the four facts #355's ruling has to be judged from are being recorded by default on a fleet
     # nobody can shell into. It adds no behaviour — §6.8's hard route is untouched — which is the same
     # reason #381's lease shadow and #352's flip switch each cost one field and no new card face.
+    # #475's start-vs-wait shadow takes it to (137, 113): one field, default **on**, for the same reason
+    # again — SPEC-Q2's blind spot can only be ruled on from a live fleet's numbers, so the instrument
+    # has to be recording by default. It adds no behaviour either: `_prefer_startable`'s order is
+    # #314's and this reads it, which is why it lands in the Advanced tier like the other shadows.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (136, 112)
+    assert (fields, runtime) == (137, 113)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")
