@@ -764,11 +764,27 @@ boundary the ruling concedes, which this fleet does not model).
 ### SPEC-E2 — absence of evidence is not evidence of absence
 
 **Rule.** [SPEC-E2](routing-principles.md).
-**Status:** implemented, guarded as behaviour.
+**Status:** implemented, design-proven (#518).
 **Today.** A capability answering `false` excludes; no answer keeps the machine and ranks it last (§4 of
 `routing.md`); `unmeasured` is its own state and never folds into `unsupported` (#64, #239).
-`proxy/eligibility.py`, `proxy/route_matrix.py`.
-**Proves it.** Witness: `tests/test_route_matrix.py::test_a_door_that_was_not_probed_leaves_its_routes_unmeasured`,
+`proxy/eligibility.py`, `proxy/route_matrix.py`. The ranking clause needed #519 first: eligibility sorted
+candidates by §6.9's `(capability penalty, warmth, server id)` and handed the list to `rank_candidates`,
+which sorted it again without the capability term — the last sort is the order the walk dispatches in, so
+the tier was discarded before any machine was asked. It is now threaded to `rank_candidates` and
+`order_pool`, and leads both sorts.
+**Proves it.** Design: `tests/test_design_capability_silence.py` — six proofs on booted engines, and every
+capability answer in them is the box's own `/v1/models` answer (`EngineSpec.reports` / `EngineSpec.denies`),
+read through discovery, not an overlay the test wrote onto the row. The ranking proof builds the same two
+boxes in both creation orders and requires the same machine to answer, which is the only way to measure
+§6.9's tier rather than the server-id tie-break; its control has the box report an *unrelated* flag, so a
+rig that quietly preferred the box that spoke up would fail it. The exclusion proof reads the spared box's
+own engine log — an excluded candidate leaves nothing caller-side to see — and its control asks the same
+denying fleet plain turns, which it must take. The all-silent fleet is served with no refusal row, against
+the all-denying fleet's `400 capability_not_supported` and exactly one null-server ledger row with neither
+box asked. Checked by mutation, nine ways (#518): silence-as-denial, exclusion neutered, the router's own
+refusal neutered, the requirement taken from the machine rather than the request, the #519 bug re-created,
+and silence-as-capability each redden a named proof; three controls stay green.
+Witness: `tests/test_route_matrix.py::test_a_door_that_was_not_probed_leaves_its_routes_unmeasured`,
 `tests/test_thrash_analytics.py::test_a_server_neither_path_can_read_is_unmeasured`.
 
 ### SPEC-E3 — an answer's source decides its authority
@@ -886,6 +902,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_load_failure.py` — SPEC-R2
 - `tests/test_design_departure.py` — SPEC-R3
 - `tests/test_design_route_authority.py` — SPEC-E3
+- `tests/test_design_capability_silence.py` — SPEC-E2
 - `tests/test_design_state.py` — SPEC-S1
 - `tests/test_design_warmth.py` — SPEC-E1
 - `tests/test_design_prewarm.py` — SPEC-M2
@@ -919,14 +936,14 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 29 rules.** Twenty-one ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
+**Coverage of the 29 rules.** Twenty-two ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
 `SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R3`, `SPEC-S1`,
-`SPEC-E1`, `SPEC-E3`, `SPEC-E4`); thirteen are read by a live guard check — the ids `scripts/queue_guard.py`
-declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`,
-`SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
-The eight with no simulated proof split three ways. Four are guarded as **behaviour** only, by the witness
-tests named in their entries — `SPEC-E2`, `SPEC-E5`, `SPEC-M3`, `SPEC-R4` — which keep the behaviour from
-breaking but cannot say the design is met. Four are read live and not by a rig: `SPEC-Q2`, and
+`SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`); thirteen are read by a live guard check — the ids
+`scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
+`SPEC-C1`, `SPEC-H1`–`H3`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
+The seven with no simulated proof split three ways. Three are guarded as **behaviour** only, by the witness
+tests named in their entries — `SPEC-E5`, `SPEC-M3`, `SPEC-R4` — which keep the behaviour from breaking but
+cannot say the design is met. Four are read live and not by a rig: `SPEC-Q2`, and
 `SPEC-H1`–`H3` — the last three because what they rule on is what a hold costs under real traffic, which a
 simulated fleet cannot say. And `SPEC-M3` is a witness entry whose boundary is still an open decision
 (#403), so a rig built today would be measuring a bound that does not exist yet.
