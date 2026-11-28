@@ -638,9 +638,13 @@ machine's residency built.
 `test_a_box_measured_slower_is_not_the_one_the_next_request_is_sent_to` as the control, and
 `test_the_router_still_avoids_the_box_that_was_failing_after_a_restart` — **green since #491** — for
 the error term, on two boxes made identical in every other score term so that losing the window
-returns the tie the server-id tie-break resolves onto the failing box. The mechanics of the persisted
-window (counts vs. ratio, NULL vs. measured zero, the age trim, and a live window never being
-overwritten by the last process) are in `tests/test_error_window_persistence.py`. Live:
+returns the tie the server-id tie-break resolves onto the failing box. The throughput seed is set equal in
+both on purpose: #492 ruled that throughput ranks and latency is a tie-breaker, so a test that wants the
+latency term to carry the answer has first to take throughput's full weight out of the running. That makes
+the seeding a control isolating the term under test, not a hedge around a ranking that avoids slow machines
+— the shipped score makes no such promise, and `docs/routing.md` §5 states the objective it does serve.
+The mechanics of the persisted window (counts vs. ratio, NULL vs. measured zero, the age trim, and a live
+window never being overwritten by the last process) are in `tests/test_error_window_persistence.py`. Live:
 `scripts/queue_guard.py` SPEC-S1 prices what a boot still costs; boot boundaries come from gaps in the
 snapshot loop, which runs whether or not traffic does — a restart detector, not an idleness detector.
 **Measured:** **match** — 3 boots priced, +2,544 ms mean wait after a boot against the hour before

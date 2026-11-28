@@ -160,6 +160,21 @@ as though it were the fleet's best. Two terms are shaped by the fleet rather tha
 * **Node affinity is ask-relative** (#6.1): a high-priority request prefers fast nodes, a low-priority
   one prefers slow nodes that have headroom (preserving fast capacity), a medium one is neutral.
 
+**Throughput ranks; latency is a tie-breaker** (maintainer, 2026-11-28, #492). The objective is tokens
+generated off this fleet's own infrastructure, so between two machines that both hold the model the one
+measured better at producing output is the one to use, and latency's job is to separate boxes the
+throughput term cannot. The weights shipped say precisely that — throughput `score_w_tps` 0.35, latency
+`score_w_lat` 0.20 — and the normalisation above is why the pairing has to be written down rather than
+left implied by the formula: min-max prices a measured term at its full weight for *any* non-zero gap
+between two candidates, so the size of a difference never enters the arithmetic, only which side of the
+other candidate a machine sits on. Measured on #490's two boxes — 100 tok/s at 800 ms against 92 tok/s
+at 54 ms — the machine fifteen times slower scored 0.75 against 0.60, on an eight per cent throughput
+advantage. That behaviour is the goal rather than a bug, so it is stated rather than fixed. Two
+consequences follow from stating it. The latency weight is not the router's way of avoiding a slow
+machine, so an operator reading the Settings label that way is reading the wrong control; and because
+the weights are compared with one another rather than against any absolute scale, raising
+`score_w_lat` above `score_w_tps` is what would flip which term wins a head-to-head.
+
 **The registry is not cold at boot** (SPEC-S1, #490 and #491). Every score term above is a
 measurement, and `routing/metrics.py` seeds them at startup from each live server's newest
 `ServerMetrics` row — the same rows the 60-second snapshot loop writes for the dashboard, which
