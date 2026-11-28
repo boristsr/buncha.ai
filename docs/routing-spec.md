@@ -240,11 +240,51 @@ the maintainer's, not an implementation's.
 ## SPEC-M2 — a load is paid because a waiter is standing there
 
 **Rule.** [SPEC-M2](routing-principles.md).
-**Status:** implemented, guarded as behaviour.
-**Today.** `routing/prewarm.py`: idle-time warming only, off by default (`prewarm_enabled`), targeting the
-pair the fleet used most, priced from that pair's own history. A machine with a request in flight is not
-idle.
-**Proves it.** Witness: `tests/test_prewarm.py::test_the_switch_is_off_in_the_shipped_default`, `tests/test_prewarm.py::test_a_machine_with_a_request_in_flight_is_not_idle`.
+**Status:** implemented, design-proven (#516).
+**Today.** `routing/prewarm.py`: idle-time warming only, off by default (`prewarm_enabled`, and it needs
+`warm_guard_enabled` because the load *is* the gate's probe), targeting the pair the fleet used most
+(`most_used_models` over `max(60 s, prewarm_window_s)`), priced from that pair's own history
+(`median_warm_gate_ms`; `None` is *unpriced*, a refusal — never zero), and capped by
+`prewarm_max_warm_ms`. A machine is idle only when it holds no in-flight request, nothing queued, no
+probe in flight and has not been closed, and a model with a live waiter anywhere in the fleet is warmed
+nowhere. One act per model per pass, at most three machines per pass.
+**Proves it.** Design: `tests/test_design_prewarm.py` — four proofs on booted engines, filling the gap
+`tests/test_prewarm.py` names in its own header ("*No engine is booted here: `warmth`'s probe client is
+replaced by a stub that records what was asked*"): the stub can show an engine was asked, but it can never
+become resident, so no follow-up turn could be cheaper *because of* the act. The boxes are opaque
+(`native_load_state=False`) and `single_model_mode`, which is the shape that makes a pre-warm visible as an
+engine ask carrying no client marker; residency is lost only through shipped mechanisms — `warm_valid_s`
+ageing the proof out, and a served turn pushing the model to another one — never by the test editing a
+row. `prewarm_interval_s` is raised to an hour so the fleet's own `prewarm_loop` never fires and every
+pass is the same call the cadence makes.
+
+`test_an_idle_machine_pays_the_load_the_next_caller_otherwise_pays` is the whole ticket in one box: the
+first turn pays the gate and prices the pair; the proof ages out; **off**, a pass asks nothing and the next
+caller still pays; **on**, in the same state on the same machine with only the setting changed, the pass
+pays the gate with no client turn in flight, writes one `prewarm_load` row whose key, account and client
+address are NULL because there was no caller to name, and the next caller's row reports **no** gate window.
+`test_a_machine_answering_someone_elses_turn_is_not_asked_to_load_anything` is the headline refusal, and its
+rig is the hard part: a machine busy on *another* model is refused twice over, because #98's single-model
+gate closes that grab as well, so mutating `_machine_is_idle` there changed nothing. The proof therefore
+gives the box a long turn on the very model the pass wants, whose own warm proof expires before the turn
+ends — every other gate open, one slot free, nothing resident, nobody queued — leaving only "this machine
+is working". `test_a_model_somebody_is_waiting_for_is_not_warmed_on_an_idle_machine` parks two waiters
+through `acquire_slot` (live HTTP turns would be *taken* by the idle candidate through #314's door, erasing
+the premise) and reads the router's own `backlog_by_model`, not a client-visible status.
+`test_a_pair_the_router_has_never_loaded_is_not_a_warm_target` turns one box from unpriced to priced by the
+only route that exists — a served turn that paid a gate — and re-runs the identical pass.
+
+Every refusal is paired with a positive control in the same fleet: the same pass, moments later, with only
+the ruled condition removed, must act. That is not decoration — the first version of two of these proofs
+was green because the pass had returned at `no_demand` before reaching any rule at all, since the ledger
+writer batches and `most_used_models` had nothing to count. Checked by mutation six ways (`_machine_is_idle`
+forced true, the backlog skip dropped, an unpriced pair folded into free, the ledger write no-oped,
+`prewarm_enabled` ignored, the warmth a pass bought left unpublished), each reddening a named test, and by
+two controls in the other direction — neutering the decline memo, and dropping the resident-more-used half
+of eviction, both leave this file green, which is what shows it reads SPEC-M2's own gates.
+Witness: `tests/test_prewarm.py::test_the_switch_is_off_in_the_shipped_default`,
+`tests/test_prewarm.py::test_a_machine_with_a_request_in_flight_is_not_idle` (the counters, and the shipped
+default).
 
 ## SPEC-M3 — an unworthy swap is declined before the slot, and never starves a waiter
 
@@ -856,11 +896,18 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 29 rules.** Twelve ids have a design-corpus test (`SPEC-Q1`, `SPEC-P1`, `SPEC-P2`,
-`SPEC-M1`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`, `SPEC-F2`, `SPEC-F3`, `SPEC-F4`, `SPEC-R1`, `SPEC-S1`), twelve
-have a live guard check, and ten have both. Thirteen are guarded as **behaviour** only — by the witness tests
-named in their entries (`SPEC-Q2`–`Q4`, `SPEC-P3`, `SPEC-M2`, `SPEC-R2`–`R4`, and all five `SPEC-E`), which
-keep the behaviour from breaking but cannot say the design is met. No id is without a proof of some kind:
+**Coverage of the 29 rules.** Twenty ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
+`SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`, `SPEC-R2`, `SPEC-S1`,
+`SPEC-E1`, `SPEC-E3`, `SPEC-E4`); thirteen are read by a live guard check — the ones `scripts/queue_guard.py`
+declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`,
+`SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both. The remaining ten have no simulated proof.
+Four are guarded as **behaviour** only, by the witness tests named in their entries —
+`SPEC-E2`, `SPEC-E5`, `SPEC-R3`, `SPEC-R4` — which keep the behaviour from breaking but cannot say the
+design is met. Four have a witness test *and* a live read: `SPEC-Q2`, `SPEC-M3`, and `SPEC-H2`, whose design
+half waits on #438's price rather than on a rig. Two — `SPEC-H1` and `SPEC-H3` — are read **only** by the
+guard, because what they rule on is what a hold costs under real traffic, which a simulated fleet cannot
+say.
+No id is without a proof of some kind:
 `SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
 `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.
 `tests/test_routing_spec_currency.py` enforces that the ids in the principles file, this file, the corpus
