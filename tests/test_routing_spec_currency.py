@@ -47,6 +47,10 @@ SECTION_11 = "## 11. Rules that are policy, not tuning"
 IDLESS_POLICIES = (
     "* The engine-address guard is a **standing check on the health cadence**, not a save-time-only one",
     "* A router-authored row is excluded from traffic aggregates and shown as the router's work (#334).",
+    # #523's ruling of 2026-11-29: what may become a model row is storage and admission, not dispatch, so
+    # like the two above it is guarded by its own implementation tests (`tests/test_audio_engines.py`)
+    # and catalogued in the principles file under "Also binding".
+    "* A model row is either the engine's own claim or the router's, and says which (#523, ruled by the",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).
@@ -240,14 +244,14 @@ def test_every_principle_is_short_and_names_the_case_it_settles() -> None:
 
 
 def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
-    """`docs/routing.md` §11 is 22 decisions, and #474's finding was that 17 of them had no name at all.
+    """`docs/routing.md` §11 is 23 decisions, and #474's finding was that 17 of them had no name at all.
 
     An unnamed decision cannot be cited from a red test, a guard verdict or a ticket, which is how a rule
     gets reversed by accident: the change is reviewed as code because nothing pointed at it as a decision.
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Two bullets are exempt because they shape what the router *records* rather than what it dispatches, so
+    Three bullets are exempt because they shape what the router *records* rather than what it dispatches, so
     there is no queue behaviour to prove — the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.
     """
@@ -336,5 +340,5 @@ def test_the_guards_fail_on_a_split_that_drifted() -> None:
     unnamed = [b.split("\n")[0].strip() for b in bullets if not ID_RE.search(b)]
     assert len(unnamed) == len(IDLESS_POLICIES) + 1, (
         f"removing {lost.group(0)} from §11 left {len(unnamed)} unnamed policies, not one more than the "
-        "declared two"
+        "declared exempt set"
     )

@@ -61,6 +61,23 @@ class ModelStatus(str, enum.Enum):
     unloaded = "unloaded"
 
 
+class ServerModelSource(str, enum.Enum):
+    """Where a model row came from (#523).
+
+    ``advertised`` — the engine listed this id on ``GET /v1/models``, which is how every row this router
+    wrote before #523 was made. ``inferred`` — the engine refused that route, and a **detected engine
+    family** named the id somewhere else (its own native endpoint, or the one entry that family ships).
+
+    The distinction is not bookkeeping: an inferred row is this router's claim about someone's machine,
+    and it is the only kind of catalog entry that can be wrong about an engine that was simply
+    misconfigured. Storing it is what lets the server card say so, and what lets an operator who finds a
+    model they never advertised trace which cycle wrote it.
+    """
+
+    advertised = "advertised"
+    inferred = "inferred"
+
+
 class ModelAccessMode(str, enum.Enum):
     """Per-server model availability modes (#99).
 
@@ -381,6 +398,12 @@ class ServerModel(SQLModel, table=True):
     # every probe (the params/cost-column precedent). See `capabilities.py`.
     capability_overlay_json: str = Field(default="{}", sa_column=Column(Text))
     status: ModelStatus = ModelStatus.ready
+    # Which side made this row (#523): `advertised` when the engine listed the id on GET /v1/models,
+    # `inferred` when it refused that route and a detected engine family named it elsewhere. Discovery
+    # writes it on every cycle, so a row follows what the engine most recently said; nothing else has a
+    # writer, and no admin surface can set it — an operator corrects a wrong inference by fixing the
+    # engine's model list, not by editing the row.
+    source: ServerModelSource = ServerModelSource.advertised
     cost_in_per_mtok: float | None = None
     # Price for CACHED prompt tokens (#162), USD/Mtok. cost_in_per_mtok stays the base input
     # price billed against the whole prompt; cached prompt tokens are billed at this lower

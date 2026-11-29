@@ -19,6 +19,7 @@ from __future__ import annotations
 from ...models import EngineType
 from .base import (
     EngineAdapter,
+    InferredModels,
     KnownBand,
     Match,
     ProbeCache,
@@ -35,6 +36,11 @@ KOKORO_PATHS = frozenset({
     "/v1/audio/voices", "/v1/audio/voices/combine", "/v1/download/{filename}",
     "/dev/phonemize", "/dev/ssml", "/dev/captioned_speech",
 })
+
+# The one model this family can speak, stated by the router for the case where its engine names none
+# (#523). It is the id the image itself advertises, which is why the fallback reuses it rather than
+# minting a new one a client could never have seen anywhere else.
+KOKORO_DEFAULT_MODEL: tuple[str, ...] = ("kokoro",)
 
 # --------------------------------------------------------------------------- shipped band (#329)
 # Recorded by this router's own battery against the live `box-anon` server on 2026-11-29
@@ -106,3 +112,19 @@ class KokoroAdapter(EngineAdapter):
         if any(hint in owned for hint in self.owned_by):
             return Match(version=await openapi_version(probe))
         return None
+
+    async def infer_models(self, probe: ProbeCache) -> InferredModels | None:
+        """The one voice model this family ships, for a build that stopped answering ``GET /v1/models``.
+
+        Kokoro 0.10.0 does answer it — the live ``box-anon`` server advertises its four aliases from
+        the route — so nothing on this fleet reaches here. It is the guard for the shape the maintainer
+        asked for in #523: a detected engine with no model list still gets one entry it can be routed to.
+        Kokoro has no endpoint outside ``/v1/models`` that names a model — ``/v1/audio/voices`` lists
+        voices, and ``/health`` is ``{"status": "healthy"}`` and nothing more — so the entry is stated
+        here rather than read, and the evidence says so instead of implying a probe that never happened.
+        """
+        return InferredModels(
+            models=KOKORO_DEFAULT_MODEL,
+            evidence="the router's declared default for this family: Kokoro-FastAPI ships one weight "
+                     "set and names it on no endpoint outside GET /v1/models",
+        )

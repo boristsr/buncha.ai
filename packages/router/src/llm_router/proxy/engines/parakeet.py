@@ -8,8 +8,7 @@ refuses that route has nothing to route and stays ``model_count: 0`` behind a he
 shim names its models somewhere else — its ``/health`` publishes ``models``, ``loaded``,
 ``default_model`` and a per-model ``runtime`` map — and #523's decision (maintainer, 2026-11-29) is
 that a detected family may read ids from the endpoint the engine *does* answer. Discovery uses
-``inferred_models`` only on a cycle where ``GET /v1/models`` did not answer; see
-``proxy/discovery.py``.
+``infer_models`` only on a cycle where ``GET /v1/models`` did not answer; see ``proxy/discovery.py``.
 
 Detection costs nothing again. ``/openapi.json`` is already fetched by the #139 nested-router gate,
 and this engine's schema is a four-route set with no ``/v1/models`` in it — a claim stronger than a
@@ -27,6 +26,7 @@ from .base import (
     LOADED,
     NOT_LOADED,
     EngineAdapter,
+    InferredModels,
     KnownBand,
     Match,
     ProbeCache,
@@ -147,3 +147,25 @@ class ParakeetAdapter(EngineAdapter):
         for model_id in await advertised():
             out.setdefault(model_id, NOT_LOADED)
         return out or None
+
+    async def infer_models(self, probe: ProbeCache) -> InferredModels | None:
+        """The ids this shim names on ``/health`` — the read #523 exists for.
+
+        This engine has no ``GET /v1/models`` to answer, so without this hook it can never be routed:
+        model rows have one writer, and this engine refuses the response that feeds it. The live
+        `box-anon` server sat at ``model_count: 0`` behind a healthy tunnel for exactly that reason.
+        The ids are the engine's own words, not a router's guess, so the evidence names the endpoint and
+        how many ids it gave, and the same body the load-state read uses is already in this cycle's
+        ``ProbeCache``.
+        """
+        # `health_body` is the gate, and it is the same gate that identifies the family: a /health that
+        # names no models is not this engine, and supplies nothing to catalogue.
+        data = health_body(await probe.json("/health"))
+        if data is None:
+            return None
+        models = tuple(str(mid) for mid in data["models"])
+        return InferredModels(
+            models=models,
+            evidence=f"the engine names {len(models)} model(s) on GET /health, which is the only "
+                     "surface it publishes them on",
+        )

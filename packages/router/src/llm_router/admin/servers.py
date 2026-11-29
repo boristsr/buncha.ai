@@ -528,6 +528,7 @@ async def server_models(
             public_id=public_id(server.name, sm.model_id),
             status=sm.status,
             available=model_is_available(server, sm.model_id),
+            source=sm.source,
         )
         for sm in rows
     ]

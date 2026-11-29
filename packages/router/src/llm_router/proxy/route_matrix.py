@@ -197,9 +197,12 @@ class Route:
 
 
 # The registry: one row per route the router routes today, beside the two wires it routes
-# (`protocols.py` owns those). `chat` is deliberately absent — discovery only ever runs this battery on
-# a cycle whose `GET /v1/models` answered, so the chat floor is proven by construction and a probe
-# would add a request to say something already known.
+# (`protocols.py` owns those). `chat` is deliberately absent — the floor of a server that answered
+# `GET /v1/models` is proven by construction, so a probe would add a request to say something already
+# known. #523 widened the cycles this battery runs on to the ones where a detected family supplied the
+# catalog instead, and such a cycle carries no construction proof of the chat floor; what bounds the
+# gap is #239's rule (an unread surface is dispatched on, not refused) plus the shipped bands, which
+# settle the other eight surfaces for both audio families.
 ROUTES: tuple[Route, ...] = (
     Route("completions", "/v1/completions", OPENAI, "prompt"),
     Route("responses", "/v1/responses", OPENAI, "input"),

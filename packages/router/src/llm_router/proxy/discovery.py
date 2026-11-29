@@ -10,6 +10,13 @@ router has just created. On the engine-fingerprint cadence (#87) a cycle also
 the origin answers (#192), what each of those doors cannot carry (#64), and infers
 single-model mode from the evidence this cycle saw (#255); ordinary cycles leave those
 verdicts cached — and leave any admin protocol override or declared capability tag pinned.
+
+A refused `GET /v1/models` no longer ends a cycle by itself (#523): when the engine family was detected
+and its adapter can name models from an endpoint the engine *does* answer, or states the one model that
+family ships, the cycle continues on those ids and stamps them `ServerModel.source = inferred` so each
+row says which side made it. An engine this router cannot classify, or one that refused for any reason
+other than an absent route — a 401 is a credential problem, not a missing model list — still refuses the
+server, which is the #139 lesson about not dressing up a misconfiguration as a catalog.
 """
 from __future__ import annotations
 
@@ -33,6 +40,7 @@ from ..models import (
     Server,
     ServerEdit,
     ServerModel,
+    ServerModelSource,
     ServerStatus,
     User,
     utcnow,
@@ -42,9 +50,11 @@ from ..routing.warmth import invalidate_server, note_native_residency
 from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
+from .engine_models import infer_advertised_models
 from .engine_state import load_state_from
 from .engines import (
     LOADED,
+    InferredModels,
     KnownBand,
     ProbeCache,
     adapter_for,
@@ -149,6 +159,22 @@ def _context_length(entry: dict) -> int | None:
             if key.endswith(".context_length") and isinstance(val, int):
                 return val
     return None
+
+
+# #523: the refusals that mean "this engine has no model list" as opposed to "something else is wrong".
+# 404/405/501 are a framework's answer for a path nothing is mounted at — which is the shape Kokoro's and
+# the Parakeet shim's engines give, and the only shape for which inventing a catalog is a reading of the
+# engine rather than a guess about it. A 401 or 403 is a credential question: #139's whole existence is
+# the lesson that a refused model list can mean a key problem, and writing rows over one would hide the
+# misconfiguration behind a plausible-looking catalog. A 5xx is an engine failing, not refusing. A 200
+# with an empty `data` is an answer — "I have none" — and the engine's own answer outranks anything the
+# router can say about it, so that cycle keeps zero models.
+_MODELS_ROUTE_ABSENT = frozenset({404, 405, 501})
+
+
+def _models_route_absent(status: int) -> bool:
+    """Whether this response says the engine does not serve ``GET /v1/models`` at all (#523)."""
+    return status in _MODELS_ROUTE_ABSENT
 
 
 async def set_server_status(server_id: int, status: ServerStatus) -> None:
@@ -384,6 +410,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # no band, or when the operator forced a re-probe — in every case the battery asked everything.
     band: KnownBand | None = None
     entries: list = []
+    # #523: the ids this cycle got from the family rather than from the engine's own model list. The
+    # write below stamps `ServerModel.source` from this set, so a row says which side made it.
+    inferred_ids: set[str] = set()
     enrichment: dict[str, dict] = {}
     # #227: the engine's native load verdicts for this cycle — None when the family publishes none
     # (or the native read could not answer), which is what leaves stored statuses alone below.
@@ -529,14 +558,61 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # another LLM Router; the override is the operator's explicit word that it is intended.
         nested_router = effective_engine == EngineType.llm_router.value
         refused_nested = nested_router and not allow_nested
-        if not body_ok and not refused_nested:
+        # #523: the engine refused the model list, and a **detected family** may name its models on the
+        # endpoint it does answer. This runs after the fingerprint on purpose — on the cycle that first
+        # classifies an endpoint, the family is what makes the read possible, and an engine the router
+        # cannot classify (`openai` floor, `unknown`, a transport failure) supplies nothing and the cycle
+        # refuses the server exactly as it did before this branch existed. The engine's own list always
+        # outranks this: the branch cannot run on a cycle where `GET /v1/models` answered, and a later
+        # cycle that does answer tombstones anything it no longer lists (#88).
+        inferred: InferredModels | None = None
+        if not body_ok and not refused_nested and _models_route_absent(resp.status_code):
+            inferred = await infer_advertised_models(client, effective_engine, probe)
+            if inferred is not None:
+                advertised_ids = list(inferred.models)
+                inferred_ids = set(advertised_ids)
+                # A row is written from an entry, so the synthetic ones carry the OpenAI shape and nothing
+                # the engine did not say: no context length, no capabilities, no load verdict. Everything
+                # the next steps can learn (the native load-state read, enrichment) is learned from the
+                # engine afterwards, exactly as it is for a model the engine did list.
+                #
+                # What this cannot supply is the one proof a real model list came with for free. #197's
+                # registry keeps `chat` out of the battery because a cycle that read `/v1/models` has
+                # proven the chat floor by construction; an inferred catalog has no such proof, so a text
+                # request naming one of these ids can reach an engine that does not mount
+                # `/v1/chat/completions` at all, and fails at the origin. That is #239's rule for a
+                # surface nobody read rather than a new hazard, and the shipped bands bound it — both
+                # audio families enter this branch with their other routed surfaces already proven absent.
+                entries = [
+                    {"id": model_id, "object": "model", "owned_by": effective_engine or "unknown"}
+                    for model_id in advertised_ids
+                ]
+                # A fingerprint cycle says it at info because that is when the operator is watching; an
+                # ordinary health cycle reaching the same answer is this server's steady state, and
+                # printing it every `health_check_interval_s` would bury the lines that mean something.
+                (log.info if need_fingerprint else log.debug)(
+                    "discovery_models_inferred", server_id=server_id, engine=effective_engine,
+                    models=len(advertised_ids), evidence=inferred.evidence,
+                    status=resp.status_code,
+                )
+        if not body_ok and not refused_nested and inferred is None:
             if nested_router:  # allowed nesting that cannot list models is almost always a key problem
                 log.warning(
                     "discovery_nested_router_unreachable", server_id=server_id, status=resp.status_code,
                     hint="nested router explicitly allowed, but /v1/models did not answer: engine_api_key "
                          "must be a client key (sk-lr-...) of the upstream router",
                 )
-            log.warning("discovery_bad_status", server_id=server_id, status=resp.status_code)
+            log.warning(
+                "discovery_bad_status", server_id=server_id, status=resp.status_code,
+                # #523: an engine that was classified but names its models nowhere the router can read is
+                # a different fix from an engine that answered 404 at everything. Without this the row
+                # reads as a dead machine while its tunnel is healthy.
+                hint=None if adapter_for(effective_engine) is None else (
+                    f"engine family {effective_engine} was detected but supplies no model ids, and "
+                    f"GET /v1/models answered {resp.status_code}: this server cannot be routed until "
+                    "its engine advertises a model"
+                ),
+            )
             return False
         # Enrich context length + capabilities (#84, #85) from the engine's native endpoint, but
         # only for models we have not already cached (or all of them on a forced reprobe), so a
@@ -656,6 +732,8 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                         merge_probe_observations(None, door_caps) if door_caps is not None else "{}"
                     ),
                     status=verdict or ModelStatus.ready,
+                    source=(ServerModelSource.inferred if model_id in inferred_ids
+                            else ServerModelSource.advertised),
                     updated_at=utcnow(),
                 ))
             else:
@@ -681,6 +759,12 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     row.capability_overlay_json = merge_probe_observations(
                         row.capability_overlay_json, door_caps)
                 row.deleted_at = None  # reappeared after a tombstone (#88): live again
+                # #523: provenance follows the engine. An id the router supplied last cycle becomes an
+                # advertised row the moment the engine lists it, and an id the engine has stopped listing
+                # while the family still names it becomes an inferred one — so the column always describes
+                # the most recent cycle that wrote this row, never whichever one created it.
+                row.source = (ServerModelSource.inferred if model_id in inferred_ids
+                              else ServerModelSource.advertised)
                 row.updated_at = utcnow()
                 session.add(row)
 

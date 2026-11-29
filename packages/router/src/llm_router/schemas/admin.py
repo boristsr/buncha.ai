@@ -21,6 +21,7 @@ from ..models import (
     ModelAccessMode,
     ModelStatus,
     NodeType,
+    ServerModelSource,
     ServerStatus,
     ShareScope,
     VirtualStrategy,
@@ -523,6 +524,11 @@ class ServerModelAvailabilityOut(BaseModel):
     public_id: str  # "<server>/<model_id>" — the exact id a client sends to /v1
     status: ModelStatus
     available: bool  # routable under the server's mode + selection right now
+    # Who made this row (#523): `advertised` is the engine's own `GET /v1/models` answer, `inferred`
+    # is a detected family's reading of an endpoint the engine does publish. An operator deciding how
+    # to fix a wrong catalog needs to know which one they are looking at — the fix for an inferred id
+    # is to give the engine a model list, and the fix for an advertised one is on the engine.
+    source: ServerModelSource
 
 
 class ModelCatalogOut(BaseModel):

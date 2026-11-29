@@ -1056,9 +1056,10 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Two rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file; the five
-objectives at the end of this section are the tie-breakers those rules trade between.
+guard verdict and a ticket all name the same rule (#474). Three rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the last of
+them, on what may become a model row, is #523's ruling of 2026-11-29. The five objectives at the end of
+this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
 * **SPEC-E2.** A capability that answers `false` excludes; an unknown capability is kept (#64).
@@ -1208,6 +1209,20 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   violation. The boundary it leaves in place: the switch governs what may be saved, a hard address
   guarantee means storing a literal IP, and a tunnel server's agent dials its own `ENGINE_URL` with no
   guard at all (#331, parked by that answer).
+* A model row is either the engine's own claim or the router's, and says which (#523, ruled by the
+  maintainer 2026-11-29). A `GET /v1/models` that answers 404/405/501 used to end the cycle, which left
+  an engine that publishes no model list permanently unroutable behind a healthy tunnel. Such a server
+  is now admitted **only** when the engine family was detected and that family can name its models on an
+  endpoint the engine does answer, or states the single model that family ships; every other refusal —
+  a 401 or 403, which is a credential problem, a 5xx, which is an engine failing, or an engine this
+  router cannot classify — still refuses the server, because #139's lesson is that a dressed-up
+  misconfiguration looks healthy. The engine's own list always outranks an inferred one, and
+  `ServerModel.source` records which cycle made which kind of row. What the ruling deliberately does not
+  buy: `proxy/route_matrix.py`'s registry leaves `chat` unprobed because a server that answered
+  `GET /v1/models` has proven the chat floor by construction, and an inferred catalog carries no such
+  proof — so a text request naming an inferred id can reach an engine that does not mount that wire, and
+  fails at the origin. That is #239's rule for a surface nobody read, bounded by the shipped bands
+  settling the other eight surfaces for both audio families this router classifies.
 * **SPEC-R4.** A refusal never names a shared server's load state (#206); the machines ride the
   log line.
 * A router-authored row is excluded from traffic aggregates and shown as the router's work (#334).

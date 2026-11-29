@@ -295,7 +295,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Two decisions that shape what the router records and stores rather than what it dispatches. They get no
+Three decisions that shape what the router records and stores rather than what it dispatches. They get no
 `SPEC-*` id because an id carries a queue-behaviour proof, and these have none: they are guarded by their
 own implementation tests.
 
@@ -304,3 +304,7 @@ own implementation tests.
 - **The engine-address guard is a standing check on the health cadence**, not a save-time-only one: a
   stored hostname that resolves somewhere the policy forbids disables the server under its own guard
   cause until a person re-enables it, and a lookup failure is an outage, not a violation. — #289, #331
+- **A model row is either the engine's claim or the router's, and says which**: an engine that publishes no
+  model list may be catalogued only by a family this router detected, from an endpoint that engine does
+  answer or the single model that family ships — never by a guess, and never over a refusal that smells of
+  a credential. — #523

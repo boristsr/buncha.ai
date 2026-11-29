@@ -195,7 +195,15 @@ DISPLACEMENT_REVISION = "d7a4c9f2e8b3"
 # question, and 0 on the count is an answer ("alone behind the owner") that NULL must not imitate (#66).
 HOLD_BOUND_REVISION = "e8b3d5a1c9f4"
 HOLD_BOUND_REVISION_FILE = "e8b3d5a1c9f4_residency_wait_bound_columns.py"
-HEAD_REVISION = HOLD_BOUND_REVISION
+# #523's one non-nullable `servermodel` column — `source`, `advertised` or `inferred`. It is the first
+# column in this chain that records **who made a claim** rather than what a request measured: model rows
+# had exactly one writer (the body of `GET /v1/models`), and #523 lets a detected engine family write one
+# from its native endpoint, so the two kinds can no longer look identical. Not nullable with a
+# `server_default` of `advertised` and an explicit backfill — unlike the instruments above, "unknown" is
+# not a third answer for a row that either came from the engine or did not, and every row this router had
+# ever written came from the engine's own list. Discovery rewrites it on every cycle.
+MODEL_PROVENANCE_REVISION = "e5b7d3a9c4f2"
+HEAD_REVISION = MODEL_PROVENANCE_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -360,6 +368,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#513's displacement columns did not extend #355's revision"
     assert revisions[HOLD_BOUND_REVISION] == DISPLACEMENT_REVISION, \
         "#446's residency bound columns did not extend #513's revision"
+    assert revisions[MODEL_PROVENANCE_REVISION] == HOLD_BOUND_REVISION, \
+        "#523's provenance column did not extend #446's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

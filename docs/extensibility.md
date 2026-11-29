@@ -285,6 +285,20 @@ saving: since **#330** a shipped `unsupported` takes that host out of candidacy 
 the engine's own refusal does, which is why a band claims only what a battery answered on a named build of
 the family, and why widening one's content is the maintainer's call rather than an adapter author's (#359).
 
+**A fourth hook (#523): naming the models an engine does not list.** `infer_models` answers one question
+discovery has no other way to answer — what this machine serves, when its engine refuses
+`GET /v1/models`. It runs only on a cycle where that route answered 404/405/501, and it has two legitimate
+shapes: read the ids off an endpoint the engine *does* publish (the Parakeet ASR shim names them on
+`/health`, which is also where its load state comes from), or state the one entry the family ships
+(Kokoro's single weight set). Anything else returns `None`, which leaves the cycle refusing the server as
+it did before the hook existed — including for an engine this router could not classify, since the `openai`
+floor has no adapter to ask. `supplies_models()` and `model_supplying_engines()` are the derived set and
+the stated position, asserted in `tests/test_audio_engines.py` the way the other three hooks are, because
+this is the one act in discovery that writes a model nobody listed. An id it returns is stored with
+`ServerModel.source = inferred` so the row says who made it, and the engine's own list outranks it on every
+cycle that answers. This hook is the exception to the seam's usual no-migration rule: recording provenance
+needed a column, which is migration `e5b7d3a9c4f2`.
+
 **What an `enrich()` costs per health cycle (#218).** Discovery re-reads a model when its stored
 `context_length` is `NULL`, not only when the model is new: an engine that publishes the window on its
 native endpoint and nothing on `/v1/models` (LM Studio) otherwise leaves that row empty forever. A

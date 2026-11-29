@@ -170,6 +170,21 @@ class RouteKnowledge:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class InferredModels:
+    """The model ids a family can name for its engine, and the sentence saying where they came from.
+
+    #523's shape: an engine that refuses ``GET /v1/models`` has nothing to route, because that response
+    is the router's only source of model rows. A family may supply the ids from the endpoint the engine
+    *does* answer instead — but the record must carry which of the two happened, because a row the engine
+    listed and a row the router inferred are not the same claim about someone's machine. ``evidence`` is
+    stored alongside the rows and shown to the operator for exactly that reason.
+    """
+
+    models: tuple[str, ...]
+    evidence: str
+
+
 class ProbeCache:
     """Lazy per-detection-cycle probe cache shared by every adapter.
 
@@ -328,6 +343,21 @@ class EngineAdapter:
         """
         return None
 
+    async def infer_models(self, probe: ProbeCache) -> InferredModels | None:
+        """Ids this family can name when its engine refused ``GET /v1/models`` (#523).
+
+        Called only on a cycle where that route refused — an engine that answered keeps its own list,
+        which always outranks anything the router can say about it. Two legitimate answers live here:
+        read the ids off an endpoint the engine does publish (the Parakeet ASR shim names them on
+        ``/health``), or state the one entry this family ships and nothing else (Kokoro's single weight
+        set). Return None to say the family cannot name anything, which leaves the cycle refusing the
+        server as it did before this hook existed.
+
+        The read must not generate inference: a probe on the family's own native endpoint, through the
+        cycle's shared ``ProbeCache``, so it costs a GET the fingerprint chain may already have made.
+        """
+        return None
+
 
 _REGISTRY: list[EngineAdapter] = []
 
@@ -398,6 +428,21 @@ def enrichable_engines() -> set[str]:
 def state_engines() -> set[str]:
     """Engine values whose adapter defines ``load_state``."""
     return {a.engine.value for a in _REGISTRY if publishes_state(a)}
+
+
+def supplies_models(adapter: EngineAdapter) -> bool:
+    """True when the adapter defines ``infer_models`` — the #523 hook, derived the same way."""
+    return _overrides(adapter, "infer_models")
+
+
+def model_supplying_engines() -> set[str]:
+    """Engine values whose adapter can name models without ``GET /v1/models`` (#523).
+
+    The set is small on purpose, and the completeness test asserts it: supplying an id is the one act
+    in discovery that creates a model the engine did not list, so which families may do it has to be a
+    stated position rather than something a reader infers from the registry.
+    """
+    return {a.engine.value for a in _REGISTRY if supplies_models(a)}
 
 
 def infers_last_served_residency(adapter: EngineAdapter) -> bool:

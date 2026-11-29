@@ -27,6 +27,7 @@ from llm_router.models import (
     ModelStatus,
     Server,
     ServerModel,
+    ServerModelSource,
     ServerStatus,
     ShareScope,
     User,
@@ -70,12 +71,61 @@ async def _seed(
     return owner_name, owner_pass, srv.name, "qwen3.8-flash"
 
 
+async def _seed_provenance() -> tuple[str, str, int]:
+    """A server carrying one id its engine listed and one the router supplied (#523).
+
+    Seeded rather than discovered, like every other test in this file: the point is what the admin
+    API reports about a row, and the provenance a real cycle writes is proved in
+    `tests/test_audio_engines.py`.
+    """
+    owner_name = f"prov-owner-{uuid.uuid4().hex[:8]}"
+    owner_pass = "provpass123"
+    await _ensure_tables()
+    factory = get_session_factory()
+    async with factory() as session:
+        owner = User(username=owner_name, password_hash=hash_password(owner_pass), is_admin=True)
+        session.add(owner)
+        await session.commit()
+        await session.refresh(owner)
+        srv = Server(
+            owner_id=owner.id, name=f"prov-{uuid.uuid4().hex[:8]}", connect_mode=ConnectMode.direct,
+            engine_url="http://127.0.0.1:59999", share_scope=ShareScope.owner, enabled=True,
+            status=ServerStatus.online, engine_type=EngineType.parakeet.value,
+        )
+        session.add(srv)
+        await session.commit()
+        await session.refresh(srv)
+        session.add(ServerModel(server_id=srv.id, model_id="listed-model", status=ModelStatus.ready))
+        session.add(ServerModel(
+            server_id=srv.id, model_id="inferred-model", status=ModelStatus.ready,
+            source=ServerModelSource.inferred,
+        ))
+        await session.commit()
+    return owner_name, owner_pass, srv.id
+
+
 def _login(client: TestClient, username: str, password: str) -> None:
     client.get("/login")
     csrf = client.cookies.get("lr_csrf")
     r = client.post("/login", data={"username": username, "password": password, "csrf_token": csrf},
                     follow_redirects=False)
     assert r.status_code == 303
+
+
+def test_model_browser_says_which_side_made_each_model_row():
+    """#523: an id the router supplied must not look like an id the engine listed.
+
+    The distinction is the operator's fix-path: an inferred id is corrected by giving the engine a
+    model list, an advertised one by editing the engine. So the row has to carry it, and the model
+    list an admin reads is where it has to appear. The seeded rows are the two kinds a live fleet
+    produces today — `box-anon`'s four engine-listed aliases, and `box-anon`'s three ids the
+    Parakeet family read off `/health`.
+    """
+    owner_name, owner_pass, server_id = asyncio.run(_seed_provenance())
+    with TestClient(app) as c:
+        _login(c, owner_name, owner_pass)
+        rows = {m["model_id"]: m["source"] for m in c.get(f"/admin/api/v1/servers/{server_id}/models").json()}
+        assert rows == {"listed-model": "advertised", "inferred-model": "inferred"}, rows
 
 
 def test_servers_page_surfaces_engine_and_capabilities():
