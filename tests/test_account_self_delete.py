@@ -713,8 +713,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #355's acting chain re-home takes it to (138, 114): one field, default **on**, and unlike the
     # shadows above it does move traffic — which is why it is the one control on its card that is not
     # demoted into the Advanced tier. The two ledger columns it writes needed no new field.
+    # #513's queue rank displacement takes it to (139, 115): the same shape again — one field, default
+    # **on**, and it moves traffic, since an arrival that outranks the weakest waiter in a full queue now
+    # takes that place rather than being refused. It sits on the queueing card, not in the Advanced tier,
+    # and its three ledger columns cost no field of their own.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (138, 114)
+    assert (fields, runtime) == (139, 115)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

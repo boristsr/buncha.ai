@@ -1071,8 +1071,13 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #355's acting half takes it to (138, 114): one field, default **on**, and — unlike the shadows
     # above — this one moves something, which is why it sits on its card rather than in the tier the
     # record-only instruments share. It is the rollback handle for a routing rule that is now real.
+    # #513's queue rank displacement takes it to (139, 115): one field, default **on**, that moves
+    # traffic — an arrival that outranks the weakest waiter now takes its place instead of being
+    # refused — so it sits on the queueing card rather than in the Advanced tier, the same shape as
+    # #355's re-home above. It needed no second field: the three columns a displacement writes are
+    # ledger columns, not settings.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (138, 114)
+    assert (fields, runtime) == (139, 115)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

@@ -135,7 +135,17 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 237 * KB,  # #475: the queueing card gained its second admission shadow,
+    "/settings": 243 * KB,  # #513 raised this line, two commits after the growth that needed it.
+    # `queue_displacement_enabled` — the rank ladder that lets an urgent arrival take a full queue's
+    # weakest place — is one more control on the queueing card: its label, its switch, and the tooltip
+    # naming what it displaces and what it refuses to do (drop a waiter, or spend a place the arrival's
+    # own per-key bound already holds). The page measures 245,331 bytes on this fixture fleet — 2,643
+    # over the 237 KB this line carried, so #513 left the page failing its own guard. The setting and its
+    # copy were always the intended growth; only the ceiling had not been read. 243 KB = 248,832 is the
+    # nearest ceiling above what this tree measures, with 3,501 bytes of headroom, and nothing was
+    # shortened to fit.
+    #
+    # #475: the queueing card gained its second admission shadow,
     # `warm_wait_shadow_enabled` — label, checkbox, and the tooltip that says which two figures the
     # router now writes on a row where it chose a machine that could start now over one that already
     # holds the model, and why neither is a price. 234,496 bytes before it, 236,302 after (+1,806), so
