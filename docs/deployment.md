@@ -934,6 +934,14 @@ columns, sit between the two heads. The tag's `<sha>` is the commit Actions buil
 copy into the image (it copies `packages`, the venv, the alembic scripts and the entrypoint), so
 `org.opencontainers.image.revision` names the workflow commit while the code in the image is Nov-24's.
 
+Which brings one caveat that would otherwise bite, because it is the exact judgement the stamp tag exists to
+support. The stamp is the **built commit's** time, and the commit Actions built on `dev-prevstable` was made the
+day the branch was cut — so `prevstable-2026-11-29-…Z` is Nov-24 code, and it sorts *newer* than a
+`dev-2026-11-26-…Z` that really is newer code. The stamp orders builds, not what is in them. For a rollback,
+name the `<sha>` tag, and settle "what is actually in this image" with
+`docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'`, which answers
+the commit whose tree the venv was built from.
+
 ---
 
 ## 7. Health, readiness, and graceful shutdown

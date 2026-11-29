@@ -257,7 +257,8 @@ The short version, with the reasoning and the failure modes in [`deployment.md`]
 3. **Change the tag and deploy.** *Docker Compose Empty*: **Edit Compose File**, set
    `image: ghcr.io/OWNER/llm-router:prevstable-<sha>`, Deploy. *Docker Compose* from Git: change the tag in
    the repo and let the webhook pull it. Name the `<sha>` tag rather than `prevstable`, so a redeploy cannot
-   quietly change which build you rolled back to.
+   quietly change which build you rolled back to — and not the stamp tag either: on this branch the stamp is
+   the day the branch was cut, while the code in the image is `4dd15d8`'s.
 
 4. **Read the logs.** One `schema_ahead_of_code` warning naming the extra columns, no `SchemaSkewError`, then
    `/healthz` and one proxied request per engine. The Settings page has fewer fields than before — that is the
