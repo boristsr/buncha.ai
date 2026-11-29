@@ -47,7 +47,9 @@ def test_detection_chain_reproduces_the_old_probe_order():
     """Adapters iterate in exactly the order the hand-written chain probed: Ollama
     /api/version, LM Studio /api/v0/models, the combined /health Strata and oMLX claims,
     llama.cpp /props, then the /metrics text claims — Strata's ``strata:*`` fallback before
-    vLLM's (the old chain checked ``strata:`` first on the same body)."""
+    vLLM's (the old chain checked ``strata:`` first on the same body). The two audio families
+    (#523) come last on purpose: an audio engine answers none of the text probes, and a text
+    engine must not pay for a schema or health claim nobody else would have read."""
     chain = [(a.engine.value, a.priority) for a in detection_adapters()]
     assert chain == [
         (EngineType.ollama.value, 10),
@@ -57,29 +59,37 @@ def test_detection_chain_reproduces_the_old_probe_order():
         (EngineType.llama_cpp.value, 50),
         (EngineType.strata.value, 55),  # metrics-only Strata fallback claim
         (EngineType.vllm.value, 60),
+        (EngineType.kokoro.value, 65),  # #523: reads the /openapi.json the #139 gate already fetched
+        (EngineType.parakeet.value, 70),  # #523: schema, then the /health Strata/oMLX already fetched
     ]
 
 
 def test_owned_by_hints_keep_the_old_fallback_order():
     """The /v1/models hint phase runs after every native probe, in the old chain's order:
-    vllm, ollama, llama.cpp, omlx."""
+    vllm, ollama, llama.cpp, omlx. Kokoro's hint (#523) sits behind all four because it is the
+    last resort for a Kokoro build that hides its schema — the native schema claim normally wins."""
     hints = [(a.engine.value, a.owned_by) for a in fallback_adapters()]
     assert hints == [
         (EngineType.vllm.value, ("vllm",)),
         (EngineType.ollama.value, ("ollama",)),
         (EngineType.llama_cpp.value, ("llama.cpp", "llamacpp")),
         (EngineType.omlx.value, ("omlx",)),
+        (EngineType.kokoro.value, ("kokoro",)),
     ]
 
 
 def test_enrichable_and_state_families_are_derived_not_hand_maintained():
     """The sets discovery (``_ENRICH_ENGINES``) and engine_state (``_ENGINES_WITH_STATE``)
-    used to hand-maintain are now derived from which adapters define the hooks — parity pinned."""
+    used to hand-maintain are now derived from which adapters define the hooks — parity pinned.
+    Parakeet joins the state set because its ``/health`` names what is resident (#523); Kokoro does
+    not, because its four ids are aliases of one weight set and it publishes nothing about them."""
     assert enrichable_engines() == {
         EngineType.lmstudio.value, EngineType.llama_cpp.value,
         EngineType.ollama.value, EngineType.strata.value,
     }
-    assert state_engines() == {EngineType.lmstudio.value, EngineType.ollama.value}
+    assert state_engines() == {
+        EngineType.lmstudio.value, EngineType.ollama.value, EngineType.parakeet.value,
+    }
 
 
 def test_the_residency_inferring_families_are_stated_not_hand_maintained():

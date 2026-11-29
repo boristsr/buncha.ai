@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import httpx
 from fastapi import FastAPI, Request
@@ -73,6 +74,11 @@ from llm_router.proxy.route_matrix import (
 # The route registry keyed the way these tests want it: `ROUTE_BY_PATH` goes path -> route (#197's
 # dispatch reads a path), and here the question is always "what does route X cost".
 PATH_OF = {route.name: route.path for route in ROUTES}
+
+# Any ISO-style date stamps a measurement. Hardcoding the date one band was measured at would make
+# this guard expire on the next measurement rather than guard anything, which is how #523's two
+# audio bands (measured 2026-11-29) were meant to pass it.
+_MEASURED_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 # What `box-anon` answered on 2026-11-03, keyed: a second witness beside the band under test, so the
 # router's shipped claim and the measurement it rests on are asserted separately and have to agree.
@@ -225,8 +231,14 @@ def test_every_shipped_claim_names_the_machine_version_and_date_it_came_from():
     for value, band in bands:
         assert band.evidence, f"{value} ships a band with no provenance"
         for line in band.evidence:
-            assert "battery on" in line and "2026-11-03" in line, \
-                f"{line} does not name the host, the build and the date it was measured"
+            # Two spellings are legitimate, and the difference is a fact about the measurement rather
+            # than a looseness in the guard: "battery on" is an answer this router's own probe cycle
+            # recorded on a routable server, and "probes on" is the same inference-free shape asked by
+            # hand of an engine discovery could not run a battery against — #523's Parakeet shim, whose
+            # `/v1/models` refusal aborted the cycle before any verdict could be stored.
+            assert "battery on" in line or "probes on" in line, \
+                f"{line} does not name the host and the build it was measured on"
+            assert _MEASURED_DATE.search(line), f"{line} does not name the date it was measured"
         for claim in band.settled().values():
             assert len(claim.proof.split()) >= 2, claim
 
@@ -243,7 +255,9 @@ def test_a_band_covers_every_route_in_the_registry():
 def test_the_families_that_ship_a_band_are_the_ones_the_fleet_has_measured():
     """A shipped band is a claim about this project's own fleet, so the set that ships one is asserted, not
     implied: adding a band is a measurement, and this is what makes adding one visible."""
-    assert sorted({value for value, _ in _shipped_bands()}) == ["omlx", "strata"]
+    assert sorted({value for value, _ in _shipped_bands()}) == [
+        "kokoro", "omlx", "parakeet", "strata",
+    ]
     assert adapter_for("openai") is None, "the OpenAI floor is a fallback, not a family with knowledge"
     assert adapter_for(EngineType.llm_router.value) is None, "a nested router is not an engine"
     assert "llm_router" not in knowledgeable_engines(), "a nested router states no position"

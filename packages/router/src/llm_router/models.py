@@ -96,6 +96,13 @@ class EngineType(str, enum.Enum):
     lmstudio = "lmstudio"
     strata = "strata"
     omlx = "omlx"
+    # Audio engines that speak one OpenAI audio door and nothing else (#523). Both were found by
+    # registering real machines: Kokoro-FastAPI behind `POST /v1/audio/speech`, and a Parakeet ONNX
+    # ASR shim behind `POST /v1/audio/transcriptions`. They are families rather than the `openai`
+    # floor because each says something the floor cannot: which surfaces it mounts, and (for the
+    # shim) which models it holds — the shim never answers `GET /v1/models` at all.
+    kokoro = "kokoro"
+    parakeet = "parakeet"
     openai = "openai"
     # #139: the endpoint is not an engine at all but another LLM Router instance (a
     # misconfigured engine_url, or an intentional nesting). Unsupported to route through;

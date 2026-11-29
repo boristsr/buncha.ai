@@ -264,9 +264,10 @@ class OllamaAdapter(EngineAdapter):
   loops are never edited. This is the "open to outside contributions" payoff.
 
 **Landed as** `proxy/engines/`: `base.py` (`EngineAdapter`, `Match`, per-cycle `ProbeCache`, the
-priority-ordered registry) plus the `ollama`, `lmstudio`, `strata`, `omlx`, `llamacpp`, and `vllm`
-adapters, whose priorities reproduce the old chain's exact probe order (including the combined-`/health`
-Strata/oMLX discrimination and the `metrics`-only Strata claim). `engine_fingerprint.py`,
+priority-ordered registry) plus the `ollama`, `lmstudio`, `strata`, `omlx`, `llamacpp`, `vllm`,
+`kokoro` and `parakeet` adapters, whose priorities reproduce the old chain's exact probe order
+(including the combined-`/health` Strata/oMLX discrimination and the `metrics`-only Strata claim),
+with the two audio families (#523) appended after every text probe. `engine_fingerprint.py`,
 `engine_enrich.py`, and `discovery.py` now drive the registry; `_ENRICH_ENGINES` and
 `_ENGINES_WITH_STATE` are derived from adapter capabilities — fan-out enrichment is an `enrich_fanout`
 class var that only Ollama declares. Covered by `tests/test_engine_adapters.py`.

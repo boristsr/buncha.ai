@@ -31,6 +31,9 @@ The evidence available at that moment, per engine family (6766's table, as narro
 * **vLLM** serves one model per instance, where the flag is moot — and a server advertising one
   model is excluded before any family logic runs, so the absence of a verdict is never read as a
   failed inference.
+* **Parakeet** (#523) answers residency on ``/health`` and has no exclusivity ruling, so it reaches
+  the branch that reports what the read said — ``N resident of M advertised`` — rather than the one
+  that says the family publishes no load state, which would be false of it.
 
 A verdict is always recorded — the flag, the timestamp and a plain sentence naming the evidence —
 because an inferred behaviour nobody can see is indistinguishable from a bug (#255 review).
@@ -134,6 +137,21 @@ def single_model_verdict(
             f"{family} keeps one model resident by default, but it publishes no load state and "
             "a family default is a prior rather than an observation — inference leaves the flag "
             "off, and setting it by hand is the way to turn it on (#255)",
+        )
+
+    if load_states is not None:
+        # The family answered the residency question and the router still has no ruling about it
+        # (#523's audio families are the first to reach here). One resident model among several
+        # advertised is only a verdict *for* the flag where the family is known to unload what it
+        # held, which is the exclusivity ruling LM Studio carries; anywhere else an ON verdict would
+        # serialize traffic on an assumption. The sentence says what was read rather than claiming the
+        # engine publishes nothing — the wording below was written for families that truly
+        # publish nothing, and reusing it here would call a read that just happened an absence.
+        return Verdict(
+            False,
+            f"the engine family {family} reports {loaded} resident of {advertised_count} advertised, "
+            "and this router has no ruling that the family unloads what it held, so the flag stays "
+            "off; setting it by hand is the way to turn it on (#255)",
         )
 
     return Verdict(

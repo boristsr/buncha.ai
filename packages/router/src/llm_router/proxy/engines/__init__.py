@@ -10,7 +10,7 @@ from __future__ import annotations
 
 # Bundled families — importing each module registers its adapter. Keep this list current
 # when a family is added (Seam A's contributor story, docs/extensibility.md §6).
-from . import llamacpp, lmstudio, ollama, omlx, strata, vllm  # noqa: F401
+from . import kokoro, llamacpp, lmstudio, ollama, omlx, parakeet, strata, vllm  # noqa: F401
 from .base import (
     CAP_KEYS,
     LOADED,
