@@ -223,6 +223,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Self-hosting with Compose and TLS on the same box: [`docs/self-host-https.md`](docs/self-host-https.md)
 - Connecting your own inference server (for the owner of a GPU box, not the router operator):
   [`docs/tunnel-agent.md`](docs/tunnel-agent.md)
+- Worked examples — one job, start to finish: [`docs/examples/README.md`](docs/examples/README.md)
 - Security & hardening: [`docs/security.md`](docs/security.md)
 - Load-testing a live router: [`scripts/loadtest/README.md`](scripts/loadtest/README.md)
 
