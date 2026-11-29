@@ -923,6 +923,28 @@ class RequestLog(SQLModel, table=True):
     # that moved off a machine later deleted must keep saying which one it left.
     chain_rehome_server_id: int | None = None
     chain_rehome_reason: str | None = None
+    # SPEC-F4's **acting** half (#513, ruled 2026-11-29): when a queue is full, rank now decides who gets
+    # the place — an arrival that strictly outranks the weakest waiter on its line takes it, and that
+    # waiter goes back to the tail rather than being refused. Both directions of that trade are recorded,
+    # because the ruling's stated purpose is that a livelock should be "visible instead of inferred", and
+    # either number on its own can only be read as an accident.
+    #
+    # `queue_displacements` counts the places **this** request took on its way in (1 at most today: one
+    # place is all an admission needs). `queue_times_displaced` counts the times this request was itself
+    # sent back to the tail by someone outranking it — the livelock signal, since a waiter pushed many
+    # times and finally refused is the caller the flat bound used to protect nobody. `queue_pushed_by_rank`
+    # is the rank of the arrival that last pushed it, which is what lets a reader tell "the low tier was
+    # pushed by the upper tiers, as ruled" from "pushed by traffic of its own rung", the second being
+    # something the ladder's rung comparison forbids and a counter alone could never show.
+    #
+    # All three are NULL unless something happened: a request that walked up to a free slot, or queued
+    # below the depth bound, was never asked either question, and #66 says an unasked question is not a
+    # zero. So `queue_times_displaced = 3` reads "this caller waited, was pushed three times, and then
+    # either got its slot or timed out"; and no row says "I waited and nobody pushed me", which is the
+    # fleet's steady state and not a fact worth a column value.
+    queue_displacements: int | None = None
+    queue_times_displaced: int | None = None
+    queue_pushed_by_rank: int | None = None
 
 
 class ServerMetrics(SQLModel, table=True):

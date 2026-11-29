@@ -173,7 +173,15 @@ PARENT_EVIDENCE_REVISION = "b3e8d1c7a4f2"
 # have moved" (#66). The id is a bare integer with no foreign key, as `flip_pinned_server_id` is, so a
 # row outlives a deleted machine and still names it.
 CHAIN_REHOME_REVISION = "c4f9a2e6b7d1"
-HEAD_REVISION = CHAIN_REHOME_REVISION
+# #513's three nullable `requestlog` columns — `queue_displacements`, `queue_times_displaced`,
+# `queue_pushed_by_rank`. They are the first pair of columns in this chain that record what one
+# request's admission *did to another's place*, in both directions, and the third names the rank that
+# did it: a count alone could not show whether the pushes ran down the priority ladder as ruled.
+# Nullable with no default and no backfill like every instrument before them — a request that took a
+# free slot or queued below the bound was never asked either question, and writing 0 would make
+# "not asked" and "asked and nothing happened" the same number (#66).
+DISPLACEMENT_REVISION = "d7a4c9f2e8b3"
+HEAD_REVISION = DISPLACEMENT_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -334,6 +342,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#514 did not extend #475's revision"
     assert revisions[CHAIN_REHOME_REVISION] == PARENT_EVIDENCE_REVISION, \
         "#355's re-home columns did not extend #514's revision"
+    assert revisions[DISPLACEMENT_REVISION] == CHAIN_REHOME_REVISION, \
+        "#513's displacement columns did not extend #355's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

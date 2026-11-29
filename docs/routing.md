@@ -310,14 +310,45 @@ Queue bounds and drain order:
   `Retry-After`, #344's eviction price and #314's startability — just no longer a gate on admission.
   What was ruled to replace it is the bound below: exposure belongs to the credential, not to the box.
 * **Fleet-wide**: `scheduler_registry.global_queued()` at `queue_global_depth` (`256`) answers the
-  same `503 queue_full`.
+  same `503 queue_full` — and since #513, **rank answers before the refusal does**: at that bound an
+  arrival that strictly outranks the weakest waiter on its line takes that waiter's place instead of
+  being turned away (SPEC-F4, the bullet below).
+* **Displacement at the bound** (#513, SPEC-F4, `queue_displacement_enabled` (`true`), ruled
+  2026-11-29): a full queue no longer refuses whoever arrives next. `ServerScheduler._displace_for`
+  finds the **lowest-ranked** waiter in this machine's line — the fleet queue filtered by `_may_award`,
+  because that is the set of waiters this machine's dispatcher could really have put a slot into — and
+  if the arrival's ladder key is strictly better, that waiter is removed and put back at the **tail**
+  with `enqueue_time` and `seq` reset. Everything else about it survives: its future, its `allowed`
+  rule, its key, its model, the shadow verdict already booked on it, and above all its **patience
+  deadline**, which is fixed the instant it parks — so being pushed back cannot extend a wait, and a
+  caller that keeps being pushed ends in the same `504 queue_timeout` it would have ended in anyway.
+  Three exclusions, each one a different ruling rather than caution: a waiter paying a residency hold
+  **on this machine** (SPEC-F2, #473 item 1 — a stand is a place the machine already owes), a waiter on
+  the **same rung** even if it asked first (`_ladder_order` puts arrival inside a rung and calls it fair
+  competition, which is what stops the mechanism acting as jump-the-queue for the newest arrival), and
+  the per-key bound above, which bounds one credential's share of the line and is never displaced across
+  another caller's place. Nothing already running is interrupted: the no-preemption rule above stays
+  absolute (SPEC-Q4).
+  The consequence a reader has to hold: a displacement releases **no** depth credit, so
+  `global_queued()` can sit **above** `queue_global_depth` by exactly the number of waiters currently
+  displaced. That is deliberate — `queued` is what #362's `Retry-After`, #344's eviction price and #314's
+  startability read, and all three want the waiters that are really there. What the cap now bounds is how
+  many waiters an arrival may **join** without outranking one of them; #342's per-key depth and the wait
+  limit are the two bounds that keep the displaced population finite, and both apply to a pushed waiter
+  exactly as to any other. Every displacement is counted, in both directions, into `queue_displacements`
+  / `queue_times_displaced` / `queue_pushed_by_rank` (§12), and `scripts/queue_guard.py`'s SPEC-F4 check
+  reads those columns to show whether the pushes ran down the ladder and whether any displaced waiter was
+  refused out of the queue — the two things the ruling forbids. Switching `queue_displacement_enabled`
+  off is the exact pre-rule behaviour: the flat `503 queue_full` for whoever arrives next, and no counts
+  written at all.
 * **Per key** (#342): `scheduler_registry.key_waiting(key_id)` counts one credential's live waiters
   across **the whole fleet queue**, and at `queue_per_key_depth` (`8`) the next arrival from that key is
   refused at the door with the same `503 queue_full` and #362's `Retry-After`. It bounds the *waiting*
   line only — a request that takes a free slot never consults it, so a key inside the bound is never
   refused for being fast, and general rate limiting (#324) stays out of scope. The bound is checked
-  **before** the two above, because a caller whose line is full is refused without spending a place of
-  the fleet's queue on it. `0` turns it off for everybody; the exception a single credential carries in
+  **before** the fleet bound above, because a caller whose line is full is refused without spending a
+  place of the fleet's queue on it — and it is never displaced, since pushing another credential's
+  waiter out to keep your own eleventh waiter in would make the fleet's depth serve one caller. `0` turns it off for everybody; the exception a single credential carries in
   `ClientKey.waiting_bound` (`NULL` inherits the router-wide number, `0` un-bounds that key, a number
   tightens it) is admin-only to set — minting it as a non-admin is refused 403, and the field's one
   write route is `PATCH /admin/api/v1/keys/{id}`. A keyless caller (#208) is not counted: bounding it
@@ -952,6 +983,7 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
 | `chain_reconstructable`, `chain_replay_cost_ms`, `chain_alt_startable`, `chain_alt_count` | #355's chain-reconstructability shadow (`chain_shadow_enabled`, **`true` by default**), on a turn that continues a `previous_response_id` chain: what that request's **own body** carried (`turn-only` / `messages` / `messages+items` / `referenced`), what replaying it on a stranger machine would cost at `conv_prefill_ms_per_kchar`, and — only when the machine holding the chain cannot take the turn this instant — the best `startability` among the other machines this key may use that offer the chain's model, beside how many such machines there are. `chain_alt_count` 0 means asked and nobody else hosts the model; NULL means the holder could begin the turn, so nothing was being withheld (#66). The ruling's fourth fact, the wait on the pinned machine, gets no column: a chained turn has exactly one candidate, so `queue_wait_ms` on the same row **is** it. Records only — the columns move nothing — and **no conversation content is stored**: the columns describe a body the router read and forgot, which is the privacy half of #355's ruling. |
 | `chain_rehome_server_id`, `chain_rehome_reason` | #355's **acting** pair (`chain_rehome_enabled`, **`true` by default**): which server a chained turn left, and which of the three ways that server could not serve the turn (`offline`, `owner_parked`, `availability` — `proxy/admission`'s own vocabulary) let it go. The first columns in this chain that record a rule carried out rather than a counterfactual considered, and the only way to tell a served chain that moved from one the pinned route held: a moved turn is *not* `pin_state` `sticky`, because it was chosen by the ordinary path, while `server_id` names the machine it landed on and `chain_replay_cost_ms` above prices the cold prefix it paid. NULL means the turn did not move — which on a served row reads "the holder took it", never "could not have". A bare id with no foreign key, as `flip_pinned_server_id` is: the row outlives the machine, and a chain that moved off a deleted server keeps naming it. The id is withheld from another account's row like the pin's is (#206); the reason word is the router's own decision and stays. |
+| `queue_displacements`, `queue_times_displaced`, `queue_pushed_by_rank` | #513's **acting** triple (`queue_displacement_enabled`, **`true` by default**): the two directions of one queue-rank displacement, and the rank that did it. `queue_displacements` is how many places this request's admission took from other waiters when it entered past a full `queue_global_depth` (1 at most today, since one place is all an admission needs); `queue_times_displaced` is how many times this request was itself sent back to the tail by a better-ranked arrival — the livelock signal the ruling asks for, and the half only the sufferer's own row can carry; `queue_pushed_by_rank` is the rank of the arrival that last pushed it, without which a reader can count displacements but cannot say whether they ran **down** the priority ladder as ruled or within one rung, which `_ladder_order` forbids and a counter alone could never show. NULL means neither direction happened: a request that took a free slot, or queued below the bound, was never asked either question, and 0 for it would make "not asked" and "asked and nothing happened" one number (#66). A rank, not an identity, so it rides another account's row without masking (#206). |
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
 | `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
 | `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, `backlog_alt_startable` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. `backlog_alt_startable` (#397) says what this machine could have done with that waiter's model. Records only. |
@@ -1189,6 +1221,32 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   startability all read it — just no longer a gate. A deployment that still has a stored row on
   `queue_per_server_factor` gets it read at boot, logged as `setting_retired` and dropped; writing the
   name is refused like any unknown key.
+* **SPEC-F4 is built the other way round from the complaint: a full queue now says *whose* place an
+  arrival takes.** Ruled 2026-11-29 (#513), in answer to the maintainer's own question — "what happens
+  if a high-priority request comes in but the queue is filled with low-priority requests? Shouldn't the
+  new request be allowed to evict the lowest ranked low priority?" Today it cannot: the fleet bound had
+  no rank in it at all, so a rank-1 arrival got `503 queue_full` while 255 waiters that could all be
+  `Owner Low` kept their places, and the ladder decided only who was *awarded* next. Now
+  `queue_displacement_enabled` (`true`) makes an arrival that strictly outranks the lowest-ranked waiter
+  on its line take that place, and the waiter go to the **tail** and keep waiting. What the ruling
+  bounds, and what a reviewer should refuse in a change here: **nothing in flight is interrupted**
+  (SPEC-Q4's no-preemption is untouched — displacement is a queue operation and nothing else); the
+  victim is the *lowest-ranked* waiter and the arrival must genuinely outrank it, which is SPEC-P1's one
+  rung read exactly (#386 ruling 2 authorises a stranger's `Other High` over an `Owner Low`; it does not
+  authorise widening an owner's claim); a waiter **paying a residency hold on this machine** is not a
+  victim (SPEC-F2 — a stand is a place the machine already owes); a waiter on the **same rung** is not a
+  victim even if it asked first, because arrival inside a rung is fair competition and this is the line
+  that keeps the mechanism from being a new way to jump a queue; the **per-key bound is never displaced**
+  (#342 bounds one credential's share of the line, so taking another's place to keep your eleventh waiter
+  in would make the fleet's depth serve one caller); and the displaced waiter's patience clock is **not**
+  restarted, so the worst a permanently-low-rank caller gets is the same terminal `504 queue_timeout`.
+  The accepted consequence, said plainly because it looks like a bug: a displacement releases no depth
+  credit, so `global_queued()` may sit **above** `queue_global_depth` by the number of waiters currently
+  displaced — `queued` is #362's hint, #344's price and #314's startability input, and all three want the
+  waiters that are really there. `queue_displacements` / `queue_times_displaced` /
+  `queue_pushed_by_rank` count both directions and the rank that did it, and `scripts/queue_guard.py`'s
+  SPEC-F4 check reads them for the two shapes this rule forbids: a push from a lower band than the waiter
+  it pushed, and a displaced waiter that ends refused.
 * **#393's ruled award order is superseded.** Its rank-first-with-owner-tiebreak key, and §6.2's
   absolute owner pass it was switchable against, were both replaced on 2026-11-26 by #386's ruling 2 —
   the one-rung ladder (§6, #494). Neither order exists in the code any more, and neither does the
@@ -1334,7 +1392,8 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `realtime_max_sessions_per_key` | `8` | §6 — sockets held without being requests (#270) |
 | `realtime_max_sessions_per_ip` | `0` | §6 — off |
 | `realtime_max_queued_events` | `32` | §6 — the turn backlog |
-| `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315) |
+| `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315); since #513 it is also the bound at which rank decides *whose* place an arrival takes (SPEC-F4) |
+| `queue_displacement_enabled` | `true` | §6 — at that bound, an arrival that outranks the weakest waiter on its line takes their place and that waiter goes to the back rather than being refused (#513, SPEC-F4); off restores the flat refusal, and stops writing the counts too |
 | `queue_per_key_depth` | `8` | §6 — how many requests **one credential** may have waiting at once (#342); `0` = off, and `ClientKey.waiting_bound` names one key's exception |
 | `queue_wait_timeout_s` | `600` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling. Raised from `60` by #409: the caller owns its own patience, so this is the backstop, and queue depth is what protects the router. |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |

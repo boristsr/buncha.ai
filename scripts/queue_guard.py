@@ -15,7 +15,7 @@ Run it when you want a number, not on a schedule:
     python -m scripts.queue_guard --baseline out.json                       # what moved since then
     python -m scripts.queue_guard --strict                                  # exit 1 on any gap
 
-Thirteen checks, one per ruled behaviour, sharing their ids with the corpus and with
+Fourteen checks, one per ruled behaviour, sharing their ids with the corpus and with
 `docs/routing-spec.md` so a ticket, a test and a live number all name the same thing:
 
   SPEC-Q1  one global queue feeding the machines as slots free up
@@ -32,6 +32,8 @@ Thirteen checks, one per ruled behaviour, sharing their ids with the corpus and 
   SPEC-F3  whether that ruled unit can bind at all on a machine whose replies are longer than the
            clock, and what a cut costs (#480's pre-flight read)
   SPEC-F2  priority decides, and a residency hold does not cancel it
+  SPEC-F4  a full queue refuses the weakest: rank now answers admission, and the waiter it displaced
+           keeps waiting (#513)
   SPEC-R1  refusal posture: only the fleet bound turns a caller away
   SPEC-S1  what a boot still costs, now that the routing scores survive it (#490, #491)
 
@@ -84,7 +86,8 @@ from typing import Any
 from sqlmodel import select
 
 from llm_router.db import dispose_engine, get_session_factory
-from llm_router.models import RequestLog, Server, Setting, User, utcnow
+from llm_router.models import KeyPriority, RequestLog, Server, Setting, User, utcnow
+from llm_router.routing.priority import ANONYMOUS_RANK, ladder_band, priority_rank
 
 # Named windows use the same grammar as the analytics API and `thrash_report`, so a reader who
 # switches between the two is not translating.
@@ -178,6 +181,15 @@ class Row:
     chain_replay_cost_ms: int | None = None
     chain_rehome_server_id: int | None = None
     chain_rehome_reason: str | None = None
+    # #513: the two directions of one queue-rank displacement. Read with defaults like the optional
+    # columns above — a router older than #513 answers None, which means "this build recorded nothing",
+    # not "nobody was displaced". `queue_displacements` is what this request's admission took from
+    # somebody else; `queue_times_displaced` is how many times this request was itself sent back to the
+    # tail; `queue_pushed_by_rank` is the rank of the arrival that last pushed it, which is the only
+    # half that says whether the pushes ran down the ladder as ruled.
+    queue_displacements: int | None = None
+    queue_times_displaced: int | None = None
+    queue_pushed_by_rank: int | None = None
 
     @property
     def served(self) -> bool:
@@ -307,6 +319,10 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 chain_replay_cost_ms=log.chain_replay_cost_ms,
                 chain_rehome_server_id=log.chain_rehome_server_id,
                 chain_rehome_reason=log.chain_rehome_reason,
+                # #513: who took a place, who had one taken, and the rank that did it.
+                queue_displacements=log.queue_displacements,
+                queue_times_displaced=log.queue_times_displaced,
+                queue_pushed_by_rank=log.queue_pushed_by_rank,
                 # The router's own housekeeping is not traffic: a pre-warm load would otherwise look
                 # like a caller that paid a load and waited for nothing.
                 router_work=log.error_class == "prewarm_load",
@@ -396,6 +412,11 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     chain_replay_cost_ms=item.get("chain_replay_cost_ms"),
                     chain_rehome_server_id=item.get("chain_rehome_server_id"),
                     chain_rehome_reason=item.get("chain_rehome_reason"),
+                    # #513's three, read the same way. A rank is not an identity, so unlike the machine
+                    # a chain left, these are on the listing for another account's row too (#206).
+                    queue_displacements=item.get("queue_displacements"),
+                    queue_times_displaced=item.get("queue_times_displaced"),
+                    queue_pushed_by_rank=item.get("queue_pushed_by_rank"),
                 )
                 if row.router_work:
                     continue
@@ -840,6 +861,166 @@ def check_refusals(rows: list[Row]) -> Check:
                  f"answered here is retired"),
         metrics=metrics,
         hints=[f"{by_class} by class"] if len(by_class) > 1 else [],
+    )
+
+
+# --------------------------------------------------------------------------- SPEC-F4
+def _row_rank(row: Row) -> int:
+    """The ladder rank the row's own traffic carried, from the two priority columns.
+
+    Keyless rows (#208) record neither priority, and their rank is the keyless tier whatever the
+    client asked for — which is the same computation `priority_rank` makes at admission, so the guard
+    and the dispatcher cannot disagree about who was higher. `ladder_band` is imported from the module
+    that defines the rung boundary for the same reason.
+    """
+    key = None
+    if row.key_priority:
+        try:
+            key = KeyPriority(row.key_priority)
+        except ValueError:
+            return ANONYMOUS_RANK
+    try:
+        requested = KeyPriority(row.request_priority) if row.request_priority else KeyPriority.medium
+    except ValueError:
+        requested = KeyPriority.medium
+    return priority_rank(key, requested)
+
+
+def check_displacement(rows: list[Row]) -> Check:
+    """SPEC-F4: a full queue refuses the *weakest*, and who is displaced keeps waiting.
+
+    Ruled 2026-11-29 (#513): at `queue_global_depth`, an arrival that strictly outranks the weakest
+    waiter on that machine's line takes its place, and that waiter goes back to the tail rather than
+    being refused. What this measures is the two claims the ruling makes about the trade — that it ran
+    **down** the ladder, and that the victim was **re-queued and not refused** — because both are
+    facts a live fleet records and no simulated run can stand in for: the bound is only reached under
+    real offered load.
+
+    The band comparison is the checkable half of "down the ladder". A victim in the upper band and an
+    arrival in the low tier is the shape the ruling forbids (a low-rank arrival pushing urgent
+    traffic), and it is decidable from the two ranks alone. A same-band push is *not* automatically a
+    violation: #386 ruling 2 puts an owner's Medium above a stranger's High, so the arrival's rank can
+    be numerically worse and the push still be ruled — which is why the rank comparison is reported as
+    a population and only the band crossing, and a victim refused out of the queue, are gaps. The
+    ownership relation at the instant of the push is not on the row (`caller_is_owner` names the
+    relation to the row's *resolved* server, and under #497 a waiter can be granted elsewhere), so the
+    guard does not claim what it cannot see.
+    """
+    carrying = [r for r in rows if r.queue_displacements is not None
+                or r.queue_times_displaced is not None]
+    if not carrying:
+        refused_at_depth = sum(1 for r in rows
+                               if r.status >= 400 and r.error_class == "queue_full")
+        return Check(
+            spec="SPEC-F4", title="a full queue refuses the weakest, who keeps waiting",
+            ruling="a higher-ranked arrival displaces the lowest-ranked waiter in its line; the "
+                   "displaced waiter is re-queued to the tail, never refused, and bounded by the "
+                   "patience it has already paid (#513).",
+            how="rows carrying `queue_displacements` / `queue_times_displaced` / "
+                "`queue_pushed_by_rank`, their terminal refusal class, and the band of the rank "
+                "that pushed versus the band of the rank that was pushed",
+            verdict=NODATA,
+            summary=("no row in this window carries a displacement count"
+                     + (f", and {refused_at_depth} refusal(s) did reach the depth bound"
+                        if refused_at_depth else ", and no refusal reached the depth bound either")),
+            hints=["a router older than #513 writes none of these columns, so this is also what an "
+                   "older build looks like",
+                   "with `queue_displacement_enabled` off the mechanism records nothing: the switch "
+                   "is off rather than the fleet being idle",
+                   "the bound is only reached under load — run a `scripts/loadtest stress` pass above "
+                   "the fleet's summed `max_concurrent` to make the fleet answer at the depth"],
+        )
+
+    pushed = [r for r in rows if (r.queue_times_displaced or 0) > 0]
+    pushers = [r for r in rows if (r.queue_displacements or 0) > 0]
+    total_pushes = sum(r.queue_times_displaced or 0 for r in pushed)
+    max_pushes = max((r.queue_times_displaced or 0) for r in pushed) if pushed else 0
+    terminal: dict[str, int] = {}
+    for r in pushed:
+        label = f"{r.status}/{r.error_class or 'served'}"
+        terminal[label] = terminal.get(label, 0) + 1
+    # The two forbidden shapes, both decidable from one row.
+    band_crossings = [r for r in pushed
+                      if r.queue_pushed_by_rank is not None
+                      and ladder_band(_row_rank(r)) < ladder_band(r.queue_pushed_by_rank)]
+    refused_out_of_the_queue = [r for r in pushed if r.error_class == "queue_full"]
+    ranks: dict[str, int] = {}
+    for r in pushed:
+        if r.queue_pushed_by_rank is None:
+            continue
+        label = f"by_rank_{r.queue_pushed_by_rank}"
+        ranks[label] = ranks.get(label, 0) + 1
+    down_ladder = sum(1 for r in pushed
+                      if r.queue_pushed_by_rank is not None
+                      and r.queue_pushed_by_rank < _row_rank(r))
+    metrics = {
+        "rows_carrying_the_counts": len(carrying),
+        "admissions_that_took_a_place": len(pushers),
+        "waiters_pushed": len(pushed),
+        "pushes_recorded": total_pushes,
+        "max_pushes_one_caller": max_pushes,
+        "pushes_ranked_below_the_pushed": down_ladder,
+        "pushes_by_arrival_rank": ranks,
+        "pushed_then": terminal,
+        "waited_ms_pushed": _pct(pushed, lambda r: r.waited_ms),
+        "waited_ms_queued_but_never_pushed": _pct(
+            [r for r in rows if r.queue_wait_ms and not (r.queue_times_displaced or 0)],
+            lambda r: r.waited_ms),
+        "violations_low_tier_pushing_upper_band": len(band_crossings),
+        "violations_displaced_then_refused_queue_full": len(refused_out_of_the_queue),
+    }
+    if band_crossings or refused_out_of_the_queue:
+        return Check(
+            spec="SPEC-F4", title="a full queue refuses the weakest, who keeps waiting",
+            ruling="a higher-ranked arrival displaces the lowest-ranked waiter in its line; the "
+                   "displaced waiter is re-queued to the tail, never refused, and bounded by the "
+                   "patience it has already paid (#513).",
+            how="the pushed row's own rank against the rank that pushed it, and the class of the "
+                "refusal that ended its wait",
+            verdict=GAP,
+            summary=(f"{len(band_crossings)} push(es) came from traffic in a lower band than the "
+                     f"waiter it pushed, and {len(refused_out_of_the_queue)} pushed waiter(s) ended "
+                     f"refused with `queue_full` — either is the mechanism taking a place from "
+                     f"traffic it does not outrank, or refusing a waiter the ruling says must keep "
+                     f"waiting"),
+            metrics=metrics,
+            hints=["a `queue_full` on a pushed row means the victim was refused rather than "
+                   "re-queued, which the ruling forbids outright",
+                   "a band crossing means low-tier traffic pushed upper-tier traffic; the ladder "
+                   "never allows that direction"],
+        )
+    if not pushed and not pushers:
+        return Check(
+            spec="SPEC-F4", title="a full queue refuses the weakest, who keeps waiting",
+            ruling="a higher-ranked arrival displaces the lowest-ranked waiter in its line; the "
+                   "displaced waiter is re-queued to the tail, never refused, and bounded by the "
+                   "patience it has already paid (#513).",
+            how="rows carrying the three counts, which this build writes as NULL when nothing moved",
+            verdict=INFO,
+            summary=("the build records displacement and nothing was displaced: no admission in this "
+                     "window arrived at the depth bound against a waiter it outranked"),
+            metrics=metrics,
+            hints=["NULL on every row means 'not asked', not 'asked and refused nobody' (#66)",
+                   "to make the fleet answer at the bound, drive `scripts/loadtest stress` above its "
+                   "summed `max_concurrent` with `queue_displacement_enabled` on"],
+        )
+    return Check(
+        spec="SPEC-F4", title="a full queue refuses the weakest, who keeps waiting",
+        ruling="a higher-ranked arrival displaces the lowest-ranked waiter in its line; the "
+               "displaced waiter is re-queued to the tail, never refused, and bounded by the "
+               "patience it has already paid (#513).",
+        how=f"{len(pushed)} waiter(s) pushed {total_pushes} time(s) by {len(pushers)} admission(s); "
+            "the rank that pushed against the rank that was pushed, and the class of the refusal "
+            "that ended each pushed wait",
+        verdict=MATCH,
+        summary=(f"{total_pushes} displacement(s) across {len(pushed)} waiter(s), max "
+                 f"{max_pushes} for one caller, all from traffic the ladder ranks above the waiter it "
+                 f"pushed; no displaced waiter was refused out of the queue"),
+        metrics=metrics,
+        hints=[f"terminal state of the pushed: {terminal}",
+               "a pushed waiter's patience clock is not restarted, so many pushes on one caller ends "
+               "in `queue_timeout`: that is the bound working, not a gap"
+               if max_pushes > 1 else "no caller was pushed more than once in this window"],
     )
 
 
@@ -2358,6 +2539,7 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                              slice_s=args.slice_seconds, floor_replies=args.slice_floor_replies),
         check_priority_holds(rows, args.knobs),
         check_refusals(rows),
+        check_displacement(rows),
         check_score_persistence(rows, gap_s=args.restart_gap_s, boots=boots),
     ]
     wanted = {s.upper() for s in args.spec} if args.spec else None

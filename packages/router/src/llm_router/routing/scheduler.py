@@ -196,6 +196,18 @@ class QueueEntry:
     # there is no key to bound, and #342 left "bound a keyless caller by IP" unanswered, so an absent key
     # is not bounded by a guess (#66).
     key_id: int | None = field(compare=False, default=None)
+    # #513 (SPEC-F4's ruled half): the two directions of one queue-rank displacement, kept on the waiter
+    # so each reaches the ledger row of the request it describes — `acquire_slot` reads them when the
+    # wait ends, served or refused. `displaced` is how many waiters **this** request's admission sent
+    # back to the tail (1 at most today: one place is all an admission needs). `displaced_times` is how
+    # many times this waiter was itself sent back by someone outranking it — the livelock the ruling
+    # asks to be counted rather than inferred. `pushed_by_rank` is the rank of the arrival that last
+    # pushed it back, so a reader can tell "the low tier was pushed by the upper tiers, as ruled" from
+    # "pushed by its own rung", which the rung comparison below forbids. All three survive a re-queue:
+    # a displaced waiter keeps its identity, its deadline and its history, and changes only its place.
+    displaced: int = field(compare=False, default=0)
+    displaced_times: int = field(compare=False, default=0)
+    pushed_by_rank: int | None = field(compare=False, default=None)
 
 
 class WaitQueue:
@@ -831,6 +843,91 @@ class ServerScheduler:
             and (ladder_band(entry.rank),
                  0 if entry.user_id == self.owner_id else 1, entry.rank) < mine
         )
+
+    def _displace_for(self, rank: int, user_id: int | None) -> QueueEntry | None:
+        """SPEC-F4's ruled half (#513): the lowest-ranked waiter in **this machine's line**, if an
+        arrival of `rank` strictly outranks it — otherwise None, and the arrival is refused as before.
+
+        The population is the same one `outranking_waiters` reads and for the same reason: the line a
+        request really stands in is the fleet's queue filtered by `_may_award`, because after #497 those
+        are the waiters this machine's dispatcher would have put in the freed slot. Displacing somebody
+        this machine could never have served would take away a place the arrival has no claim on, and the
+        ladder comparison itself needs a machine — the owner flag is one machine's owner, so "lowest" is
+        only defined relative to a box whose owner may be lifted one rung.
+
+        Two exclusions, both of them other rulings rather than caution:
+
+        * a waiter paying a residency hold **here** is not a victim. SPEC-F2 (#473 item 1) ruled that
+          rank decides the turn and built the stand as that ruling's acting half; spending a machine's
+          residency commitment to make room for an arrival would undo a protection with a measured
+          history (#441's pathological hold, #446's contention finding) in order to serve a request the
+          stand is already ranked ahead of.
+        * a waiter on the **same rung** is not a victim, even if it arrived first. `_ladder_order` puts
+          arrival inside a rung and calls it fair competition (`_outranked_by_stand` and
+          `outranking_waiters` make the same comparison), so an arrival may take a place from a waiter it
+          outranks on the ladder and from nobody else. That is also what stops the mechanism from
+          becoming a new way for a caller to push its own queue back.
+
+        `rank`/`user_id` describe the arrival, which has no entry yet; the rung is built exactly as
+        `_outranked_by_stand` builds it, so the two comparisons cannot disagree about who is higher.
+        """
+        mine = (ladder_band(rank), self._owner_flag(user_id), rank)
+        worst: QueueEntry | None = None
+        worst_key: tuple[int, int, int, float, int] | None = None
+        for entry in self.wait_queue.waiting():
+            if not self._may_award(entry) or self._stand_owed(entry):
+                continue
+            key = self._ladder_order(entry)
+            if worst is None or key > worst_key:  # type: ignore[operator]
+                worst, worst_key = entry, key
+        if worst is None or worst_key[:3] <= mine:  # type: ignore[index]
+            # `mine` must be **strictly** better on the rung comparison to take a place. `worst_key` is
+            # the largest (lowest-priority) key in the line, so `worst_key[:3] <= mine` is the arrival
+            # failing to outrank even that one — and comparing only the first three fields is what makes
+            # it a rung comparison rather than an arrival-time one (`_ladder_order`'s tail).
+            return None
+        return worst
+
+    def displace(self, victim: QueueEntry, by_rank: int) -> None:
+        """Send `victim` back to the tail of the fleet's queue, keeping its wait (#513, SPEC-F4).
+
+        Three facts the ruling fixes, and the arithmetic they force:
+
+        * The victim is **re-queued, not refused**. It keeps its future, its `allowed` rule, its key,
+          its model and the shadow verdict already booked on it; only `enqueue_time` and `seq` change,
+          which is the whole of "to the tail": inside its own rung it goes behind every waiter standing
+          there now, and it stays where the ladder puts its band.
+        * Its patience clock is **not** restarted. The caller is suspended on `await` of the same
+          future with `queue_wait_timeout_s` fixed when it parked, so displacement cannot extend a
+          wait — a caller that keeps being pushed ends in the visible `504 queue_timeout` the ruling
+          names, not in an indefinitely extended one. That is the bound it asked for, and it needed no
+          new mechanism to hold.
+        * The depth credit **stays**. Nothing is removed from the fleet's line, so `queued` does not
+          drop; the arrival adds its own place on top. `global_queued()` therefore sits above
+          `queue_global_depth` by exactly the number of waiters currently displaced, which is the
+          honest reading — `queued` is what #362's `Retry-After`, #344's eviction price and #314's
+          startability read, and all three want the waiters that are really there. What the cap now
+          bounds is how many waiters an arrival may **join** without outranking one of them, and the
+          two bounds that keep the displaced population finite are #342's per-key depth (checked
+          before this, and never displaced across credentials) and patience.
+
+        The caller of `_unpark` is *not* this function: no slot freed, no award happened, and the
+        dispatcher has nothing to re-run.
+        """
+        now = time.monotonic()
+        waited_ms = int((now - victim.enqueue_time) * 1000)
+        self.wait_queue.discard(victim)
+        victim.enqueue_time = now
+        victim.seq = next(_seq)
+        victim.displaced_times += 1
+        victim.pushed_by_rank = by_rank
+        self.wait_queue.put(victim)
+        # The interesting events are the ones worth a line, as with every shadow in this module:
+        # nothing is logged when there is nobody to displace.
+        log.info("queue_displacement", server_id=self.server_id, admitted_rank=by_rank,
+                 displaced_rank=victim.rank, displaced_band=ladder_band(victim.rank),
+                 displaced_wait_ms=waited_ms, displaced_times=victim.displaced_times,
+                 queue_depth=scheduler_registry.global_queued())
 
     def _peek_head(self) -> QueueEntry | None:
         """The waiter that would win this machine's next slot, without taking it (affinity peek).
@@ -1476,6 +1573,27 @@ def key_waiting_bound(waiting_bound: int | None) -> int:
     return get_settings().queue_per_key_depth
 
 
+@dataclass(frozen=True)
+class QueueDisplacement:
+    """#513 (SPEC-F4): the two directions of one queue-rank displacement, for the row that describes it.
+
+    Both directions ride one object because both are facts about the same wait, and a reader of a
+    request-log row wants them beside each other: a caller that was pushed back twice by upper-tier
+    traffic is the livelock the ruling asks to be *visible*, and the number that says it was pushed is
+    only readable next to the number that says somebody pushed.
+
+    `displacements` is how many waiters this request's admission sent to the tail when it entered past a
+    full fleet bound; `times_displaced` is how many times this request itself was sent there by a
+    better-ranked arrival; `pushed_by_rank` is the rank of the arrival that last pushed it. None rather
+    than zeros wherever the request never reached the queue — a non-blocking grab has no line to join
+    and nobody to push or be pushed by (#66).
+    """
+
+    displacements: int = 0
+    times_displaced: int = 0
+    pushed_by_rank: int | None = None
+
+
 class QueueRefusal(OpenAIAPIError):
     """A queue refusal that carries #315's shadow verdict for the waiter it ended.
 
@@ -1487,14 +1605,20 @@ class QueueRefusal(OpenAIAPIError):
     refusal has to carry it, so it rides the error the walk already catches rather than a second
     channel. Everything else about the refusal is unchanged, including the client-facing response
     (`to_response` renders the inherited status, message, type, code and headers).
+
+    `displacement` (#513) is the same channel for the same reason: a waiter that was pushed back while
+    waiting, or that took a place on the way in, ends its wait here just as often as it ends it in a
+    slot, and the row that records the refusal is the only place that fact can be read afterwards.
     """
 
     def __init__(self, status: int, message: str, err_type: str,
                  code: str | None = None, param: str | None = None,
                  headers: dict[str, str] | None = None,
-                 shadow: BacklogShadow | None = None) -> None:
+                 shadow: BacklogShadow | None = None,
+                 displacement: QueueDisplacement | None = None) -> None:
         super().__init__(status, message, err_type, code, param, headers)
         self.shadow = shadow
+        self.displacement = displacement
 
 
 def _backlog_pick(entry: QueueEntry, now: float) -> BacklogPick:
@@ -1516,17 +1640,23 @@ class Slot:
     freed the capacity, or the granting machine's slot stays spent forever and its own waiters are never
     dispatched. Defaulting to the admitting scheduler keeps every non-blocking grab, and every caller that
     knows nothing of the award, behaving exactly as before.
+
+    `displacement` (#513) is what this request's wait did to somebody else's place, and what somebody
+    else's place cost it — None when the request never reached the queue, which is the case that has no
+    line to join. Like `shadow` it changes nothing about the slot itself.
     """
 
-    __slots__ = ("_model", "_released", "_sched", "shadow")
+    __slots__ = ("_model", "_released", "_sched", "displacement", "shadow")
 
     def __init__(self, sched: ServerScheduler, model: str = "",
                  shadow: BacklogShadow | None = None,
-                 granted: ServerScheduler | None = None) -> None:
+                 granted: ServerScheduler | None = None,
+                 displacement: QueueDisplacement | None = None) -> None:
         self._sched = granted if granted is not None else sched
         self._model = model
         self._released = False
         self.shadow = shadow
+        self.displacement = displacement
 
     @property
     def server_id(self) -> int:
@@ -1614,6 +1744,13 @@ async def acquire_slot(
     for being fast, which is the difference between this and the general rate limiting #324 refused.
     `key_id=None` (a keyless caller, #208) is not bounded.
 
+    At the fleet bound, #513 (SPEC-F4, ruled 2026-11-29) puts rank into the admission decision: a caller
+    that strictly outranks the lowest-ranked waiter in this machine's line takes that waiter's place and
+    the waiter goes back to the tail, still waiting, still bounded by the patience it has already paid
+    towards. Nothing in flight is touched, and #342's per-key bound is never displaced. The resulting
+    facts — places this admission took, times this waiter was pushed back, and the rank that pushed it —
+    come back on the `Slot` or on the `QueueRefusal`, and None on both when nothing happened.
+
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
     `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
@@ -1638,17 +1775,33 @@ async def acquire_slot(
         )
     # SPEC-R1 (#393 comment 14939): the fleet bound is the only depth bound left. The per-machine
     # cap it used to share this line with is retired — see the note beside `headroom()`.
+    #
+    # SPEC-F4's ruled half (#513, maintainer 2026-11-29): at this bound, **rank now answers before the
+    # refusal does**. A strictly higher-ranked arrival takes the place of the lowest-ranked waiter in
+    # this machine's line, who goes back to the tail and keeps waiting. Before this the bound had no rank
+    # in it at all: the ladder decided only who was *awarded* next, so a rank-1 arrival was refused while
+    # 255 waiters that could all be `Owner Low` kept their places — the direction SPEC-F4 calls
+    # contradicted. What is deliberately not here: no in-flight work is touched (the no-preemption rule
+    # above this function is untouched, and displacement happens in the queue alone), and the per-key
+    # bound above is never displaced — it bounds how much of the line one credential holds, so pushing
+    # another credential's waiter out to keep your own eleventh waiter in would make the fleet's depth
+    # serve one caller. `queue_displacement_enabled` off restores the flat refusal exactly.
+    places_taken = 0
     if scheduler_registry.global_queued() >= settings.queue_global_depth:
-        raise OpenAIAPIError(
-            503, "Server queue is full; try again shortly",
-            "rate_limit_error", code="queue_full",
-            # #362: the hint is the drain ahead of this caller, not a constant. A queue at its cap is
-            # precisely the situation where 1 second cannot be true — and since SPEC-R1 the cap that
-            # was reached may be the fleet's rather than this box's, so the depth counted here is the
-            # fleet's line, not this machine's share of it.
-            headers={"retry-after": str(queue_full_retry_after(
-                sched, depth_ahead=scheduler_registry.global_queued()))},
-        )
+        victim = sched._displace_for(rank, user_id) if settings.queue_displacement_enabled else None
+        if victim is None:
+            raise OpenAIAPIError(
+                503, "Server queue is full; try again shortly",
+                "rate_limit_error", code="queue_full",
+                # #362: the hint is the drain ahead of this caller, not a constant. A queue at its cap is
+                # precisely the situation where 1 second cannot be true — and since SPEC-R1 the cap that
+                # was reached may be the fleet's rather than this box's, so the depth counted here is the
+                # fleet's line, not this machine's share of it.
+                headers={"retry-after": str(queue_full_retry_after(
+                    sched, depth_ahead=scheduler_registry.global_queued()))},
+            )
+        sched.displace(victim, by_rank=rank)
+        places_taken = 1
 
     loop = asyncio.get_running_loop()
     entry = QueueEntry(
@@ -1660,8 +1813,25 @@ async def acquire_slot(
         future=loop.create_future(), user_id=user_id, model=model, family=family,
         allowed=allowed, stand=stand, key_id=key_id,
     )
+    entry.displaced = places_taken
     sched.enqueue(entry)
     poller: asyncio.Task[bool] | None = None
+
+    def facts() -> QueueDisplacement | None:
+        """#513: both directions of this waiter's place in the line, or None when neither happened.
+
+        Built once and attached to whatever ends the wait — the slot or the refusal — because both
+        directions are facts about this same wait, and the row that records either is the only place a
+        reader will look. None means the question was never asked of this waiter: it did not enter past
+        a full bound, and nobody outranked it into taking its place back. That is the common case, and
+        #66's discipline says an unasked question is not a zero — it is the third answer, which is why
+        the two ledger columns are NULL rather than counting every ordinary queue wait.
+        """
+        if entry.displaced == 0 and entry.displaced_times == 0:
+            return None
+        return QueueDisplacement(displacements=entry.displaced,
+                                 times_displaced=entry.displaced_times,
+                                 pushed_by_rank=entry.pushed_by_rank)
 
     def refused(exc: OpenAIAPIError) -> OpenAIAPIError:
         """#315: hand the refusal this waiter ended the verdict that was recorded about it.
@@ -1671,12 +1841,15 @@ async def acquire_slot(
         reached a dispatch whose shared backlog preferred another waiter. A waiter with nothing
         recorded gets the error unchanged, so a row written by a deployment with the shadow off, or a
         waiter that recorded no allowed-server rule, stays NULL rather than gaining a verdict nobody
-        weighed (#66).
+        weighed (#66). Since #513 the displacement facts ride the same channel and the same rule: they
+        are carried when something happened, and a waiter that neither took nor lost a place gets the
+        plain error exactly as it did before.
         """
-        if entry.shadow is None:
+        displacement = facts()
+        if entry.shadow is None and displacement is None:
             return exc
         return QueueRefusal(exc.status, exc.message, exc.err_type, exc.code, exc.param,
-                            exc.headers, shadow=entry.shadow)
+                            exc.headers, shadow=entry.shadow, displacement=displacement)
 
     try:
         if hold_wait is not None:
@@ -1736,7 +1909,9 @@ async def acquire_slot(
                     # #497: the machine that granted it, if it was granted elsewhere. `peek` returns None
                     # for a machine with no scheduler, and the Slot then falls back to the admitting one —
                     # the same slot the caller has always held.
-                    granted=scheduler_registry.peek(entry.granted_by))
+                    granted=scheduler_registry.peek(entry.granted_by),
+                    # #513: what this wait cost somebody else's place, and what it cost in its own.
+                    displacement=facts())
     finally:
         if poller is not None:
             poller.cancel()

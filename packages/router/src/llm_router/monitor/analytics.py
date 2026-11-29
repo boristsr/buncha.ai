@@ -2807,6 +2807,16 @@ def _request_row(
         # about the router's decision, like `error_class`, and stays.
         "chain_rehome_server_id": None if pinned_masked else log.chain_rehome_server_id,
         "chain_rehome_reason": log.chain_rehome_reason,
+        # #513: SPEC-F4's acting half on the queue side — how many places this request's admission took
+        # from lower-ranked waiters, how many times it was itself sent back to the tail while waiting, and
+        # the rank of the arrival that last pushed it. Both directions are on the same row so a reader of
+        # one refusal can see whether that wait was pushed or pushy; a livelock is the pattern of the
+        # second number rising on rows that end in `queue_timeout`. None where nothing happened, which is
+        # every request that never reached the depth bound (#66). A rank, not an identity, so these need
+        # no masking: they say nothing about who was displaced (#206).
+        "queue_displacements": log.queue_displacements,
+        "queue_times_displaced": log.queue_times_displaced,
+        "queue_pushed_by_rank": log.queue_pushed_by_rank,
         # #408: #165's Phase-1 conversation identity and Phase-2b residency shadow, surfaced for the
         # detail view. They were already written and already read by `thrash_report`, but only in
         # aggregate — nothing could answer "what did the router think about *this* request".

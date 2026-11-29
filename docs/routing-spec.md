@@ -619,24 +619,49 @@ span; the maintainer dropped it as unconvincing.
 ### SPEC-F4 — a newcomer gets no carve-out: under load it is refused
 
 **Rule.** [SPEC-F4](routing-principles.md).
-**Status:** contradicted — in the direction. A refusal happens; the wrong request gets it.
-**Today.** Under overload a conversation that has never been served is admitted while requests that asked
-earlier are refused — that is the contradiction. What opens the door is #342's per-key waiting bound acting
-**at admission**, not patience eviction: the refusals carry `error_class: queue_full` with
-`queue_wait_ms = 0`, and with arrivals genuinely ordered the newcomer waits its turn behind every request
-that asked before it and overtakes none. So `queue_wait_timeout_s` is not acting as a jump-the-queue, and
-this entry previously said it was; #505 measured the difference. No admission carve-out exists for a
-never-served conversation, which is as ruled. What remains — whether a newcomer should be refused at
-admission once the fleet is overloaded, rather than contending inside the shipped bounds — is #472's open
-policy question, and SPEC-F4 itself defers the cap to "a later decision".
-**Proves it.** `tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
-— **xfail (SPEC-F4)**, still red. No live check is invented: the refusal posture of a running fleet is
-SPEC-R1's measurement, and a second check over the same rows would give one number two names.
-**Measured:** simulated, 1-slot machine, 28 turns from two conversations, patience cut to 1 s. Refusals
-`{queue_full: 20, queue_timeout: 3}`, every `queue_full` row at `queue_wait_ms = 0`. With the depth bounds
-removed and the 16 contenders' arrivals staggered so ordering is a fact rather than an assumption: the
-newcomer waited **951 ms** and **0** of the 16 were still queued when it took the slot; under the shipped
-bounds it waited **576 ms**, again overtaking none.
+**Status:** partial — the direction is built (#513); the cap half stays a later decision.
+**Today.** Two things were contradicted here, and they were different. One was the shape of the refusal
+at the fleet bound: it had **no rank in it**, so a rank-1 arrival got `503 queue_full` while 255 waiters
+that could all be `Owner Low` kept their places, and the ladder decided only who was *awarded* next.
+Ruled and built 2026-11-29 (#513): at `queue_global_depth`, an arrival whose ladder key is strictly
+better than the lowest-ranked waiter in its line takes that place, and the waiter goes back to the
+**tail** — same future, same `allowed` rule, same key, same model, same patience deadline, only
+`enqueue_time` and `seq` reset. Nothing in flight is touched (SPEC-Q4), a waiter paying a residency hold
+here is not a victim (SPEC-F2), a waiter on the same rung is not a victim even if it asked first
+(#386 ruling 2, and the line that keeps this from being jump-the-queue), and #342's per-key bound is
+never displaced. Both directions are counted, with the rank that did the pushing, into
+`queue_displacements` / `queue_times_displaced` / `queue_pushed_by_rank`.
+
+The other half was a mis-reading of the same ledger, and it stands corrected here rather than rebuilt:
+under overload a never-served conversation is admitted while requests that asked earlier are refused —
+but what opens that door is #342's per-key waiting bound acting **at admission**, not patience eviction
+(those refusals carry `error_class: queue_full` with `queue_wait_ms = 0`), and with arrivals genuinely
+ordered the newcomer waits behind every request that asked before it and overtakes none.
+`queue_wait_timeout_s` is not a jump-the-queue; this entry previously said it was, and #505 measured the
+difference. No admission carve-out exists for a never-served conversation, which is as ruled. What
+remains open is #472's policy question — whether a newcomer should be refused at admission once the
+fleet is overloaded, rather than contending inside the shipped bounds — and SPEC-F4 itself defers the
+cap to "a later decision".
+**Proves it.** `tests/test_design_displacement.py::test_an_arrival_that_outranks_the_weakest_waiter_is_admitted_and_the_weakest_keeps_waiting`
+— the ruling in one move: the place is taken, the victim is re-queued, nobody is refused.
+`tests/test_design_displacement.py::test_a_rank_number_alone_never_buys_a_place` and
+`tests/test_design_displacement.py::test_a_waiter_paying_a_hold_on_this_machine_is_not_a_victim` are the
+exclusions the ruling names, and
+`tests/test_design_displacement.py::test_a_waiter_pushed_repeatedly_ends_in_a_visible_timeout_carrying_its_counts`
+is the bound that keeps a pushed caller from living in the line forever.
+Live: `scripts/queue_guard.py` SPEC-F4 reads the three columns for the two shapes the rule forbids — a
+push from a lower band than the waiter it pushed, and a displaced waiter that ends refused. The open
+cap question keeps its own red test:
+`tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
+— **xfail (SPEC-F4)**, and it is asking the deferred half, not the one just built.
+**Measured:** the displacement ruling is measured at the scheduler — the bound is only reached under real
+offered load, and `scripts/queue_guard.py` says `nodata` on a fleet that has not been driven there, which
+is the honest answer rather than a pass. The newcomer half stays as #505 measured it: simulated, 1-slot
+machine, 28 turns from two conversations, patience cut to 1 s, refusals `{queue_full: 20,
+queue_timeout: 3}` with every `queue_full` at `queue_wait_ms = 0`; with the depth bounds removed and the
+16 contenders' arrivals staggered so ordering is a fact rather than an assumption, the newcomer waited
+**951 ms** and **0** of the 16 were still queued when it took the slot; under the shipped bounds it
+waited **576 ms**, again overtaking none.
 
 ## SPEC-R1 — refuse only at the fleet bound
 
@@ -645,7 +670,12 @@ bounds it waited **576 ms**, again overtaking none.
 **Today.** Admission refuses at two admitted bounds and no other. `queue_global_depth = 256`,
 admin-adjustable, is the fleet's waiting room; `queue_per_key_depth = 8` (#342) is how much of it one
 credential may hold, checked **before** the fleet bound so a caller whose own line is full spends none
-of it. `queue_wait_timeout_s = 600.0` (#409) stays the patience bound, which the ruling does not object
+of it. What changed at the fleet bound itself (#513, SPEC-F4): the refusal is no longer the first answer
+— an arrival that strictly outranks the lowest-ranked waiter on its line takes that place instead of
+being turned away, so the bound now bounds how many waiters an arrival may **join** without outranking
+one, and `global_queued()` may sit above it by the number of waiters currently displaced. The refusal
+class, the `Retry-After`, and the per-key bound ahead of it are unchanged.
+`queue_wait_timeout_s = 600.0` (#409) stays the patience bound, which the ruling does not object
 to. The per-machine cap `queue_per_server_factor × max_concurrent` is **retired** (#393 comment 14939,
 ruled 2026-11-27): after #497 made a waiter any machine's to award, a depth counted per box measured
 which box the caller walked up to rather than anything about the request, so a saturated one-slot

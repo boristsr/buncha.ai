@@ -370,6 +370,20 @@ class Settings(BaseSettings):
     # old 60 s the router enforced a patience it has been told is wrong. `queue_global_depth` is what
     # actually limits held connections, so the depth cap, not this timeout, protects the router.
     queue_wait_timeout_s: float = 600.0
+    # #513 (SPEC-F4's ruled half, maintainer 2026-11-29): when the fleet's queue is at
+    # `queue_global_depth`, does an arrival that **strictly outranks** the lowest-ranked waiter in its
+    # line take that waiter's place? On, the weakest waiter goes back to the tail and keeps waiting — it
+    # is never refused for somebody else's priority, and its patience clock is not restarted, so a
+    # permanently-low-rank caller still ends in the same visible `504 queue_timeout`. Off restores the
+    # flat refusal: the bound ignores rank entirely, as it did until #513. On by default because the
+    # ruling is that the refusal path *becomes* rank-ordered — SPEC-F4's complaint was that under load
+    # the wrong request got the refusal, and a default of off would leave that contradiction shipped.
+    # The bound's hardness moves with it: on, `queue_global_depth` bounds how many waiters an arrival may
+    # join without outranking one, so the live depth can sit above the cap by the number of waiters
+    # currently displaced (#342's per-key depth and patience are what keep that population finite). This
+    # is an acting control, not a knob with a researched value, so it stays on the Settings card rather
+    # than in the Advanced tier, beside `queue_global_depth` itself.
+    queue_displacement_enabled: bool = True
     # SPEC-P1's queue ladder replaced both orders #393's `fleet_wide_queue_enabled` switch chose
     # between, so the switch is retired: `routing/scheduler.py::_ladder_order` states the one order, and
     # `settings_runtime.py` reads and drops a stored row on the old name the way #478's does.

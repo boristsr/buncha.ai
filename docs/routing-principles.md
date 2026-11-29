@@ -212,8 +212,11 @@ ruling 2026-11-26
 *"I would expect new conversations to either be refused or timed out. I would lean towards time out at the
 moment. We can implement caps later."* A newcomer contends like any other: no admission reservation for a
 conversation that has never been served, and the cap question stays a later decision.
+Ruled again 2026-11-29 (#513): at that bound the refusal is not the first answer. An arrival that
+outranks the weakest waiter on its line takes that place; the weakest goes to the **tail** — still
+waiting, never refused, its wait limit untouched. In the queue only: nothing already running is stopped.
 **Decides:** overload is answered at the fleet bound, not by protecting the incumbent — and evicting the
-longest-waiting must not act as a jump-the-queue for whoever arrived last. — #472
+longest-waiting must not act as a jump-the-queue for whoever arrived last. — #472, #513
 
 ## Refusal posture and the caller
 

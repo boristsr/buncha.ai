@@ -62,6 +62,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # default, so an operator has to be able to name it back.
     "queue_per_key_depth": (int, 0, 100_000),
     "queue_wait_timeout_s": (float, 0.0, 3600.0),
+    # #513 (SPEC-F4's ruled half): the kill switch on rank entering the fleet depth bound — on, an
+    # arrival outranking the weakest waiter in its line takes that place and the waiter goes to the
+    # tail; off, the bound refuses whoever arrives next. Read per admission, like the two switches below.
+    "queue_displacement_enabled": (bool, None, None),
     "family_affinity_max_wait_s": (float, 0.0, 3600.0),  # #154, read per drain
     "cancel_queued_on_disconnect": (bool, None, None),  # #169 kill switch, read per admission
     "cancel_inflight_on_disconnect": (bool, None, None),  # #322 kill switch, read per attempt

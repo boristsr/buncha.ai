@@ -90,6 +90,7 @@ from ..routing.residency import (
     residency_planner,
 )
 from ..routing.scheduler import (
+    QueueDisplacement,
     QueueRefusal,
     ResidencyStand,
     Slot,
@@ -509,6 +510,11 @@ class _Ctx:
     pinned_id: int | None = None  # pin present at dispatch (None = none / sticky)
     sticky: bool = False  # served via previous_response_id, not the pin table
     queue_wait_ms: int | None = None  # time spent waiting for a slot on this attempt
+    # #513 (SPEC-F4's acting half): what this attempt's wait did to somebody else's place in the queue,
+    # and what somebody else's priority cost it. Written from the `Slot` when the wait ended in a slot and
+    # from the `QueueRefusal` when it ended in a refusal, and None both times when nothing happened — which
+    # is every request that took a free slot or queued below the depth bound (#66).
+    queue_displacement: QueueDisplacement | None = None
     # #211: the warm-handoff load window on this attempt (#103) — slot grant to dispatch, measured by
     # the clock the gate already runs against. None means no gate ran (not a single-model server, not a
     # warm-gate path, or the candidate was dropped before the gate); 0 means the gate ran and found the
@@ -747,6 +753,11 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "streamed": streamed,
         # Routing analytics (§11): client address, queue wait, pin outcome, model warmth.
         "client_ip": ctx.principal.client_ip, "queue_wait_ms": ctx.queue_wait_ms,
+        # #513: whose place this wait took, and whose place took this wait. Read from the slot that ended
+        # it, so the row that says `queue_wait_ms = 1800` can also say whether those 1.8 s included being
+        # pushed back twice by upper-tier traffic. NULL on every request that never reached the depth
+        # bound, which is the common case and not a zero (#66).
+        **_displacement_fields(ctx.queue_displacement),
         # #211: the load window the gate spent on this attempt, so `queue_wait_ms + warm_gate_ms +
         # latency_ms` accounts for the client's wall time. This is the residual B13 could only reach by
         # joining an external client-side driver: on a JIT single-model host it is seconds, and the
@@ -857,6 +868,23 @@ def _admission_note_of(trace: AdmissionTrace | None) -> str | None:
     return trace.render() if trace is not None else None
 
 
+def _displacement_fields(displacement: QueueDisplacement | None) -> dict[str, object]:
+    """#513's ledger fields for one wait, defined once.
+
+    Both recorders need them — the served row whose wait ended in a slot, and the terminal queue refusal
+    that ended a wait without one — and a request can be pushed back *and* take a place on the way in, so
+    the three columns travel together rather than being spelled out twice. None in, three NULLs out: the
+    request never reached the depth bound, so neither question was asked of it, which must stay
+    distinguishable from "asked and nothing happened" (#66).
+    """
+    if displacement is None:
+        return {"queue_displacements": None, "queue_times_displaced": None,
+                "queue_pushed_by_rank": None}
+    return {"queue_displacements": displacement.displacements,
+            "queue_times_displaced": displacement.times_displaced,
+            "queue_pushed_by_rank": displacement.pushed_by_rank}
+
+
 def _chain_fields(shadow: ChainShadow | None,
                   rehome: ChainRehome | None = None) -> dict[str, object]:
     """SPEC-C1's ledger fields for one chained turn (#355 comment 13434), in one place.
@@ -925,6 +953,7 @@ def _record_refusal(
     shadow_lease_waiters: int | None = None, shadow_lease_age_ms: int | None = None,
     backlog_shadow: BacklogShadow | None = None, chain_shadow: ChainShadow | None = None,
     chain_rehome: ChainRehome | None = None,
+    displacement: QueueDisplacement | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -981,6 +1010,14 @@ def _record_refusal(
     was allowed to use had room for it, which is exactly the rule §4.5 writes down today and #315's body
     records as reversed. Only the refusals that waited can carry it, and a refusal that never queued
     passes None: nothing was held up, so nothing was weighed (#66).
+
+    `displacement` (#513, SPEC-F4) arrives on the same channel and obeys the same rule, because it is the
+    same kind of fact: what the queue did to this waiter's place, and what this waiter's priority cost
+    somebody else's. Only the refusals that **waited** can carry it — `queue_timeout`, `server_offline`,
+    #169's `client_cancelled` — and a refusal answered at the door carries none, because a caller refused
+    without joining the line neither took a place nor had one taken from it. The row that ends a wait is
+    the one a livelock is read from: `queue_times_displaced` rising on refused rows is the pattern the
+    ruling asked to be visible rather than inferred.
     """
     enqueue_log({
         "ts": utcnow(),
@@ -997,6 +1034,10 @@ def _record_refusal(
         "request_priority": _logged_request_priority(principal, request_priority),
         "streamed": streamed, "client_ip": principal.client_ip,
         "queue_wait_ms": queue_wait_ms,
+        # #513: the same three facts the served row carries, because the refusal that ended a wait is the
+        # row a livelock is read from — a caller pushed back repeatedly and finally timed out is exactly
+        # the case the ruling asks to be visible, and it has no served row to carry them.
+        **_displacement_fields(displacement),
         # #165 Phase 1: refusals carry the conversation identity too — a conversation that
         # *waited* (queue_full/queue_timeout/client_cancelled) is exactly what Phase 2's thrash
         # analysis must see alongside the served rows. (#133's null-server semantics unchanged.)
@@ -2978,6 +3019,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # shared backlog would have chosen this request too, otherwise the rule whose removal made
             # the two queues differ. A non-blocking grab carries none: nothing was held up.
             ctx.backlog_shadow = slot.shadow
+            # #513: whose place this wait took, and whose place took it. Read off the slot for the same
+            # reason as the verdict above — only the scheduler knows the line, and a request can be both
+            # the pusher and the pushed before its wait ends.
+            ctx.queue_displacement = slot.displacement
             # SPEC-Q1 (#497): the queue is the fleet's, so the slot that ended this wait may belong to a
             # machine other than the candidate this iteration stepped up to. The slot is the granting
             # machine's capacity, so the request goes there: swap to the `Choice` the walk already ranked
@@ -3089,6 +3134,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # before anything was queued (`queue_full`, nothing advertised the model) carries none,
                 # which is why the read is on the error rather than on `ctx`.
                 backlog_shadow=exc.shadow if isinstance(exc, QueueRefusal) else None,
+                # #513: and the same channel again for the same reason. This is the row that ends a wait,
+                # so it is the row that says whether the wait included being pushed back to the tail, and
+                # by which rank — the livelock the ruling asks to be counted rather than inferred.
+                displacement=exc.displacement if isinstance(exc, QueueRefusal) else None,
             )
             raise
 

@@ -299,24 +299,28 @@ async def test_rank_orders_the_queue_when_no_hold_is_in_play():
 
 # --------------------------------------------------------------------------- SPEC-F4
 @pytest.mark.xfail(strict=False, reason=(
-    "SPEC-F4 (#472): under overload a conversation that has never been served is refused or times out; "
-    "it does not get in. Measured on a 1-slot machine with 28 turns issued from two conversations and "
-    "`queue_wait_timeout_s = 1.0`: most of those turns were refused and the newcomer was served. This "
-    "previously blamed `queue_wait_timeout_s` for evicting the longest-queued waiters and so clearing "
-    "room for the newest arrival; #505 measured that the refusals are #342's per-key waiting bound at "
-    "admission (`error_class: queue_full`, `queue_wait_ms = 0`) and that with arrivals genuinely "
-    "ordered the newcomer waits its turn behind every request that asked earlier. So the door is an "
-    "admission bound, not a jump-the-queue, and what this test still asserts — that a newcomer should "
-    "not be admitted at all once the fleet is overloaded — is #472's open policy question, whose cap "
-    "half SPEC-F4 itself defers to 'a later decision'."))
+    "SPEC-F4 (#472): the half this test asks is still open. What was built on 2026-11-29 (#513) is the "
+    "other half of the same id: at `queue_global_depth` a higher-ranked arrival now takes the place of "
+    "the lowest-ranked waiter in its line, who goes back to the tail rather than being refused, so "
+    "admission is no longer rank-blind. This test asserts something else — that a conversation which has "
+    "never been served should be refused outright once the fleet is overloaded, rather than contending "
+    "inside the shipped bounds — and that is #472's policy question, whose cap half SPEC-F4 itself "
+    "defers to 'a later decision'. What it previously blamed was also wrong: `queue_wait_timeout_s` does "
+    "not evict the longest-queued waiters to clear room for the newest arrival. #505 measured that the "
+    "refusals here are #342's per-key waiting bound at admission (`error_class: queue_full`, "
+    "`queue_wait_ms = 0`), and that with arrivals genuinely ordered the newcomer waits its turn behind "
+    "every request that asked earlier."))
 async def test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused():
     """SPEC-F4 (#472): no admission carve-out for a conversation that has never been served.
 
     A rotation invites the question "what about a brand-new conversation, which is not in the rotation
     yet?" — 26 contenders at a one-minute slice is a 26-minute first wait, against
-    `queue_wait_timeout_s = 600`. The ruling is that the newcomer does not jump: under load it is
-    refused, and timeouts are preferred to caps for now. This asserts the refusal; which refusal *code*
-    arrives (per-machine `queue_full` against a fleet bound) is SPEC-R1's question, not this one.
+    `queue_wait_timeout_s = 600`. What is ruled is that the newcomer does not jump the line and gets no
+    reservation; what is still being decided is whether it should also be refused at the door once the
+    fleet is overloaded. Since #513 the line itself answers rank at its bound, which makes this
+    question narrower, not answered: an arrival that outranks nobody here still waits or is refused by
+    the bounds, exactly as this test's contenders were. Which refusal *code* arrives (per-key
+    `queue_full` at admission, against a fleet-bound one) is SPEC-R1's question, not this one.
     """
     async with sim_fleet(**_fleet(queue_wait_timeout_s=1.0)) as fleet:
         backlog = await fleet.burst("caller", "m1", chain="a", turns=14, history=True)
