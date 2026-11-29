@@ -81,3 +81,28 @@ class OpenAIAPIError(Exception):
             (500, "api_error") if self.status >= 500 else (400, "invalid_request_error"))
         return JSONResponse({"type": "error", "error": {"type": err_type, "message": self.message}},
                             status_code=status, headers=self.headers)
+
+
+class ChainHolderUnavailable(OpenAIAPIError):
+    """§6.8's answer when the machine holding a `previous_response_id` chain cannot serve this turn.
+
+    Raised instead of plain `OpenAIAPIError` for exactly the refusals where the holder is the problem
+    and not the request: the machine is offline or disabled, its owner's account is parked (#292), or
+    #99's availability mode now blocks the chain's model on it. Those three share one property SPEC-C1
+    needs (#355) — *this machine cannot take this turn at all* — which is a different condition from
+    the two the same function raises: a key that does not own the chain (400) and a host that refuses
+    the request's capability (400). Both of those stay plain, because re-homing them would change a
+    refusal the caller was told the reason for.
+
+    `cause` names which of the three it was, in `proxy/admission`'s vocabulary (`offline`,
+    `owner_parked`, `availability`), so the acting decision and the ledger column that says why a
+    chain moved are written from one reading rather than re-derived from the status code afterwards —
+    `sticky_target_unavailable` alone cannot tell a box being rebooted from an account being parked,
+    and those two fixes are nothing alike.
+    """
+
+    def __init__(self, status: int, message: str, err_type: str, *, cause: str,
+                 code: str | None = None, param: str | None = None,
+                 headers: dict[str, str] | None = None) -> None:
+        super().__init__(status, message, err_type, code=code, param=param, headers=headers)
+        self.cause = cause

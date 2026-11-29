@@ -165,7 +165,15 @@ WARM_WAIT_REVISION = "a7d4e6c9b2f8"
 # default and no backfill like every instrument before them: a row whose caller named no parent must read
 # as "not asked", never as a verdict the router never reached (#66).
 PARENT_EVIDENCE_REVISION = "b3e8d1c7a4f2"
-HEAD_REVISION = PARENT_EVIDENCE_REVISION
+# #355's two nullable `requestlog` columns — `chain_rehome_server_id`, `chain_rehome_reason`. They are
+# the first pair in this chain that records a routing rule **acted on** rather than a counterfactual
+# considered: which server a chained turn left, and which of the three ways that server could not serve
+# it. Nullable with no default and no backfill like every instrument before them: a router that never had
+# the behaviour never made the decision, and a pinned chain must read "did not move", never "could not
+# have moved" (#66). The id is a bare integer with no foreign key, as `flip_pinned_server_id` is, so a
+# row outlives a deleted machine and still names it.
+CHAIN_REHOME_REVISION = "c4f9a2e6b7d1"
+HEAD_REVISION = CHAIN_REHOME_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -324,6 +332,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#475 did not extend #491's revision"
     assert revisions[PARENT_EVIDENCE_REVISION] == WARM_WAIT_REVISION, \
         "#514 did not extend #475's revision"
+    assert revisions[CHAIN_REHOME_REVISION] == PARENT_EVIDENCE_REVISION, \
+        "#355's re-home columns did not extend #514's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

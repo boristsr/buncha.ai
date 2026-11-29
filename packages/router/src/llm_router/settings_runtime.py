@@ -123,6 +123,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # flip switch above — nothing on the acting path consults it. Off means the four `chain_*` columns
     # stay NULL, which an operator reads as "not measured", never as "no chained turn could move".
     "chain_shadow_enabled": (bool, None, None),
+    "chain_rehome_enabled": (bool, None, None),
     # SPEC-Q2's blind spot, measured (#475): read per dispatch, records-only, and nothing on the acting
     # path consults it. #314's order answers "can this machine begin the request now" and never asks what
     # beginning there costs, so this shadow writes down the machine with the model already resident that

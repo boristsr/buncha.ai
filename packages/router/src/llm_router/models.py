@@ -913,6 +913,16 @@ class RequestLog(SQLModel, table=True):
     chain_replay_cost_ms: int | None = None
     chain_alt_startable: str | None = None
     chain_alt_count: int | None = None
+    # SPEC-C1's **acting** half (#355, ruled 2026-11-29): when a chained turn continued on a machine
+    # other than the one that held its prefix, the machine it left and why that machine could not serve
+    # the turn (`offline`, `owner_parked`, `availability`). The machine it landed on is already named by
+    # `server_id`, so these two describe only what the decision changed — and both are NULL on a turn
+    # that ran §6.8's pinned route, which reads "did not move", never "would not have been able to".
+    #
+    # Bare id, no foreign key, like `flip_pinned_server_id`: the row outlives the server, and a chain
+    # that moved off a machine later deleted must keep saying which one it left.
+    chain_rehome_server_id: int | None = None
+    chain_rehome_reason: str | None = None
 
 
 class ServerMetrics(SQLModel, table=True):

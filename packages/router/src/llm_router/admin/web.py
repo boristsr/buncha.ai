@@ -1615,6 +1615,7 @@ _DIGEST_SWITCHES = (
     ("shared backlog #315", "backlog_shadow_enabled"),
     ("pin displacement #352", "pin_flip_shadow_enabled"),
     ("chain reconstructability #355", "chain_shadow_enabled"),
+    ("chain re-home #355", "chain_rehome_enabled"),
     ("eviction #344", "model_evict_shadow_enabled"),
     ("rotation lease #381", "lease_shadow_enabled"),
     ("start now or wait #475", "warm_wait_shadow_enabled"),

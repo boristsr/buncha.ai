@@ -710,8 +710,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # the count moves without any behaviour moving with it — the same shape as #381's lease shadow.
     # #475's start-vs-wait shadow takes it to (137, 113) for the same reason once more: one field,
     # default **on**, five nullable columns, and nothing in the admission order moved.
+    # #355's acting chain re-home takes it to (138, 114): one field, default **on**, and unlike the
+    # shadows above it does move traffic — which is why it is the one control on its card that is not
+    # demoted into the Advanced tier. The two ledger columns it writes needed no new field.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (137, 113)
+    assert (fields, runtime) == (138, 114)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

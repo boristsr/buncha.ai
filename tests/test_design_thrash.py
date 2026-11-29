@@ -11,9 +11,13 @@ Design tests (#467). Ruled on 2026-11-25 (#386 comment 14113):
   other models wait on it.
 * **SPEC-C1** (ruling 3) — "`previous_response_id` is a **hint**" for staying on the machine that
   holds a conversation's prefix, not a hard route; a chain may resume on another machine when the
-  pinned one cannot serve it. Today it is a hard constraint: §6.8 and `routing/displacement.py`
-  resolve the turn to exactly one machine, and if that machine is unavailable the request is refused
-  rather than moved.
+  pinned one cannot serve it. §6.8 and `routing/displacement.py` used to resolve the turn to exactly
+  one machine, and with that machine unavailable the request was refused rather than moved. #355 built
+  the forced half of that ruling: a holder that **cannot serve the turn at all** — offline or switched
+  off, its owner's account parked, or the chain's model blocked there by #99 — releases the turn to the
+  ordinary routing path, and only when the request body carries the conversation. What is still not
+  built is the priced half: moving a chain off a holder that is up but busy needs #414's measured
+  hand-over price before the router is allowed to prefer it over queueing.
 
 Measured against the fake engine in `tests/sim_fleet.py`, which charges itself for both kinds of
 thrash — `swap_ms` to change resident model, `cold_chain_ms` to re-prefill a cold prefix — so "the
@@ -427,36 +431,87 @@ async def test_a_chain_returns_to_the_machine_that_holds_its_prefix():
         )
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "SPEC-C1 (#386 comment 14113, ruling 3): `previous_response_id` is a hint, so a chain continues "
-    "somewhere else when the machine it was built on cannot serve it. Today it is a hard route (§6.8): "
-    "the turn resolves to exactly one machine, and with that box gone the follow-up is refused. "
-    "Measured 502 on a fleet of two, one of which was idle and able to serve the turn. Status and "
-    "error code are in the failure text."))
-async def test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone():
-    """The hint half: a dead prefix holder must not be a dead conversation.
+async def test_a_chain_that_carries_its_history_moves_when_its_prefix_holder_is_gone():
+    """SPEC-C1's forced half, now built (#355): a dead prefix holder is not a dead conversation.
 
-    This is the ruling's practical consequence for an agent — the case that decides whether a long
-    chain survives a box going out for maintenance. A moved chain costs one cold re-prefill on the
-    new machine; a refused chain costs the conversation.
+    The ruling's practical consequence for an agent — the case that decides whether a long chain
+    survives a box going out for maintenance. The body carries its own history, which is what makes
+    the turn replayable, so the router pays one cold re-prefill on the box the fleet already picks
+    instead of refusing the conversation. The turn is then *recorded* on the new machine, so the
+    chain stays there rather than bouncing back to a box that cannot answer.
     """
     async with sim_fleet(**_two_box_fleet()) as fleet:
-        first = await fleet.response("agent", "m1", chain="chain-down", turn=1)
+        first = await fleet.response("agent", "m1", chain="chain-moved", turn=1, history=True)
         assert first.status_code == 200, first.text
         home, rid = first.json()["served_by"], first.json()["id"]
         await fleet.bring_down(home)
-        # The chain record is written as the response completes, and the box has to be noticed as
-        # gone; a moment here is the gap a real agent's own thinking would cover. Without it the
-        # follow-up can read as an unknown id (400) rather than as the design question.
-        await asyncio.sleep(1.0)
+        await fleet.mark_unlive(home)
 
-        follow = await fleet.response("agent", "m1", chain="chain-down", turn=2,
-                                      previous_response_id=rid)
+        follow = await fleet.response("agent", "m1", chain="chain-moved", turn=2,
+                                      previous_response_id=rid, history=True)
         error = (follow.json().get("error") or {}) if follow.content else {}
         assert follow.status_code == 200, (
-            f"SPEC-C1: the machine holding the chain ({home}) is down and the follow-up turn got "
+            f"SPEC-C1: the machine holding the chain ({home}) is gone and the follow-up turn got "
             f"{follow.status_code} {error.get('code') or error.get('type')}. The other box in the "
-            f"fleet was idle and hosts the same model. Design: the pin is a hint — pay the cold "
-            f"re-prefill elsewhere and answer, rather than refuse a conversation because one box left."
+            f"fleet was idle and hosts the same model, and the body carried the conversation — the "
+            f"case #355's ruling says continue rather than refuse."
         )
-        assert follow.json()["served_by"] != home
+        moved = follow.json()["served_by"]
+        assert moved != home, f"the turn went back to the box that cannot answer: {moved}"
+
+        # The chain has to *stay* moved. `previous_response_id` is re-recorded on the machine that
+        # served the turn, so turn 3 continues from `moved`; if it went back to the dead box the
+        # re-home would be a one-request reprieve rather than a new holder.
+        third = await fleet.response("agent", "m1", chain="chain-moved", turn=3,
+                                     previous_response_id=follow.json()["id"], history=True)
+        assert third.status_code == 200, third.text
+        assert third.json()["served_by"] == moved, (
+            f"turn 3 went to {third.json()['served_by']!r} instead of staying on {moved!r}, the box "
+            f"that re-prefilled this conversation"
+        )
+
+        rows = await fleet.wait_rows(3)
+        moved_row, last_row = rows[-2], rows[-1]
+        assert (moved_row.chain_rehome_reason, moved_row.chain_rehome_server_id) == (
+            "offline", fleet.server_ids[home]), (
+            "the moved turn does not name the machine it left and why it could not be served")
+        assert moved_row.chain_reconstructable == "messages", (
+            "the row does not record that the body carried the conversation the move replayed")
+        assert moved_row.chain_replay_cost_ms is not None and moved_row.chain_replay_cost_ms > 0, (
+            "a chain that moved for free: the cold re-prefill the move paid is not priced on the row")
+        assert last_row.chain_rehome_server_id is None and last_row.chain_rehome_reason is None, (
+            "a turn that ran the pinned route reads as if it had moved too")
+
+
+async def test_a_chain_that_carries_only_its_new_turn_waits_for_the_machine_that_holds_it():
+    """The half of #355's ruling that stays refused, and the reason the moving half is not a licence.
+
+    A Responses client that trusts `previous_response_id` sends a bare string: the conversation lives
+    only on the machine holding it, so no other box could answer this turn without inventing it. The
+    ruling is option 2 — yield **only when the conversation can be reconstructed**, judged from the
+    request in hand — so this turn keeps §6.8's hard route and the `503 sticky_target_unavailable`
+    that says what happened. A re-home that swallowed this case would move chains onto machines that
+    cannot see them, which is the failure the ruling was written against.
+    """
+    async with sim_fleet(**_two_box_fleet()) as fleet:
+        first = await fleet.response("agent", "m1", chain="chain-turn-only", turn=1)
+        assert first.status_code == 200, first.text
+        home, rid = first.json()["served_by"], first.json()["id"]
+        await fleet.bring_down(home)
+        await fleet.mark_unlive(home)
+
+        follow = await fleet.response("agent", "m1", chain="chain-turn-only", turn=2,
+                                      previous_response_id=rid)
+        error = (follow.json().get("error") or {}) if follow.content else {}
+        assert follow.status_code == 503, (
+            f"SPEC-C1: a turn-only body moved anyway ({follow.status_code} "
+            f"{error.get('code')}), which is the half of the ruling #355 kept refused"
+        )
+        assert error.get("code") == "sticky_target_unavailable", error
+
+        rows = await fleet.wait_rows(2)
+        refusal = rows[-1]
+        assert refusal.chain_reconstructable == "turn-only", (
+            "the refusal row does not say the body was the reason nothing moved")
+        assert refusal.chain_rehome_server_id is None and refusal.chain_rehome_reason is None, (
+            "a chain that was never moved reads in the ledger as if it had been")

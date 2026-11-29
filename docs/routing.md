@@ -195,16 +195,30 @@ the router has not watched for a day is not the machine that number measured.
 
 Affinity **overrides** the ranking rather than joining it:
 
-* `previous_response_id` is a **hard** route to the server that produced the response
-  (`routing/sticky.py`, state kept `response_state_ttl_s` = `3600`). It resolves to one candidate, so
-  nothing below can reorder it. Deleting the chain (`DELETE /v1/responses/{id}`) drops the mapping
-  here too, once the engine has confirmed the delete — a chain gone upstream must not keep routing to
-  the machine that lost it. **#355's ruling (comment 13434) says this route may yield, but only when
-  the conversation can be reconstructed**, and rules that reconstructability must be read from the
-  request in hand rather than from a history the router keeps; nothing here moves yet. The reading is
-  built — `chain_shadow_enabled` records what a chained turn's body carried, what replaying it would
-  cost, and how able the rest of the key's fleet was to start the model (§10) — and the moving half
-  waits on #411's hand-over price.
+* `previous_response_id` routes to the server that produced the response (`routing/sticky.py`, state
+  kept `response_state_ttl_s` = `3600`). While that server can take the turn it resolves to one
+  candidate, so nothing below can reorder it. Deleting the chain (`DELETE /v1/responses/{id}`) drops
+  the mapping here too, once the engine has confirmed the delete — a chain gone upstream must not keep
+  routing to the machine that lost it. **#355's ruling (comment 13434) says this route may yield, but
+  only when the conversation can be reconstructed**, and rules that reconstructability must be read
+  from the request in hand rather than from a history the router keeps. The reading was built first
+  (`chain_shadow_enabled`, §10); **the acting half is now built for the case the ruling approved without
+  a price** (`chain_rehome_enabled`, `true` by default): when the holder **cannot serve the turn at
+  all** — offline, switched off, its owner's account parked (#292), or #99's availability mode now
+  blocking the chain's model there — and the request's own body carries the conversation
+  (`chain_reconstructable` is a history shape), the id stops being a route. The turn goes to the
+  ordinary eligibility-and-scoring path and the ledger names the machine it left and which of those
+  three failures let it go (`chain_rehome_server_id`, `chain_rehome_reason`). `previous_response_id`
+  is not forwarded to the new engine, which never produced it, and the turn is re-recorded there, so
+  the chain stays on its new holder instead of bouncing back to a box that cannot answer.
+
+  Two things are deliberately **not** re-homed, both of them the ruling rather than caution. A body
+  that carries only its new turn plus the id — the bare string `input` a Responses client that trusts
+  the id sends — has nothing for a stranger machine to replay, so it keeps the hard route and the
+  `503 sticky_target_unavailable` that says what happened; moving it would put the conversation on a
+  machine that has to invent it. And a holder that is up but **busy** is not unavailable: queueing
+  behind it stays the cheaper choice until #414's measured hand-over price says otherwise, which is
+  the priced half #355 still does not have.
   **#476's ruling also settled a smaller question: a supplied parent counts as *evidence* for
   conversation identity (#514).** The route half above is unchanged by it. What changed is that a named
   parent is read once, before either routing branch runs, and its recorded conversation is allowed to
@@ -936,7 +950,8 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 33,658-character conversation told it was too small by a stranger's 81-character resident),
 `over-capacity`, `grace-elapsed` (the resident answered and did not come back within `conv_residency_grace_s`), `window-elapsed` (that conversation has already owned the machine for its whole run), `cap-spent` (its turn has been running past the hold cap without reporting a completion), `price`, or — since #473 item 2 — `hold-cap-reached` (**this caller's** hold ran the whole of `conv_residency_hold_cap_s` and it was admitted because it had paid it; kept apart from `cap-spent`, which reports the *resident's* stale in-flight claim, because the two answer about different requests). It records the first answer; a release part-way through a wait shows as a shorter wait instead — with this one exception, because an ending at the ceiling is the one outcome the wait figure cannot distinguish from a late release, and 22 holds in 24 h ran to it on the live fleet with nothing on the row. Null means residency was never asked, which is what keeps "not evaluated" apart from "asked and admitted". |
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
-| `chain_reconstructable`, `chain_replay_cost_ms`, `chain_alt_startable`, `chain_alt_count` | #355's chain-reconstructability shadow (`chain_shadow_enabled`, **`true` by default**), on a turn that continues a `previous_response_id` chain: what that request's **own body** carried (`turn-only` / `messages` / `messages+items` / `referenced`), what replaying it on a stranger machine would cost at `conv_prefill_ms_per_kchar`, and — only when the machine holding the chain cannot take the turn this instant — the best `startability` among the other machines this key may use that offer the chain's model, beside how many such machines there are. `chain_alt_count` 0 means asked and nobody else hosts the model; NULL means the holder could begin the turn, so nothing was being withheld (#66). The ruling's fourth fact, the wait on the pinned machine, gets no column: a chained turn has exactly one candidate, so `queue_wait_ms` on the same row **is** it. Records only — §5's hard route is untouched — and **no conversation content is stored**: the columns describe a body the router read and forgot, which is the privacy half of #355's ruling. |
+| `chain_reconstructable`, `chain_replay_cost_ms`, `chain_alt_startable`, `chain_alt_count` | #355's chain-reconstructability shadow (`chain_shadow_enabled`, **`true` by default**), on a turn that continues a `previous_response_id` chain: what that request's **own body** carried (`turn-only` / `messages` / `messages+items` / `referenced`), what replaying it on a stranger machine would cost at `conv_prefill_ms_per_kchar`, and — only when the machine holding the chain cannot take the turn this instant — the best `startability` among the other machines this key may use that offer the chain's model, beside how many such machines there are. `chain_alt_count` 0 means asked and nobody else hosts the model; NULL means the holder could begin the turn, so nothing was being withheld (#66). The ruling's fourth fact, the wait on the pinned machine, gets no column: a chained turn has exactly one candidate, so `queue_wait_ms` on the same row **is** it. Records only — the columns move nothing — and **no conversation content is stored**: the columns describe a body the router read and forgot, which is the privacy half of #355's ruling. |
+| `chain_rehome_server_id`, `chain_rehome_reason` | #355's **acting** pair (`chain_rehome_enabled`, **`true` by default**): which server a chained turn left, and which of the three ways that server could not serve the turn (`offline`, `owner_parked`, `availability` — `proxy/admission`'s own vocabulary) let it go. The first columns in this chain that record a rule carried out rather than a counterfactual considered, and the only way to tell a served chain that moved from one the pinned route held: a moved turn is *not* `pin_state` `sticky`, because it was chosen by the ordinary path, while `server_id` names the machine it landed on and `chain_replay_cost_ms` above prices the cold prefix it paid. NULL means the turn did not move — which on a served row reads "the holder took it", never "could not have". A bare id with no foreign key, as `flip_pinned_server_id` is: the row outlives the machine, and a chain that moved off a deleted server keeps naming it. The id is withheld from another account's row like the pin's is (#206); the reason word is the router's own decision and stays. |
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
 | `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
 | `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, `backlog_alt_startable` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. `backlog_alt_startable` (#397) says what this machine could have done with that waiter's model. Records only. |
@@ -1015,10 +1030,12 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   reversing #305's narrower boundary), and the shipped table carries the same authority as an
   origin's answer (#330).
 * **SPEC-E3.** A route verdict is one of three inputs — route, capability, load state (#305).
-* **SPEC-C1.** Sticky `previous_response_id` is a hard constraint; a pin is a preference (§5).
-  #355 ruled the sticky half may yield **only when the conversation can be reconstructed**, judged from
-  the request in hand and never from anything the router kept — and `chain_shadow_enabled` now records
-  that judgement per chained turn (§10) without acting on it.
+* **SPEC-C1.** A pin is a preference; sticky `previous_response_id` holds while its machine can take the
+  turn (§5). #355 ruled the sticky half may yield **only when the conversation can be reconstructed**,
+  judged from the request in hand and never from anything the router kept: `chain_shadow_enabled`
+  records that judgement per chained turn (§10), and `chain_rehome_enabled` acts on it for the one case
+  ruled without a price — a holder that cannot serve the turn at all. A body with nothing to replay, and
+  a holder that is merely busy, both stay pinned.
 * **SPEC-Q4.** No preemption of an in-flight request.
 * **SPEC-Q3.** A queue-timeout waiter is not retried on another server (§6) — and stays terminal
   **until #315**, because the caller has already paid that wait.
@@ -1353,6 +1370,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `pin_flip_shadow_enabled` | `true` | §10 — #352's displacement verdict, record-only |
 | `pin_flip_cooldown_s` | `90` | §12 — the window that would refuse to move a client twice |
 | `chain_shadow_enabled` | `true` | §5/§10 — #355: what a chained turn's own body carried, record-only |
+| `chain_rehome_enabled` | `true` | §5/§10 — #355's acting half: a chained turn whose holder cannot serve it at all continues elsewhere when its body carries the conversation; off restores the hard route and its 503 |
 | `model_evict_shadow_enabled` | `true` | §10 — #344's eviction verdict, record-only |
 | `warm_guard_enabled` | `true` | §7 — the gate, its cooldowns, its swap memories |
 | `warm_state_cache_s` | `2` | §7 — Tier 1's read freshness, and the load-wait poll cadence |

@@ -168,6 +168,16 @@ class Row:
     warm_wait_ms: int | None = None
     warm_wait_cost_ms: int | None = None
     warm_wait_drain_measured: bool | None = None
+    # #355: the body a chained turn carried, and the pair that says the ruling **acted** — the machine
+    # a chain left and why it could not serve the turn. Read with defaults like the optional columns
+    # above: a router older than #355 answers None, which reads "this build recorded nothing", not
+    # "no chain could move". `chain_reconstructable` is what lets the guard tell a chain death it is
+    # ruled to refuse (the body carried nothing to replay) from one it is ruled to move.
+    chain_reconstructable: str | None = None
+    chain_alt_count: int | None = None
+    chain_replay_cost_ms: int | None = None
+    chain_rehome_server_id: int | None = None
+    chain_rehome_reason: str | None = None
 
     @property
     def served(self) -> bool:
@@ -289,6 +299,14 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 warm_wait_spared_server_id=log.warm_wait_spared_server_id,
                 warm_wait_ms=log.warm_wait_ms, warm_wait_cost_ms=log.warm_wait_cost_ms,
                 warm_wait_drain_measured=log.warm_wait_drain_measured,
+                # #355: the body verdict, and the pair that says a chain moved. The ledger is again the
+                # only reader that sees the machine left — the listing view withholds it from another
+                # account's row, like the pin's.
+                chain_reconstructable=log.chain_reconstructable,
+                chain_alt_count=log.chain_alt_count,
+                chain_replay_cost_ms=log.chain_replay_cost_ms,
+                chain_rehome_server_id=log.chain_rehome_server_id,
+                chain_rehome_reason=log.chain_rehome_reason,
                 # The router's own housekeeping is not traffic: a pre-warm load would otherwise look
                 # like a caller that paid a load and waited for nothing.
                 router_work=log.error_class == "prewarm_load",
@@ -369,6 +387,15 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     warm_wait_ms=item.get("warm_wait_ms"),
                     warm_wait_cost_ms=item.get("warm_wait_cost_ms"),
                     warm_wait_drain_measured=item.get("warm_wait_drain_measured"),
+                    # #355's five, read like the rest: absent means "this build recorded nothing". The
+                    # reason word is what the check counts, and the listing always carries it; the
+                    # machine left is withheld from another account's row (#206), so the guard's
+                    # re-home count never depends on it.
+                    chain_reconstructable=item.get("chain_reconstructable"),
+                    chain_alt_count=item.get("chain_alt_count"),
+                    chain_replay_cost_ms=item.get("chain_replay_cost_ms"),
+                    chain_rehome_server_id=item.get("chain_rehome_server_id"),
+                    chain_rehome_reason=item.get("chain_rehome_reason"),
                 )
                 if row.router_work:
                     continue
@@ -1219,6 +1246,12 @@ def check_model_thrash(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: 
 
 
 # --------------------------------------------------------------------------- SPEC-C1
+# The two body shapes `routing/chain_shadow` says carry nothing to replay. #355's ruling lets a chain
+# move only when the conversation can be reconstructed from the request in hand, so a chain refused on
+# an unavailable holder with one of these on its row is the ruling working, not failing.
+_UNMOVABLE_BODIES = frozenset({"turn-only", "referenced"})
+
+
 def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     """SPEC-C1: a conversation keeps its prefix, and a chain survives the box it was built on.
 
@@ -1226,6 +1259,12 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     bought to protect a prefix, `residency_saved_ms` is the re-prefill it bought back, and the
     refusals named `sticky_target_unavailable` are conversations the router killed because the one
     machine holding their prefix was gone — which is precisely what ruling 3 forbids.
+
+    Since #355 that last count is no longer one thing. The router now re-homes a chained turn whose
+    holder cannot serve it at all, when the request body carries the conversation, so the window shows
+    three chain numbers instead of one: chains that moved and why, chains still refused because their
+    body had nothing to replay (the half the ruling keeps refused), and chains refused whose body the
+    row cannot speak about. Only the second and third are gaps, and only the third is unreadable.
 
     The cache half is readable from turn gaps: how long a conversation actually waits between
     turns decides whether a prefix can still be warm when it comes back. Chaining is only
@@ -1239,6 +1278,36 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     holds = [r for r in rows if (r.residency_wait_ms or 0) > 0]
     dead_chains = [r for r in rows if r.error_class == "sticky_target_unavailable"]
     unknown_chain = [r for r in rows if r.error_class == "previous_response_id_not_found"]
+    # #355 turned one refusal code into two outcomes, and the count has to split the same way or the
+    # window stops being readable. A `sticky_target_unavailable` whose body carried no history is the
+    # refusal the ruling *keeps*: there was nothing to replay, so the turn waited for the box holding
+    # its state and said so. A refusal whose body did carry history is the gap the ruling is written
+    # against — unless the fleet genuinely had nowhere to put it, which the guard cannot see from the
+    # refusal alone and so reports as unresolved rather than as fine.
+    unmovable_dead = [r for r in dead_chains if r.chain_reconstructable in _UNMOVABLE_BODIES]
+    movable_dead = [r for r in dead_chains
+                    if r.chain_reconstructable is not None and r.chain_reconstructable
+                    not in _UNMOVABLE_BODIES]
+    unreadable_dead = [r for r in dead_chains if r.chain_reconstructable is None]
+    # A replayable chain that still died has two very different readings, and `chain_alt_count` is the
+    # column that separates them: 0 means the guard's own answer is "no other server this key may use
+    # could have started this model", which is an availability fact about the fleet rather than a
+    # routing failure. Anything above 0 is the gap — a machine existed that could have taken the turn.
+    movable_nowhere = [r for r in movable_dead if (r.chain_alt_count or 0) == 0]
+    movable_elsewhere = [r for r in movable_dead if (r.chain_alt_count or 0) > 0]
+    # The acting half, counted by why the holder failed: `offline` is a box in maintenance,
+    # `owner_parked` an account switched off, `availability` an operator's model block. They want
+    # different fixes, and a single "chains moved" number would hide which one is happening.
+    rehomes = [r for r in rows if r.chain_rehome_reason]
+    rehome_reasons: dict[str, int] = {}
+    for r in rehomes:
+        rehome_reasons[r.chain_rehome_reason or "?"] = rehome_reasons.get(
+            r.chain_rehome_reason or "?", 0) + 1
+    # What the moves cost, from the same column that prices a replay whether or not one happened. This
+    # is an estimate of the re-prefill (`conv_prefill_ms_per_kchar`), not an engine's measurement, so it
+    # is reported beside its own name rather than as a latency.
+    rehome_cost = _pct([r for r in rehomes if r.chain_replay_cost_ms is not None],
+                       lambda r: r.chain_replay_cost_ms or 0)
     # §6.4's four states, counted rather than one of them picked out: `hit` is a request served by the
     # machine already pinned (the pin holding), `renewed` is a pin that moved (failover, expiry, or a
     # machine that could not take it), `created` is a first turn, `sticky` is a turn routed by
@@ -1256,14 +1325,14 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     for r in rows:
         if r.residency_declined_by:
             declined[r.residency_declined_by] = declined.get(r.residency_declined_by, 0) + 1
-    if not turns and not holds and not dead_chains:
+    if not turns and not holds and not dead_chains and not rehomes:
         return Check(
             spec="SPEC-C1", title="prefill thrash, and chains that outlive their box",
             ruling="`previous_response_id` is a hint, not a hard route; chains resume days later on "
                    "disk-backed caches (#386 ruling 3).",
-            how="residency holds and what they saved, chain-death refusals, and the gap between a "
-                "conversation's own turns against the load each resumption paid",
-            verdict=NODATA, summary="no conversation identity, holds or chain refusals in the window",
+            how="residency holds and what they saved, chains moved and chains refused, and the gap "
+                "between a conversation's own turns against the load each resumption paid",
+            verdict=NODATA, summary="no conversation identity, holds or chain decisions in the window",
             hints=["widen the window, or check that conversation telemetry is on"],
         )
     # Gaps between successive turns of one conversation, and the load window the resumption paid:
@@ -1294,6 +1363,18 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
         "credited_rows": sum(1 for r in rows if r.residency_saved_ms),
         "declined_by": declined,
         "dead_chain_refusals": len(dead_chains),
+        # The split #355 makes real: a chain refused because its body carried nothing to replay is the
+        # ruling holding, one refused though its body carried everything is the ruling failing, and a
+        # refusal with no body verdict on its row is a build too old to have recorded it. Only the
+        # middle one is a gap on its own; the last is a gap the window cannot read.
+        "chains_refused_nothing_to_replay": len(unmovable_dead),
+        "chains_refused_though_replayable": len(movable_dead),
+        "chains_refused_and_nothing_else_had_it": len(movable_nowhere),
+        "chains_refused_though_another_could_start": len(movable_elsewhere),
+        "chain_refusals_with_no_body_verdict": len(unreadable_dead),
+        "chains_re_homed": len(rehomes),
+        "re_home_reasons": rehome_reasons,
+        "re_home_replay_cost_ms": rehome_cost,
         "unknown_chain_refusals": len(unknown_chain),
         "pin_states": pin_states,
         "resumptions_paying_a_cold_load": len(paid_resume),
@@ -1301,9 +1382,27 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
                                           lambda r: r.warm_gate_ms or 0),
     }
     hints = []
-    if dead_chains:
-        hints.append(f"{len(dead_chains)} conversation(s) refused because the machine holding their "
-                     f"prefix was unavailable — ruling 3 says continue elsewhere instead")
+    if rehomes:
+        reasons = ", ".join(f"{k} {v}" for k, v in sorted(rehome_reasons.items()))
+        hints.append(f"{len(rehomes)} chained turn(s) continued on another machine because the one "
+                     f"holding their prefix could not serve them ({reasons}), at a median estimated "
+                     f"re-prefill of {rehome_cost['p50']} ms — #355's ruling acting. That price is the "
+                     f"modelled rate, not an engine's measurement, and it is what the priced half of "
+                     f"the rule has to be judged against")
+    if movable_elsewhere:
+        hints.append(f"{len(movable_elsewhere)} chain(s) carried their own conversation, another "
+                     f"server this key may use could have started the model, and the turn was still "
+                     f"refused — the gap ruling 3 is written against")
+    if movable_nowhere:
+        hints.append(f"{len(movable_nowhere)} replayable chain(s) died because no other server the key "
+                     f"may use could start the model: an availability fact about the fleet, not a "
+                     f"routing failure")
+    if unmovable_dead:
+        hints.append(f"{len(unmovable_dead)} chain(s) were refused because their body carried nothing "
+                     f"to replay — the half of #355 that stays pinned by choice, not a death to fix")
+    if unreadable_dead:
+        hints.append(f"{len(unreadable_dead)} chain refusal(s) name no body shape: written before "
+                     f"#355's columns, or by a build with `chain_shadow_enabled` off")
     if far and paid_resume:
         hints.append(f"{len(far)} turn(s) came back more than a minute later and {len(paid_resume)} "
                      f"paid a cold load window: a prefix that did not survive the gap")
@@ -1315,17 +1414,22 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     if pin_states.get("renewed"):
         hints.append(f"{pin_states['renewed']} turn(s) had a pin and were served elsewhere (§6.4 "
                      f"`renewed`): failover, expiry, or a pinned machine that could not take them")
-    verdict = GAP if dead_chains else (INFO if far else MATCH)
+    # Since #355 a chain death is only a gap when the turn could have been continued and was not. The
+    # other deaths are the ruling holding (nothing to replay) or a fact about the fleet (nothing else
+    # could start the model), and reporting either as a GAP would train a reader to ignore the check.
+    verdict = GAP if movable_elsewhere else (
+        INFO if (movable_dead or unreadable_dead or far) else MATCH)
     return Check(
         spec="SPEC-C1", title="prefill thrash, and chains that outlive their box",
         ruling="`previous_response_id` is a hint, not a hard route; chains resume days later on "
                "disk-backed caches (#386 ruling 3).",
-        how="residency holds against what they saved, chain-death refusals, and each conversation's "
-            "own turn gaps against the warm-gate window a resumption paid",
+        how="residency holds against what they saved, chains re-homed and chains refused and why, and "
+            "each conversation's own turn gaps against the warm-gate window a resumption paid",
         verdict=verdict,
         summary=(f"{len(holds)} hold(s) waited {metrics['hold_wait_ms']['p50']} ms median, "
                  f"{metrics['credited_rows']} row(s) credit {metrics['saved_ms_credited_rows']} ms of "
-                 f"re-prefill, {len(dead_chains)} chain(s) died on an unavailable prefix holder, and "
+                 f"re-prefill, {len(rehomes)} chain(s) re-homed off a holder that could not serve them "
+                 f"and {len(movable_elsewhere)} died though another machine could have taken them, and "
                  f"{len(far)} turn(s) resumed after more than a minute"
                  if turns else "no conversation turns to measure"),
         metrics=metrics, hints=hints,

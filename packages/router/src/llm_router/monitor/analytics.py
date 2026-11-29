@@ -2798,6 +2798,15 @@ def _request_row(
         "chain_replay_cost_ms": log.chain_replay_cost_ms,
         "chain_alt_startable": log.chain_alt_startable,
         "chain_alt_count": log.chain_alt_count,
+        # #355's acting pair: the machine this chained turn left and why it could not serve the turn.
+        # These two are the only way to tell a served chain that was re-homed from one the pinned route
+        # held, so a reader of this row can see the ruling act, and the cold re-prefill it paid is
+        # already above in `chain_replay_cost_ms`. NULL means the turn did not move. The machine is the
+        # caller's routing map — the box their own chain had been running on — so on another account's
+        # row it is withheld exactly as `flip_pinned_server_id` is (#206); the reason word is a fact
+        # about the router's decision, like `error_class`, and stays.
+        "chain_rehome_server_id": None if pinned_masked else log.chain_rehome_server_id,
+        "chain_rehome_reason": log.chain_rehome_reason,
         # #408: #165's Phase-1 conversation identity and Phase-2b residency shadow, surfaced for the
         # detail view. They were already written and already read by `thrash_report`, but only in
         # aggregate — nothing could answer "what did the router think about *this* request".

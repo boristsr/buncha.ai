@@ -671,15 +671,26 @@ class SimFleet:
 
     async def response(self, key_label: str, short_model: str, *, chain: str = "c",
                        turn: int = 1, previous_response_id: str | None = None,
-                       extra: dict | None = None) -> httpx.Response:
+                       history: bool = False, extra: dict | None = None) -> httpx.Response:
         """One `/v1/responses` turn, the surface that carries `previous_response_id`.
 
         SPEC-C1 is about that id, so this endpoint is the one the pinning rulings are tested
         through; `tests/test_routing_integration.py` uses the same surface for the same reason.
+
+        `history` decides which of the two body shapes #355's ruling splits chains by. Off sends the
+        turn as a bare string `input`, which is what a Responses client that trusts the id sends, and
+        which `routing/chain_shadow` classifies as `turn-only`: the conversation lives only on the
+        machine holding it, so nothing could be replayed elsewhere. On sends the whole exchange as a
+        list of message items, the shape that carries its own history and is therefore replayable by a
+        stranger machine. A test about whether a chain may move has to say which of the two it is
+        asking about, because the ruling answers them differently.
         """
         payload: dict[str, Any] = {
             "model": self.model(short_model),
-            "input": f"{chain}|{turn}",
+            "input": (
+                [{"role": "user", "content": f"{chain}|{k}"} for k in range(1, turn + 1)]
+                if history else f"{chain}|{turn}"
+            ),
         }
         if previous_response_id:
             payload["previous_response_id"] = previous_response_id
@@ -760,6 +771,20 @@ class SimFleet:
         a test that uses this, so the `served_by` an engine echoes is the name you take down.
         """
         await shutdown(self._engine_pairs[engine_name])
+
+    async def mark_unlive(self, server_name: str) -> None:
+        """Record one machine as degraded: what the router believes about it, not what it answers with.
+
+        `bring_down` stops the engine, and §5's eligibility does not notice. A direct server stays
+        live until a probe cycle marks it degraded (`monitor/health.py`, after
+        `health_failure_threshold` failed probes at `health_check_interval_s`), so a rig that only
+        shuts the process gets a connection failure on the old route instead of the routing decision
+        it meant to measure. Use this beside `bring_down` when the test is about what the router
+        *chooses* once it knows a box is gone — SPEC-C1's re-home is that decision.
+        """
+        from llm_router.models import ServerStatus
+        from llm_router.proxy.discovery import set_server_status
+        await set_server_status(self.server_ids[server_name], ServerStatus.degraded)
 
     async def restart_metrics(self) -> None:
         """Drop the process's routing memory the way a restart does.

@@ -480,10 +480,11 @@ refused one has refused the other.
 
 ## 6. Responses API state
 
-`previous_response_id` chains are hard-routed to the server that produced the response,
-overriding scoring and load balancing (§6.8). The router records `response_id → (server, key,
-model)` only — it never stores the response body — so retrieve, cancel, and delete work
-against the engine that owns the chain.
+`previous_response_id` routes to the server that produced the response, overriding scoring and load
+balancing **while that server can take the turn** (§6.8). The router records `response_id → (server,
+key, model)` only — it never stores the response body — so retrieve, cancel, and delete work against
+the engine that owns the chain. A turn the owning server cannot serve at all continues elsewhere when
+its own body carries the conversation; see the last bullet below (#355).
 
 - A chain is honored only when the follow-up names the **same model** — bare (`gpt-4`) or
   server-qualified to the owning server (`server/gpt-4`). A follow-up that requests a
@@ -495,9 +496,16 @@ against the engine that owns the chain.
 - Records are key-scoped. Another key asking for the same id gets 404 `response_not_found`,
   because confirming that an id exists under someone else's key would leak it.
 - `DELETE /v1/responses/{id}` drops the router's record as well, closing the chain.
-- If the owning server is offline: 503 `sticky_target_unavailable`. If the chain's model was
-  blocked on that server since (#99): 404 `model_not_found` — sticky routing never serves around
-  the availability control.
+- If the owning server cannot serve the turn at all — offline, switched off, its owner's account
+  parked, or the chain's model blocked on that server since (#99) — what happens depends on what
+  **this request's body** carries (#355). A body that resends its own history is a conversation
+  another machine can replay, so the turn continues on one that hosts the model, cold, chosen by the
+  ordinary routing rules; the id is not forwarded, because the new server never produced it, and the
+  next turn of the chain records there. A body carrying only a new turn plus the id has nothing to
+  replay, so it keeps the hard route: 503 `sticky_target_unavailable`, or 404 `model_not_found` when
+  the model is the thing blocked there. Sticky routing never serves around the availability control
+  either way — a re-homed turn resolves candidates under that same rule. `chain_rehome_enabled`
+  (default on) puts the hard route back for both shapes.
 
 Retrieving a model (`GET /v1/models/{model}`) is answered from the router's own catalog,
 which is what discovery read from the engine's `/v1/models`. It works for every advertised
@@ -531,7 +539,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `response_too_large` | 502 | The engine's answer is over `max_response_body_bytes`, so the router refuses it instead of holding it (#266, §3). Never a truncated body, and never a failover: the generation is already paid for and there is nothing left to relay, so the walk stops and the attempt row names that server. At the Messages door it renders as `500 api_error` with the same message, because that wire's vocabulary has no 502 slot (§10). On a realtime turn it arrives as an `error` event (§8). |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, owned by another key, or the caller has no credential at all (#208: a keyless request records no chain and may not continue one). |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. A keyless caller is refused every id (#208) — it owns none, and an id with no owner must not become readable by whoever guesses it. |
-| `sticky_target_unavailable` | 503 | The server that owns the response chain is offline. |
+| `sticky_target_unavailable` | 503 | The server that owns the response chain cannot take the turn — offline, switched off, or its owner's account parked (#292) — **and** this request has nothing to replay elsewhere (#355). A body that resends its own conversation continues on another machine that hosts the model instead of being refused, so this code now means "this chain cannot move", not "the chain's box is gone". Nothing was held open and no engine was reached, so the remedy is real: bring that server back, or send the history the holder no longer can. |
 | `queue_full` | 503 | The fleet-wide queue is at `queue_global_depth`, or this caller's credential already holds `queue_per_key_depth` waiters (#342). The per-server cap that used to be a third reason is **retired** (SPEC-R1, #393 comment 14939): once one queue feeds the machines, one box's line depth says nothing about the request. This is admission pressure, not a failure. `Retry-After` is a floored estimate of when a slot may open, not a constant (#362): the waiters ahead of this caller **at the bound that refused** — the fleet's line, or this key's share of it — times that server's recent mean served time, clamped to `[1, queue_wait_timeout_s]` — a hint longer than the router's own queue patience would only tell the client to give up. A busy slot with nothing queued ahead, or a machine with no served request yet, answers `1`, which is the floor the old hardcoded value always answered; nothing is invented for a server the router has not measured (#66). The Messages door relays the same header unchanged (#312). With more than one candidate the walk does **not** stop here (#314): a full queue cost nothing — no slot, no wait — so the request tries the next candidate, and only when every candidate that could have taken it is full does the caller get this 503, whose `Retry-After` is the soonest of those candidates' estimates, with the message saying that every candidate was full rather than blaming one machine the caller may not be able to see (#206). |
 | `queue_timeout` | 504 | A waiter still queued after `queue_wait_timeout_s` gives up. The same code covers both waits, plain and family-affinity-held (`routing/scheduler.py:478-490`). |
 | `server_offline` | 503 | The server went offline or degraded *while the request was queued*, so a waiter never dispatches into an engine that vanished mid-queue (`routing/scheduler.py:496-497`). |

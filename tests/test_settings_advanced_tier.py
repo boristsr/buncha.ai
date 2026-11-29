@@ -126,6 +126,10 @@ def test_the_switches_an_operator_may_need_stay_on_the_default_page():
         "health_check_interval_s", "health_failure_threshold", "request_log_retention_days",
         "log_level", "max_request_body_bytes", "anonymous_max_request_body_bytes",
         "response_state_ttl_s",
+        # #355's chain re-home: the one routing rule on the pin-displacement card that moves traffic, so
+        # its off switch is findable without opening anything. Its three shadows beside it stay demoted —
+        # they record a counterfactual and act on nothing.
+        "chain_rehome_enabled",
         "allow_private_engine_urls", "allow_public_signup",
     }
     assert stays & set(settings_catalog.ADVANCED_KEYS) == set()
@@ -209,6 +213,26 @@ def test_a_partially_demoted_group_keeps_its_card_and_splits_its_keys():
     assert _subhead("Warm-handoff guard") in html[start:]
     for key in ("warm_valid_s", "warm_probe_timeout_s", "warm_instant_failure_ms"):
         assert start < html.index(f'name="{key}"')
+
+
+def test_the_control_that_moves_a_chain_stays_on_the_page_beside_the_shadows_that_only_read():
+    """#355's re-home splits the pin-displacement card, and the split is the routing decision written
+    as markup.
+
+    The three instruments on that card answer "could this have gone elsewhere, and what would it have
+    cost" and change nothing, so they live in the collapsed card with the other researched constants.
+    Chain re-home is the fourth key on the same card, and it *does* change routing: a chain whose holder
+    cannot serve it now continues on another machine. So its off switch sits on the default page — an
+    operator who decides their chains must not move needs to find it in the same place they find the
+    warm guard's, not one expansion deep in a card whose heading says "shadow".
+    """
+    html = _page()
+    start, _end = _advanced(html)
+    assert "<h2>Pin displacement shadow</h2>" in html[:start]
+    assert 'name="chain_rehome_enabled"' in html[:start]
+    assert _subhead("Pin displacement shadow") in html[start:]
+    for key in ("pin_flip_shadow_enabled", "pin_flip_cooldown_s", "chain_shadow_enabled"):
+        assert start < html.index(f'name="{key}"'), f"{key} left the tier it belongs in"
 
 
 # --------------------------------------------------------------------------- the notification split (#251's answer)

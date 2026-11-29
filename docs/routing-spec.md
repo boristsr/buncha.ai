@@ -323,13 +323,21 @@ authored number by default.
 
 **Rule.** [SPEC-C1](routing-principles.md).
 **Status:** partial — the reading half #355's ruling asks for is built and records nothing but a shape
-(2026-11-27), as is #476's identity half (#514, 2026-11-29); contradicted on the hint half, and the moving
-half is not built.
-**Today.** `previous_response_id` is a hard route: `routing/displacement.py` states the chain is "out of
-scope and stays a hard constraint" — one candidate machine, `503 sticky_target_unavailable` when that server
-is offline or disabled (`proxy/router.py`), never a flip candidate. Resumability is bounded by `conv_ttl_s`
-(1800 s), not by what the engine's cache can still answer. The ruling answers #355: a chain may re-home, it
-must not fail, and **only when the conversation can be reconstructed** — judged from the request in hand.
+(2026-11-27), as is #476's identity half (#514, 2026-11-29), and the **forced** half of the move is now built
+(2026-11-29, maintainer-approved on #355); the priced half — moving a chain off a holder that is up but busy —
+is not, and stays gated on #414's measured hand-over price.
+**Today.** `previous_response_id` routes to the server that produced the response, and while that server can
+take the turn it is a hard route: one candidate machine, never a flip candidate. A holder that **cannot serve
+the turn at all** no longer refuses it: when `chain_rehome_enabled` is on and the request's own body carries
+the conversation, the id stops being a route and the turn takes the ordinary eligibility-and-scoring path
+(`proxy/router.py::_chain_rehome_forced`), re-recorded on its new holder so the chain stays there. Three holder
+failures qualify, in `proxy/admission`'s existing vocabulary — `offline` (gone or switched off),
+`owner_parked` (#292), `availability` (#99 now blocking the chain's model there) — and only those: an ownership
+400 or #64's capability denial is not a machine being unable to serve, and a holder that is merely **busy**
+keeps the queue, because that is where the ruling's price question lives. A body that carries nothing to replay
+keeps the hard route and `503 sticky_target_unavailable` regardless. `routing/displacement.py` still holds the
+chain out of flipping, which is a different question: no chain ever becomes someone else's flip candidate.
+Resumability is bounded by `conv_ttl_s` (1800 s), not by what the engine's cache can still answer.
 **What the ruling now makes readable.** `routing/chain_shadow.py` classifies a chained turn's body as
 `turn-only` / `messages` / `messages+items` / `referenced`, and `chain_shadow_enabled` (default on, on
 #352's pin-displacement card) records that shape on the row with three companions: what rebuilding the
@@ -338,9 +346,21 @@ holder cannot take the turn this instant — the best #397 startability among th
 use that offer the chain's model, beside how many such machines there are. `chain_alt_count` 0 is an
 answer ("asked, and nobody else hosts the model"); NULL is "not asked" (#66). Four columns rather than
 five: a chained turn has exactly one candidate, so the row's own `queue_wait_ms` **is** the wait on the
-machine holding the prefix. Nothing on the acting path reads any of it, §6.8's hard route is untouched, and
-**no conversation content is stored** — the columns describe a body the router read and immediately threw
-away, which is the privacy half of the ruling. The moving half waits on #411's hand-over price.
+machine holding the prefix. Nothing on the acting path read any of it when it was written, and **no
+conversation content is stored** — the columns describe a body the router read and immediately threw away,
+which is the privacy half of the ruling.
+**The forced half of the move is built (#355, 2026-11-29).** `chain_rehome_enabled` (default on) acts on the
+body verdict in exactly one situation, the one the maintainer approved without waiting for a price: the holder
+cannot take the turn at all. `proxy/router.py` catches the holder-unavailable refusal, asks `chain_replayable`
+of the body in hand, and on a yes lets the request fall through to normal routing — `previous_response_id`
+stripped, because the new engine never produced it, and the turn re-recorded there so the next turn follows the
+new holder rather than bouncing back to a box that cannot answer. The two `chain_rehome_*` columns are the
+first in this chain to record a rule **carried out** rather than a counterfactual considered: which server the
+turn left, and which of the three failures let it go. The same switch off restores the pre-#355 hard route and
+its 503, and `chain_reconstructable` still reads the body shape on that refusal, so the instrument keeps
+reporting a chain an operator chose not to move. What is still not built is the priced move — holder up,
+busy, and another machine cheaper — which needs #414 to say what a hand-over costs before the router is
+allowed to prefer it over queueing behind a live prefix.
 **Whether it stays a separate mechanism is ruled (#476, comment 15147, 2026-11-28): three records, one
 primitive.** The chain, the pin and a residency hold are three claims on a warm machine, keyed on three
 different objects — a response id the client named, a credential, and a conversation the router inferred —
@@ -359,11 +379,18 @@ asked for. Evidence only, mechanically: the residency planner is handed the fing
 record is read only for the key that owns it (#141).
 **Proves it.** `tests/test_design_thrash.py::test_a_chain_returns_to_the_machine_that_holds_its_prefix` —
 **green control** (the pin's purpose must not regress while the hard route is relaxed);
-`test_a_chain_moves_to_another_machine_when_its_prefix_holder_is_gone` — **xfail (SPEC-C1)**.
+`test_a_chain_that_carries_its_history_moves_when_its_prefix_holder_is_gone` — **green (#355)**: the box
+holding the chain is gone, the body carried its own history, and the follow-up is answered by the other machine,
+which then keeps the chain for turn 3, with the row naming the machine it left, the reason, and the cold
+re-prefill the move paid;
+`test_a_chain_that_carries_only_its_new_turn_waits_for_the_machine_that_holds_it` — **green (#355)**: the same
+gone box and a bare-string body is refused `503 sticky_target_unavailable`, which is the half of the ruling that
+stays refused and the proof the move is not a licence.
 The reading half: `tests/test_chain_shadow.py` — the four body shapes and the two pairs easy to confuse
 (`messages` against `messages+items`, a one-item list against a resent history), what may be priced and
-what must stay NULL, the ranking that aggregates another machine's ability, and three turns through the
-real router that record a chained turn and move it nowhere.
+what must stay NULL, the ranking that aggregates another machine's ability, and turns through the real router
+that record a chained turn, move what the ruling says to move, leave the rest where it was, and show
+`chain_rehome_enabled` off putting the hard route back while the shadow keeps reading the body.
 The identity half of #476's ruling (#514):
 `tests/test_design_parent_evidence.py::test_a_turn_carrying_only_its_new_turn_is_resolved_by_its_parent`
 (a body that says nothing about what it continues is resolved by the parent it named),
@@ -373,8 +400,11 @@ a string the caller typed — that is what "evidence, not proof" means mechanica
 conversation while the residency planner still holds the fingerprint's, read from the machinery's own
 `shadow_interrupt_id` rather than restated).
 Live:
-`scripts/queue_guard.py` SPEC-C1 — holds against what they saved, chain-death refusals, and turn gaps
-against the `warm_gate_ms` a resumption paid.
+`scripts/queue_guard.py` SPEC-C1 — holds against what they saved, chains re-homed and why, chains refused
+because their body carried nothing to replay against ones refused though another machine could have started the
+model, and turn gaps against the `warm_gate_ms` a resumption paid. Since #355 a chain death is a GAP only when
+the turn could have been continued and was not: reporting the ruled-against kind as a gap would train a reader
+to ignore the check.
 **Measured:** **info** — 101 holds, median 63.8 s, max 300.0 s, 4,527 s of re-prefill bought back on 516
 conversations; **0 `sticky_target_unavailable` refusals** in that window; 646 turns returned after more than
 a minute, of which 1 paid a cold load window. Pins are holding: 4,277 turns served by their pinned server
@@ -926,7 +956,7 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 | #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — making it bind turns a refusal the caller could have had into a queue wait |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |
-| #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered (comment 13434)**: option 2, yield only when the conversation can be reconstructed, judged from the request in hand and never from anything the router kept. The reading half is built; the moving half waits on #411's hand-over price |
+| #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered (comment 13434)**: option 2, yield only when the conversation can be reconstructed, judged from the request in hand and never from anything the router kept. The reading half and the **forced** move — holder unable to serve the turn at all — are built; what the ticket carries now is the priced swap off a holder that is up but busy, which needs #414 |
 | #413 | Benchmark at registration; a benchmark button | SPEC-S1, SPEC-M4: a persistent score and a measured score are two answers to the same question |
 | #431, #432, #435, #410 | Queue and admission shaping from earlier runs | SPEC-Q3, SPEC-R1, `routing.md` §6 |
 

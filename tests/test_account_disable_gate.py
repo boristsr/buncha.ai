@@ -1068,8 +1068,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # again — SPEC-Q2's blind spot can only be ruled on from a live fleet's numbers, so the instrument
     # has to be recording by default. It adds no behaviour either: `_prefer_startable`'s order is
     # #314's and this reads it, which is why it lands in the Advanced tier like the other shadows.
+    # #355's acting half takes it to (138, 114): one field, default **on**, and — unlike the shadows
+    # above — this one moves something, which is why it sits on its card rather than in the tier the
+    # record-only instruments share. It is the rollback handle for a routing rule that is now real.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (137, 113)
+    assert (fields, runtime) == (138, 114)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

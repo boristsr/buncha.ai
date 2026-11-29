@@ -133,7 +133,7 @@ from .eligibility import (
     resolve_candidates_full,
     route_absent_servers,
 )
-from .errors import OpenAIAPIError, fmt_cap
+from .errors import ChainHolderUnavailable, OpenAIAPIError, fmt_cap
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
@@ -476,6 +476,24 @@ class Choice:
     sm: ServerModel | None  # the candidate's model row (carries #150 generation defaults)
 
 
+@dataclass(frozen=True)
+class ChainRehome:
+    """SPEC-C1's acting half (#355): this chained turn continued somewhere other than its holder.
+
+    Two facts, both about the machine that is **gone**, because that is the only machine whose
+    behaviour this decision changed: which one it was, and which of the three ways it could not serve
+    the turn (`offline`, `owner_parked`, `availability`) is written on the row beside it. The machine
+    the turn landed on needs no field — `server_id` on the same row already names it.
+
+    A bare id, no foreign key, as with `flip_pinned_server_id`: the row outlives the server, and a
+    refusal or a re-home recorded against a machine later deleted must keep saying which one it was
+    rather than pointing at nothing.
+    """
+
+    server_id: int
+    reason: str
+
+
 @dataclass
 class _Ctx:
     principal: KeyPrincipal
@@ -567,12 +585,19 @@ class _Ctx:
     # the router already parsed and thrown away. The ruling is that a `previous_response_id` chain
     # may re-home only when the conversation can be reconstructed, and that reconstruction is judged
     # from the request in hand — never from a history the router kept. So this field describes the
-    # shape of a body, holds none of it, and changes nothing: §6.8's hard route is untouched and the
-    # moving half still waits on #411's hand-over price.
+    # shape of a body, holds none of it, and changes nothing. It is not the acting half: the forced
+    # move sits beside it as `chain_rehome` below, and the priced swap — holder up but busy — still
+    # waits on #414's measured hand-over price.
     #
     # None means the question was not asked — the switch off, or a turn that never named a
     # `previous_response_id` — which reads "not evaluated", never "this chain could not move" (#66).
     chain_shadow: ChainShadow | None = None
+    # SPEC-C1's acting half (#355): set when this chained turn continued on a machine other than the
+    # one holding its prefix, because that machine could not serve the turn at all and the body
+    # carried the conversation. Names the holder it left and the reason. None for every turn that ran
+    # the pinned route, for every non-chained turn, and for a chained turn that was refused instead —
+    # which reads "did not move", never "could not have".
+    chain_rehome: ChainRehome | None = None
     # #344 (#165's Phase 3) shadow eviction verdict for **this candidate**, evaluated where #333's
     # swap guard decides — the dispatch boundary at which the router either evicts a resident model
     # or declines to. `shadow_evict_model` is the resident a load of this candidate's model would
@@ -796,7 +821,11 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # so nothing was withheld and the question was not asked; a non-NULL pair on a served row
         # says the holder was busy and the turn went anyway, which is the shape #355's ruling would
         # act on. NULL on every non-chained row, which is not an answer about chains (#66).
-        **_chain_fields(ctx.chain_shadow),
+        #
+        # The two re-home columns are the same instrument after the ruling was acted on (#355): the
+        # row of a turn that continued cold elsewhere names the machine it left and why that machine
+        # could not serve, and `chain_replay_cost_ms` on the same row is the price the move paid.
+        **_chain_fields(ctx.chain_shadow, ctx.chain_rehome),
     })
     # The turn just ended on this (server, model) pair: tell the shadow planner, so its horizon
     # runs from a real completion and its turn-cost EMA comes from real served turns. Off is a
@@ -828,23 +857,38 @@ def _admission_note_of(trace: AdmissionTrace | None) -> str | None:
     return trace.render() if trace is not None else None
 
 
-def _chain_fields(shadow: ChainShadow | None) -> dict[str, object]:
-    """SPEC-C1's four ledger fields for one chained turn (#355 comment 13434), in one place.
+def _chain_fields(shadow: ChainShadow | None,
+                  rehome: ChainRehome | None = None) -> dict[str, object]:
+    """SPEC-C1's ledger fields for one chained turn (#355 comment 13434), in one place.
 
-    Both recorders need them — the row a served sticky dispatch wrote, and the `sticky_target_
-    unavailable` refusal that ended a chained turn before it reached an engine, which is the row
-    #355 is most read for. Defining the column names once keeps the two from drifting.
+    Both recorders need the four shadow fields — the row a served sticky dispatch wrote, and the
+    `sticky_target_unavailable` refusal that ended a chained turn before it reached an engine, which
+    is the row #355 is most read for. Defining the column names once keeps the two from drifting.
 
     No shadow is all four NULL when the switch was on: `chain_reconstructable` is answered from any
     body `chain_shadow.inspect` could classify, and the alternate pair goes NULL only when the
     machine holding the chain could take the turn itself, so nothing was being withheld (#66).
+
+    The two re-home fields are the acting half: whichever recorder passes one, that chained turn had
+    already been let go of the machine holding its prefix. A refusal row passes it only when the fleet
+    then had nowhere to put the turn — the pair is what keeps "the holder was gone and another box
+    answered" apart from "the holder was gone and nothing else could take it", and both are answers
+    #355's priced half has to be judged on.
     """
-    if shadow is None:
-        return {"chain_reconstructable": None, "chain_replay_cost_ms": None,
-                "chain_alt_startable": None, "chain_alt_count": None}
-    return {"chain_reconstructable": shadow.reconstructable,
-            "chain_replay_cost_ms": shadow.replay_cost_ms,
-            "chain_alt_startable": shadow.alt_startable, "chain_alt_count": shadow.alt_count}
+    fields: dict[str, object] = {
+        "chain_reconstructable": None, "chain_replay_cost_ms": None,
+        "chain_alt_startable": None, "chain_alt_count": None,
+        "chain_rehome_server_id": None, "chain_rehome_reason": None,
+    }
+    if shadow is not None:
+        fields["chain_reconstructable"] = shadow.reconstructable
+        fields["chain_replay_cost_ms"] = shadow.replay_cost_ms
+        fields["chain_alt_startable"] = shadow.alt_startable
+        fields["chain_alt_count"] = shadow.alt_count
+    if rehome is not None:
+        fields["chain_rehome_server_id"] = rehome.server_id
+        fields["chain_rehome_reason"] = rehome.reason
+    return fields
 
 
 def _backlog_fields(shadow: BacklogShadow | None) -> dict[str, object]:
@@ -880,6 +924,7 @@ def _record_refusal(
     shadow_lease_hold_ms: int | None = None, shadow_lease_wait_ms: int | None = None,
     shadow_lease_waiters: int | None = None, shadow_lease_age_ms: int | None = None,
     backlog_shadow: BacklogShadow | None = None, chain_shadow: ChainShadow | None = None,
+    chain_rehome: ChainRehome | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -984,9 +1029,12 @@ def _record_refusal(
         # #355: what this chained turn's body carried, what replaying it elsewhere would cost, and
         # how able the rest of this key's fleet was to start the chain's model — riding the refusal
         # that ended it, because "the machine holding my conversation cannot take my turn" is the row
-        # the ruling is read for. NULL on every request that never named a `previous_response_id`,
-        # which is not an answer about chains (#66).
-        **_chain_fields(chain_shadow),
+        # the ruling is read for. The two re-home fields ride the same row when the turn had already
+        # been let go of its holder and the fleet then had nowhere to put it: without them a reader
+        # sees an ordinary `model_unavailable` where the truth is "the chain moved and still could not
+        # be served", and the moving half of SPEC-C1 is measured from exactly that pair. NULL on every
+        # request that never named a `previous_response_id`, which is not an answer about chains (#66).
+        **_chain_fields(chain_shadow, chain_rehome),
     })
 
 
@@ -1662,6 +1710,49 @@ async def _shadow_chain(db: AsyncSession, principal: KeyPrincipal, payload: dict
                        alt_startable=alt_startable, alt_count=alt_count)
 
 
+def _chain_rehome_forced(payload: dict | None, exc: OpenAIAPIError,
+                         requested: str | None) -> str | None:
+    """SPEC-C1's forced half (#355): may this chained turn continue on another machine?
+
+    Returns the reason word to record (`offline`, `owner_parked`, `availability`) or None for "no".
+
+    Ruling 3 on #386 says `previous_response_id` is a hint, and #355 chose the option that makes it
+    one: the chain may move, but only when the conversation can be reconstructed, and that is decided
+    from the request in hand. The maintainer ruled on 2026-11-29 which half of that is approved without
+    #414's hand-over price: **this** half — the forced one, where the machine holding the prefix cannot
+    serve the turn at all, so the choice is refuse-or-answer-cold and no cost comparison is involved.
+    The priced swap (holder up, but busy, and moving looks cheaper) stays gated on #414.
+
+    Four conditions, all of them the ruling rather than preference:
+
+    * The refusal must name a holder that **cannot** take the turn. `ChainHolderUnavailable` is raised
+      for exactly those three causes; a 400 from the ownership check or from #64's capability denial
+      carries no cause and is not a forced case, because re-homing it would change a refusal the caller
+      was given a reason for.
+    * The body must carry the conversation (`routing/chain_shadow`'s `replayable`), which is the whole
+      of #355's option 2: `turn-only` and `referenced` have nothing to replay, so the turn keeps
+      waiting for the machine that holds its state, exactly as §6.8 always answered.
+    * The request must name a model. With no model in the body there is nothing to resolve elsewhere —
+      §6.8 inherits the chain's model *because* it is sending the turn to the machine that recorded it.
+      A model-less continuation of a dead chain stays refused rather than having a model invented for
+      it.
+    * `chain_rehome_enabled`, so a deployment can put §6.8's hard route back without a rollback.
+
+    Nothing here decides *where* the turn goes: returning a reason only lets the ordinary eligibility
+    and scoring path run, which is the same path a fresh request travels. That is what "re-homed, never
+    refused" costs — one cold re-prefill on a machine the fleet already picks.
+    """
+    if not get_settings().chain_rehome_enabled:
+        return None
+    cause = getattr(exc, "cause", None)
+    if not isinstance(cause, str) or not cause:
+        return None
+    if requested is None:
+        return None
+    body = chain_shadow.inspect(payload)
+    return cause if body is not None and body.replayable else None
+
+
 def _shadow_eviction(ctx: _Ctx, server: Server, wanted: str,
                      swap_reason: str) -> EvictionDecision | None:
     """#344 (#165's Phase 3): would pushing this machine's resident model out be worth the swap?
@@ -2032,23 +2123,34 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
         # #292: the machine behind this chain belongs to an account that may not route — the same
         # exclusion a fresh request gets, whether this turn continues the chain or only reads a
         # response from it. 503 stays honest: reactivating the owner brings the server back.
+        # #355: all three of these are "this machine cannot take this turn", which is the condition
+        # SPEC-C1's forced re-home reads. Named on the error rather than left to be inferred from the
+        # status code, because the caller has to be able to tell a box being rebooted from an account
+        # being parked from a model being blocked, and write the same word on the row.
+        gone_cause = OFFLINE
         if trace is not None and server is not None:
             # Two causes of the same 503, named apart because the fix is different: the machine is
             # down (#32/#33) or its owner's account is parked (#292). A chain whose server row is gone
             # has no id to name, so nothing is recorded.
-            trace.exclude(server.id, OWNER_PARKED if server.owner_id in inactive else OFFLINE)
-        raise OpenAIAPIError(
+            gone_cause = OWNER_PARKED if server.owner_id in inactive else OFFLINE
+            trace.exclude(server.id, gone_cause)
+        raise ChainHolderUnavailable(
             503, "The server that produced this response is currently unavailable",
-            "server_error", code="sticky_target_unavailable",
+            "server_error", cause=gone_cause, code="sticky_target_unavailable",
         )
     if not model_is_available(server, state.model):
-        # #99: the chain's model was blocked on this server after the chain was created —
-        # sticky routing must not serve around the availability control.
+        # #99: the chain's model was blocked on this server after the chain was created — sticky
+        # routing must not serve around the availability control, which means it must not send this
+        # turn to *this* machine. Whether the turn goes elsewhere is SPEC-C1's forced case (#355),
+        # and the re-home resolves candidates under the same availability rule, so the control binds
+        # wherever the turn lands. Named on the error so the row can say which of the three the holder
+        # failed for.
         if trace is not None:
             trace.exclude(server.id, AVAILABILITY)
-        raise OpenAIAPIError(
+        raise ChainHolderUnavailable(
             404, "The model of this response chain is no longer available on its server",
-            "invalid_request_error", code="model_not_found", param="model",
+            "invalid_request_error", cause=AVAILABILITY,
+            code="model_not_found", param="model",
         )
     # #150: prefer the persisted row — a synthetic one carries no stored generation defaults,
     # and a sticky turn must see the same defaults as the turn that opened the chain.
@@ -2283,6 +2385,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # A previous_response_id whose chain was built on a different model (or a different named
     # server) than the client now requests: honor the model choice and drop the chain.
     ignore_prev = False
+    # #355: set on the one path that re-homes a chain, so the row can name the machine it left.
+    chain_rehome: ChainRehome | None = None
     # #341: the hosts admission rules out on the way to this request, with the rule behind each one.
     # Created here — before eligibility has looked at anything — so a refusal raised on the sticky
     # branch, on resolution, or later in the walk can all render the same note. Nothing writes it on
@@ -2313,39 +2417,59 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 choices = await _sticky_choices(db, state, principal, requirements,
                                                 endpoint.protocol, trace=trace)
             except OpenAIAPIError as exc:
-                if exc.status >= 500 or exc.code == "capability_not_supported":
-                    # Either the chain's own server went offline (`sticky_target_unavailable`,
-                    # 503) or it refuses this request's capability (#64, 400). Both are
-                    # out-of-queue refusals the router answered before any engine attempt: one
-                    # null-server row, with the chain's model as `model_resolved` (#133).
-                    #
-                    # #355's shadow rides this row because it is the row the ruling is read for: the
-                    # machine holding the conversation cannot take the turn, so the alternate
-                    # question — what does this body carry, and could anyone else have started it —
-                    # is exactly what a reader wants next. The holder is by definition not startable
-                    # here, so `startable_now=False` is not an assumption but the refusal's own
-                    # meaning, and the alternates are read live rather than from a stale projection.
-                    _record_refusal(
-                        principal, logged_model, None, status=exc.status,
-                        error_class=exc.code or "server_error", model_resolved=state.model,
-                        request_priority=request_priority, identity=identity, streamed=stream,
-                        admission_note=_admission_note_of(trace),
-                        chain_shadow=await _shadow_chain(
-                            db, principal, payload, state.model, endpoint.protocol,
-                            server_id=state.server_id, startable_now=False,
-                            requirements=requirements),
-                    )
-                raise
-            sticky_route = True
-            # #355: the same three facts on the row of a chain turn that was *not* refused, taken
-            # before the walk costs anything, and priced from the body in hand rather than from
-            # `conv_chain_chars` — the conversation registry reads `messages`, which a
-            # `/v1/responses` body does not have, so a chained turn has never had a chain size.
-            chain_verdict = await _shadow_chain(
-                db, principal, payload, choices[0].model, endpoint.protocol,
-                server_id=choices[0].server.id,
-                startable_now=_can_start_now(choices[0].server, choices[0].sm, choices[0].model),
-                requirements=requirements)
+                reason = _chain_rehome_forced(payload, exc, requested)
+                if reason is None:
+                    if exc.status >= 500 or exc.code == "capability_not_supported":
+                        # Either the chain's own server went offline (`sticky_target_unavailable`,
+                        # 503) or it refuses this request's capability (#64, 400). Both are
+                        # out-of-queue refusals the router answered before any engine attempt: one
+                        # null-server row, with the chain's model as `model_resolved` (#133).
+                        #
+                        # #355's shadow rides this row because it is the row the ruling is read for: the
+                        # machine holding the conversation cannot take the turn, so the alternate
+                        # question — what does this body carry, and could anyone else have started it —
+                        # is exactly what a reader wants next. The holder is by definition not startable
+                        # here, so `startable_now=False` is not an assumption but the refusal's own
+                        # meaning, and the alternates are read live rather than from a stale projection.
+                        _record_refusal(
+                            principal, logged_model, None, status=exc.status,
+                            error_class=exc.code or "server_error", model_resolved=state.model,
+                            request_priority=request_priority, identity=identity, streamed=stream,
+                            admission_note=_admission_note_of(trace),
+                            chain_shadow=await _shadow_chain(
+                                db, principal, payload, state.model, endpoint.protocol,
+                                server_id=state.server_id, startable_now=False,
+                                requirements=requirements),
+                        )
+                    raise
+                # SPEC-C1's forced re-home (#355): the machine holding this chain's prefix cannot take
+                # the turn and the body carries the conversation, so the turn continues cold elsewhere
+                # rather than being refused. Nothing is chosen here — `choices` stays None and the
+                # ordinary eligibility-and-scoring path below picks the machine, which is the whole
+                # point of "a hint, not a hard route". `ignore_prev` drops the id from what is forwarded:
+                # the new engine never produced it, and sending it would only earn a rejection.
+                chain_rehome = ChainRehome(state.server_id, reason)
+                ignore_prev = True
+            if chain_rehome is None:
+                sticky_route = True
+                # #355: the same three facts on the row of a chain turn that was *not* refused, taken
+                # before the walk costs anything, and priced from the body in hand rather than from
+                # `conv_chain_chars` — the conversation registry reads `messages`, which a
+                # `/v1/responses` body does not have, so a chained turn has never had a chain size.
+                chain_verdict = await _shadow_chain(
+                    db, principal, payload, choices[0].model, endpoint.protocol,
+                    server_id=choices[0].server.id,
+                    startable_now=_can_start_now(choices[0].server, choices[0].sm, choices[0].model),
+                    requirements=requirements)
+            else:
+                # The re-homed turn's three facts are read against the machine it **left**, not the one
+                # it lands on: `alt_startable`/`alt_count` are the alternates that made the re-home
+                # possible, and `chain_replay_cost_ms` is what the cold prefix on the new machine costs.
+                # Same call and same `startable_now=False` the refusal path makes, because the holder's
+                # inability is the reason either answer was asked.
+                chain_verdict = await _shadow_chain(
+                    db, principal, payload, state.model, endpoint.protocol,
+                    server_id=state.server_id, startable_now=False, requirements=requirements)
         else:
             ignore_prev = True
 
@@ -2385,6 +2509,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             error_class=exc.code or "server_error",
                             request_priority=request_priority, identity=identity, streamed=stream,
                             admission_note=_admission_note_of(trace),
+                            # #355: a turn that had already been re-homed off its holder is refused here
+                            # for a fleet-wide reason, and the row has to say both halves — that it left
+                            # a machine that could not serve it, and that nothing else could start the
+                            # model either. Both are NULL on a request that never named a parent.
+                            chain_shadow=chain_verdict, chain_rehome=chain_rehome,
                         )
                     raise
         if cands is None and not count_estimate:
@@ -2419,7 +2548,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                conv_parent_verdict=identity.parent_verdict,
                conv_fingerprint_id=conv.conversation_id if conv else None,
                trace=trace,
-               chain_shadow=chain_verdict)
+               chain_shadow=chain_verdict, chain_rehome=chain_rehome)
     if count_estimate:
         # §9's answer for a fleet with no count route, taken before the walk because #327 excludes those
         # hosts at eligibility: the number is the router's own estimate and is marked as such, and the row

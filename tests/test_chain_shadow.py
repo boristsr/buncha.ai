@@ -1,4 +1,4 @@
-"""#355's shadow half: what a chained turn's **body** carries, recorded and never acted on.
+"""#355: what a chained turn's **body** carries, how that is read, and what the router may do with it.
 
 SPEC-C1 was ruled on 2026-11-25 (#355 comment 13434, option 2): a `previous_response_id` chain may
 resume on another machine, but **only when the conversation can be reconstructed**, and that test has
@@ -15,13 +15,16 @@ moved conversations that could not survive moving, so the instrument answers wit
 and keeps `messages` apart from `messages+items` on purpose.
 
 Records only, like the three shadows beside it (#315, #344, #352, #381): the four `chain_*` columns
-ride the row and §5's hard route is untouched. The moving half waits on #411's hand-over price, and
-`tests/test_design_thrash.py` keeps that xfail red.
+ride the row and the pinned route is untouched while the holder can serve the turn. #355 has since
+built the **acting** half for the one case the ruling approved without a price — a holder that cannot
+serve the turn at all — and that half is what the last test here switches off, because the shadow's
+value is that it says what a switch would have moved.
 
 Coverage, in the order the ledger needs it: the four body shapes and the two that are easy to confuse,
 what may be priced and what must stay NULL, the ordering that ranks another machine's ability, the
-NULL discipline on both the verdict and the schema, the knob, and three end-to-end turns through the
-real router that show the shadow reads a chained turn and moves nothing.
+NULL discipline on both the verdict and the schema, the two knobs, and four end-to-end turns through
+the real router that show the shadow reads a chained turn, moves what the ruling says to move, and
+leaves the rest where it was.
 """
 from __future__ import annotations
 
@@ -32,7 +35,8 @@ import pytest
 from llm_router import settings_catalog
 from llm_router.config import get_settings
 from llm_router.models import RequestLog
-from llm_router.proxy.router import _chain_fields
+from llm_router.proxy.errors import ChainHolderUnavailable, OpenAIAPIError
+from llm_router.proxy.router import ChainRehome, _chain_fields, _chain_rehome_forced
 from llm_router.routing import chain_shadow
 from llm_router.routing.startability import (
     START_HELD,
@@ -238,15 +242,20 @@ def test_the_alternate_read_carries_the_requests_own_capability_demand():
 
 
 # --------------------------------------------------------------------------- the ledger
-def test_the_four_columns_are_nullable_with_no_default():
+def test_the_ledger_columns_are_nullable_with_no_default():
     """An old row, or a non-chained row, or a switch off, all come back absent — never as a zero
     replay cost the shadow did not measure (#66).
+
+    The last two are the acting pair from #355's ruling. `chain_rehome_server_id` is an Integer with no
+    foreign key on purpose: the row outlives the server, and a chain that moved off a machine later
+    deleted must keep saying which one it left.
     """
     for name in ("chain_reconstructable", "chain_replay_cost_ms", "chain_alt_startable",
-                 "chain_alt_count"):
+                 "chain_alt_count", "chain_rehome_server_id", "chain_rehome_reason"):
         column = RequestLog.__table__.columns[name]
         assert column.nullable is True, name
         assert column.default is None and column.server_default is None, name
+    assert not RequestLog.__table__.columns["chain_rehome_server_id"].foreign_keys
 
 
 def test_no_verdict_maps_every_field_to_none_in_one_place():
@@ -254,16 +263,87 @@ def test_no_verdict_maps_every_field_to_none_in_one_place():
     disagree about which columns a non-question fills.
     """
     assert _chain_fields(None) == {"chain_reconstructable": None, "chain_replay_cost_ms": None,
-                                  "chain_alt_startable": None, "chain_alt_count": None}
+                                  "chain_alt_startable": None, "chain_alt_count": None,
+                                  "chain_rehome_server_id": None, "chain_rehome_reason": None}
     verdict = chain_shadow.ChainShadow(reconstructable="messages", replay_cost_ms=250,
                                        alt_startable=START_RESIDENT, alt_count=1)
     assert _chain_fields(verdict) == {"chain_reconstructable": "messages",
                                       "chain_replay_cost_ms": 250,
                                       "chain_alt_startable": START_RESIDENT,
-                                      "chain_alt_count": 1}
+                                      "chain_alt_count": 1,
+                                      "chain_rehome_server_id": None,
+                                      "chain_rehome_reason": None}
+    # The acting half rides beside the shadow half on the same row: the machine it left, the reason it
+    # could not serve, and — already in `chain_replay_cost_ms` — the price the move paid.
+    moved = _chain_fields(verdict, ChainRehome(server_id=7, reason="offline"))
+    assert moved["chain_rehome_server_id"] == 7 and moved["chain_rehome_reason"] == "offline"
+    assert moved["chain_replay_cost_ms"] == 250
 
 
-# --------------------------------------------------------------------------- the knob
+# --------------------------------------------------------------------------- the acting gate
+def test_only_a_holder_that_cannot_serve_the_turn_opens_the_re_home():
+    """The gate reads the holder's **cause**, not the status code, and three causes are not four refusals.
+
+    `offline`, `owner_parked` and `availability` are the three ways the machine holding a chain can be
+    unable to take this turn, and they are the three words the ledger column carries: a box being
+    rebooted, an account switched off, and an operator blocking the model are three different fixes, and
+    `sticky_target_unavailable` alone cannot tell the first two apart. The other two refusals the same
+    function raises are not the gate's business — the caller was given a reason for them, and moving the
+    turn would rewrite an answer the client already has.
+    """
+    replayable = {"model": "m1", "input": [_message("c|1"), _message("c|2")]}
+    for cause in ("offline", "owner_parked", "availability"):
+        exc = ChainHolderUnavailable(503, "the holder cannot take this turn", "server_error",
+                                     cause=cause, code="sticky_target_unavailable")
+        assert _chain_rehome_forced(replayable, exc, "m1") == cause, cause
+
+    for exc in (OpenAIAPIError(400, "this chain is not yours", "invalid_request_error",
+                               code="response_not_found"),
+                OpenAIAPIError(400, "this host has no such capability", "invalid_request_error",
+                               code="capability_not_supported")):
+        assert _chain_rehome_forced(replayable, exc, "m1") is None, exc.code
+
+    # Nothing to replay, and nothing to route elsewhere: both keep §6.8's own refusal rather than
+    # inventing a conversation or a model to continue.
+    gone = ChainHolderUnavailable(503, "the holder cannot take this turn", "server_error",
+                                  cause="offline", code="sticky_target_unavailable")
+    assert _chain_rehome_forced({"model": "m1", "input": "c|2"}, gone, "m1") is None
+    assert _chain_rehome_forced(replayable, gone, None) is None
+
+
+def test_the_switch_off_is_the_rollback_and_the_shadow_still_reads_the_body(monkeypatch) -> None:
+    """Off restores the hard route at the gate itself, without blinding the instrument.
+
+    A deployment that decides its chains must not move gets §6.8 back exactly; the shadow's columns are
+    computed separately, so the ledger still says what a turn *would* have been able to replay. That is
+    what lets the switch be judged from the rows a deployment already has.
+    """
+    monkeypatch.setattr(get_settings(), "chain_rehome_enabled", False)
+    exc = ChainHolderUnavailable(503, "the holder cannot take this turn", "server_error",
+                                 cause="offline", code="sticky_target_unavailable")
+    assert _chain_rehome_forced({"model": "m1",
+                                 "input": [_message("c|1"), _message("c|2")]}, exc, "m1") is None
+    assert chain_shadow.inspect({"model": "m1",
+                                 "input": [_message("c|1"), _message("c|2")]}).replayable
+
+
+def test_the_re_home_switch_is_runtime_editable_visible_and_default_on():
+    """On by default because the ruling is that a chain is re-homed and never refused, and **not**
+    demoted because it is the one control on this card that changes routing.
+
+    The three shadows beside it record a counterfactual and act on nothing, so their kill switches live
+    in the Advanced tier. This one is the handle an operator reaches for when moved chains turn out to
+    be wrong, and hiding it behind a collapsed card would make the rollback harder than the rule.
+    """
+    assert RUNTIME_SETTINGS["chain_rehome_enabled"] == (bool, None, None)
+    assert get_settings().chain_rehome_enabled is True
+    assert "chain_rehome_enabled" not in settings_catalog.ADVANCED_KEYS
+    pinflip = next(g for g in settings_catalog.ROUTING_GROUPS if g[0] == "pinflip")
+    assert "chain_rehome_enabled" in pinflip[3]
+    assert settings_catalog.SETTING_LABELS["chain_rehome_enabled"]
+    assert settings_catalog.SETTING_MEANINGS["chain_rehome_enabled"]
+
+
 def test_the_switch_is_runtime_editable_demoted_and_default_on():
     """On by default, because the ruling's evidence can only come from a live fleet and the fleet
     runs in a container nobody shells into; demoted because it is an instrument, not a knob.
@@ -415,3 +495,36 @@ async def test_the_switch_off_asks_nothing():
         for name in ("chain_reconstructable", "chain_replay_cost_ms", "chain_alt_startable",
                      "chain_alt_count"):
             assert getattr(rows[-1], name) is None, name
+
+
+async def test_the_re_home_switch_off_puts_the_hard_route_back():
+    """`chain_rehome_enabled=False` is the rollback, and the shadow keeps saying what it cost.
+
+    The same fleet, the same gone box, and a body that does carry its conversation — the exact shape
+    the moving half acts on. With the switch off the turn is refused the way §6.8 always refused it,
+    while `chain_reconstructable` still reads `messages` on that refusal: the instrument reports the
+    chain an operator chose not to move, which is the difference between a switch and a blindness
+    (#66). The re-home pair stays NULL, because nothing moved and "could have" is not a fact the
+    ledger is allowed to invent.
+    """
+    async with sim_fleet(**_two_box_fleet(chain_rehome_enabled=False)) as fleet:
+        first = await fleet.response("agent", "m1", chain="rehome-off", turn=1, history=True)
+        assert first.status_code == 200, first.text
+        home = first.json()["served_by"]
+        await fleet.bring_down(home)
+        await fleet.mark_unlive(home)
+
+        follow = await fleet.response("agent", "m1", chain="rehome-off", turn=2,
+                                      previous_response_id=first.json()["id"], history=True)
+        error = (follow.json().get("error") or {}) if follow.content else {}
+        assert follow.status_code == 503, (
+            f"the switch off did not restore the hard route: {follow.status_code} "
+            f"{error.get('code')} — {follow.text}"
+        )
+        assert error.get("code") == "sticky_target_unavailable", error
+
+        refusal = (await fleet.wait_rows(2))[-1]
+        assert refusal.chain_reconstructable == chain_shadow.BODY_MESSAGES, (
+            "the shadow stopped reading a chain the router refused to move")
+        assert refusal.chain_rehome_server_id is None and refusal.chain_rehome_reason is None, (
+            "a chain that was never moved reads in the ledger as if it had been")
