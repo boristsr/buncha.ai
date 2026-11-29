@@ -398,18 +398,40 @@ class HoldWait(NamedTuple):
     that abandoned a 300 s hold after 4 s spent 4 s, and the fleet's residency cost is the sum of
     those, not the sum of the ceilings.
 
-    `ended_by` names the reason the waiting stopped **when the waiting is what stopped it** — today
-    only `hold-cap-reached`, this caller's own ceiling. A pair that freed, and a caller that left,
-    are not declines of anything, and both are visible in the number alone. The ceiling is the one
-    ending a reader cannot recover from `residency_wait_ms` without guessing: on the live fleet 22
-    holds in 24 h ran to it with nothing written on the row, so
-    `scripts/queue_guard.py` SPEC-H1 inferred it from "wait >= 98 % of the cap" — a threshold on the
-    wrong clock, since the wait is measured from the first ask and the cap is what the caller spent,
-    so a slow event loop and a genuine ceiling read the same.
+    `ended_by` names the reason the waiting stopped **when the waiting is what stopped it**, and that is
+    `hold-cap-reached` alone: this caller's own ceiling. A pair that freed — whatever reason the planner
+    gave for letting the caller through — and a caller that left are not declines of anything, and both
+    are legible in `waited_ms`. The ceiling is the one ending a reader cannot recover from
+    `residency_wait_ms` without guessing: on the live fleet 22 holds in 24 h ran to it with nothing
+    written on the row, so `scripts/queue_guard.py` SPEC-H1 inferred it from "wait >= 98 % of the cap" —
+    a threshold on the wrong clock, since the wait is measured from the first ask and the cap is what the
+    caller spent, so a slow event loop and a genuine ceiling read the same.
+
+    #446 considered writing the planner's release reason here, and does not: `residency_declined_by`
+    answers "why was this caller not held", and a row that waited 5 s and then read `grace-elapsed` would
+    be saying two different things about one request under SPEC-H2's own nose. What #446 wants to know
+    about a wait it cannot see in that column arrives in its two own fields instead — the last answer
+    that actually imposed a wait, kept from wherever the waiting happened to stop:
+
+    * `bound_by` names **what bounded the wait** (`turn` / `window` / `grace` / `hold-cap`), which is the
+      difference between "the router knew how long this would take" and "nothing measured it". A row that
+      waited 300 s with `hold-cap` is a machine the residency rule could not price; the same row with
+      `grace` says the grace was configured past the ceiling.
+    * `pair_waiters` is how many other requests were standing for this machine and model at that
+      evaluation. This is what makes #446's ruling testable from the ledger: a cap-length hold with 0 is
+      the mechanism working against a patient caller, and with 3 is a queue being starved by a warm
+      prefix.
+
+    Taking the last wait-bearing answer rather than the first means the row describes the evaluation that
+    decided the tail of the wait the caller actually paid. A caller re-asks every `_HOLD_POLL_MS`, so
+    there is no single "the wait's bound", and the first answer's bound describes a situation that
+    stopped being true seconds in.
     """
 
     waited_ms: int
     ended_by: str | None = None
+    bound_by: str | None = None
+    pair_waiters: int | None = None
 
 
 async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
@@ -446,21 +468,36 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
     had a chance to release it (#446 is exactly that question, and 22 holds a day is not evidence
     either way until the row says which way it ended).
 
+    The other two fields are the last answer that **imposed** a wait — `bound_by` for what bounded it
+    and `pair_waiters` for who else was standing for the pair — recorded for the reasons `HoldWait`
+    gives, which are #446's whole instrument.
+
     `stand` (#473 item 1) is the caller's place in the queue, stamped here with the instant it will next
     re-ask. A machine holding its next slot for this waiter has no other way to know when the release it
     is waiting for is due, and #400's rule is that a deadline — not a coincidence — is what re-runs a
     held dispatcher.
     """
     started = time.monotonic()
+    bound_by: str | None = None
+    waiters: int | None = None
     while True:
         hold = ask()
         if hold is None or not hold.wait_ms:
-            return HoldWait(int((time.monotonic() - started) * 1000), None)
+            # Only the ceiling is an ending this column reports. A release carries its own reason
+            # (`grace-elapsed`, `window-elapsed`, `pair-contended`) and it is tempting to write it, but
+            # `residency_declined_by` answers "why was this caller not held", and a row that waited 5 s
+            # and then reads `grace-elapsed` says two things about one request. #446's information
+            # arrives instead in `bound_by` and `pair_waiters`, both of which describe a wait rather than
+            # pretending not to have happened.
+            return HoldWait(int((time.monotonic() - started) * 1000), None, bound_by, waiters)
+        # Only answers that put a wait in front of the caller have a bound to report; the count travels
+        # with them, so the two on the row are facts about one evaluation.
+        bound_by, waiters = hold.bound_by, hold.pair_waiters
         elapsed_ms = int((time.monotonic() - started) * 1000)
         if elapsed_ms >= cap_ms:
-            return HoldWait(elapsed_ms, HOLD_DECLINED_HOLD_CAP)
+            return HoldWait(elapsed_ms, HOLD_DECLINED_HOLD_CAP, bound_by, waiters)
         if disconnect_check is not None and await disconnect_check():
-            return HoldWait(int((time.monotonic() - started) * 1000), None)
+            return HoldWait(int((time.monotonic() - started) * 1000), None, bound_by, waiters)
         pause_ms = min(_HOLD_POLL_MS, cap_ms - elapsed_ms)
         if stand is not None:
             stand.reask_at = time.monotonic() + pause_ms / 1000.0
@@ -557,11 +594,19 @@ class _Ctx:
     # that was considered — and, since #473 item 2, the rule that *ended* one: a caller held to the
     # ceiling of its own patience answers `hold-cap-reached`, which is the only way a reader can tell
     # "the wait ran out" from "the pair freed late" without guessing at the wait figure.
-    # All three stay None when residency was never consulted, which keeps "not evaluated" distinct
+    # `residency_wait_bound` (#446) names **which rule produced the wait** — `turn`, `window`, `grace`,
+    # or `hold-cap` for "nothing measured bounds this, only the caller's ceiling does" — and is non-NULL
+    # exactly where a wait was imposed, so it never contradicts `residency_wait_ms`. `residency_pair_waiters`
+    # (#446) is how many requests other than this one and the pair's own owner were standing for the same
+    # machine and model at that evaluation; 0 and NULL are different answers and both are recorded: 0 is
+    # "this caller was alone behind the owner, so the full slice applied", NULL is "residency never asked".
+    # All five stay None when residency was never consulted, which keeps "not evaluated" distinct
     # from "evaluated and admitted" (#66).
     residency_wait_ms: int | None = None
     residency_saved_ms: int | None = None
     residency_declined_by: str | None = None
+    residency_wait_bound: str | None = None
+    residency_pair_waiters: int | None = None
     # #352 shadow displacement verdict for this attempt, evaluated at the same dispatch boundary as
     # the residency shadow above and for the same reason: the answer rides the log row and changes
     # nothing. All three stay None when no question was asked (shadow off, no pin, or the pinned
@@ -758,6 +803,12 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # pushed back twice by upper-tier traffic. NULL on every request that never reached the depth
         # bound, which is the common case and not a zero (#66).
         **_displacement_fields(ctx.queue_displacement),
+        # #446 (SPEC-H1): what bounded a residency hold, and how many others were standing for the same
+        # pair when it was decided. These two are what make a long hold a reading instead of an alarm —
+        # `residency_wait_ms` alone cannot tell "the owner's slice was still running" from "nothing
+        # measured this wait" from "a queue was starved by a warm prefix".
+        "residency_wait_bound": ctx.residency_wait_bound,
+        "residency_pair_waiters": ctx.residency_pair_waiters,
         # #211: the load window the gate spent on this attempt, so `queue_wait_ms + warm_gate_ms +
         # latency_ms` accounts for the client's wall time. This is the residual B13 could only reach by
         # joining an external client-side driver: on a JIT single-model host it is seconds, and the
@@ -2888,6 +2939,34 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         stand: ResidencyStand | None = None
         hold_wait: Callable[[], Awaitable[None]] | None = None
         if conv is not None and ch.model is not None and ch.server.residency_enabled:
+            def _pair_waiters() -> int:
+                """#446 (SPEC-H1): how many requests are standing for **this machine and this model**,
+                other than this one and the conversation that currently holds the pair.
+
+                Asked here rather than inside the planner because the queue is the scheduler's; the
+                planner is handed the fact, exactly as it is handed the pin table by `evict_verdict`.
+
+                Both exclusions matter and neither is a courtesy. The owner's own next turn is not
+                somebody being starved by the owner's turn — without this exclusion an agent loop would
+                shorten its own claim by queueing behind its own generation, and the mechanism would
+                fire against the traffic residency exists to serve. The caller is excluded because
+                `pair_waiters` has to be able to answer 0: the ruling's whole purpose for the count is
+                telling a hold with a real queue behind it from one without, and counting the asker
+                would make every held row at least 1 and the instrument blind.
+                """
+                sched = scheduler_registry.peek(ch.server.id)
+                if sched is None:
+                    return 0
+                # The id residency itself keeps — `note_dispatch` records `conv.conversation_id`, and
+                # the continuation check in `hold_before_dispatch` compares against it. Reading the
+                # ledger's resolved id here instead would exclude a conversation the pair has never
+                # heard of, and leave the owner counted as a waiter against itself.
+                exclude = {conv.conversation_id}
+                owner = residency_planner.resident_conv(ch.server.id, ch.model)
+                if owner is not None:
+                    exclude.add(owner)
+                return sched.pair_waiters(ch.model, exclude=frozenset(exclude))
+
             try:
                 hold = residency_planner.hold_before_dispatch(
                     ch.server.id,
@@ -2898,6 +2977,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # benefit that physically cannot exist. None stays "the engine said nothing" and
                     # declines nothing.
                     context_length=getattr(ch.sm, "context_length", None),
+                    # #446: whose claim this is being contested. Counted again on every re-ask, since
+                    # the line behind a pair is not the same line it was 250 ms ago.
+                    pair_waiters=_pair_waiters(),
                 )
             except Exception:  # never let a residency decision break a request
                 hold = None
@@ -2911,6 +2993,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # `residency_wait_ms`, the same spent-not-planned discipline the queue's wait follows.
                 ctx.residency_declined_by = hold.declined_by
                 ctx.residency_saved_ms = hold.saved_ms
+                # #446: how many others were standing for this pair, echoed from the planner's answer so
+                # the row's count and the row's bound are facts about the same evaluation. Set even when
+                # nothing was owed — a door decline with 4 requests behind it is a different situation
+                # from one with none, and "nobody else wanted this machine" is the answer that makes
+                # "holding here defended nothing" readable rather than assumed.
+                ctx.residency_pair_waiters = hold.pair_waiters
                 if hold.wait_ms:
                     # #473 item 1 (SPEC-F2): the caller takes its place in the queue **before** it pays the
                     # hold, and pays the hold while standing there. `ResidencyStand` is what the scheduler's
@@ -2944,6 +3032,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                 ch.model,
                                 conv,
                                 context_length=getattr(ch.sm, "context_length", None),
+                                # #446: re-counted every slice. This is where the ruling bites — a pair
+                                # that was uncontested when the wait began is not necessarily uncontested
+                                # 100 s later, and "while another conversation waits, the claim ends at
+                                # the floor or the grace" only holds if the count is live. The caller's
+                                # own entry is parked on this machine by now (#473 item 1), which is why
+                                # the exclusion is not decorative: without it every held caller would see
+                                # itself as contention and shorten its own hold to the floor.
+                                pair_waiters=_pair_waiters(),
                             )
                         except Exception:
                             return None
@@ -2965,6 +3061,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             stand=stand,
                         )
                         ctx.residency_wait_ms = held.waited_ms
+                        # #446: which rule bounded this wait, and how many others were standing for the
+                        # pair when that was decided. Both come from the last answer that imposed a wait,
+                        # so the two describe one evaluation rather than two moments. `bound_by` is what
+                        # turns `residency_wait_ms` into a reading: 300 s with `hold-cap` is a pair the
+                        # router could not price, 300 s with `grace` is a grace set past the ceiling, and
+                        # a short wait with `pair-contended` below it is the ruling working.
+                        ctx.residency_wait_bound = held.bound_by
+                        ctx.residency_pair_waiters = held.pair_waiters
                         # #473 item 2: the caller's own ceiling ended the hold, so the row says so. It can
                         # never overwrite a first-answer decline, because the planner returns a wait and a
                         # refusal never — every wait-bearing answer passes None for `declined_by` — so on a
@@ -3008,6 +3112,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # can tell one caller's waiting from the fleet's. A keyless caller (#208) arrives with
                 # key_id None and is not bounded — #342 left that case out rather than deciding it.
                 key_id=principal.key_id, waiting_bound=principal.waiting_bound,
+                # #446: this waiter's conversation, on the residency identity (`note_dispatch` keeps the
+                # same one). Nothing in the queue uses it; it is there so `pair_waiters` can tell whose
+                # waiter it is looking at, which is the only fact #446's ruling needs and the queue did
+                # not have.
+                conv_id=conv.conversation_id if conv is not None else None,
             )
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
             # instant a residency stand opened when there was one: #211's three windows are windows on a

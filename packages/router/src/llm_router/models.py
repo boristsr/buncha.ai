@@ -749,9 +749,24 @@ class RequestLog(SQLModel, table=True):
     # deployment with the
     # switch off, or a non-chat body — so "not evaluated" stays distinguishable from "evaluated and
     # admitted" (#66). `residency_saved_ms` is the re-prefill the hold was buying.
+    # `residency_wait_bound` (#446) names **which rule produced this row's wait**: `turn` for one
+    # measured turn of the conversation holding the pair, `window` for the rest of its ownership slice,
+    # `grace` for the rest of its think-gap, and `hold-cap` when nothing measured bounded it and only
+    # `conv_residency_hold_cap_s` did. Non-NULL exactly where a wait was imposed, so it never
+    # contradicts `residency_wait_ms`: 300 s with `hold-cap` is a pair the router could not price, 300 s
+    # with `grace` is a grace configured past the ceiling, and a short wait is a bound doing its job.
+    # `residency_pair_waiters` (#446) counts the requests standing for this same machine and model that
+    # are neither this caller nor the pair's own owner — the read that turns a cap-length hold from an
+    # alarm into a diagnosis, because a hold that ran to the ceiling while 3 waited is a queue being
+    # starved by a warm prefix and one that ran there with 0 is a hold the router could not bound. 0 is
+    # an answer ("this caller was alone behind the owner, so the full slice applied") and NULL is not
+    # (#66: residency never asked). Both columns are echoed from the planner's answer rather than
+    # reconstructed here, so the bound and the count on a row describe one evaluation.
     residency_wait_ms: int | None = None
     residency_saved_ms: int | None = None
     residency_declined_by: str | None = None
+    residency_wait_bound: str | None = None
+    residency_pair_waiters: int | None = None
     # Pin displacement shadow (#352), recorded at the dispatch boundary and never acted on: whether
     # holding this request on its pinned server is worth its cache, in the vocabulary
     # `routing/displacement` defines (`displaced` / `cooldown` / `load` / `no_alt` / `chain`).

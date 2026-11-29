@@ -26,6 +26,11 @@ Covered, in the order the risk sits:
   reply half is what bounds a fast monopolist a clock cannot see, and the floor is what stops a run of
   one slow exchange being ended by either half. Where a boundary fires under the floor, the run keeps
   the pair and the waiter is bounded by the owner's turn or grace — never by the ceiling.
+* **Contention ends the claim (#446).** While other requests are parked on the same machine and model,
+  the run yields at its floor rather than waiting for either half of its slice, and the row says which
+  bound produced the wait (`residency_wait_bound`) and how many were standing for the pair
+  (`residency_pair_waiters`), excluding the owner and the caller asking. The invented per-turn re-prefill
+  figure that used to price an unmeasured wait is gone: such a wait names its own ceiling.
 * **The wait is taken before `acquire_slot`, not inside one.** This is the placement the design rests
   on: a held caller occupies no engine, so a hold cannot manufacture the queue pressure its own cost
   side is measured against. Asserted against a busy single-slot machine, where the two placements
@@ -42,6 +47,7 @@ import contextlib
 import os
 import socket
 import time
+import uuid
 
 import httpx
 import pytest
@@ -69,17 +75,25 @@ from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.residency import (
     DECLINED_BY,
     DECLINED_BY_LEGACY,
+    HOLD_BOUND_CAP,
+    HOLD_BOUND_GRACE,
+    HOLD_BOUND_TURN,
+    HOLD_BOUND_WINDOW,
     HOLD_DECLINED_BELOW_FLOOR,
     HOLD_DECLINED_CAP_SPENT,
     HOLD_DECLINED_CAPACITY,
+    HOLD_DECLINED_CONTENDED,
     HOLD_DECLINED_GRACE,
     HOLD_DECLINED_HOLD_CAP,
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
     HOLD_DECLINED_WINDOW,
+    HOLD_WAIT_BOUNDS,
     ResidencyHold,
     residency_planner,
 )
+from llm_router.routing.scheduler import scheduler_registry
+from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, wait_scheduler
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -647,14 +661,17 @@ def test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_gra
         assert h.declined_by == HOLD_DECLINED_WINDOW
 
 
-def test_a_floor_held_run_bounds_its_waiter_by_the_owner_s_turn_not_the_ceiling():
+def test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling():
     """The same ruling read mid-message, where there is no grace to count down.
 
-    The honest bound here is the resident's own turn: its measured EMA where the planner has one, and a
-    re-prefill of its chain where it does not — the same two-case read the rest of the planner uses.
-    What must never happen is the floor answering with `conv_residency_hold_cap_s`: that is the number
-    #446's measurement exists to stop the router handing out, and a floor that spends a run's first
-    turns to make a waiter pay the fleet's worst case is not a floor, it is a penalty.
+    The honest bound here is the resident's own turn — **as measured**. What must never happen is the
+    floor answering with `conv_residency_hold_cap_s` as though it were a turn, and since #446 it also
+    must not answer with a re-prefill of the resident's chain dressed up as one: #441 found exactly
+    that substitution pinning 22 holds in 24 h to the 300 s ceiling on the live fleet, a 584 KB chain
+    pricing its own turn at 146 s. Where the router has no turn measurement for this conversation, the
+    row now says `hold-cap` — "nothing I measured bounds this, only the caller's ceiling does" — which
+    is the same wait figure the old estimate collapsed to, but readable instead of mistaken for a
+    quantity.
     """
     with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
                              conv_residency_slice_replies=1, conv_residency_slice_floor_replies=3)):
@@ -664,15 +681,191 @@ def test_a_floor_held_run_bounds_its_waiter_by_the_owner_s_turn_not_the_ceiling(
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_003.0)
         assert h is not None and h.declined_by is None and h.wait_ms == 1_000
+        assert h.bound_by == HOLD_BOUND_TURN
+        assert h.pair_waiters == 0
 
     with _planner(**_enforce(conv_residency_window_s=1, conv_residency_grace_s=8,
                              conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
-        # Unmeasured: no reply has completed, so 40,000 characters at the shipped 250 ms/kchar prices
-        # one turn at 10,000 ms. It is an estimate, it is the bound, and it is still not 300 s.
+        # Unmeasured: no reply has completed, so the router knows nothing about this conversation's turn
+        # length. 40,000 characters at the shipped 250 ms/kchar would have called that 10,000 ms — an
+        # estimate of a *prefill* handed back as a *turn*, which is the substitution #446 removes. The
+        # wait is the caller's ceiling, and `hold-cap` is what tells a reader it was never a measurement.
         residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
-        assert h is not None and h.declined_by is None and h.wait_ms == 10_000
+        assert h is not None and h.declined_by is None
+        assert h.wait_ms == 300_000, "no measurement in front of it: the caller's own ceiling"
+        assert h.bound_by == HOLD_BOUND_CAP
+
+
+# ------------------------------------------------------------------ contention ends the claim (#446)
+def test_a_contested_pair_ends_the_claim_at_its_floor_rather_than_its_slice():
+    """#446's ruling in one move: the queue, not the clock, ends the run.
+
+    Slice 8 replies, window 60 s, floor 3, and the run has had 3 of them — a run that has its floor but
+    has not touched either half of its slice. With nobody else asking, this arrival is told to wait the
+    remainder of the owner's grace, because defending a warm prefix from one patient caller is the entire
+    point of the mechanism and the ruling says the full window still applies. With one other request
+    standing for the same machine and model, the answer is *go now*: the claim ended at the floor the
+    instant the queue appeared, and the reason the row carries is `pair-contended`, not
+    `window-elapsed`, because the clock had nothing to do with it.
+    """
+    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
+                             conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
+        _run_turns(3, start=1_000.0)  # 3 replies at 1 s each with 1 s gaps: floor met, slice intact
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_007.0)
+        # The last reply completed at 1_005 and the grace is 8 s, so 6 s of the owner's think-gap is
+        # what stands between this caller and the pair.
+        assert h is not None and h.wait_ms == 6_000, "uncontested: grace still bounds this claim"
+        assert h.bound_by == HOLD_BOUND_GRACE
+        assert h.pair_waiters == 0, "asked with an empty line: the row says so, not NULL"
+
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW,
+            pair_waiters=1, now=1_007.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_CONTENDED
+        assert h.pair_waiters == 1, "the count that ended the claim is on the answer that ended it"
+
+
+def test_contention_does_not_shorten_a_run_the_floor_says_keeps_the_pair():
+    """The floor is unchanged by the queue: #446 moves *when a held claim ends*, not who may hold one.
+
+    One reply against a floor of 3 is a run the ruling says must not be cut off, and five other
+    conversations wanting the machine does not change that — a conversation that has been given one
+    exchange has nothing warm yet to starve anybody with. What the count does is appear on the answer,
+    so a reader of a 7-second wait can see it was paid for a claim that had not yet earned its floor,
+    rather than guessing at a queue the row never recorded.
+    """
+    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
+                             conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
+        _run_turns(1, start=1_000.0)  # one reply: floor not reached
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW,
+            pair_waiters=5, now=1_002.0)
+        assert h is not None and h.declined_by is None, "under the floor, the claim stands"
+        assert h.wait_ms == 7_000 and h.bound_by == HOLD_BOUND_GRACE
+        assert h.pair_waiters == 5
+
+
+def test_a_boundary_the_clock_already_ran_is_still_recorded_as_the_clocks():
+    """Contention is the third boundary, and it does not rewrite a boundary that had already fired.
+
+    The run is past its window when the queue shows up. Saying `pair-contended` there would report a
+    queue pushing out a run that was on its way out anyway, and a reader counting contentions to judge
+    the ruling would be counting releases the mechanism would have made regardless. `window-elapsed`
+    stays the ending; the count the row carries is where the queue is visible.
+    """
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
+        _run_turns(3, start=1_000.0)  # 6 s of ownership against a 2 s window, 3 replies
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW,
+            pair_waiters=3, now=1_007.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_WINDOW, "the clock fired first and owns the ending"
+        assert h.pair_waiters == 3
+
+
+def test_the_count_on_an_answer_is_the_count_it_was_given_and_nothing_before_it():
+    """The echo has to distinguish "asked, nobody waiting" from "never got as far as asking" (#66).
+
+    `pair_waiters` is the fact #446's whole reading rests on, so a wrong NULL would hide a queue and a
+    wrong 0 would invent an empty one. The answers that stop before the contention question — nothing
+    resident, the resident's own continuation, a resident too small to defend, a prefix that cannot fit
+    the reported window — carry NULL, because the count was never taken. `0` is reserved for an answer
+    that did take it and found the line empty, which is the answer that justifies a full-slice hold.
+    """
+    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8)):
+        # Nothing resident: the question was never reached.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, pair_waiters=4, now=1_000.0)
+        assert h is not None and h.wait_ms is None and h.declined_by is None
+        assert h.pair_waiters is None
+
+        # A resident below the floor: refused before the count mattered, however long the line is.
+        _run_turns(1, "big", chars=10, start=1_000.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, pair_waiters=4, now=1_003.0)
+        assert h is not None and h.declined_by == HOLD_DECLINED_RESIDENT_BELOW_FLOOR
+        assert h.pair_waiters is None
+
+        # The resident's own next turn: a continuation is not contention with itself.
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("big", 40_000), context_length=_CTX_WINDOW, pair_waiters=4, now=1_004.0)
+        assert h is not None and h.wait_ms is None and h.declined_by is None
+        assert h.pair_waiters is None
+
+
+def test_the_planner_can_say_who_holds_a_pair():
+    """`resident_conv` is the one fact the acting path needs to ask the queue its #446 question.
+
+    The acting path must not count the pair's own owner as a waiter being starved by that same owner —
+    an agent loop's next turn is the traffic residency exists to serve — and the queue has no idea who
+    holds anything. So the planner exposes exactly this, and no more: the id, or None when there is no
+    resident worth waiting behind, including for a pair whose cache `#165`'s idle expiry says is gone.
+    """
+    with _planner(**_enforce(conv_ttl_s=1_800)):
+        assert residency_planner.resident_conv(1, "m", now=1_000.0) is None, \
+            "nothing resident, nothing to exclude"
+        _run_turns(1, "big", start=1_000.0)  # last completion at 1_001
+        assert residency_planner.resident_conv(1, "m", now=1_002.0) == "big"
+        # The other half, one idle-expiry later: a pair whose cache is gone is not a resident for either
+        # question. Excluding a conversation the planner has already forgotten would be excluding nobody,
+        # and the count would read "the owner is waiting on itself" for a machine anybody may take.
+        assert residency_planner.resident_conv(1, "m", now=1_002.0 + 1_801.0) is None
+        assert residency_planner.resident_conv(1, "m", now=1_002.0 + 1_802.0) is None
+
+
+async def test_the_contention_count_is_this_machines_line_less_the_owner_and_the_asker():
+    """#446's count is a queue fact, and two of the people standing there must not be in it.
+
+    The ruling says contention ends a claim, so the number has to be able to answer **0**: a long hold
+    with nobody behind it is the mechanism working, and a count that could not say so would read every
+    cap-length hold as the fault. Two exclusions make that true, and each is a different mistake if
+    left in:
+
+    * the pair's **own owner**, waiting for its next turn, is not contention with itself. An agent loop
+      queues behind its own generation constantly, so counting it would have the rule fire against
+      exactly the traffic residency exists to serve;
+    * the **caller asking** is not contention either — it is the same request the question is about, and
+      including it makes every held row read at least 1.
+
+    The waiters are parked for real (`acquire_slot`, a queue entry, a future) rather than hand-built,
+    because this is the population the acting path will read under load. A waiter with no conversation
+    identity is counted as somebody else: it is a live request for this model on this machine, and not
+    counting it would hide contention from the traffic that most needs the yield.
+    """
+    uid = uuid.uuid4().hex[:8]
+    admin = await admin_id()
+    server = await bare_server(admin, f"spech1-{uid}", max_concurrent=1)
+    sched = scheduler_registry.get(server)
+    assert sched.try_acquire("m"), "the slot must be busy so every arrival queues"
+    try:
+        owner_next = await park_waiter(server, user_id=admin, rank=5, tag="owner-next", model="m",
+                                       conv_id="owner")
+        stranger = await park_waiter(server, user_id=2, rank=6, tag="stranger", model="m",
+                                     conv_id="stranger")
+        keyless = await park_waiter(server, user_id=None, rank=9, tag="keyless", model="m")
+        asker = await park_waiter(server, user_id=2, rank=7, tag="asker", model="m", conv_id="asker")
+        await wait_scheduler(server.id, lambda s: s.queued == 4, message="four waiters parked")
+
+        # The population first: everyone standing for this machine and model, nobody excluded.
+        assert sched.pair_waiters("m", exclude=frozenset()) == 4
+        # The acting path's question — the caller's own id, plus the conversation the planner says holds
+        # the pair. Both leave, and the two that remain are real contention.
+        assert sched.pair_waiters("m", exclude=frozenset({"owner", "asker"})) == 2, (
+            "#446: counting the owner's next turn or the caller itself leaves no held row able to read "
+            "0, which is the whole point of the column — telling a cap-length hold with a queue behind "
+            "it from one with nobody behind it")
+        # A conversation with no identity is still somebody: excluded only when named.
+        assert sched.pair_waiters("m", exclude=frozenset({"owner", "stranger", "asker"})) == 1
+        # And a pair nothing is standing for has no contention, whichever ids are excluded.
+        assert sched.pair_waiters("other-model", exclude=frozenset()) == 0
+        await drop_waiters(owner_next, stranger, keyless, asker)
+    finally:
+        scheduler_registry.drop(server.id)
 
 
 def test_the_slice_counts_turns_that_reached_the_engine_not_only_answers():

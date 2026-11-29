@@ -10,6 +10,12 @@
   decision 2 requires (`NULL` = no gate on this attempt, `0` = the gate ran and the model was resident);
 * `GET /analytics/requests` carries the field on every row, so a cost model can sum the three
   consecutive windows — queue wait, load window, engine time — instead of pricing a swap at zero.
+
+The file has since become where the ledger's **column migrations** are pinned: the single-head chain check
+names whichever revision is head today, and #446's two residency columns (`residency_wait_bound`,
+`residency_pair_waiters`) are held to the same discipline as the gate window above — nullable with no
+default, a batch ALTER an older row survives as NULL through, and the same `0`-against-NULL difference
+carried into the admin listing that `scripts/queue_guard.py` reads its SPEC-H1 verdict from.
 """
 from __future__ import annotations
 
@@ -181,7 +187,15 @@ CHAIN_REHOME_REVISION = "c4f9a2e6b7d1"
 # free slot or queued below the bound was never asked either question, and writing 0 would make
 # "not asked" and "asked and nothing happened" the same number (#66).
 DISPLACEMENT_REVISION = "d7a4c9f2e8b3"
-HEAD_REVISION = DISPLACEMENT_REVISION
+# #446's two nullable `requestlog` columns — `residency_wait_bound`, `residency_pair_waiters`. They are
+# the first pair that describe a residency hold *from the inside*: until now a row said how long a
+# caller was held and, since #473 item 2, how the holding ended, but nothing said whether anything
+# shorter than the ceiling was ever in front of it, nor whether anyone else was waiting for the pair.
+# Nullable like every instrument before them: a request residency never evaluated was never asked either
+# question, and 0 on the count is an answer ("alone behind the owner") that NULL must not imitate (#66).
+HOLD_BOUND_REVISION = "e8b3d5a1c9f4"
+HOLD_BOUND_REVISION_FILE = "e8b3d5a1c9f4_residency_wait_bound_columns.py"
+HEAD_REVISION = HOLD_BOUND_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -344,6 +358,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#355's re-home columns did not extend #514's revision"
     assert revisions[DISPLACEMENT_REVISION] == CHAIN_REHOME_REVISION, \
         "#513's displacement columns did not extend #355's revision"
+    assert revisions[HOLD_BOUND_REVISION] == DISPLACEMENT_REVISION, \
+        "#446's residency bound columns did not extend #513's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
@@ -398,7 +414,145 @@ def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tm
     engine.dispose()
 
 
+# --------------------------------------------------------------------------- #446's two residency columns
+def test_the_residency_bound_columns_are_nullable_with_no_default():
+    """"Never asked" and "asked, and nobody else was waiting" are two different facts (#66).
+
+    `residency_pair_waiters` is the column where the difference carries the whole verdict: `0` is the case
+    the ruling says is *right* — the caller stood alone behind one owner, so the full slice applies — while
+    NULL means residency never reached the contention question (nothing resident, a continuation, the
+    resident below the floor, the global switch off). A default of `0` would read every non-residency row
+    in the ledger as a fleet with no traffic waiting, which is the opposite of what the column is for.
+    """
+    for name in ("residency_wait_bound", "residency_pair_waiters"):
+        column = models.RequestLog.__table__.columns[name]
+        assert column.nullable is True, name
+        assert column.default is None and column.server_default is None, name
+
+
+def test_a_database_written_before_the_residency_columns_upgrades_to_rows_that_read_null(tmp_path):
+    """Round trip on #446's own operation: a `requestlog` with neither column.
+
+    Same reason the #211 round trip above exists — the migration is a batch ALTER, so the case that matters
+    is a schema that predates it: an old row must come back as absent rather than as a `0` waiters or an
+    empty bound the engine never wrote, and a new row must be able to store the meaningful `0`.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "hold_bound_migration", os.path.join(VERSIONS_DIR, HOLD_BOUND_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'hold-ledger.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("residency_wait_ms", Integer, nullable=True),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(id=1, model_requested="old/row", status=200,
+                                            residency_wait_ms=4_500))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("requestlog")}
+        for name in ("residency_wait_bound", "residency_pair_waiters"):
+            assert name in columns, f"{name} missing after the migration"
+            assert columns[name]["nullable"] is True, f"{name} is NOT NULL"
+        row = conn.execute(sa.text(
+            "SELECT residency_wait_bound, residency_pair_waiters FROM requestlog WHERE id = 1"
+        )).one()
+        assert row == (None, None), f"an older row read as an answer it never gave: {row}"
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, residency_wait_bound,"
+            " residency_pair_waiters) VALUES (2, 'new/row', 200, 'grace', 0)"
+        ))
+        conn.commit()
+        assert conn.execute(sa.text(
+            "SELECT residency_wait_bound, residency_pair_waiters FROM requestlog WHERE id = 2"
+        )).one() == ("grace", 0), "an uncontested pair's 0 is not distinguishable from absent"
+    engine.dispose()
+
+
 # --------------------------------------------------------------------------- the surfaces that read it
+def _seed_hold_rows() -> dict[str, str]:
+    """Three rows under one dedicated key, in the three shapes #446 could not tell apart before it.
+
+    * **never asked** (`NULL` on both): residency did not evaluate this arrival, so there was no wait to
+      bound and nobody to count;
+    * **alone** (`0` waiters, `grace`): the caller waited behind one owner that had nobody else asking, so
+      the full slice applied and the wait was the think-gap — the mechanism working;
+    * **contended** (3 waiters, `hold-cap`): the same pair with a line behind the caller, and the wait ran
+      to the ceiling — which on the old ledger is the same number and the same nothing-written as a hold
+      nobody was starved by.
+
+    The three share every other timing column so the only differences between the rendered rows are the
+    two new ones.
+    """
+    tag = uuid.uuid4().hex[:10]
+    models_by_shape = {
+        "unasked": f"hold-unasked-{tag}",
+        "alone": f"hold-alone-{tag}",
+        "contended": f"hold-contended-{tag}",
+    }
+    shapes = {
+        "unasked": (None, None, None),
+        "alone": (63_000, "grace", 0),
+        "contended": (300_000, "hold-cap", 3),
+    }
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(
+                select(User).where(User.username == ADMIN_USER)
+            )).first()
+            if admin is None:
+                admin = User(
+                    username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True
+                )
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+            else:
+                await session.refresh(admin)
+            key = ClientKey(
+                user_id=admin.id, name=f"hold-key-{tag}",
+                key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-hold",
+            )
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+            common = {
+                "user_id": admin.id, "key_id": key.id, "status": 200,
+                "latency_ms": 222, "ttft_ms": 11, "queue_wait_ms": 5,
+            }
+            for shape, (wait_ms, bound, waiters) in shapes.items():
+                session.add(RequestLog(
+                    ts=utcnow(), model_requested=models_by_shape[shape],
+                    model_resolved=models_by_shape[shape],
+                    prompt_tokens=1, completion_tokens=1,
+                    residency_wait_ms=wait_ms, residency_wait_bound=bound,
+                    residency_pair_waiters=waiters,
+                    **common,
+                ))
+            await session.commit()
+
+    asyncio.run(_go())
+    return models_by_shape
+
+
 def test_the_request_page_shows_no_gate_and_a_resident_model_differently():
     rows = _seed_gate_rows()
     with TestClient(app) as c:
@@ -428,3 +582,36 @@ def test_the_analytics_api_carries_the_window_on_every_row():
     # The three windows the ticket made additive are all present on the same row.
     row = by_model[rows["load"]]
     assert (row["queue_wait_ms"], row["latency_ms"]) == (5, 222)
+
+
+def test_the_requests_listing_keeps_which_bound_ran_apart_from_who_was_waiting():
+    """#446's live check is read from this endpoint, so a `0` that arrives as absent is a false pass.
+
+    `scripts/queue_guard.py`'s SPEC-H1 check splits cap-length holds by the waiter count: waiters present
+    means the residency rule held a queue off longer than the ruling allows, waiters absent means it
+    defended a warm prefix from one patient caller, which is what the mechanism is for. Both readings come
+    from these two fields on this listing, so the shape that matters is the one between `alone` and
+    `contended` — same ceiling, same wait, different verdict — and the shape that must not collapse is `0`
+    against NULL, because a listing that turned "nobody waiting" into "nothing recorded" would let a
+    contested fleet report the guard's *nodata* answer instead of its gap answer.
+    """
+    rows = _seed_hold_rows()
+    with TestClient(app) as c:
+        _login(c)
+        payload = c.get("/admin/api/v1/analytics/requests?window=1&limit=500").json()
+
+    by_model = {row["model"]: row for row in payload}
+    assert set(rows.values()) <= set(by_model), "a seeded hold row is missing from the listing"
+    assert (by_model[rows["unasked"]]["residency_wait_bound"],
+            by_model[rows["unasked"]]["residency_pair_waiters"]) == (None, None)
+    assert (by_model[rows["alone"]]["residency_wait_bound"],
+            by_model[rows["alone"]]["residency_pair_waiters"]) == ("grace", 0)
+    assert (by_model[rows["contended"]]["residency_wait_bound"],
+            by_model[rows["contended"]]["residency_pair_waiters"]) == ("hold-cap", 3)
+    # The number the ruling is read against is the caller's own ceiling, so the wait has to ride along:
+    # `residency_wait_ms` is what a cap-length hold looks like in the ledger, and `residency_pair_waiters`
+    # is what says whether anyone was made to wait it. And the two new fields cannot disagree with it — a
+    # bound is recorded exactly where a wait was imposed, which is why the unasked row carries neither.
+    assert by_model[rows["unasked"]]["residency_wait_ms"] is None
+    assert (by_model[rows["alone"]]["residency_wait_ms"],
+            by_model[rows["contended"]]["residency_wait_ms"]) == (63_000, 300_000)

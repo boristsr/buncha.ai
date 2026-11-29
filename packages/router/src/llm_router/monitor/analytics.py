@@ -2846,6 +2846,13 @@ def _request_row(
         # router really did hold, or the other way round.
         "residency_wait_ms": log.residency_wait_ms, "residency_saved_ms": log.residency_saved_ms,
         "residency_declined_by": log.residency_declined_by,
+        # #446: the two facts that make a long hold a reading. `residency_wait_bound` names the rule that
+        # produced the wait — `turn` / `window` / `grace`, or `hold-cap` when nothing measured bounded it
+        # — and `residency_pair_waiters` counts who else was standing for this machine and model, which
+        # is the difference between a cap-length hold starved by a warm prefix and one the router simply
+        # could not price. NULL means residency never asked; 0 on the count is an answer (#66).
+        "residency_wait_bound": log.residency_wait_bound,
+        "residency_pair_waiters": log.residency_pair_waiters,
         "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
         # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
         # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

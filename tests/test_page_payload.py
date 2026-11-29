@@ -135,7 +135,20 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 243 * KB,  # #513 raised this line, two commits after the growth that needed it.
+    "/settings": 244 * KB,  # #446 raised this line 243 → 244 KB, for copy rather than for a control.
+    # Nothing new is switchable here: #446 rules contention to *end* a residency claim, and the four
+    # meaning lines that explain the ruling are what the page now carries — `conv_residency_window_s`
+    # saying the window is what an **uncontested** owner keeps, `conv_residency_slice_floor_replies`
+    # saying the floor is the bound a queued pair ends a run at, `conv_residency_grace_s` saying one
+    # think-gap is all a queue now has to outlast, and `conv_residency_hold_cap_s` saying the ceiling is
+    # a starvation floor and never a service length, with the two ledger columns that tell a cap-length
+    # wait with a queue behind it from one with nobody behind it. 245,331 bytes before those four lines,
+    # 249,063 after (+3,732), against a 244 KB ceiling of 249,856 — 793 bytes of headroom, the tightest
+    # this line has been, which is its own signal that the residency card is carrying a lot of prose per
+    # knob. Nothing was shortened to fit; each of those four sentences is why the rule is readable from
+    # the page instead of only from `docs/routing.md` §11.
+    #
+    # #513 raised this line, two commits after the growth that needed it.
     # `queue_displacement_enabled` — the rank ladder that lets an urgent arrival take a full queue's
     # weakest place — is one more control on the queueing card: its label, its switch, and the tooltip
     # naming what it displaces and what it refuses to do (drop a waiter, or spend a place the arrival's

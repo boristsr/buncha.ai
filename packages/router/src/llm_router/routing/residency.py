@@ -42,6 +42,13 @@ measuring again, and no routing state depends on it.
 `conv_residency_grace_s` after it, and for at most `conv_residency_window_s` of unbroken
 ownership. §3's arithmetic stays what `decide` and #344's window condition compute, so the
 shadow's recorded history remains comparable with everything recorded before enforcement ran.
+
+Since #446 the acting half also asks **who else is standing for this pair**. While another
+conversation is waiting on it, the owner's claim is not the slice — it is the reply floor
+(`conv_residency_slice_floor_replies`) or the grace, whichever comes first, re-priced on every
+re-ask. A warm prefix is worth defending against a caller who is patient enough to wait for it;
+it is not worth defending against a queue. That read is handed in as `pair_waiters`, because the
+queue belongs to `routing/scheduler.py` and this module does not reach into it.
 """
 from __future__ import annotations
 
@@ -120,12 +127,25 @@ class ResidencyHold:
     arrival is held **before** taking a slot, bounded by the hold cap, and `declined_by` names the
     rule that stopped a hold from being worth having, so a row can explain a machine that was left
     interleaving rather than only recording that it was.
+
+    `bound_by` (#446) names **which rule produced the wait**: this answer's `wait_ms` is the smallest of
+    the bounds still in front of the caller, and a figure alone cannot say whether that was the owner's
+    measured turn, the rest of its slice, the rest of its grace, or nothing measured at all. Only a
+    wait-bearing answer has one — a refusal bounded nothing — so it is None exactly when `wait_ms` is.
+
+    `pair_waiters` (#446) echoes how many requests other than this one and the owner's were standing for
+    this pair when the question was asked. It is echoed rather than reconstructed by the caller so that
+    the count and the bound on a row describe the same evaluation: a re-ask re-counts, and the pair that
+    was empty at the first ask may not be empty at the last. None on the answers that never reached the
+    contention question — nothing resident, a continuation, below the floor, over capacity.
     """
 
     wait_ms: int | None
     saved_ms: int | None
     interrupt_id: str | None
     declined_by: str | None
+    bound_by: str | None = None
+    pair_waiters: int | None = None
 
 
 HOLD_DECLINED_RESIDENT_BELOW_FLOOR = "resident-below-floor"  # the resident's prefix is cheap (§3)
@@ -142,6 +162,13 @@ HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the ca
 # volume (22 holds in 24 h on the live fleet) with no reason on the row at all, which is why
 # `scripts/queue_guard.py` SPEC-H1 had to infer it from `residency_wait_ms` instead of reading it.
 HOLD_DECLINED_HOLD_CAP = "hold-cap-reached"    # this caller's own hold ran out its ceiling (#473)
+# #446 (SPEC-H1, ruled 2026-11-29): the run yielded because **someone else was waiting for this pair**,
+# not because its slice had expired. The distinction is the whole content of the ruling — "when nobody
+# else is asking, the full window still applies" — so the ending that a queue caused cannot be recorded
+# as if the clock had caused it. Written only where the run has already had its reply floor: under the
+# floor a run keeps the pair whatever the queue does, and `pair_waiters` on the row still shows that it
+# was queuing for a claim the ruling says it had not yet earned.
+HOLD_DECLINED_CONTENDED = "pair-contended"
 # #465: SPEC-H2 rules that a column answering "why was this caller not held?" must be about *this*
 # caller, and `below-floor` broke that — the floor compares `conv_residency_floor_chars` with the chain
 # of the conversation **holding** the pair, so a long-chained arrival was refused a hold by a verdict
@@ -156,12 +183,35 @@ HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # retired name for the verdict ab
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
-    HOLD_DECLINED_HOLD_CAP,
+    HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_CONTENDED,
 )
 # What a reader may find in the column, written by this build or by one older than #465. Kept apart
 # from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one
 # thing a vocabulary must still name, or its rows become an unknown reason.
 DECLINED_BY_LEGACY: tuple[str, ...] = (HOLD_DECLINED_BELOW_FLOOR,)
+
+# Which rule produced a hold's wait (#446). Stored as `RequestLog.residency_wait_bound` on a row that
+# actually waited, and NULL on one that did not: "no bound was applied" and "the bound was short" are
+# different facts and the ledger keeps them apart like every other instrument column (#66).
+#
+# #446's ruling names exactly three things a hold may be bounded by, and this is the first three of
+# them in order of preference — the smallest one still in front of the caller wins, and the column says
+# which. The fourth is the caller's own ceiling, `conv_residency_hold_cap_s`, and it is only written
+# when *none of the three measured bounds exists*: a resident whose turn has never been measured, past
+# its window, still generating. Then the honest statement is "nothing measured bounds this wait" rather
+# than a number invented from a re-prefill, which is the path #441 closed in the horizon and #446 closes
+# here — a 584 KB chain pricing its own turn at 146 s is what pinned 22 holds in 24 h to the ceiling.
+#
+# `residency_wait_bound` says which bound was in force; `residency_declined_by: hold-cap-reached` says
+# the wait ran to its end. A cap-length row with `pair_waiters` above 0 next to it is a queue; the same
+# row with 0 is a hold the router could not bound, which is a different problem to fix.
+HOLD_BOUND_TURN = "turn"            # one measured turn of the conversation holding the pair
+HOLD_BOUND_WINDOW = "window"        # the remaining ownership slice (`conv_residency_window_s`)
+HOLD_BOUND_GRACE = "grace"          # the remaining think-gap (`conv_residency_grace_s`)
+HOLD_BOUND_CAP = "hold-cap"         # nothing measured bounds it; only the caller's ceiling does
+HOLD_WAIT_BOUNDS: tuple[str, ...] = (
+    HOLD_BOUND_TURN, HOLD_BOUND_WINDOW, HOLD_BOUND_GRACE, HOLD_BOUND_CAP,
+)
 
 
 @dataclass(frozen=True)
@@ -259,7 +309,7 @@ class ResidencyPlanner:
         return ShadowDecision(True, hold_ms, saved_ms, resident.conv_id)
 
     def hold_before_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None, *,
-                             context_length: int | None = None,
+                             context_length: int | None = None, pair_waiters: int = 0,
                              now: float | None = None) -> ResidencyHold | None:
         """The acting path (#439, corrected by #441): may this arrival take the pair, or wait.
 
@@ -294,9 +344,23 @@ class ResidencyPlanner:
           already in flight still runs to its end. Where a half has fired but the floor has not been
           reached, the run keeps the pair and the caller is bounded by the owner's turn (in flight) or the
           remaining grace (finished) — the floor holds a claim open, it does not give it more time.
+        * **Contention ends the claim (#446).** While another conversation is waiting on this pair, the
+          owner's claim is not the slice — it is the reply floor or its grace, whichever comes first. A
+          warm prefix is worth defending against one caller patient enough to wait for it; it is not worth
+          defending against a queue. That is what `pair_waiters` answers, and whose it excludes: the pair's
+          own owner (its next turn is not somebody being starved by it) and the caller asking (the count
+          has to be able to read 0, or a cap-length hold can never be told from one with a line behind it).
+          With nobody else asking, the full slice still applies — the ruling in as many words.
         * **The caller re-asks.** `wait_ms` is the outer bound on *this* evaluation, not a promise of
           how long the wait lasts. The caller sleeps a slice and asks again, so a pair frees the moment
           the grace expires or the turn completes rather than when a pre-computed timer says so.
+
+        `pair_waiters` (#446) is how many requests other than this one and the pair's owner are standing
+        for this machine and model right now. It is handed in rather than looked up, because the queue is
+        `routing/scheduler.py`'s and this module does not reach into it — the same discipline
+        `evict_verdict` keeps with the pin table and the wait facts. The acting path re-counts on every
+        re-ask and echoes the count it was given onto the answer, so the bound and the count on a row
+        describe one evaluation.
 
         `conv_residency_deficit_turns` no longer feeds this path. It still shapes the shadow's
         counterfactual and #344's eviction window, which stay on #165's arithmetic so their history
@@ -334,7 +398,12 @@ class ResidencyPlanner:
         cap_ms = settings.conv_residency_hold_cap_s * 1000.0
         window_ms = settings.conv_residency_window_s * 1000.0
         owned_ms = (now - resident.owner_since) * 1000.0
-        released, slice_bound = _slice_state(resident, settings, owned_ms)
+        # #446 (SPEC-H1, ruled 2026-11-29): **is anyone else standing for this pair?** 0 means this
+        # caller is alone behind the owner, and the full slice still applies — defending a warm prefix
+        # against one patient caller is the entire point of the mechanism. Above 0 the pair is
+        # contested, and a claim that starves a queue is not a claim worth having.
+        contended = pair_waiters > 0
+        released, slice_bound = _slice_state(resident, settings, owned_ms, contended=contended)
 
         if resident.finished_at is None:
             # In flight. A completion that never arrives — client abort, engine error, a request that
@@ -343,7 +412,8 @@ class ResidencyPlanner:
             # has spent its claim: whoever is waiting has already paid the fleet's worst-case wait for
             # a turn we can no longer prove is running.
             if (now - resident.dispatched_at) * 1000.0 >= cap_ms:
-                return ResidencyHold(None, None, None, HOLD_DECLINED_CAP_SPENT)
+                return ResidencyHold(None, None, None, HOLD_DECLINED_CAP_SPENT,
+                                     pair_waiters=pair_waiters)
             if released:
                 # #446: the run is spent, and saying so is what makes the bound a cap rather than a
                 # number a busy owner walks straight past. Measured on the live fleet, every release
@@ -360,71 +430,104 @@ class ResidencyPlanner:
                 # next turn*, which it would otherwise have lost to a 250 ms poll against a gap that
                 # does not exist. The slice is thereby a yield to the next conversation, and one
                 # conversation was measured holding a pair for 148 s of a 60 s setting.
+                #
+                # Two endings, and they must not be conflated. A half of the slice firing is the clock
+                # or the reply count saying so (`window-elapsed`); a queue saying so is #446's
+                # `pair-contended`, and a reader who cannot tell them apart cannot tell a machine
+                # whose slice was too long from one whose slice was too generous for the traffic
+                # standing behind it.
                 log.info("conv_residency_slice_end", server_id=server_id, model=model,
                          conv_id=resident.conv_id, run_replies=resident.run_replies,
-                         owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound)
-                return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW)
+                         owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound,
+                         pair_waiters=pair_waiters)
+                if slice_bound == SLICE_BOUND_CONTENTION:
+                    return ResidencyHold(None, None, None, HOLD_DECLINED_CONTENDED,
+                                         pair_waiters=pair_waiters)
+                return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW,
+                                     pair_waiters=pair_waiters)
             if slice_bound is not None:
-                # #480's floor: a half of the slice has fired, but this run has not yet been given the
-                # turns the ruling says a run must get before a slice may take the machine away
-                # (`conv_residency_slice_floor_replies`). The floor wins, and what the caller is told to
-                # wait is the shortest thing that actually bounds the wait — the owner's own turn — not
-                # the slice number, which has already expired. The caller re-asks there, and either the
-                # run reaches the floor and this branch stops applying, or the turn never finishes and
-                # the `cap-spent` check above releases the pair. A run of 1 or 2 replies therefore costs
-                # a waiter one turn, not the fleet's ceiling.
-                wait_ms = int(min(cap_ms, _turn_ms(resident, settings)))
+                # #480's floor: a boundary has fired — the clock, the reply count, or #446's queue — but
+                # this run has not yet been given the turns the ruling says a run must get before its
+                # machine may be taken away (`conv_residency_slice_floor_replies`). The floor wins, and
+                # what the caller is told to wait is the shortest thing that actually bounds the wait —
+                # the owner's own turn — not the boundary number, which has already expired. The caller
+                # re-asks there, and either the run reaches the floor and this branch stops applying, or
+                # the turn never finishes and the `cap-spent` check above releases the pair. A run of 1
+                # or 2 replies therefore costs a waiter one turn, not the fleet's ceiling.
+                #
+                # Only a *measured* turn, though (#446). When this conversation has no turn EMA — its
+                # first turn has been running since before this router started, or it is the only turn it
+                # has ever had — there is nothing that bounds this wait, and the honest answer is the
+                # caller's ceiling with the reason named, not a re-prefill of the resident's chain
+                # standing in for a turn. That substitution is what #441 found at the horizon (a 584 KB
+                # chain pricing its own turn at 146 s, pinning every hold to 300 s) and what #446 closes
+                # on the floor half.
+                wait_ms, bound_by = _turn_bound(resident, cap_ms)
                 log.info("conv_residency_slice_floor", server_id=server_id, model=model,
                          conv_id=resident.conv_id, run_replies=resident.run_replies,
                          floor_replies=settings.conv_residency_slice_floor_replies,
-                         bound_by=slice_bound, wait_ms=wait_ms)
-                return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None)
-            # Never preempted mid-message, and the run still has room in both halves: the bound reported
+                         bound_by=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
+                         pair_waiters=pair_waiters)
+                return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
+                                     bound_by=bound_by, pair_waiters=pair_waiters)
+            # Never preempted mid-message, and the run still has room in every half: the bound reported
             # is the clock half, because it is the only half with a timestamp — the reply half ends at a
             # turn, and a turn has no time until it is measured. That is not a loss: `wait_ms` is an outer
             # bound on *this* evaluation, the caller re-asks at it, and the re-ask is where a reply
             # boundary becomes visible. Reporting a figure derived from an unmeasured turn count would be
             # reporting a wait the router invented.
-            wait_ms = int(min(cap_ms, window_ms - owned_ms))
-            return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None)
+            wait_ms, bound_by = _tightest(((HOLD_BOUND_WINDOW, window_ms - owned_ms),), cap_ms)
+            return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
+                                 bound_by=bound_by, pair_waiters=pair_waiters)
 
         grace_left_ms = (resident.finished_at + settings.conv_residency_grace_s) * 1000.0 - now * 1000.0
         if grace_left_ms <= 0:
             # The resident used the engine, finished, and has not come back. Its prefix is still warm,
             # but defending it against an arrival that is here now is the trade this fleet already
             # refused by not arriving.
-            return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE)
+            return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE, pair_waiters=pair_waiters)
         if released:
-            # Grace and the slice both apply, and the slice is the earlier news: this conversation has had
-            # its run whatever the grace says. #480 makes "its run" the earlier of 8 replies and the clock,
-            # so a conversation that took eight quick turns yields with most of the grace unused, and one
-            # that took three slow ones keeps the pair through the grace even though its clock expired.
+            # Grace and the other boundaries all apply, and the boundary is the earlier news: this
+            # conversation has had its run whatever the grace says. #480 makes "its run" the earlier of
+            # `conv_residency_slice_replies` replies and the clock, so a conversation that took eight
+            # quick turns yields with most of the grace unused, and one that took three slow ones keeps
+            # the pair through the grace even though its clock expired. #446 adds the queue as a third
+            # boundary, which is why the ending below is chosen from `slice_bound` rather than being
+            # written as the clock's.
             log.info("conv_residency_slice_end", server_id=server_id, model=model,
                      conv_id=resident.conv_id, run_replies=resident.run_replies,
-                     owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound)
-            return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW)
+                     owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound,
+                     pair_waiters=pair_waiters)
+            if slice_bound == SLICE_BOUND_CONTENTION:
+                return ResidencyHold(None, None, None, HOLD_DECLINED_CONTENDED,
+                                     pair_waiters=pair_waiters)
+            return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW, pair_waiters=pair_waiters)
 
         saved_ms = _saved_ms(resident, settings)
         if slice_bound is not None:
-            # #480's floor, read between turns this time: a half of the slice has fired inside the floor,
-            # so the run keeps the pair, and the only boundary still in front of it is the grace. No
-            # arrival is told to wait longer than the grace or the cap, whichever is sooner — the floor
-            # holds a claim, it does not invent time for it.
-            wait_ms = int(min(grace_left_ms, cap_ms))
+            # #480's floor, read between turns this time: a boundary has fired inside the floor, so the
+            # run keeps the pair, and the only boundary still in front of it is the grace. No arrival is
+            # told to wait longer than the grace or the cap, whichever is sooner — the floor holds a
+            # claim, it does not invent time for it.
+            wait_ms, bound_by = _tightest(((HOLD_BOUND_GRACE, grace_left_ms),), cap_ms)
             log.info("conv_residency_slice_floor", server_id=server_id, model=model,
                      conv_id=resident.conv_id, run_replies=resident.run_replies,
                      floor_replies=settings.conv_residency_slice_floor_replies,
-                     bound_by=slice_bound, wait_ms=wait_ms)
+                     bound_by=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
+                     pair_waiters=pair_waiters)
         else:
             # The earliest moment this claim definitively ends: the grace, the cap, or the ownership
             # boundary — whichever comes first. Reporting a bound longer than the claim would be reporting
             # a wait the caller might have to pay for a reason that has already expired.
-            wait_ms = int(min(grace_left_ms, cap_ms, window_ms - owned_ms))
+            wait_ms, bound_by = _tightest(
+                ((HOLD_BOUND_GRACE, grace_left_ms), (HOLD_BOUND_WINDOW, window_ms - owned_ms)), cap_ms)
         if settings.conv_residency_enforce_ratio > 0 and saved_ms < (
             settings.conv_residency_enforce_ratio * wait_ms
         ):
-            return ResidencyHold(None, saved_ms, resident.conv_id, HOLD_DECLINED_PRICE)
-        return ResidencyHold(wait_ms, saved_ms, resident.conv_id, None)
+            return ResidencyHold(None, saved_ms, resident.conv_id, HOLD_DECLINED_PRICE,
+                                 pair_waiters=pair_waiters)
+        return ResidencyHold(wait_ms, saved_ms, resident.conv_id, None, bound_by=bound_by,
+                             pair_waiters=pair_waiters)
 
     def _live_resident(self, server_id: int, model: str, now: float) -> _Resident | None:
         """The resident this pair still has a cache for, with #165's idle-expiry applied.
@@ -444,6 +547,26 @@ class ResidencyPlanner:
             self._pairs.pop(key, None)
             return None
         return resident
+
+    def resident_conv(self, server_id: int, model: str, *,
+                      now: float | None = None) -> str | None:
+        """The conversation this pair is warm for right now, or None (#446).
+
+        The acting path needs exactly one fact from the planner to ask the queue its #446 question:
+        *whose* conversation is holding the pair, so it can name the waiter not to count. The alternative
+        — handing `hold_before_dispatch` the queue and letting this module walk both — would put the
+        residency rule in charge of reading the scheduler, which is the coupling `evict_verdict` was
+        written to avoid. So this method exists to expose one field of one resident, and nothing else.
+
+        It answers from `_live_resident`, so it says None for a pair whose cache is gone for the same
+        reason the hold does: an idle-expired resident is neither defended nor worth waiting behind, and
+        a count that excluded a conversation the planner has already forgotten would be counting nobody.
+        `now` follows the other reads for that reason: a caller passing a synthetic clock (a test) must
+        not have its resident expired by the wall clock, and a caller passing nothing gets
+        `time.monotonic()`, which is what the acting path wants.
+        """
+        resident = self._live_resident(server_id, model, now if now is not None else time.monotonic())
+        return resident.conv_id if resident is not None else None
 
     def protection_left_ms(self, server_id: int, model: str, *,
                            now: float | None = None) -> float | None:
@@ -636,46 +759,99 @@ def _saved_ms(resident: _Resident, settings: Settings) -> int:
                * settings.conv_residency_credit_turns)
 
 
-def _turn_ms(resident: _Resident, settings: Settings) -> float:
-    """One turn of this resident, measured or estimated: the bound #480's floor reports.
+# There used to be a `_turn_ms` here: "one turn of this resident, measured or estimated", where the
+# estimate was a full re-prefill of its chain at the calibrated rate. #446 removed it. Its only caller
+# was the acting path's floor branch, and an estimate standing in for a turn is exactly the figure #441
+# found making every hold on the live fleet reach the ceiling — so the acting path now bounds a wait only
+# by a measured turn (`_turn_bound`), and where there is no measurement it says `hold-cap` instead of
+# naming a number it did not have. `decide` and `_horizon_ms` keep their own fallback: that is #165 §3's
+# shadow counterfactual, and its history stays comparable precisely because it did not change.
 
-    The same two-case read `decide` and `_horizon_ms` use — this conversation's own EMA where it has one,
-    otherwise a full re-prefill of its chain at the calibrated rate — because the quantity being bounded is
-    the same: how long this pair is busy with the conversation that holds it. #441's warning applies here
-    too: an empty EMA on a huge chain prices one turn as a big number, which is why the floor's wait is
-    capped by `conv_residency_hold_cap_s` like every other residency wait, and why the caller re-asks
-    rather than sleeping the whole figure.
+
+def _turn_bound(resident: _Resident, cap_ms: float) -> tuple[int, str]:
+    """What a floor-held run puts in front of the caller: one turn of the conversation holding the pair
+    (#480), *measured*, and the name of the bound that produced the figure (#446).
+
+    `resident.turn_ms` is that conversation's own EMA of turn duration, and it is None until the router
+    has completed a turn for it. When it is None there is **nothing** in front of the caller that the
+    router measured, and the answer says so — `hold-cap`, the caller's own ceiling — rather than
+    substituting a re-prefill of the resident's chain as though it were a turn. #441 found that
+    substitution at the horizon and it is what pinned 22 holds in 24 h to the 300 s ceiling on the live
+    fleet: a 584 KB chain at the calibrated rate prices its own turn at 146 s, so the "bound" was the
+    ceiling all along and the row did not say which number had produced it. The caller re-asks at the
+    figure, so a wait that turns out to be short ends short; what must not happen is a wait whose length
+    the router made up.
     """
-    if resident.turn_ms is not None:
-        return resident.turn_ms
-    return resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
+    if resident.turn_ms is None:
+        return _tightest((), cap_ms)
+    return _tightest(((HOLD_BOUND_TURN, resident.turn_ms),), cap_ms)
 
 
-def _slice_state(resident: _Resident, settings: Settings, owned_ms: float) -> tuple[bool, str | None]:
-    """Is this run's slice spent, and **which half** says so (#480)?
+def _tightest(bounds: tuple[tuple[str, float], ...], cap_ms: float) -> tuple[int, str]:
+    """The smallest of the bounds still in front of a held caller, and **its name** (#446).
 
-    Returns `(released, bound)`. `bound` is `"clock"`, `"replies"`, `"both"`, or None when neither half has
-    fired; `released` is True only when a half has fired **and** the run has taken at least
-    `conv_residency_slice_floor_replies` turns. A `bound` that is not None with `released` False is the
-    floor holding a run open, and the caller reads both facts from the one call so the two halves cannot
-    be applied out of order.
+    `bounds` carries the things the router measured or knew that will end the claim — the remaining
+    grace, the remaining slice, one measured turn — each tagged with the `HOLD_BOUND_*` id a row can
+    show. The caller's own ceiling is always the last word, so the name returned always describes the
+    figure returned: a wait of exactly `conv_residency_hold_cap_s` says which of the two reasons it is,
+    "nothing measured was shorter" or "everything measured was longer", by being the cap's own entry
+    winning the comparison. A bare number could not say either, and #446's whole finding was that a
+    reader could not tell a bounded wait from an unbounded one.
+    """
+    name, best_ms = HOLD_BOUND_CAP, cap_ms
+    for candidate, ms in bounds:
+        if ms < best_ms:
+            name, best_ms = candidate, ms
+    return int(best_ms), name
+
+
+# Which boundary says a run's claim is over (#480, with #446's third). Kept apart from `HOLD_BOUND_*`:
+# these describe the *run* holding the pair, those describe the *wait* imposed on an arrival, and one
+# does not imply the other — a run bounded by the clock may still owe a waiter only its grace.
+SLICE_BOUND_CLOCK = "clock"          # `conv_residency_window_s` of unbroken ownership used up
+SLICE_BOUND_REPLIES = "replies"      # `conv_residency_slice_replies` replies served
+SLICE_BOUND_BOTH = "both"            # both halves fired
+SLICE_BOUND_CONTENTION = "contention"  # another conversation is waiting for this pair (#446)
+
+
+def _slice_state(resident: _Resident, settings: Settings, owned_ms: float, *,
+                 contended: bool = False) -> tuple[bool, str | None]:
+    """Is this run's slice spent, and **which boundary** says so (#480, with #446)?
+
+    Returns `(released, bound)`. `bound` is `"clock"`, `"replies"`, `"both"`, `"contention"`, or None
+    when nothing has fired; `released` is True only when a boundary has fired **and** the run has taken
+    at least `conv_residency_slice_floor_replies` turns. A `bound` that is not None with `released`
+    False is the floor holding a run open, and the caller reads both facts from the one call so the two
+    halves cannot be applied out of order.
 
     The floor is not a leniency about long runs: 291 runs in the 24 h read of `scripts/queue_guard.py`
-    (24 h to 2026-11-26 07:31 UTC) passed 60 s without reaching 3 replies, and a clock-only bound would have released each of
-    those — a conversation that had been given one exchange losing its warm prefix to an arrival that
-    happened to knock at the wrong minute. Replies are counted rather than inferred from `owned_ms` for the same
-    reason the ruling names both units: turn length varies by an order of magnitude on this fleet, so
-    neither unit implies the other.
+    (24 h to 2026-11-26 07:31 UTC) passed 60 s without reaching 3 replies, and a clock-only bound would
+    have released each of those — a conversation that had been given one exchange losing its warm prefix
+    to an arrival that happened to knock at the wrong minute. Replies are counted rather than inferred
+    from `owned_ms` for the same reason the ruling names both units: turn length varies by an order of
+    magnitude on this fleet, so neither unit implies the other.
+
+    #446 adds the queue as a third boundary, and it is worth reading what that does and does not change.
+    Contention makes the run yield **as soon as it has its floor** rather than at the earlier of 8
+    replies and the window — the floor is unchanged, which is the ruling's "the owner's claim ends at
+    the slice floor or its grace, whichever comes first". It does not make a run yield *below* the floor,
+    because a run that has not been given its minimum exchanges is not yet holding anything a queue
+    should care about more. And it is deliberately last in the order below: where the clock or the reply
+    count had already fired, that is the truth about this run and `window-elapsed` stays the ending, with
+    the queue showing on the row as a count instead. Otherwise a run that was on its way out anyway would
+    be recorded as being pushed out by traffic it never competed with.
     """
     replies = max(0, resident.run_replies)
     clock_fired = owned_ms >= settings.conv_residency_window_s * 1000.0
     replies_fired = replies >= max(1, settings.conv_residency_slice_replies)
     if clock_fired and replies_fired:
-        bound = "both"
+        bound = SLICE_BOUND_BOTH
     elif replies_fired:
-        bound = "replies"
+        bound = SLICE_BOUND_REPLIES
     elif clock_fired:
-        bound = "clock"
+        bound = SLICE_BOUND_CLOCK
+    elif contended:
+        bound = SLICE_BOUND_CONTENTION
     else:
         bound = None
     under_floor = replies < max(0, settings.conv_residency_slice_floor_replies)

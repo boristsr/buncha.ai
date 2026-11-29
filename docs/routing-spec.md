@@ -425,23 +425,42 @@ which order they are fixed. A verbatim record is needed before a residency chang
 ### SPEC-H1 — a hold should end when the machine stops changing hands
 
 **Rule.** [SPEC-H1](routing-principles.md).
-**Status:** contradicted, by measurement.
-**Today.** On a saturated machine the two intended endings — `conv_residency_grace_s = 10`,
-`conv_residency_window_s = 60` — cannot fire while the same pair of conversations keeps changing hands, so
-the hold runs to `conv_residency_hold_cap_s = 300`. `routing/residency.py`; #446 is open.
+**Status:** implemented — built 2026-11-29, not yet deployed.
+**Today.** Contention is a bound. While another request is parked on the same machine-and-model pair, the
+resident's claim ends at `conv_residency_slice_floor_replies` or `conv_residency_grace_s`, whichever comes
+first (`slice_state: contention`, and a caller that never waited reads `pair-contended`), and the acting
+path re-asks on every poll so the answer is re-priced whenever the queue changes. With nobody standing for
+the pair the full `conv_residency_window_s` still applies — defending a warm prefix from one patient caller
+is what the mechanism is for. Which bound produced a wait is on the row: `residency_wait_bound` is `turn` /
+`window` / `grace` / `hold-cap`, and `residency_pair_waiters` counts the requests parked on that machine
+excluding the pair's own owner and the caller asking (the first is the traffic residency exists to serve;
+counting the second makes every row non-zero). `conv_residency_hold_cap_s` is a starvation floor and never a
+service length, so a wait nothing measured is bounded by the caller's own ceiling rather than by an estimate:
+`routing/residency.py`'s invented `_turn_ms` — one re-prefill figure standing in for a whole turn — is
+removed from the acting path. `routing/residency.py`; #446's ruling is comment 15333.
 **Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
-router being measured, and the endings recorded on the rows — the cap ending is read from
-`residency_declined_by: hold-cap-reached`, written by the router since #473 item 2, and only falls back to
-"wait >= 98 % of the cap" for rows an older build wrote, saying which way it counted.
+router being measured and the endings recorded on the rows, and since #446 also reports the `bound_by`
+distribution plus the two readings the cap-only view could not tell apart — a cap-length wait behind a queue
+that the rule should have ended sooner, and a cap-length wait with nobody waiting, which is the mechanism
+working. A cap-length wait with no bound recorded is the one shape that means an undeployed build.
+`tests/test_residency_enforcement.py` holds the planner's side as a **witness**:
+`tests/test_residency_enforcement.py::test_a_contested_pair_ends_the_claim_at_its_floor_rather_than_its_slice`
+is the same arrival answered two ways, waiters present and absent;
+`tests/test_residency_enforcement.py::test_a_boundary_the_clock_already_ran_is_still_recorded_as_the_clocks`
+keeps contention from rewriting an ending that already happened; and
+`tests/test_residency_enforcement.py::test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling`
+is the invented figure's absence — an unmeasured wait names its own ceiling. The ledger half is
+`tests/test_warm_gate_ledger.py::test_the_requests_listing_keeps_which_bound_ran_apart_from_who_was_waiting`,
+which is where the guard's two readings are proved to survive the API.
 `tests/sim_fleet.py` charges an agent for holding a machine (`cold_chain_ms` per new conversation), so
 "held too long" is a number.
-**Measured:** **gap** — 101 holds, median 63.8 s, **22 ran to the 300 s cap**, against 22 `grace-elapsed`
-and 30 `window-elapsed`. Those 22 were counted from the wait column, because the ending had no reason
-attached to it at all — #473 item 2's finding, and the reason the row now records
-`hold-cap-reached`. Read with SPEC-F1: the loneliest held caller watched 19 other turns from 14
-conversations inside its own hold — "the machine stops changing hands" is a property of who else is asking.
-The gap itself is #446's, and unbuildable until the maintainer reads the three findings as "a reasonable
-time" or not.
+**Measured:** the gap that opened this ticket stands as measured — **101 holds, median 63.8 s, 22 ran to the
+300 s cap**, against 22 `grace-elapsed` and 30 `window-elapsed`, those 22 counted from the wait column
+because the ending had no reason attached (#473 item 2). Read with SPEC-F1: the loneliest held caller
+watched 19 other turns from 14 conversations inside its own hold, which is what told the ruling that "the
+machine stops changing hands" is a property of who else is asking. The ruling's half — how much of that
+queue the residency rule was entitled to hold off — is now answered in code, and its own measurement needs
+`residency_wait_bound` / `residency_pair_waiters` on a deployed build.
 
 ### SPEC-H2 — the reason a hold was declined must describe the arrival
 

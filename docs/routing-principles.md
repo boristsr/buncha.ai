@@ -167,10 +167,13 @@ record is needed before a residency change is scheduled against them.
 
 ### SPEC-H1 — A hold ends when the machine stops changing hands
 A residency hold is a short intervention: it protects the warm prefix of a conversation that is actually
-coming back, and it ends as soon as that stops being true. Reaching the hold ceiling is the mechanism
-failing, not working.
-**Decides:** a conversation that has gone quiet does not defend its cache, and a hold that runs to the cap
-while other conversations wait is a gap to fix, not a bound to tune. — #165, #441, #446
+coming back, and it ends as soon as that stops being true. While another request waits for the same
+machine and model, the owner's claim ends at its reply floor or its think-gap, whichever comes first,
+re-priced whenever the queue changes; with nobody waiting, the full window still applies. Every wait
+names the bound that produced it — a measured turn, the window, the think-gap, or the hold ceiling —
+and the ceiling is a starvation floor, never a service length.
+**Decides:** a cap-length hold says which bound was reachable, not whether the mechanism failed —
+waiters on the pair mean contention, none mean a patient caller the rule served. — #165, #441, #446
 
 ### SPEC-H2 — The reason a hold was declined describes the arrival
 Every declined hold records which rule declined it, in terms of the request that asked for it. A reason

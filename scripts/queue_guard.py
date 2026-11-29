@@ -24,7 +24,8 @@ Fourteen checks, one per ruled behaviour, sharing their ids with the corpus and 
   SPEC-M1  model lease: a machine keeps its model for a lease, not for one request (SPEC-M4's
            ping-pong prevention is measured in the same check, from the service side)
   SPEC-C1  prefill thrash: a conversation keeps its prefix, and a chain survives its box
-  SPEC-H1  a residency hold ends when the machine stops changing hands
+  SPEC-H1  a residency hold ends when the machine stops changing hands: the row now says what bounded
+           the wait and how many others were standing for that pair (#446)
   SPEC-H2  a declined hold names the arrival's own reason
   SPEC-H3  the price gate sees the holds it exists to price
   SPEC-F1  fairness: conversations wanting one warm machine take it in bounded slices (the unit of a
@@ -190,6 +191,15 @@ class Row:
     queue_displacements: int | None = None
     queue_times_displaced: int | None = None
     queue_pushed_by_rank: int | None = None
+    # #446: what bounded a residency hold, and how many others were standing for the same pair. Read
+    # with defaults like the optional columns above — a router older than #446 answers None, which means
+    # "this build recorded nothing", not "nothing bounded it". `residency_wait_bound` is what turns a
+    # cap-length wait into a diagnosis: `hold-cap` means no measurement was in front of the caller, and
+    # a short wait with `turn` is the bound doing its job. `residency_pair_waiters` is the read the
+    # ruling asked for: a hold at the ceiling with 0 behind it is a machine the router could not price,
+    # and with 3 it is traffic starved by a warm prefix — the same number, two different tickets.
+    residency_wait_bound: str | None = None
+    residency_pair_waiters: int | None = None
 
     @property
     def served(self) -> bool:
@@ -295,6 +305,9 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 error_class=log.error_class, queue_wait_ms=log.queue_wait_ms,
                 residency_wait_ms=log.residency_wait_ms, residency_saved_ms=log.residency_saved_ms,
                 residency_declined_by=log.residency_declined_by,
+                # #446: the bound that produced a hold's wait, and who else was standing for the pair.
+                residency_wait_bound=log.residency_wait_bound,
+                residency_pair_waiters=log.residency_pair_waiters,
                 warm_gate_ms=log.warm_gate_ms, latency_ms=log.latency_ms,
                 backlog_verdict=log.backlog_verdict,
                 backlog_alt_startable=log.backlog_alt_startable,
@@ -380,6 +393,11 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     residency_wait_ms=item.get("residency_wait_ms"),
                     residency_saved_ms=item.get("residency_saved_ms"),
                     residency_declined_by=item.get("residency_declined_by"),
+                    # #446: read with `.get` like the optional columns around it — a router older than
+                    # #446 answers without them, and "this build recorded nothing" is the reading the
+                    # missing key must give, not "the hold was bounded by nothing".
+                    residency_wait_bound=item.get("residency_wait_bound"),
+                    residency_pair_waiters=item.get("residency_pair_waiters"),
                     warm_gate_ms=item.get("warm_gate_ms"), latency_ms=item.get("latency_ms"),
                     backlog_verdict=item.get("backlog_verdict"),
                     backlog_alt_startable=item.get("backlog_alt_startable"),
@@ -1623,9 +1641,11 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
 
     `docs/routing-spec.md` states the maintainer's residency intent — a machine holding a model stays
     with it long enough to serve the requests that want it, and nobody waits for a load another machine
-    could skip — and the three entries below are the ways the shipped mechanism currently misses it.
+    could skip — and the three entries below are the ways the mechanism has been measured missing it.
     Each is a ledger read the router already makes, because all three findings were found by reading
-    these columns and being misled by them.
+    these columns and being misled by them. #446 was ruled on 2026-11-29 and its build puts two new
+    columns on the row to make its own check answerable — `residency_wait_bound` and
+    `residency_pair_waiters` — so this check reads those and says plainly when the rows carry neither.
     """
     cap_s = float(knobs.get("conv_residency_hold_cap_s") or DEFAULT_HOLD_CAP_S)
     cap_ms = cap_s * 1000.0
@@ -1648,9 +1668,30 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     source = ("live settings" if knobs.get("conv_residency_hold_cap_s")
               else "assumed default (this reader cannot see the running router's settings)")
 
-    # -- H1: the hold is meant to be a short intervention, and grace/window are how it ends ----------
+    # -- H1: a hold ends when the pair stops being worth defending, and the bound says what held it ---
     ends = {k: declined.get(k, 0) for k in
-            ("grace-elapsed", "window-elapsed", "cap-spent", "hold-cap-reached")}
+            ("grace-elapsed", "window-elapsed", "cap-spent", "hold-cap-reached", "pair-contended")}
+    # #446: the distribution of *what bounded* each wait. This is not the same question as "did a hold
+    # reach the cap" — `hold-cap` on a row that waited 40 s means nothing the router measured stood in
+    # front of it and only the ceiling did, which #438's per-machine re-prefill is the fix for, whereas a
+    # window whose holds are all bounded by `turn` is a mechanism reading the machine it runs on.
+    bounds: dict[str, int] = {}
+    for r in holds:
+        key = r.residency_wait_bound or "unrecorded"
+        bounds[key] = bounds.get(key, 0) + 1
+    # Whose queue a cap-length hold was sitting in front of — the read #446's ruling exists to make
+    # possible, because "22 holds reached the cap" is two different faults and only one of them is a
+    # queue being starved by a warm prefix. `unknown` is deliberate: a row from before #446 carries
+    # NULL, and counting that as "nobody was waiting" would let the fault the ruling forbids read as the
+    # innocent one.
+    behind = {"contended": 0, "alone": 0, "unknown": 0}
+    for r in at_cap:
+        if r.residency_pair_waiters is None:
+            behind["unknown"] += 1
+        elif r.residency_pair_waiters > 0:
+            behind["contended"] += 1
+        else:
+            behind["alone"] += 1
     h1_metrics = {
         "holds": len(holds),
         "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
@@ -1659,6 +1700,10 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         "holds_at_cap_by_timing": len(at_cap_timing),
         "cap_s": cap_s, "cap_source": source,
         "hold_endings": ends,
+        "hold_bounds": bounds,
+        "holds_at_cap_behind_a_queue": behind["contended"],
+        "holds_at_cap_with_nobody_waiting": behind["alone"],
+        "holds_at_cap_waiter_count_unrecorded": behind["unknown"],
         "total_hold_wait_ms": total_hold_wait,
     }
     if not holds and not any(ends.values()):
@@ -1674,31 +1719,77 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     else:
         unrecorded = len(at_cap_timing) - len([r for r in at_cap_timing
                                                if r.residency_declined_by == "hold-cap-reached"])
-        counted = ("read from `hold-cap-reached`" if cap_verdicts
-                   else "inferred from `residency_wait_ms` >= 98 % of the cap: these rows were written "
-                        "before #473 item 2 recorded the ending, so the build is older than the "
-                        "instrument")
+        # What a cap-length hold actually means, in the ruling's own words: contention ends a claim, so a
+        # hold that ran the ceiling while someone waited is the rule not firing; one that ran it with
+        # nobody behind it is a pair the router could not price. They need different fixes and the row
+        # now says which — and both are said **only when a hold actually reached the cap**. On a window
+        # where none did, this used to print "these rows were written before #473 item 2" and "the rows
+        # carry no waiter count" about a window that had no cap-length row in it at all, which is the
+        # guard reporting a fault it had not measured.
+        counted = cap_meaning = fault = ""
+        if at_cap:
+            if cap_verdicts:
+                counted = "read from `hold-cap-reached`"
+            elif behind["unknown"] == len(at_cap):
+                counted = ("inferred from `residency_wait_ms` >= 98 % of the cap, and these rows carry "
+                           "neither of #446's columns either: the build predates both instruments")
+            else:
+                counted = ("inferred from `residency_wait_ms` >= 98 % of the cap: the rows carry #446's "
+                           "columns but no `hold-cap-reached` verdict, so the wait stopped at the ceiling "
+                           "without this caller being recorded as having paid it")
+            if behind["contended"]:
+                cap_meaning = (f"{behind['contended']} of them had another conversation waiting for the "
+                               f"same pair, which #446 rules must end the claim at the reply floor or the "
+                               f"grace")
+                fault = ("behind a queue: #446's contention rule should have ended the claim at the reply "
+                         "floor — check that `conv_residency_slice_floor_replies` is above 0 and that the "
+                         "build carries #446")
+            elif behind["alone"]:
+                cap_meaning = (f"all {behind['alone']} of them had nobody else waiting for the pair, so "
+                               f"the wait was bounded by nothing the router measured")
+                fault = ("with nobody behind them: the wait was bounded only by "
+                         "`conv_residency_hold_cap_s`, which is #438's measurement gap, not a load problem")
+            else:
+                cap_meaning = ("and the rows carry no waiter count, so this reader cannot tell which "
+                               "fault it is")
+                fault = ("the rows carry neither of #446's two columns, so this reader cannot say whether "
+                         "a queue was held off or nobody was waiting — deploy the build that writes them")
         h1 = Check(
             spec="SPEC-H1", title="a hold ends when the machine stops changing hands",
-            ruling="A hold is a short intervention: grace and window release are how it ends, and the "
-                   "cap is what it hits when neither can fire (#446).",
+            ruling="A hold is a short intervention: it ends at the slice, at the grace, or as soon as "
+                   "another conversation waits for the pair — and the cap is what it hits when none of "
+                   "those can fire (#446).",
             how="holds whose wait ended at `conv_residency_hold_cap_s` — the `hold-cap-reached` verdict "
-                "where a row carries it, the timing read otherwise — against the `grace-elapsed` / "
-                "`window-elapsed` / `cap-spent` endings recorded in the window",
+                "where a row carries it, the timing read otherwise — split by `residency_pair_waiters`, "
+                "against the `grace-elapsed` / `window-elapsed` / `pair-contended` / `cap-spent` endings "
+                "recorded in the window and the `residency_wait_bound` each held row carries",
             verdict=GAP if at_cap else INFO,
             summary=(f"{len(holds)} hold(s) waited {_fmt_ms(h1_metrics['hold_wait_ms']['p50'])} median; "
                      f"{len(at_cap)} of them ran to the {cap_s:.0f} s cap, for "
-                     f"{total_hold_wait / 1000.0:.1f} s of caller time, {counted}; endings recorded: "
-                     + ", ".join(f"{k} {v}" for k, v in ends.items())),
+                     f"{total_hold_wait / 1000.0:.1f} s of caller time"
+                     + (f", {counted}, {cap_meaning}" if at_cap else "")
+                     + "; endings recorded: "
+                     + ", ".join(f"{k} {v}" for k, v in ends.items())
+                     + "; bounds: " + (", ".join(f"{k} {v}" for k, v in bounds.items())
+                                       or "none (no wait was imposed in this window)")),
             metrics=h1_metrics,
-            hints=([f"{len(at_cap)} hold(s) reached the cap: on a saturated machine grace and window "
-                    f"release cannot fire, which is #446"] if at_cap else
+            hints=([f"{len(at_cap)} hold(s) reached the cap ({cap_meaning}). {fault}"]
+                   if at_cap else
                    ["no hold reached the cap in this window: the cap being unused is not the mechanism "
-                    "being correct, it is this window's offered load"] +
-                   ([f"{unrecorded} hold(s) waited to the cap without recording `hold-cap-reached`: "
-                     f"rows from before #473 item 2 landed, or an ending this vocabulary still does not "
-                     f"write"] if cap_verdicts and unrecorded else []),
-                   ),
+                    "being correct, it is this window's offered load"]) + (
+                [f"{ends['pair-contended']} row(s) were refused a hold because another conversation was "
+                 f"waiting for the same machine and model — #446's contention rule is firing, and these "
+                 f"are door declines rather than waits, so they add nothing to the wait total"]
+                if ends["pair-contended"] else
+                (["no row ended on contention in this window: with #446 deployed that means no pair was "
+                  "contested while a claim was still open, which a quiet fleet does routinely and a build "
+                  "without the rule also writes"] if consulted else [])) + (
+                [f"{bounds['hold-cap']} hold(s) were bounded by nothing the router measured (`hold-cap`): "
+                 f"#438's per-machine re-prefill is what puts a real figure in front of these"]
+                if bounds.get("hold-cap") else []) + (
+                [f"{unrecorded} hold(s) waited to the cap without recording `hold-cap-reached`: rows "
+                 f"from before #473 item 2 landed, or an ending this vocabulary still does not write"]
+                if at_cap and cap_verdicts and unrecorded else []),
         )
 
     # -- H2: a decline reason has to say whose conversation it measured -------------------------------

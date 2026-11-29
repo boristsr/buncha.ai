@@ -208,6 +208,13 @@ class QueueEntry:
     displaced: int = field(compare=False, default=0)
     displaced_times: int = field(compare=False, default=0)
     pushed_by_rank: int | None = field(compare=False, default=None)
+    # #446 (SPEC-H1): whose conversation this waiter is, so the residency planner can ask "is anyone
+    # *else* standing for this pair?" The queue had no subject to answer that with: it carries the model,
+    # the account and the credential, and a waiter from the pair's own owner is precisely the waiter that
+    # must not count as contention — the owner's next turn is not somebody being starved by the owner's
+    # turn. ``None`` is a body that carried no conversation identity: it counts as somebody else, because
+    # it is a live request for this model on this machine and it cannot be proved to be the owner's.
+    conv_id: str | None = field(compare=False, default=None)
 
 
 class WaitQueue:
@@ -590,6 +597,38 @@ class ServerScheduler:
             if entry.model and entry.model != exclude:
                 out.add(entry.model)
         return out
+
+    def pair_waiters(self, model: str, *, exclude: frozenset[str]) -> int:
+        """How many live waiters are standing for **this machine and this model**, minus the ones the
+        caller names (#446, SPEC-H1's contention read).
+
+        This is the fact the residency rule needed and could not ask for until now: "another conversation
+        is waiting on this pair" has no subject in the queue, so `routing/residency.py` was handed the
+        count rather than reaching across modules for the queue — same discipline as `evict_verdict`,
+        which is handed the pin table and the wait facts it needs instead of consulting them.
+
+        Two things make the number mean what it says, and both are the reason `exclude` exists:
+
+        * **The pair's own owner is not contention.** A waiter from the conversation currently resident is
+          that owner's next turn, and counting it would let an agent loop shorten its own claim by
+          queueing behind its own generation — the mechanism would fire against exactly the traffic
+          residency exists to serve.
+        * **The caller asking the question is not contention either.** `pair_waiters` has to be able to
+          answer 0, because the ruling's own purpose for the column is telling a cap-length hold apart
+          from one with a real queue behind it. Counting the asker makes every held row at least 1 and
+          the instrument blind.
+
+        A waiter carrying no conversation identity counts as somebody else. It is a live request for this
+        model on this machine; not counting it would make contention invisible to the very traffic that
+        most needs it, and #66's "unknown is not a guess" rule is about what a row *records*, while a live
+        admission decision has to choose.
+
+        Waiters parked on *other* machines are not counted, matching `waiting_models`: this is a
+        per-machine fact about a per-(machine, model) mechanism, and #499's open question about how far a
+        residency decision reaches across machines is not answered here either.
+        """
+        return sum(1 for entry in self.wait_queue.waiting(self.server_id)
+                   if entry.model == model and entry.conv_id not in exclude)
 
     def _occupy(self, model: str, family: str | None = None) -> None:
         self.active += 1
@@ -1701,6 +1740,7 @@ async def acquire_slot(
     hold_wait: Callable[[], Awaitable[None]] | None = None,
     key_id: int | None = None,
     waiting_bound: int | None = None,
+    conv_id: str | None = None,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -1750,6 +1790,12 @@ async def acquire_slot(
     towards. Nothing in flight is touched, and #342's per-key bound is never displaced. The resulting
     facts — places this admission took, times this waiter was pushed back, and the rank that pushed it —
     come back on the `Slot` or on the `QueueRefusal`, and None on both when nothing happened.
+
+    `conv_id` (#446) is the conversation this request belongs to, and nothing in this function uses it. It
+    is recorded on the waiter so `ServerScheduler.pair_waiters` can answer "who else is standing for this
+    machine and model?" — the fact the residency ruling of 2026-11-29 needs and which the queue could not
+    previously give, because a waiter had no subject. None is a body with no conversation identity, which
+    counts as somebody else there; see the reason written beside that method.
 
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
@@ -1811,7 +1857,7 @@ async def acquire_slot(
         rank=rank, enqueue_time=(stand.arrived_at if stand is not None else time.monotonic()),
         seq=next(_seq),
         future=loop.create_future(), user_id=user_id, model=model, family=family,
-        allowed=allowed, stand=stand, key_id=key_id,
+        allowed=allowed, stand=stand, key_id=key_id, conv_id=conv_id,
     )
     entry.displaced = places_taken
     sched.enqueue(entry)

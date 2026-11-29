@@ -1044,7 +1044,8 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
                       tag: str = "w", allowed: frozenset[int] = frozenset(),
                       key_id: int | None = None,
                       waiting_bound: int | None = None,
-                      stand: ResidencyStand | None = None) -> Waiter:
+                      stand: ResidencyStand | None = None,
+                      conv_id: str | None = None) -> Waiter:
     """Enqueue one request against `server` and hand back a handle to its outcome.
 
     A granted waiter keeps its slot until the test calls `release()`, so a test controls the exact
@@ -1063,6 +1064,11 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
     that needs that state — SPEC-F2's order, or #513's exclusion of a stand-owed waiter from being
     displaced — asks for it here rather than hand-building the entry, so the waiter is still a real
     `acquire_slot` call with a real future behind it.
+
+    `conv_id` (#446) is whose conversation the waiter belongs to, which is the only thing
+    `ServerScheduler.pair_waiters` can discriminate on. A test that leaves it out is asking whether a
+    waiter with no conversation identity counts as contention — the ruling says it does, since it is a
+    live request for this model on this machine — so the two shapes are worth parking in the same test.
     """
     from llm_router.proxy.errors import OpenAIAPIError
     from llm_router.routing.scheduler import acquire_slot, scheduler_registry
@@ -1075,7 +1081,8 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
     async def _run() -> None:
         try:
             slot = await acquire_slot(server, user_id, rank, model=model, allowed=allowed,
-                                      key_id=key_id, waiting_bound=waiting_bound, stand=stand)
+                                      key_id=key_id, waiting_bound=waiting_bound, stand=stand,
+                                      conv_id=conv_id)
         except OpenAIAPIError as exc:
             if not outcome.done():
                 outcome.set_result((exc.status, exc.code))
