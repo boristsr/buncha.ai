@@ -25,17 +25,25 @@ name: publish images
 # docs/security.md §12 item 15 asks to be preserved — adding a `pull_request` or `pull_request_target`
 # trigger would change what "allow all actions" means in the repo's settings.
 #
-# A **release tag** is the auditable one and the only one that publishes `latest`. A **push to the
-# development branch** publishes `:dev` (#420), because the alternative was measured and is worse: an
-# instance used for testing has nothing newer than the last release to pull, so a fix that landed ten
-# commits ago is invisible to it for as long as nobody feels the ceremony of cutting a tag. `:dev` is also
-# the honest name for it — see the dev metadata step for what that image does and does not claim about its
-# version.
+# A **release tag** is the auditable one and the only one that publishes `latest`. A **push to a branch**
+# publishes that branch's own tag family (#420 ruled `:dev` for the development branch; #525 added
+# `:prevstable` for the rollback branch): the alternative was measured and is worse — an instance used for
+# testing has nothing newer than the last release to pull, so a fix that landed ten commits ago is invisible
+# to it for as long as nobody feels the ceremony of cutting a tag.
+#
+# **This branch is `devnext`, and it publishes `dev`.** It never publishes another branch's family, and no
+# other branch publishes `dev`: the family table in the job below decides, and a branch that is not in it
+# **fails the run** rather than defaulting to somebody else's tag. The reason that is a hard rule and not a
+# convention is one direction of travel — the deployed router pulls `:dev`, so a branch holding older code
+# that wrote `dev` would roll production back through an Actions run nobody deployed.
 on:
   push:
     tags:
       - "v*"
     branches:
+      # GitHub evaluates this list from the file on the ref that was pushed, so a run always comes from that
+      # branch's own copy of this file and can never write a family from the wrong branch's copy. `devnext`
+      # here builds `dev`; `dev-prevstable`'s copy lists itself and builds `prevstable`.
       - "devnext"
 
 # `contents: read` is the default checkout grant; `packages: write` is the whole point, and it is scoped
@@ -154,26 +162,65 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},prefix=v
             type=raw,value=latest
 
+      # Which tag family this ref publishes (#525). A branch decides the family, and the family decides every
+      # tag name below it.
+      #
+      # The table is the safety property in one place: `dev` belongs to `devnext` alone, because the deployed
+      # router reads `:dev` — a branch holding an older build that wrote `dev` would roll production back
+      # through an Actions run nobody deployed. `dev-prevstable` gets its own family so the known-good build
+      # is pullable without anyone having to move a name to get at it.
+      #
+      # A branch that is not in the table is an error rather than a default: a default would publish a family
+      # some other branch owns, which is the same class of silent failure as the empty-expression bug the
+      # guard step below exists to catch.
+      - name: Which tag family this branch publishes
+        if: github.ref_type != 'tag'
+        env:
+          REF: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+
+          FAMILIES = {
+              "devnext": "dev",
+              "dev-prevstable": "prevstable",
+          }
+          ref = os.environ["REF"]
+          family = FAMILIES.get(ref)
+          if family is None:
+              print(f"::error::{ref} has no tag family. Add it to FAMILIES with a name of its own; "
+                    f"publishing {', '.join(sorted(FAMILIES.values()))} from here would move a tag some "
+                    "other branch owns.")
+              sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"moving={family}\nprefix={family}-\n")
+          print(f"{ref} publishes {family}, {family}-<sha> and {family}-<UTC stamp>Z")
+          PY
+
       # A branch build publishes three tags and none of them is `latest`.
       #
-      # `dev` is the moving one, so a testing instance can point at it and never need editing again. That is
-      # the whole point of #420: an instance used for testing could only ever pull the last release, so a fix
-      # that landed days ago was invisible to it, and the only way to make it visible was the ceremony of a
-      # release — which is precisely the ceremony that keeps getting skipped.
+      # The family's moving tag is what makes a permanent reference possible: an instance can point at
+      # `dev` — or at `prevstable` — and never need editing again. That is the whole point of #420: an
+      # instance used for testing could only ever pull the last release, so a fix that landed days ago was
+      # invisible to it, and the only way to make it visible was the ceremony of a release — which is
+      # precisely the ceremony that keeps getting skipped. On `dev-prevstable` the same shape serves the
+      # other direction: a box that has to be put back on the build that was known to work.
       #
-      # `dev-<sha>` exists because `dev` moves. It is the tag to name when the question "which build was that"
-      # is asked after the fact, and it is cheap: same build, second tag. Note what the image itself cannot
-      # answer, because `:dev` does not fix it: the version stamped into the package is whatever the tree
-      # carried at build time, so a `:dev` image reports `0.1.1` in `/openapi.json` and in its own package
-      # metadata while running newer code than the `v0.1.1` tag. What it *does* carry is the OCI label
-      # `org.opencontainers.image.revision` with the commit (`docker image inspect` the image on the host that
-      # pulled it and it is there — measured), so the answer exists; it is just not in the tag.
+      # `<family>-<sha>` exists because the moving tag moves. It is the tag to name when the question
+      # "which build was that" is asked after the fact, and it is cheap: same build, second tag. It is also
+      # what Coolify should be pointed at for a rollback, so a redeploy cannot silently change the build.
+      # Note what the image itself cannot answer, because a moving tag does not fix it: the version stamped
+      # into the package is whatever the tree carried at build time, so a `:dev` image reports `0.1.1` in
+      # `/openapi.json` and in its own package metadata while running newer code than the `v0.1.1` tag. What
+      # it *does* carry is the OCI label `org.opencontainers.image.revision` with the commit
+      # (`docker image inspect` the image on the host that pulled it and it is there — measured), so the
+      # answer exists; it is just not in the tag.
       #
-      # `dev-<UTC stamp>` is the third one, and it is for the question `dev-<sha>` cannot answer without a
-      # `git log`: "is this build older than that one, and roughly when". A sha does not sort, so two dev
-      # tags side by side in the registry say nothing about which is newer, and that is the exact judgement
-      # a deploy makes when it decides whether pulling `dev` has actually moved it. `dev-2026-11-26-1345Z`
-      # sorts, reads, and names the build out loud.
+      # `<family>-<UTC stamp>` is the third one, and it is for the question `<sha>` cannot answer without a
+      # `git log`: "is this build older than that one, and roughly when". A sha does not sort, so two tags
+      # side by side in the registry say nothing about which is newer, and that is the exact judgement a
+      # deploy makes when it decides whether pulling a moving tag has actually moved it — and the judgement a
+      # rollback makes. `dev-2026-11-26-1345Z` sorts, reads, and names the build out loud.
       #
       # The stamp is the **commit's** UTC time, not the build's wall clock, and choosing `{{commit_date}}`
       # over `{{date}}` is what makes that work here. This job is a two-image matrix and each leg renders its
@@ -190,12 +237,12 @@ jobs:
       # "will evaluate to an empty string" rather than failing the run — so the tag would have been published
       # as `dev-` with nothing after it, and the only way to notice is to ask the registry.
       #
-      # `org.opencontainers.image.version` is pinned to `dev-<sha>` rather than left to the action, because
+      # `org.opencontainers.image.version` is pinned to `<family>-<sha>` rather than left to the action, because
       # left alone the version label is whatever the highest-priority tag renders as, and the package version
       # it could carry is `0.1.1` for every dev build until someone cuts a release — which is the number this
       # step is trying to be able to tell you is not the answer. Two pushes inside one minute do collide on
-      # the stamp tag; `dev-<sha>` is what distinguishes them, and the stamp tag is a convenience name, not
-      # the immutable handle.
+      # the stamp tag; `<family>-<sha>` is what distinguishes them, and the stamp tag is a convenience name,
+      # not the immutable handle.
       #
       # The custom label `io.github.boristsr.llm-router.actions-run` is the run that produced the image, so
       # `docker image inspect` on the box reaches the build log without anyone guessing a run number. A custom
@@ -216,31 +263,37 @@ jobs:
           labels: |
             org.opencontainers.image.title=${{ matrix.name }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=dev-{{sha}}
+            org.opencontainers.image.version=${{ steps.family.outputs.prefix }}{{sha}}
             io.github.boristsr.llm-router.actions-run=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           tags: |
-            type=raw,value=dev
-            type=sha,prefix=dev-
-            type=raw,value=dev-{{commit_date 'YYYY-MM-DD-HHmm' tz='UTC'}}Z
+            type=raw,value=${{ steps.family.outputs.moving }}
+            type=sha,prefix=${{ steps.family.outputs.prefix }}
+            type=raw,value=${{ steps.family.outputs.prefix }}{{commit_date 'YYYY-MM-DD-HHmm' tz='UTC'}}Z
 
       # A guard, not a log line: every expression above can come back empty, and an empty expression "evaluates
       # to an empty string" rather than failing the run, so a mistyped one publishes a tag like `dev-Z` and
       # nothing on GitHub says so. This is the same failure `prefix_pattern=v` was — the attribute or the
-      # template is not what the action knows, the run is green, and only the registry tells you. Checking the
-      # tags the action actually produced is the cheap version of asking the registry.
+      # template is not what the action knows, the run is green, and only the registry tells you. The family
+      # prefix from #525 makes an empty expression worse rather than merely untidy, because an empty prefix
+      # publishes a bare tag that the *other* family's shape could also match; so the prefix is passed in and
+      # the tags the action actually produced are checked against it. Checking what the action produced is
+      # the cheap version of asking the registry, which is the only place these bugs are visible.
       - name: The branch tags are the three this step claims
         if: github.ref_type != 'tag'
         env:
           TAGS: ${{ steps.meta-dev.outputs.tags }}
+          PREFIX: ${{ steps.family.outputs.prefix }}
         run: |
           python3 - <<'PY'
           import os, re, sys
 
+          prefix = os.environ["PREFIX"]
           names = [t.rsplit(":", 1)[-1] for t in os.environ["TAGS"].splitlines() if t.strip()]
           checks = {
-              "the moving tag": lambda t: t == "dev",
-              "a dev-<sha> tag": lambda t: re.fullmatch(r"dev-[0-9a-f]{7}", t) is not None,
-              "a dev-<UTC stamp> tag": lambda t: re.fullmatch(r"dev-\d{4}-\d{2}-\d{2}-\d{4}Z", t) is not None,
+              "the moving tag": lambda t: t == prefix.rstrip("-"),
+              "a <family>-<sha> tag": lambda t: re.fullmatch(rf"{prefix}[0-9a-f]{{7}}", t) is not None,
+              "a <family>-<UTC stamp> tag":
+                  lambda t: re.fullmatch(rf"{prefix}\d{{4}}-\d{{2}}-\d{{2}}-\d{{4}}Z", t) is not None,
           }
           bad = [f"{what}: none of {names}" for what, ok in checks.items() if not any(ok(t) for t in names)]
           if bad:
@@ -248,7 +301,7 @@ jobs:
               for line in bad:
                   print(f"  {line}")
               sys.exit(1)
-          print("branch tags: " + ", ".join(sorted(names)))
+          print(f"{prefix}tags: " + ", ".join(sorted(names)))
           PY
 
       - name: Build and push

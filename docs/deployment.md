@@ -13,9 +13,9 @@ redaction, the per-key rate cap, and TLS/cookie settings), see [`security.md`](s
 ## 1. Build the images
 
 Nothing here is usually needed: GitHub Actions publishes both images from a release tag to GHCR — cutting the
-tag is the release — and from a development-branch push as `:dev` (§4, §5, `.github/workflows/images.yml`,
-#418 and #420). This section is for building locally — developing the image, or a deployment that cannot reach
-the registry.
+tag is the release — and from a branch push as that branch's own tag family, `:dev` for `devnext` and
+`:prevstable` for `dev-prevstable` (§4, §5, `.github/workflows/images.yml`, #418, #420 and #525). This section
+is for building locally — developing the image, or a deployment that cannot reach the registry.
 
 Both images are built from the repo root with the same uv workspace.
 
@@ -597,9 +597,10 @@ A tunneled inference server sits behind a firewall/NAT and makes only an **outbo
 connection to the router — no inbound ports are opened. Its image has to be pullable by that host,
 which makes publishing it part of the release rather than an afterthought.
 
-The images are published by GitHub Actions from a release tag (#418), and from a push to the development
-branch as `:dev` (#420), and live in **GHCR, private** for now — see `.github/workflows/images.yml`. There is
-no build step to run by hand; cutting the tag is the release:
+The images are published by GitHub Actions from a release tag (#418), and from a push to a branch named in
+the workflow's family table — `devnext` publishes `dev` (#420), `dev-prevstable` publishes `prevstable` (#525)
+— and live in **GHCR, private** for now; see `.github/workflows/images.yml`. There is no build step to run by
+hand; cutting the tag, or pushing the branch, is the release:
 
 ```bash
 # Builds Dockerfile.router and Dockerfile.agent for linux/amd64 and linux/arm64, and pushes
@@ -619,6 +620,24 @@ was tagged last*. Three tags come from a branch push, and none is `latest`:
   this box" is exactly that judgement. The stamp sorts and answers "roughly when" without a `git log`. It is
   the **commit's** time in UTC rather than the build's wall clock, because the job builds both images in one
   matrix and a clock read per leg could land either side of a minute for a single commit.
+
+The same three shapes come from any branch in the table, under that branch's own family name:
+
+| Branch | Tags it publishes | Why the branch exists |
+|---|---|---|
+| `devnext` | `dev`, `dev-<sha>`, `dev-<stamp>Z` | the development line; the moving tag is what a test box points at |
+| `dev-prevstable` | `prevstable`, `prevstable-<sha>`, `prevstable-<stamp>Z` | one build that is known to have served traffic, held so a running instance has an image to fall back to (§6's rollback) |
+
+Two properties of that table are the point of it, and both are silent failures if they are lost:
+
+* **A branch writes its own family and no other.** `dev` belongs to `devnext` alone because a deployed router
+  reads `:dev` — a branch holding older code that wrote that name would roll production back through an Actions
+  run nobody deployed. A branch missing from the table **fails the run** rather than defaulting to a family: the
+  alternative is publishing somebody else's tags from a branch nobody meant to build.
+* **Nothing publishes until the ref reaches GitHub.** `origin` is Gitea and Gitea runs no Actions runner, so
+  `git push origin devnext` succeeds and publishes nothing, and a tag pushed only to `origin` looks like a
+  release that does not exist. The push that builds is `git push github <branch>`. Ask the registry which tag
+  it has (the `curl` below) rather than inferring it from the push that went green in your own terminal.
 
 A branch build deliberately does not take `latest`. If `latest` moved on every branch push, "this router is on
 `latest`" would stop meaning "this router is on a release" — and that string is the only one an operator can
@@ -792,11 +811,11 @@ The three cases the message distinguishes, and what each one means:
   schema with extra columns the models do not describe is only warned about (`schema_ahead_of_code`)
   and served: the app never reads them, and §6's downgrade path is the way back.
 
-Upgrades are forward-only: the entrypoint never runs `downgrade`, so rolling back an image
-against a volume that already carries a newer schema is not supported — that is the case the refusal
-above reports rather than repairing, and the rollback path is to stamp the older release's revision
-by hand. Keep the service at one replica — SQLite is single-writer, and because the entrypoint
-migrates before the app starts, a redeploy (old task stops, new task starts) never has
+Upgrades are forward-only: the entrypoint never runs `downgrade`, so rolling back an image against a volume
+that already carries a newer schema is not supported out of the box — that is the case the refusal above
+reports rather than repairing, and the supported path is to stamp the older release's revision by hand, which
+is the whole of §6's rollback procedure below. Keep the service at one replica — SQLite is single-writer, and
+because the entrypoint migrates before the app starts, a redeploy (old task stops, new task starts) never has
 concurrent-migration exposure.
 
 **One replica is also what makes the rate guards hold (#244).** The failed-sign-in guard
@@ -815,6 +834,105 @@ before the split reports the session-secret-derived key id and keeps reading und
 set `LLM_ROUTER_ENGINE_SECRET` if you have not, and the startup drain re-encrypts those rows onto it
 — until that has run, a stored key is still coupled to the session secret, so rotating the session
 secret first would orphan it.
+
+### Rolling a running instance back to an older build (#525)
+
+Rolling the **image** back is supported. Rolling the **schema** back by dropping things is available and is
+almost never what you want, and the difference matters enough to be a procedure rather than a sentence: the
+older build never reads the newer columns, so a rollback that keeps them loses nothing an operator can see,
+while `alembic downgrade` deletes the measurements the tickets that added them exist to collect — and cannot
+be undone by redeploying, because coming forward again recreates them empty.
+
+Two rules in [`schema_gate.ensure_schema`](../packages/router/src/llm_router/schema_gate.py) decide the shape
+of the operation:
+
+| State of the database, as the older build sees it | What the older build does |
+|---|---|
+| Extra columns its models do not describe | warns once (`schema_ahead_of_code`, naming them) and **serves** — nothing it reads is absent |
+| Stamped at a revision its own chain does not contain | **refuses to boot**, naming the revision, and suggests `alembic downgrade` |
+
+So the rollback is one `UPDATE` to the revision row plus a tag change: stamp the revision the *older* chain
+ends at, leave every column in place, and the older build's entrypoint `upgrade head` becomes a clean no-op
+against a schema it treats as a superset. **The order is not interchangeable** — stamp first. The older image
+cannot start against the newer revision at all, so changing the tag first gives you a crash-looping container
+and a deploy that reads as a bad image rather than as a schema step you skipped.
+
+**1. Back up, and take four things, not one.**
+
+| What | How | Why this one |
+|---|---|---|
+| The database | the online backup command in §8, run against the running container | it is the only way back from a stamp you did not mean, and it is safe to take while traffic flows |
+| The configuration | `GET /admin/api/v1/config` saved to a file | the differential restore (§8) needs it, and it is the cheap diff that shows what the rollback changed |
+| `LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET` (and `_PREVIOUS` if set) | Coolify → the service's Environment Variables | they are **not in the volume**. A rollback that recreates the resource, or moves host, without them makes every stored upstream key unreadable (§8) |
+| Which build is running now | `docker image inspect` for `org.opencontainers.image.revision` | so that "back" has a starting point to be compared against afterwards |
+
+```bash
+# the database, online, from inside the running container (§8)
+docker compose exec router python -c \
+  "import sqlite3; sqlite3.connect('/data/llm_router.db').backup(sqlite3.connect('/data/pre-rollback.db'))"
+```
+
+Coolify has no compose file on the host to run `docker compose exec` against; Coolify names the container on
+the resource's own containers page, so `docker exec <that container> …` is the same command.
+
+**2. Read the revision, before you change anything.** This is the one answer you cannot reconstruct
+afterwards:
+
+```bash
+docker compose exec router python -c \
+  "import sqlite3; print(sqlite3.connect('/data/llm_router.db').execute('select version_num from alembic_version').fetchall())"
+```
+
+**3. Stamp it back to the older build's head** — while the newer build is still the one running. Stamping
+writes one row; SQLite's single writer absorbs it under the app's `busy_timeout` without stopping traffic:
+
+```bash
+docker compose exec router alembic -c packages/router/alembic.ini stamp <older-head>
+```
+
+Then finish the tag change before that container next restarts: a restart of the **newer** build runs
+`upgrade head` (§6's upgrade semantics) and stamps the file forward again, silently, so the stamp you just
+made would be undone and the older image would refuse to boot. There is no data risk in that window — the
+running app checks the schema at startup only — but the stamp is not finished until the older build is the one
+serving.
+
+**4. Point the deployment at the older image and redeploy.** Name the **pinned** tag (`<family>-<sha>`), not
+the family's moving tag: a rollback that points at a moving name can have its build changed by a push nobody
+made while you were reading this. Pulling a tag the registry does not have answers `manifest unknown` after a
+successful login, which is a refused pull, not a credential problem (§5).
+
+**5. Read the outcome, in the logs and not only in the UI.** Expect one `schema_ahead_of_code` warning naming
+the extra columns, and no `SchemaSkewError`. Then `/healthz`, the dashboard, a server detail page, and one
+proxied request per engine. The Settings page shows fewer fields than it did — that is the older build's own
+knob set, not a lost configuration.
+
+**What the older build does with state the newer build wrote:**
+
+| Newer-build artefact | Older build's behaviour |
+|---|---|
+| Extra columns on `requestlog`, `response_state`, `clientkey`, `servermetrics` | warns once and never reads them; they stay, and are read again when the newer build returns |
+| Request rows written by the newer build | ordinary rows — history stays readable across the rollback |
+| A `Setting` row naming a knob the older build does not have | skipped when loading: `_read_rows` takes only keys in its own `RUNTIME_SETTINGS`, and a save on the older build never deletes a key it has never seen. The row is inert, **and the older build runs its own default for that behaviour** — a cap you raised on the newer build is not in force after a rollback, which is the whole point of a rollback and worth reading once before you do it |
+| A knob that was **renamed** between the two builds | the older build cannot see the new name at all, and answers to the old one. `model_swap_quiet_period_s` became `model_lease_idle_release_s` under #478: rolling forward folds the old row into the new field and logs the rename; rolling back leaves the new row unread and the old field on its default. Write down the value you want in force before a rollback that crosses a rename |
+| The new columns as read by newer *tooling* (for example `scripts/queue_guard.py`) | not a verdict: every row the older build writes has `NULL` there, which means "this build never asked", not "nothing happened" |
+
+**Coming forward again is the ordinary upgrade.** Point at the newer tag, redeploy, and the entrypoint replays
+the revisions between the two heads; every one of them is written through the #257 helpers, which skip the
+columns that are already there and stamp the new head. A stamp is always recoverable; that asymmetry is why it
+is the rollback path.
+
+**`alembic downgrade <revision>` is a real command and it is not this procedure.** It drops the columns, which
+means it drops the residency-bound, displacement, chain and error-window measurements those builds were writing
+— the numbers the tickets that shipped them exist to collect — and the error message that suggests it is written
+from the gate's point of view ("upgrade the build, or downgrade the database"), not from the operator's. Run it
+against a copy of the §8 backup if you want to see what it does.
+
+The current worked instance of this: rolling `devnext` back to `dev-prevstable` stamps
+`f2c8a4e6b7d1` (that tree's chain head) and pulls `prevstable-<sha>`. Eight revisions, all additive nullable
+columns, sit between the two heads. The tag's `<sha>` is the commit Actions built, which on that branch is
+`4dd15d8` plus one commit touching only `.github/workflows/images.yml` — a path `Dockerfile.router` does not
+copy into the image (it copies `packages`, the venv, the alembic scripts and the entrypoint), so
+`org.opencontainers.image.revision` names the workflow commit while the code in the image is Nov-24's.
 
 ---
 
@@ -846,6 +964,9 @@ Back up with SQLite's online backup (safe while the app runs):
 docker compose exec router python -c \
   "import sqlite3; sqlite3.connect('/data/llm_router.db').backup(sqlite3.connect('/data/backup.db'))"
 ```
+
+§6's rollback procedure starts with this command and names the three other things worth writing down before a
+build change — the config export below, the two signing secrets, and the revision the file currently carries.
 
 Configuration (settings, servers, virtual profiles, model costs) can also be exported as
 JSON/YAML via `GET /admin/api/v1/config` and re-imported with `POST /admin/api/v1/config`

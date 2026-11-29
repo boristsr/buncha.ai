@@ -181,7 +181,8 @@ whatever commit it is running, because that string comes from the tree and every
 release carries it. The answer is in the image metadata instead. `docker image inspect` on the Coolify host
 shows `org.opencontainers.image.revision` (the commit it was built from), `org.opencontainers.image.version`
 (`dev-<sha>` on a branch build), `org.opencontainers.image.created` (when it was built) and a link to the
-Actions run that produced it. The registry names the same build as `dev-<sha>` and as `dev-<UTC stamp>`.
+Actions run that produced it. The registry names the same build under the branch's own family: `dev-<sha>` and
+`dev-<UTC stamp>` for `devnext`, `prevstable-<sha>` and `prevstable-<UTC stamp>` for `dev-prevstable`.
 
 ## 8. Redeploying
 
@@ -190,8 +191,10 @@ compose content (or in git, for the from-Git path) and redeploy.
 
 Coolify sends `SIGTERM` and the app drains in-flight requests, flushes request logs and closes the DB pool
 before exiting, so set the stop grace period to **≥ 30 s** or long streaming answers get cut. Upgrades are
-forward-only: never roll an older image onto a newer database ([`deployment.md`](deployment.md) §6). Between
-`0.1.0` and `0.1.1` there are no migrations at all, so that upgrade runs none.
+forward-only: an older image will not start against a database stamped at a revision its own migration chain
+does not contain. That is fixable in one command, and the order matters, so a rollback is its own section
+below rather than a warning here. Between `0.1.0` and `0.1.1` there are no migrations at all, so that upgrade
+runs none.
 
 Anything you change on the Settings page is stored in the database, not in the container, and survives a
 redeploy. Anything you change in environment variables does not — it is boot-only.
@@ -209,6 +212,58 @@ InvalidStatus: server rejected WebSocket connection: HTTP 502
 
 Two refused handshakes while Traefik had no upstream, then reconnect and `welcome`. Nobody touched the inference
 hosts.
+
+## 9. Rolling back to an older build
+
+A box pointing at `:dev` has no way *back*: every redeploy pulls whatever `devnext` last pushed to GitHub, so
+"the previous build" is not a thing you can name. That is why `dev-prevstable` exists — it publishes its own
+family (`prevstable`, `prevstable-<sha>`, `prevstable-<UTC stamp>Z`) from a build known to have served traffic,
+and never writes `dev`.
+
+The one thing to know before you start: the older image **refuses to boot** against a database the newer build
+migrated, because its migration chain does not contain the stamped revision. Coolify reads that as a deploy
+that fails and a container that restarts forever. So the schema step comes first, and it is a stamp, not a
+`downgrade` — stamping rewrites the revision row and leaves every column the newer build added in place, so
+nothing measured is lost, and coming forward again is just the normal upgrade.
+
+The short version, with the reasoning and the failure modes in [`deployment.md`](deployment.md) §6:
+
+1. **Back the database up**, from the running container. On the Coolify host, `docker ps` for the container
+   this resource owns (Coolify's own resource page names it), then:
+
+   ```bash
+   docker exec <router-container> python -c \
+     "import sqlite3; sqlite3.connect('/data/llm_router.db').backup(sqlite3.connect('/data/pre-rollback.db'))"
+   ```
+
+   Write down three other things while you are there: `GET /admin/api/v1/config`, the two signing secrets
+   (`LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET`) from the service's Environment Variables — they
+   are **not in the volume** — and the revision the file carries:
+
+   ```bash
+   docker exec <router-container> python -c \
+     "import sqlite3; print(sqlite3.connect('/data/llm_router.db').execute('select version_num from alembic_version').fetchall())"
+   ```
+
+2. **Stamp it to the older build's head** — still while the newer build is running:
+
+   ```bash
+   docker exec <router-container> alembic -c packages/router/alembic.ini stamp <older-head>
+   ```
+
+   For `dev-prevstable` that head is `f2c8a4e6b7d1`. Finish the next step before that container restarts: a
+   restart of the *newer* build runs `upgrade head` and stamps the file forward again.
+
+3. **Change the tag and deploy.** *Docker Compose Empty*: **Edit Compose File**, set
+   `image: ghcr.io/OWNER/llm-router:prevstable-<sha>`, Deploy. *Docker Compose* from Git: change the tag in
+   the repo and let the webhook pull it. Name the `<sha>` tag rather than `prevstable`, so a redeploy cannot
+   quietly change which build you rolled back to.
+
+4. **Read the logs.** One `schema_ahead_of_code` warning naming the extra columns, no `SchemaSkewError`, then
+   `/healthz` and one proxied request per engine. The Settings page has fewer fields than before — that is the
+   older build's own knob set. Anything you set on the newer build for a knob the older one does not have is
+   still stored and inert, and it comes back into effect when you deploy forward; a knob whose **name** changed
+   between the two builds does not carry back at all, so write that value down before you roll back.
 
 ---
 
