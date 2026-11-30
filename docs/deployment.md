@@ -928,8 +928,17 @@ from the gate's point of view ("upgrade the build, or downgrade the database"), 
 against a copy of the §8 backup if you want to see what it does.
 
 The current worked instance of this: rolling `devnext` back to `dev-prevstable` stamps
-`f2c8a4e6b7d1` (that tree's chain head) and pulls `prevstable-<sha>`. Eight revisions, all additive nullable
-columns, sit between the two heads. The tag's `<sha>` is the commit Actions built, which on that branch is
+`f2c8a4e6b7d1` (that tree's chain head) and pulls `prevstable-<sha>`. Nine revisions sit between the two
+heads, and every one of them is additive. Eight add nullable measurement columns. #523's
+`servermodel.source` is the one that is **not** nullable — `NOT NULL` with a database-level default of
+`advertised` — and that default is what makes a stamp safe here too: the older build's models do not know the
+column, its `INSERT` omits it, and SQLite fills the default, so a rolled-back build keeps writing model rows
+instead of failing on a constraint. Measured end to end on a scratch database through the whole round trip:
+the older build's gate reads `f2c8a4e6b7d1`, logs one `schema_ahead_of_code` naming five tables and their
+surplus columns, boots, writes a `ServerModel` without naming `source`, and reads it back as `advertised`.
+Skipping the stamp and changing the tag first is equally measurable: the older image's own entrypoint dies at
+`FAILED: Can't locate revision identified by 'e5b7d3a9c4f2'` and Coolify shows it as a crash-looping deploy.
+The tag's `<sha>` is the commit Actions built, which on that branch is
 `4dd15d8` plus one commit touching only `.github/workflows/images.yml` — a path `Dockerfile.router` does not
 copy into the image (it copies `packages`, the venv, the alembic scripts and the entrypoint), so
 `org.opencontainers.image.revision` names the workflow commit while the code in the image is Nov-24's.
