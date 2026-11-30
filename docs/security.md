@@ -1447,7 +1447,10 @@ page, and #276 shows a stolen `lr_session` already survives a password change.
   `frame-ancestors 'none'` — a second control behind `SameSite=Lax`, and the one needed the moment anyone
   sets `SameSite=None`. `Cache-Control: no-store` on everything that describes the deployment or a
   request — the dashboard carries the request log — and deliberately not under `/static`, where the
-  assets are cacheable and describe nothing.
+  assets are cacheable and describe nothing. #482 then states how long the cacheable ones may be kept: the
+  vendored font faces (`/static/fonts`, a megabyte of bytes) leave with `max-age=31536000, immutable`, and
+  the stylesheet and scripts leave with no caching instruction at all, so they revalidate and an upgrade
+  cannot strand a panel on old styles. `llm_router/static_assets.py` owns that split.
 * **`server: uvicorn` is removed at the server**, not the app: `serve()` passes `server_header=False`. It
   is only a version banner, but it is the one header that names which software and release to go hunting
   for. The access log is not turned off as a side effect (#269's operational log is the reason that

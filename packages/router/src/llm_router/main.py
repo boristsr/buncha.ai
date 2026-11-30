@@ -13,7 +13,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import TimeoutError as DBPoolTimeoutError
 
 from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
@@ -53,6 +52,7 @@ from .routing.prewarm import prewarm_loop
 from .schema_gate import ensure_schema
 from .security_headers import SecurityHeaders
 from .settings_runtime import load_runtime_settings
+from .static_assets import AssetFiles  # #482: the mount that says how long an asset may be kept
 from .tunnel import endpoint as tunnel_endpoint
 from .tunnel.protocol import MAX_MESSAGE_BYTES
 
@@ -361,7 +361,9 @@ def create_app() -> FastAPI:
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
     if STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        # `AssetFiles` rather than `StaticFiles`, for one header: the vendored font faces get a year, the
+        # CSS and JS keep revalidating (#482). `static_assets.py` is why those two are different answers.
+        app.mount("/static", AssetFiles(directory=str(STATIC_DIR)), name="static")
 
     return app
 

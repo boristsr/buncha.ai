@@ -437,6 +437,12 @@ them through untouched by default. Three things are worth deciding on purpose:
   cannot tell a *replaced* CSP from an *added* one — a probe reads one header value, not two — so if your
   front end replaces the policy, pin the expected value yourself. `llm_router/security_headers.py` is the
   source of the shipped policy and `tests/test_security_headers.py` asserts it.
+- **The font is the one asset here with a long cache (#482).** `/static/fonts/*.woff2` — a megabyte of faces —
+  leaves with `Cache-Control: max-age=31536000, immutable`; `style.css` and the scripts leave with no caching
+  instruction, so they revalidate every time. Stripping the font's header puts a megabyte of revalidation back
+  on the critical path of first paint; adding a long `max-age` to `style.css` is the mistake in the other
+  direction, because those bytes change under their own name on every upgrade and a cached copy then outlives
+  the release that changed them.
 - **`Server` still gets advertised, by your proxy.** The router stops uvicorn's banner
   (`server_header=False`), which is the only header that names the software and release to go hunting
   for; nginx and Caddy add their own, so set `server_tokens off;` (nginx) or the equivalent if you want

@@ -13,7 +13,9 @@ Pinned here:
 * the header set itself, on every surface a request can reach — pages, the admin REST API, `/v1`
   refusals, the JSON and HTML docs pages, a static asset, the health endpoints, a 404 and a redirect;
 * `cache-control: no-store` everywhere the router answers something about the deployment, and *not* on
-  `/static`, where the cacheable assets describe nothing;
+  `/static`, where the cacheable assets describe nothing. #482 splits `/static` itself — the vendored font
+  bytes carry a year-long `max-age`, the CSS and JS carry no caching instruction at all — which
+  `tests/test_ui_typeface.py` asserts on both sides;
 * the policy itself, and the one exemption in it: `script-src 'self'` with no `'unsafe-inline'` on every
   page the router authors, and jsdelivr plus `'unsafe-inline'` only on the two docs pages it does not
   author — which is only safe because `tests/test_no_inline_script.py` proves nothing else is inline;
@@ -82,6 +84,8 @@ SURFACES: tuple[tuple[str, str, str, bool], ...] = (
     ("GET", "/redoc", "ReDoc", True),
     ("GET", "/static/ui.js", "a cacheable asset the admin UI needs", False),
     ("GET", "/static/style.css", "the other cacheable asset", False),
+    ("GET", "/static/fonts/AlloVariable.woff2", "the vendored faces: the largest thing this app serves (#479)",
+     False),
     ("GET", "/v1/models", "the proxy, refused without a key", True),
     ("GET", "/admin/api/v1/me", "the admin door, refused without a token", True),
     ("GET", "/.well-known/security.txt", "a path the router serves nothing on", True),

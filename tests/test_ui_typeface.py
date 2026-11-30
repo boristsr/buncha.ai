@@ -17,8 +17,12 @@ command and the model ids, which are pasted), and `.tooltip-id` (an id matched a
 payload). "Use the nicer font" is exactly the commit that sweeps those away, and a proportional font in a
 copy-paste block changes what the block means.
 
+The last test is #482's, and it is about what the browser is *told* rather than what it receives: a megabyte
+of faces revalidated on every navigation is a round trip on the critical path of first paint, while the CSS
+and JS have to keep asking because they change under their own names.
+
 No browser runs under `TestClient`, so what is asserted is the contract the browser is handed: which faces
-exist, at which weights, with which fallback, and whether they can be fetched.
+exist, at which weights, with which fallback, whether they can be fetched, and how long each one may be kept.
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ import re
 from fastapi.testclient import TestClient
 
 from llm_router.main import STATIC_DIR, app
+from llm_router.static_assets import IMMUTABLE_CACHE
 
 STYLE_CSS = STATIC_DIR / "style.css"
 FONTS = STATIC_DIR / "fonts"
@@ -140,3 +145,44 @@ def test_the_number_columns_still_ask_for_tabular_figures():
     for rule in (".stats-more dd { margin: 0; font-size: 0.92rem; font-variant-numeric: tabular-nums; }",
                  ".money { font-variant-numeric: tabular-nums; white-space: nowrap; }"):
         assert rule in css, f"{rule!r} is gone from style.css"
+
+
+def test_the_font_is_told_to_be_kept_and_everything_else_to_be_asked_about():
+    """#482: the caching instruction on every asset under `/static`, on both halves of the ruling.
+
+    Asserted as a pair because the danger is the rule spreading rather than being absent. `immutable` on
+    `style.css` would strand a panel on the old stylesheet after an upgrade — and on a running instance, where
+    the sheet is served from disk, strand it on a CSS edit nobody can see them make. `immutable` on `OFL.txt`,
+    which sits in the same directory as the faces, would strand a licence note a maintainer corrects in place.
+    So the header is keyed by suffix, and both sides are named here:
+
+    * every vendored WOFF2 carries the year-long instruction — on the 200 **and** on the 304 a warm cache
+      actually sees, because a revalidation response missing the instruction is the half never delivered;
+    * the stylesheet, a script, and the licence text beside the fonts carry no `Cache-Control` at all, so they
+      revalidate as they did before this ticket existed.
+
+    The rule `immutable` depends on is in `static_assets.py`: a font swap lands a **new filename**, because the
+    name `style.css` points at is the name browsers were told to hold for a year.
+    """
+    with TestClient(app) as client:
+        faces = sorted(path.name for path in FONTS.glob("*.woff2"))
+        assert faces, "there is no vendored font to cache"
+        for name in faces:
+            response = client.get(f"/static/fonts/{name}")
+            assert response.status_code == 200, f"/static/fonts/{name} does not serve"
+            assert response.headers.get("cache-control") == IMMUTABLE_CACHE, \
+                f"/static/fonts/{name} sent {response.headers.get('cache-control')!r}"
+
+        for path in ("/static/style.css", "/static/ui.js", "/static/fonts/OFL.txt"):
+            response = client.get(path)
+            assert response.status_code == 200, f"{path} does not serve"
+            assert "cache-control" not in response.headers, \
+                f"{path} is told to keep bytes that change under their own name"
+
+        first = client.get(f"/static/fonts/{faces[0]}")
+        etag = first.headers.get("etag")
+        assert etag, f"{faces[0]} is served without an ETag to revalidate against"
+        again = client.get(f"/static/fonts/{faces[0]}", headers={"if-none-match": etag})
+        assert again.status_code == 304, f"revalidating {faces[0]} answered {again.status_code}"
+        assert again.headers.get("cache-control") == IMMUTABLE_CACHE, \
+            "the 304 a warm cache sees does not carry the instruction"
