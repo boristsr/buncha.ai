@@ -853,24 +853,28 @@ def test_no_reader_facing_string_quotes_the_issue_tracker():
     )
 
 
-def _committed_pirate() -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
-    """The committed Pirate catalog as `(english forms, translated forms)` pairs.
+def _committed_pirate() -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """The committed Pirate catalog as `(message id, english forms, translated forms)` triples.
 
     Read with `read_po` rather than through `i18n.load_catalog` because the guards below compare a
     plural entry's two halves, and `load_catalog` keys its plural map by the *English singular* — the
     right shape for a render, which never asks which English sentence a translation answers, and the
-    wrong one for a checker that has to know.
+    wrong one for a checker that has to know. The id is carried alongside because the judge exempts the
+    measurement headers **by id** (#498): a guard that cannot name the entry it is checking cannot tell
+    a permitted `TTFT (ms), blimey` from a refused `Error rate, matey`.
     """
     with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
         catalog = read_po(handle, locale=i18n.PSEUDO_LOCALE)
-    pairs: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    triples: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
     for message in catalog:
         if not message.id:
             continue
         sources = message.id if isinstance(message.id, tuple) else (message.id,)
         strings = message.string if isinstance(message.string, tuple) else (message.string,)
-        pairs.append((tuple(str(one) for one in sources), tuple(str(one) for one in strings)))
-    return pairs
+        triples.append((str(sources[0]),
+                        tuple(str(one) for one in sources),
+                        tuple(str(one) for one in strings)))
+    return triples
 
 
 def test_the_committed_pirate_catalog_passes_every_check_the_author_applies():
@@ -900,6 +904,13 @@ def test_the_committed_pirate_catalog_passes_every_check_the_author_applies():
       maintainer's dashboard, were untranslated *by permission*. Nothing is exempt now, and after #498
       freed the model to rename what a header names and choose its own flavour, this is the rule that
       did not loosen.
+    * **A flourish is not a translation** (#498). The shape this catalog was actually authored in: 147
+      entries came back as the English with a flavour word bolted on — `Error rate, matey`, `Model, arrr` —
+      which is not the English byte-for-byte and so passes the rule above while translating nothing. What
+      the line *is* decides: an ordinary label has to be re-worded, while an id naming a measurement and its
+      unit keeps the English, because a header is what the column says it holds. Those ids are the brief's
+      `unit_headers`, and `test_the_pirate_unit_headers_are_measurements_and_nothing_else` is what keeps
+      that permission from quietly becoming a licence.
     * **A plural entry's two forms must really differ.** Two flourishes is not a plural, so the words
       the English adds only in its plural form may not appear in the translation of the singular.
     """
@@ -907,14 +918,147 @@ def test_the_committed_pirate_catalog_passes_every_check_the_author_applies():
     assert brief is not None, "the locale has no brief, so there is no contract to check it against"
     assert brief.keep_terms, "a locale with nothing to keep is a locale with no contract"
     failures: list[str] = []
-    for sources, strings in _committed_pirate():
+    for key, sources, strings in _committed_pirate():
         mismatch = author.plural_mismatch(sources, strings)
         if mismatch:
             failures.append(f"{sources[0][:60]!r}: {mismatch}")
         for source, string in zip(sources, strings, strict=True):
-            for reason in author.check_pair(source, string, brief).reasons:
+            for reason in author.check_pair(source, string, brief, msgid=key).reasons:
                 failures.append(f"{source[:60]!r}: {reason}")
     assert failures == [], f"{len(failures)} entries fail the checks the author applies: {failures[:8]}"
+
+
+# A measurement's name, as opposed to a thing's name: the permission to answer an entry with the English
+# plus a flourish is granted per *kind of id*, and this is the definition of the kind. A word list lives
+# here rather than in the brief on purpose — the brief is the thing being audited.
+_MEASURE_UNITS = ("ms", "tok/s", "Tok/s", "TTFT", "EWMA", "p50", "p95", "p99")
+
+
+def test_the_pirate_unit_headers_are_measurements_and_nothing_else():
+    """#498's exemption list, audited from outside the brief so it cannot grow by editing alone.
+
+    The ruling grants one narrow permission: an id that is a measurement and its unit may be answered as
+    the English plus a flavour tail, because a column header is what the column says it holds and `Avg prefill
+    / TTFT (ms)` renamed is a table claiming a figure it does not carry. Everything else has to be genuinely
+    re-worded. A permission written into a brief is only as good as a check that reads it, and the check has
+    to be harsher than the list — so this asserts, in order:
+
+    * **every id on the list is really a catalog id.** A stale entry is a permission nobody is using, and a
+      list of permissions nobody is using is the thing the next author run quietly translates into English.
+    * **every id on the list names a quantity with its unit.** Short, no markup, no interpolation, not a
+      sentence, and carrying a unit word from the list above. That is what stops `Error rate` from joining:
+      it names a thing, and a thing can be renamed.
+    * **the permission is exercised.** At least one catalog entry actually answers with the English plus a
+      tail, all of them listed here — because a permission that covers nothing is a bug in the list, and the
+      list is what a reviewer has to be able to read.
+    """
+    brief = briefs.brief_for(i18n.PSEUDO_LOCALE)
+    assert brief is not None, "the locale has no brief, so there is no list to audit"
+    declared = sorted(brief.unit_headers)
+    ids = {key for key, _, _ in _committed_pirate()}
+
+    stale = sorted(one for one in declared if one not in ids)
+    assert stale == [], f"{len(stale)} declared unit headers are not catalog ids any more: {stale}"
+
+    not_measurements = sorted(
+        one for one in declared
+        if len(one) > 48 or "<" in one or "%" in one or one.rstrip().endswith((".", "?", "!"))
+        or not any(unit in one for unit in _MEASURE_UNITS)
+    )
+    assert not_measurements == [], (
+        f"{len(not_measurements)} declared unit headers do not name a quantity and its unit, so they are "
+        f"labels that have to be translated: {not_measurements}"
+    )
+
+    exercised = sorted(
+        {key for key, sources, strings in _committed_pirate()
+         for source, string in zip(sources, strings, strict=True)
+         if key in brief.unit_headers and author.flourish_tail(source, string)}
+    )
+    assert exercised, (
+        f"no entry uses the permission, so {declared} is a list of ids nobody is answering: either the "
+        "list is stale or the author stopped honouring it"
+    )
+    # An id on the list that the catalog currently *re-words* is allowed to stay. The permission is for a
+    # kind of line, not for one run's answer: `Removed (ms)` reading as `Scuttled (ms)` today does not mean
+    # the next author run may not render it as `Removed (ms), arrr`, and the ruling says that answer is the
+    # right one for a measurement header. Refusing a correct answer because a previous run phrased it
+    # differently would make the guard fight the ruling it exists to hold.
+
+
+def test_the_shipped_pirate_catalog_keeps_english_only_where_it_was_declared():
+    """The permission read from the other end: what the catalog actually answers in English.
+
+    `test_the_committed_pirate_catalog_passes_every_check_the_author_applies` refuses an undeclared echo,
+    which is the failure it has to catch. This is the readable version of the same fact — the full list of
+    entries the shipped file hands back as English, grouped by which permission let them through — because
+    the question a reviewer asks is not "does the check pass" but "how much of this page is still English,
+    and who said so".
+    """
+    brief = briefs.brief_for(i18n.PSEUDO_LOCALE)
+    assert brief is not None
+    flourished, verbatim, unlicensed = [], [], []
+    for key, sources, strings in _committed_pirate():
+        for source, string in zip(sources, strings, strict=True):
+            echoed = author.flourish_tail(source, string) or author.english_head(source, string)
+            if echoed and key not in brief.unit_headers:
+                unlicensed.append((source, string, echoed))
+            elif echoed:
+                flourished.append(source)
+            elif source == string:
+                verbatim.append(source)
+                if key not in brief.name_ids:
+                    unlicensed.append((source, string, "the whole line"))
+    assert unlicensed == [], (
+        f"{len(unlicensed)} entries hand back the English without a declared permission. Kept under "
+        f"`unit_headers`: {sorted(set(flourished))}. Kept under `name_ids`: {sorted(set(verbatim))}. "
+        f"Kept by nobody: {unlicensed[:6]}"
+    )
+
+
+def test_the_pirate_name_ids_are_names_and_are_answered_as_the_english():
+    """The second permission on #498's ruling, audited the same way: it must stay a list of *names*.
+
+    `Brief.name_ids` says these entries are not prose — an API shape, a printed format — so the English is
+    the right answer and the author must not spend its retries inventing a name for a protocol. That is a
+    permission to ship English, so the audit is harsher than the list:
+
+    * **every id is really in the catalog**, so the list cannot quietly accumulate stale permissions;
+    * **every word of the id is a proper name**, i.e. capitalised, or a digit-bearing token like `v1`, or a
+      single letter like the `s` in `%(seconds)ss`. That is what keeps `context`, `granted` and `Another`
+      out: a lowercase common word proves the line is something to *say*, and something to say has to be
+      translated;
+    * **the catalog answers each one with exactly the English**, because that is the whole content of the
+      permission — an entry on the list answered with flavour has taken the exemption and then added a
+      word nobody licensed.
+    """
+    brief = briefs.brief_for(i18n.PSEUDO_LOCALE)
+    assert brief is not None
+    declared = sorted(brief.name_ids)
+    entries = {key: (sources, strings) for key, sources, strings in _committed_pirate()}
+
+    stale = sorted(one for one in declared if one not in entries)
+    assert stale == [], f"{len(stale)} declared name ids are not catalog ids any more: {stale}"
+
+    def is_name(text: str) -> bool:
+        # The same lifting the model is shown: what is inside `[[Pn]]` is a value the program fills in,
+        # not wording anybody has to translate.
+        prose = author.protect(text).prose
+        words = re.findall(r"[A-Za-z0-9][A-Za-z0-9/’’-]*", prose)
+        return all(one[0].isupper() or any(ch.isdigit() for ch in one) or len(one) == 1
+                   for one in words)
+
+    prose = sorted(one for one in declared if not is_name(one))
+    assert prose == [], (
+        f"{len(prose)} declared name ids carry an ordinary lowercase word, so they are prose to translate "
+        f"rather than a name to print: {prose}"
+    )
+
+    not_verbatim = sorted(key for key in declared if list(entries[key][1]) != list(entries[key][0]))
+    assert not_verbatim == [], (
+        f"{len(not_verbatim)} name ids are not answered with the English, which is the only thing the "
+        f"permission licenses: {[(one, entries[one][1]) for one in not_verbatim]}"
+    )
 
 
 def test_the_pirate_catalog_says_who_authored_it():
@@ -926,6 +1070,28 @@ def test_the_pirate_catalog_says_who_authored_it():
     with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
         header = read_po(handle, locale=i18n.PSEUDO_LOCALE).header_comment
     assert "scripts/locale/author.py" in header, header
+
+
+def test_the_one_line_a_person_wrote_says_so_beside_itself():
+    """The header's "do not hand-edit" is only fair while every entry really came from the author.
+
+    The landing page's hero sentence is the exception: nine asks returned it as the English with `arrr`
+    on it or as the English with the `<strong>` markers dropped, so it was written by hand once and kept
+    — which the catalog's own rule (#353) honours, because an entry with a `msgstr` and no `fuzzy` flag
+    is somebody's settled work. The note beside the entry is what makes that visible to a reader, and
+    this test is what stops a silent hand-edit from borrowing the cover.
+    """
+    with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
+        catalog = read_po(handle, locale=i18n.PSEUDO_LOCALE)
+    commented = [(str(message.id), " ".join(message.user_comments)) for message in catalog
+                 if message.id and message.user_comments]
+    assert commented, "a catalog with no note about who wrote what cannot be reviewed"
+    unexplained = [one for one in commented if "by hand" not in one[1]]
+    assert unexplained == [], f"entries carry comments that do not say who wrote them: {unexplained[:3]}"
+    assert any("author refused" in one[1] for one in commented), (
+        "the line the author could not translate is not marked as its own case: "
+        f"{[one[0][:60] for one in commented]}"
+    )
 
 
 # --- the write paths ------------------------------------------------------------------------------

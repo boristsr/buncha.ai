@@ -4,12 +4,15 @@
 # hand-edit: re-run
 # the author and review the diff. An entry with a msgstr and no fuzzy flag is
 # kept as it
-# stands; anything else is translated again from the message id.
+# stands; anything else is translated again from the message id. The one line
+# a person wrote
+# by hand, because the author refused it nine times, carries a comment saying
+# so.
 msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-29 09:43+1100\n"
+"POT-Creation-Date: 2026-12-01 00:18+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -73,7 +76,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/_server_stats.html:53
 msgid "cold"
-msgstr "cold, matey"
+msgstr "stone cold"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:66
 msgid ""
@@ -89,7 +92,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/dashboard.html:173
 #: packages/router/src/llm_router/templates/requests.html:86
 msgid "In / Out tok"
-msgstr "In / Out tok, yarr"
+msgstr "Tok flow, in an' out"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:79
 msgid "Queue / TTFT / Latency avg (ms)"
@@ -105,7 +108,7 @@ msgstr "Tok/s (live), arrr"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:82
 msgid "Pin · Warm"
-msgstr "Pin · Warm, ye scallywag"
+msgstr "Mark · Warm"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:83
 #, python-format
@@ -146,10 +149,9 @@ msgid ""
 "the figure moves as the machine does. Written TTFT / total latency, in "
 "milliseconds."
 msgstr ""
-"Not the windowed average beside it: a live exponentially weighted estimate "
-"(EWMA) over the last few requests, so recent traffic counts for more and "
-"the figure moves as the machine does. Written TTFT / total latency, in "
-"milliseconds, arrr."
+"Nay the windowed average beside it: a live EWMA o'er the last few requests,"
+" so recent tides count for more and the figure shifts as the ship moves. "
+"Written TTFT / total latency, in milliseconds."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:86
 msgid ""
@@ -168,10 +170,10 @@ msgid ""
 "rate — of the served requests that recorded a model state, how many found "
 "the model already loaded."
 msgstr ""
-"Pin hit rate — o' the served requests that already had a pin, how many went"
-" back to that same hull (a first request has none to hit) · warm-ready rate"
-" — o' the served requests that recorded a model state, how many found the "
-"model already loaded, matey."
+"Pin hit rate — o' the served requests that already had a pin, how many "
+"returned to that same hull (a first request has none to hit) · warm-ready "
+"rate — o' the served requests that recorded a model state, how many found "
+"the model already loaded."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:134
 #, python-format
@@ -185,9 +187,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/_server_stats.html:136
 #, python-format
 msgid "Every windowed column below covers the last <strong>%(hours)s h</strong>."
-msgstr ""
-"Every windowed column below covers the last <strong>%(hours)s h</strong>, "
-"matey."
+msgstr "<strong>Each column below shows the last %(hours)s h</strong>."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:143
 msgid ""
@@ -257,7 +257,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/_server_stats.html:145
 msgid "Active / Queued"
-msgstr "Active / Queued, arrr"
+msgstr "Sailin' / In queue"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:146
 msgid ""
@@ -379,7 +379,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/_server_stats.html:191
 #: packages/router/src/llm_router/templates/servers.html:280
 msgid "shared"
-msgstr "shared, matey"
+msgstr "split amongst the crew"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:209
 msgid ""
@@ -423,7 +423,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/servers.html:212
 #: packages/router/src/llm_router/templates/servers.html:391
 msgid "single-model"
-msgstr "single-model mode"
+msgstr "single-hull"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:221
 #: packages/router/src/llm_router/templates/servers.html:214
@@ -442,7 +442,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/servers.html:214
 #: packages/router/src/llm_router/templates/servers.html:391
 msgid "residency"
-msgstr "residency, matey"
+msgstr "stayin' aboard"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:227
 #, python-format
@@ -462,7 +462,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/_server_stats.html:227
 #, python-format
 msgid "swaps %(swaps)s &#183; refused %(refused)s"
-msgstr "%(swaps)s &#183; swaps refused %(refused)s, arrr"
+msgstr "%(swaps)s swaps &#183; refused %(refused)s"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:230
 msgid ""
@@ -478,10 +478,9 @@ msgid ""
 "timing average, the two live-estimate columns and the pin and warm rates. "
 "The same values the desktop columns hold, with the same definitions."
 msgstr ""
-"Five figures this row shows nay, matey, at tablet width: tokens, the "
-"windowed timing average, the two live-estimate columns and the pin and warm"
-" rates. The same values the desktop columns hold, with the same "
-"definitions."
+"Five figures this row hides at tablet width: tokens, the windowed timing "
+"average, the two live-estimate columns and the pin and warm rates. The same"
+" booty the desktop columns hold, with the same definitions."
 
 #: packages/router/src/llm_router/templates/_server_stats.html:267
 msgid "More figures for this server"
@@ -619,19 +618,19 @@ msgid ""
 "a table that scrolls."
 msgstr ""
 "<strong>Errors / Unsupported</strong> be one cell holdin' two counts: the "
-"faults that be the engine's or the router's fault (an engine's own 4xx or "
+"faults that be the engine's or the router's curse (an engine's own 4xx or "
 "5xx, a transport failure where it never answered, a failed warm-up probe), "
 "and the attempts an engine answered \"no such route\" to. They be printed "
-"as a pair and never added, and the percentage under 'em be faults over "
+"as a pair and never added, and the percentage under them be faults over "
 "requests alone — so a chat-only host asked for speech moves the second "
-"number only, and the figure routin' is judged by stays a statement about "
+"number only, and the figure routing is judged by stays a statement about "
 "failures. Both counts sit inside the Requests column. At tablet width "
 "(641–1100 px) five of these columns be hidden and every row gains a "
-"<strong>More figures</strong> control holdin' 'em — tokens, the timing "
+"<strong>More figures</strong> control holdin' them — tokens, the timing "
 "average, the two live columns and the pin and warm rates — each with the "
 "definition the header above it carries. The numbers be the same there, only"
 " the reading order differs; the phone band shows all twelve columns in a "
-"table that scrolls, matey."
+"table that scrolls."
 
 #: packages/router/src/llm_router/templates/analytics.html:30
 #: packages/router/src/llm_router/templates/analytics.html:35
@@ -665,11 +664,11 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:58
 #, python-format
 msgid "Back to the last %(hours)s hours"
-msgstr "Back to the last %(hours)s hours, arrr"
+msgstr "Return to the last %(hours)s hours, arrr"
 
 #: packages/router/src/llm_router/templates/analytics.html:59
 msgid "These attempts, one row each"
-msgstr "These attempts, one row each, yarr"
+msgstr "These attempts, one row per scallywag"
 
 #: packages/router/src/llm_router/templates/analytics.html:63
 #: packages/router/src/llm_router/templates/digest.html:20
@@ -681,8 +680,8 @@ msgstr "Port hole:"
 #, python-format
 msgid "— last %(count)s hour."
 msgid_plural "— last %(count)s hours."
-msgstr[0] "— last %(count)s hour, matey."
-msgstr[1] "— last %(count)s hours, matey."
+msgstr[0] "— be the last %(count)s hour."
+msgstr[1] "— be the last %(count)s hours."
 
 #: packages/router/src/llm_router/templates/analytics.html:73
 #, python-format
@@ -695,9 +694,7 @@ msgstr[1] "— last %(count)s hours for yer requests and the hulls ye own."
 msgid ""
 "Click a bar below, or set a period under it, to read one fixed range "
 "instead."
-msgstr ""
-"Click a bar below, or set a period under it, to read one fixed range "
-"instead, matey."
+msgstr "Tap a bar below, or set a period under it, to read one fixed range instead."
 
 #: packages/router/src/llm_router/templates/analytics.html:88
 #: packages/router/src/llm_router/templates/analytics.html:206
@@ -736,7 +733,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:93
 #: packages/router/src/llm_router/templates/dashboard.html:67
 msgid "Error rate"
-msgstr "Error rate, matey"
+msgstr "The rate o' bilge"
 
 #: packages/router/src/llm_router/templates/analytics.html:94
 #: packages/router/src/llm_router/templates/analytics.html:213
@@ -754,29 +751,29 @@ msgstr "Avg TTFT (ms), arrr"
 #: packages/router/src/llm_router/templates/analytics.html:208
 #: packages/router/src/llm_router/templates/analytics.html:244
 msgid "Prompt tokens"
-msgstr "Prompt tokens, matey"
+msgstr "Prompt booty"
 
 #: packages/router/src/llm_router/templates/analytics.html:97
 #: packages/router/src/llm_router/templates/analytics.html:211
 #: packages/router/src/llm_router/templates/analytics.html:247
 msgid "Completion tokens"
-msgstr "Completion tokens, yarrr"
+msgstr "Completion booty"
 
 #: packages/router/src/llm_router/templates/analytics.html:98
 #: packages/router/src/llm_router/templates/analytics.html:209
 #: packages/router/src/llm_router/templates/analytics.html:245
 msgid "Cached input"
-msgstr "Cached input, bilge"
+msgstr "Cached plunder"
 
 #: packages/router/src/llm_router/templates/analytics.html:99
 #: packages/router/src/llm_router/templates/analytics.html:210
 #: packages/router/src/llm_router/templates/analytics.html:246
 msgid "Uncached input"
-msgstr "Uncached input, bilge"
+msgstr "Uncached plunder"
 
 #: packages/router/src/llm_router/templates/analytics.html:102
 msgid "Requests over time"
-msgstr "Requests over time, arrr"
+msgstr "Plunder over time"
 
 #: packages/router/src/llm_router/templates/analytics.html:110
 #, python-format
@@ -819,17 +816,17 @@ msgstr[1] "Tap a bar to spy on this page for them %(count)s hours alone"
 #: packages/router/src/llm_router/templates/analytics.html:139
 #: packages/router/src/llm_router/templates/analytics.html:158
 msgid "From (UTC)"
-msgstr "From (UTC), arrr"
+msgstr "Since (UTC)"
 
 #: packages/router/src/llm_router/templates/analytics.html:143
 #: packages/router/src/llm_router/templates/analytics.html:159
 msgid "To (UTC)"
-msgstr "To (UTC), matey"
+msgstr "By the stars (UTC)"
 
 #: packages/router/src/llm_router/templates/analytics.html:144
 #: packages/router/src/llm_router/templates/analytics.html:159
 msgid "now"
-msgstr "now, yarr"
+msgstr "the present moment"
 
 #: packages/router/src/llm_router/templates/analytics.html:146
 #: packages/router/src/llm_router/templates/analytics.html:160
@@ -856,7 +853,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/requests.html:157
 #, python-format
 msgid "No requests %(period_in)s."
-msgstr "No requests %(period_in)s, scuttle!"
+msgstr "Nay requests %(period_in)s."
 
 #: packages/router/src/llm_router/templates/analytics.html:162
 msgid ""
@@ -898,7 +895,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/servers.html:819
 #: packages/router/src/llm_router/templates/servers.html:856
 msgid "Model"
-msgstr "Model, arrr"
+msgstr "The vessel"
 
 #: packages/router/src/llm_router/templates/analytics.html:188
 msgid "Logged attempts in the window, failures included."
@@ -974,7 +971,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:207
 #: packages/router/src/llm_router/templates/analytics.html:243
 msgid "Unsupported"
-msgstr "Unsupported, arrr"
+msgstr "Bilge water"
 
 #: packages/router/src/llm_router/templates/analytics.html:208
 msgid ""
@@ -1004,9 +1001,8 @@ msgid ""
 "slice. Where no engine reported a cached count, the whole prompt lands "
 "here."
 msgstr ""
-"Prompt tokens that had to be computed: the prompt total minus the cached "
-"slice. Where no engine reported a cached count, the whole prompt lands "
-"here, yarr."
+"Prompt tokens that needed reckonin': the full prompt minus the cached "
+"slice. If no engine be reportin' a cached count, the whole lot lands here."
 
 #: packages/router/src/llm_router/templates/analytics.html:211
 #: packages/router/src/llm_router/templates/analytics.html:247
@@ -1028,7 +1024,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:212
 #: packages/router/src/llm_router/templates/analytics.html:248
 msgid "Total tokens"
-msgstr "Total tokens, arrr"
+msgstr "All the tokens"
 
 #: packages/router/src/llm_router/templates/analytics.html:213
 msgid ""
@@ -1059,7 +1055,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/requests.html:108
 #: packages/router/src/llm_router/templates/requests.html:117
 msgid "anonymous"
-msgstr "anonymous, matey"
+msgstr "An unknown scallywag"
 
 #: packages/router/src/llm_router/templates/analytics.html:218
 msgid ""
@@ -1076,7 +1072,7 @@ msgstr "%(name)s · %(accounts)s accounts, arrr"
 
 #: packages/router/src/llm_router/templates/analytics.html:236
 msgid "By API key"
-msgstr "By API key, arrr"
+msgstr "By the API key"
 
 #: packages/router/src/llm_router/templates/analytics.html:240
 msgid ""
@@ -1186,11 +1182,11 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:254
 #, python-format
 msgid "%(name)s · %(keys)s key(s)"
-msgstr "%(name)s · %(keys)s key(s), yarr"
+msgstr "%(name)s · %(keys)s yer key(s)"
 
 #: packages/router/src/llm_router/templates/analytics.html:272
 msgid "Errors by class"
-msgstr "Errors by class, blimey"
+msgstr "Blunders by breed"
 
 #: packages/router/src/llm_router/templates/analytics.html:274
 msgid ""
@@ -1262,7 +1258,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/requests.html:81
 #: packages/router/src/llm_router/templates/servers.html:858
 msgid "Error class"
-msgstr "Error class, yarr"
+msgstr "Breed o' blunders"
 
 #: packages/router/src/llm_router/templates/analytics.html:296
 msgid ""
@@ -1353,18 +1349,18 @@ msgid ""
 "reachable), `queue_full` (the queue is at its cap) or `queue_timeout` (a "
 "slot never came, §6). Not an engine's error, and no server owns it."
 msgstr ""
-"Why the router refused, in its own admission terms: `model_unavailable` (no"
-" eligible hull offers that model), `model_warming` (the engine be still "
-"loading it), `model_load_failed` (an engine spent real time failing to load"
-" it, and the router be not asking that machine again yet), "
-"`model_swap_cooldown` (a single-model machine be being kept on the model it"
-" holds rather than swapping for this one), `server_offline` (nothing "
+"Why the router spat it out, in its own bilge: `model_unavailable` (no "
+"vessel be carryin' that model), `model_warming` (the engine be still "
+"loadin' it), `model_load_failed` (an engine spent real time failin' to load"
+" it, and the router won't be askin' that vessel again just yet), "
+"`model_swap_cooldown` (a single-model vessel be stickin' to the model it "
+"holds instead o' swappin' for this one), `server_offline` (naught be "
 "reachable), `queue_full` (the queue be at its cap) or `queue_timeout` (a "
-"slot never came, §6). Not an engine's error, and no hull owns it, matey."
+"slot never came, §6). 'Tis no engine's fault, and no vessel owns it."
 
 #: packages/router/src/llm_router/templates/analytics.html:326
 msgid "Refusal class"
-msgstr "Refusal class, arrr"
+msgstr "Breed o' refusals"
 
 #: packages/router/src/llm_router/templates/analytics.html:327
 msgid ""
@@ -1378,7 +1374,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/analytics.html:327
 msgid "Refused requests"
-msgstr "Refused requests, matey"
+msgstr "Requests scuttled"
 
 #: packages/router/src/llm_router/templates/analytics.html:331
 msgid ""
@@ -1419,7 +1415,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:347
 #, python-format
 msgid "No out-of-queue refusals %(period_in)s."
-msgstr "No out-of-queue refusals %(period_in)s, matey."
+msgstr "No refusals from outside the queue %(period_in)s."
 
 #: packages/router/src/llm_router/templates/analytics.html:350
 msgid "Routing effectiveness"
@@ -1434,36 +1430,37 @@ msgid ""
 "model loaded, the other side of the Cold dispatches card. A pinned server "
 "may still have evicted it, so the two cards answer different questions."
 msgstr ""
-"Two rates, both over served requests, so a failed attempt cannot be read as"
-" a hit. Pin hit rate — of the requests that already had a pin, how many "
-"went back to that same hull; a first request has none to hit. Warm (ready) "
-"rate — of the requests that recorded a model state, how many found the "
-"model loaded, the other side o' the Cold dispatches card. A pinned hull may"
-" still have evicted it, so the two cards answer different questions, arrr."
+"Two reckonings, both o' the served attempts, so a failed venture counts for"
+" naught. Pin hit rate — o' the requests that already had a pin, how many "
+"returned to that same vessel; a first request has no pin to hit. Warm "
+"(ready) rate — o' the requests that recorded a model state, how many found "
+"the model loaded, the flip side o' the Cold dispatches card. A pinned "
+"vessel may still've tossed it overboard, so these two cards answer "
+"different riddles."
 
 #: packages/router/src/llm_router/templates/analytics.html:359
 msgid "Pin hit rate"
-msgstr "Pin hit rate, yarr"
+msgstr "Rate o' findin' yer pins"
 
 #: packages/router/src/llm_router/templates/analytics.html:360
 msgid "Pin hits"
-msgstr "Pin strikes, arrr"
+msgstr "Pin finds"
 
 #: packages/router/src/llm_router/templates/analytics.html:361
 msgid "Re-pinned"
-msgstr "Re-pinned, matey"
+msgstr "Re-stuck pins"
 
 #: packages/router/src/llm_router/templates/analytics.html:362
 msgid "New pins"
-msgstr "New pins, aye"
+msgstr "Fresh pins"
 
 #: packages/router/src/llm_router/templates/analytics.html:363
 msgid "Warm (ready) rate"
-msgstr "Warm (ready) rate, yarr"
+msgstr "Rate o' warm hulls (ready)"
 
 #: packages/router/src/llm_router/templates/analytics.html:364
 msgid "Cold dispatches"
-msgstr "Cold dispatches, blimey"
+msgstr "Bilge water reports"
 
 #: packages/router/src/llm_router/templates/analytics.html:367
 msgid "Latency &amp; throughput"
@@ -1543,7 +1540,7 @@ msgstr "Output tok/s, yarrr"
 
 #: packages/router/src/llm_router/templates/analytics.html:382
 msgid "Routing by model"
-msgstr "Routing by model, yarr"
+msgstr "Chartin' by hull"
 
 #: packages/router/src/llm_router/templates/analytics.html:386
 msgid ""
@@ -1574,14 +1571,14 @@ msgid ""
 " so it counts in neither side. A dash means no served attempt for this "
 "model had a pin at all."
 msgstr ""
-"Of the served attempts that already had a connection pin, how many went "
-"back to the server the pin named (§6.4). A first request has no pin to hit,"
-" so it counts in neither side. A dash means no served attempt for this "
-"model had a pin at all, matey."
+"O' the served attempts that already had a connection pin, how many returned"
+" to the vessel the pin named (§6.4). A first request has no pin to hit, so "
+"it counts for neither. A dash means no served attempt for this model had a "
+"pin at all."
 
 #: packages/router/src/llm_router/templates/analytics.html:388
 msgid "Pin hit"
-msgstr "A pin hit, aye"
+msgstr "A pin found"
 
 #: packages/router/src/llm_router/templates/analytics.html:389
 msgid ""
@@ -1591,11 +1588,11 @@ msgid ""
 msgstr ""
 "O' the served attempts that recorded a model state, how many found the "
 "model already loaded on the engine. A dash means no engine on this model's "
-"path reported a state to record, scuttle it."
+"path reported a state to record."
 
 #: packages/router/src/llm_router/templates/analytics.html:389
 msgid "Warm rate"
-msgstr "Warm rate, arrr"
+msgstr "A warm breeze"
 
 #: packages/router/src/llm_router/templates/analytics.html:390
 msgid ""
@@ -1642,7 +1639,7 @@ msgstr "Output tok/s (avg), matey"
 
 #: packages/router/src/llm_router/templates/analytics.html:416
 msgid "Pin displacement"
-msgstr "Pin displacement, blimey"
+msgstr "Pin driftin' off course"
 
 #: packages/router/src/llm_router/templates/analytics.html:418
 msgid ""
@@ -1655,14 +1652,14 @@ msgid ""
 " would have decided, so the trade can be read before anyone's cache is "
 "spent for real."
 msgstr ""
-"A connection pin keeps a client on the server that served it so that "
-"server's cache stays warm. 'Tis a preference, not a guarantee: this weighs,"
+"A connection pin keeps a client on the vessel that served it so that "
+"vessel's cache stays warm. 'Tis a preference, not a guarantee: this weighs,"
 " on each attempt the shadow could judge, whether that preference be makin' "
 "the client wait behind requests that outrank it while another vessel it may"
-" use could start the request immediately. <strong>Nothing here moved, "
-"delayed or reordered a request</strong> — the shadow records what it "
-"would've decided, so the trade can be read before any crew's cache be spent"
-" for real, matey."
+" use could start the request immediately. <strong>Naught here moved, "
+"delayed or reordered a request</strong> — the shadow records what it would "
+"have decided, so the trade can be read before any crew's cache be spent for"
+" real."
 
 #: packages/router/src/llm_router/templates/analytics.html:427
 msgid ""
@@ -1670,16 +1667,16 @@ msgid ""
 " pin, the pinned server able to start the request at once, or the switch "
 "off — are absent here rather than counted as a verdict."
 msgstr ""
-"Attempts the shadow judged in this window. Attempts it could not judge — no"
-" pin, the pinned hull able to start the request at once, or the switch off "
-"— be absent here rather than counted as a verdict, arrr."
+"Voyages the shadow weighed in this stretch. Voyages it couldst not weigh — "
+"no pin, the pinned hull ready to sail at once, or the switch off — be "
+"absent here, not counted as a verdict."
 
 #: packages/router/src/llm_router/templates/analytics.html:427
 #: packages/router/src/llm_router/templates/analytics.html:439
 #: packages/router/src/llm_router/templates/analytics.html:498
 #: packages/router/src/llm_router/templates/analytics.html:522
 msgid "Judged"
-msgstr "Judged, matey"
+msgstr "Passed judgment"
 
 #: packages/router/src/llm_router/templates/analytics.html:428
 msgid ""
@@ -1688,15 +1685,15 @@ msgid ""
 "Moving it rebuilds its prompt — the cost below — to remove a wait like the "
 "one beside it."
 msgstr ""
-"Would move the client: higher-priority requests be queued on the pinned "
-"hull while another hull this key may use could start the request now. "
-"Movin' it rebuilds its prompt — the booty below — to remove a wait like the"
-" one beside it."
+"Would shift the crew: high-priority voyages be queued on the pinned hull "
+"while another hull this key could use be ready to sail now. Shifting "
+"rebuilds the prompt — the booty below — to dodge a wait like the one beside"
+" it."
 
 #: packages/router/src/llm_router/templates/analytics.html:428
 #: packages/router/src/llm_router/templates/analytics.html:440
 msgid "Would flip"
-msgstr "Would flip, yarrr"
+msgstr "Ready to capsize"
 
 #: packages/router/src/llm_router/templates/analytics.html:429
 msgid ""
@@ -1727,7 +1724,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/analytics.html:430
 msgid "Flip window used"
-msgstr "Flip window used, aye"
+msgstr "Window fer the flip"
 
 #: packages/router/src/llm_router/templates/analytics.html:431
 msgid ""
@@ -1735,9 +1732,9 @@ msgid ""
 "the judged attempts: the router's prefill rate applied to the prompt it "
 "measured. This is what a flip spends."
 msgstr ""
-"What rebuildin' the prompt would cost on the pinned hull, averaged o'er the"
-" judged attempts: the router's prefill rate applied to the prompt it "
-"measured. This be what a flip spends in booty."
+"The booty to rebuild the prompt on the pinned hull, averaged o'er judged "
+"voyages: the router's prefill rate applied to the prompt it weighed. This "
+"be what a flip spends."
 
 #: packages/router/src/llm_router/templates/analytics.html:431
 #: packages/router/src/llm_router/templates/analytics.html:505
@@ -1777,29 +1774,29 @@ msgid ""
 "The model name the client asked for. The flip window counts per key and per"
 " model, which is the pair a pin belongs to."
 msgstr ""
-"The model name the client called for. The flip window counts per key and "
-"per model, the pair a pin belongs to."
+"The model name the crew sought. The flip window counts per key and per "
+"model, the pair a pin belongs to."
 
 #: packages/router/src/llm_router/templates/analytics.html:438
 msgid ""
 "The server the pin pointed at, and the one left under-used when the client "
 "goes elsewhere. Another account's pinned server reads 'another server'."
 msgstr ""
-"The server the pin pointed at, and the one left idle when the client sails "
-"elsewhere. Another account's pinned server reads 'another server'."
+"The hull the pin pointed at, and the one left idle when the crew sails "
+"elsewhere. Another mate's pinned hull reads 'another server'."
 
 #: packages/router/src/llm_router/templates/analytics.html:438
 #: packages/router/src/llm_router/templates/request_detail.html:234
 msgid "Pinned server"
-msgstr "Yer pinned hull"
+msgstr "Pinned hull"
 
 #: packages/router/src/llm_router/templates/analytics.html:439
 msgid "Judged attempts for this key, model and pinned server."
-msgstr "Judged attempts for yer key, model and pinned hull, matey"
+msgstr "Judged voyages for this key, model and pinned hull."
 
 #: packages/router/src/llm_router/templates/analytics.html:440
 msgid "Of those, how many the shadow would have moved."
-msgstr "Of those, how many the shadow would have moved, arrr."
+msgstr "Of those, how many the shadow woulda shifted."
 
 #: packages/router/src/llm_router/templates/analytics.html:441
 msgid "Of those, how many the flip window held in place instead."
@@ -1807,7 +1804,7 @@ msgstr "Of them, how many the flip window held in place instead, aye"
 
 #: packages/router/src/llm_router/templates/analytics.html:441
 msgid "Held"
-msgstr "Held fast"
+msgstr "Kept in the hold"
 
 #: packages/router/src/llm_router/templates/analytics.html:442
 msgid ""
@@ -1815,9 +1812,9 @@ msgid ""
 "outranking it: the cache is spent for capacity, not for priority, which the"
 " rule does not endorse."
 msgstr ""
-"Judged attempts where the client is being moved off its pin with no one "
-"outrankin' it: the cache be spent for capacity, not for priority, which the"
-" rule don't endorse."
+"Judged voyages where the crew be moved off its pin wi' no one outrankin' "
+"it: the cache be spent for room, not for priority, which the rule don't "
+"allow."
 
 #: packages/router/src/llm_router/templates/analytics.html:442
 msgid "Capacity"
@@ -1833,7 +1830,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/analytics.html:443
 msgid "No peer"
-msgstr "No peer, matey"
+msgstr "No matey nearby"
 
 #: packages/router/src/llm_router/templates/analytics.html:444
 msgid ""
@@ -1877,10 +1874,10 @@ msgid ""
 "\"another server\" for the pin it held. Which machines a stranger's "
 "requests go back to is theirs, not yours."
 msgstr ""
-"Another soul's row keeps its booty and its timings — that be load and cost "
-"on the hulls ye can see — and reads \"another user's key\" and \"another "
-"server\" for the pin it held. Which hulls a stranger's requests return to "
-"be theirs, not yours, arrr."
+"Another mate's row keeps its counts and its timings — that be load and "
+"booty on the hulls ye see — and reads \"another user's key\" and \"another "
+"server\" for the pin it held. Which hulls a stranger's voyages return to be"
+" theirs, not yours."
 
 #: packages/router/src/llm_router/templates/analytics.html:475
 msgid ""
@@ -1891,12 +1888,11 @@ msgid ""
 "quiet fleet or a fresh start records nothing until a repeat request "
 "arrives."
 msgstr ""
-"Naught to report: the shadow judged no attempt in this stretch of sea. That"
-" be \"not measured\", not \"nobody was displaced\". Either Pin displacement"
-" shadow be off on the Settings page, or no request here had a pin to judge "
-"— a pin only exists once a hull has served this key for this model, so a "
-"quiet fleet or a fresh start records naught until a repeat request arrives,"
-" matey."
+"Naught to report: the shadow weighed no voyage in this stretch. That be "
+"\"not measured\", not \"nobody was displaced\". Either Pin displacement "
+"shadow be off in the Settings, or no voyage here had a pin to weigh — a pin"
+" only exists once a hull has served this key for this model, so a quiet "
+"fleet or a fresh start records naught until a repeat voyage arrives."
 
 #: packages/router/src/llm_router/templates/analytics.html:487
 msgid "Resident-model eviction"
@@ -1976,11 +1972,11 @@ msgstr ""
 #: packages/router/src/llm_router/templates/analytics.html:503
 #, python-format
 msgid "vs %(ratio)s×"
-msgstr "vs %(ratio)s×, arrr"
+msgstr "'gainst %(ratio)s×"
 
 #: packages/router/src/llm_router/templates/analytics.html:503
 msgid "Worth the swap"
-msgstr "Worth the swap, arrr"
+msgstr "Worth the trade"
 
 #: packages/router/src/llm_router/templates/analytics.html:504
 msgid ""
@@ -2043,7 +2039,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/analytics.html:522
 msgid "Judged attempts on this machine."
-msgstr "Judged attempts on this machine, matey."
+msgstr "Judged voyages on this hull."
 
 #: packages/router/src/llm_router/templates/analytics.html:523
 msgid "Of those, how many the shadow would have paid for with an eviction."
@@ -2073,19 +2069,19 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/analytics.html:525
 msgid "Worth it"
-msgstr "Worth it, aye"
+msgstr "Aye, worth it"
 
 #: packages/router/src/llm_router/templates/analytics.html:526
 msgid ""
 "Judged attempts the swap cooldown refused: this machine has just swapped, "
 "and swapping again is the thrash the timer exists to stop."
 msgstr ""
-"Judged attempts the swap cooldown refused: this machine has just swapped, "
-"and swapping again be the thrash the timer exists to stop."
+"Judged voyages the swap cooldown scuttled: this hull just swapped, and "
+"swappin' again be the thrash the timer seeks to stop."
 
 #: packages/router/src/llm_router/templates/analytics.html:526
 msgid "Swap cooldown"
-msgstr "Swap cooldown, arrr"
+msgstr "Cooldown fer swappin'"
 
 #: packages/router/src/llm_router/templates/analytics.html:527
 msgid ""
@@ -2094,14 +2090,14 @@ msgid ""
 "flight, pinned to a client, wanted by a waiter this instant, or still "
 "inside its residency window."
 msgstr ""
-"Judged attempts where the resident model weren't free to set sail, so the "
-"query never reached a price in doubloons. Lay yer eye on the figure for the"
-" split: still in flight, pinned to a client, wanted by a waiter this "
-"instant, or still inside its residency window, arrr."
+"Judged voyages where the resident model couldst not be pushed out, so the "
+"question never reached a price. Hover o'er the figure for the split: still "
+"in flight, pinned to a crew, wanted by a waiter this instant, or still in "
+"its residency window."
 
 #: packages/router/src/llm_router/templates/analytics.html:527
 msgid "Not idle"
-msgstr "Not idle, matey"
+msgstr "Busy at the helm"
 
 #: packages/router/src/llm_router/templates/analytics.html:528
 msgid ""
@@ -2127,7 +2123,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/analytics.html:529
 msgid "Max waiters"
-msgstr "Max waiters, arrr"
+msgstr "Max souls in queue"
 
 #: packages/router/src/llm_router/templates/analytics.html:530
 msgid "Total queueing this machine's approved swaps would have removed."
@@ -2151,8 +2147,8 @@ msgid ""
 "In flight %(inflight)s · Pinned %(pinned)s · Wanted %(wanted)s · Residency "
 "window %(window)s"
 msgstr ""
-"A-sail %(inflight)s · Fixed to the mast %(pinned)s · Seekin' %(wanted)s · "
-"Port o' call %(window)s"
+"Flyin' %(inflight)s · Pinned %(pinned)s · Desired %(wanted)s · Residency "
+"window %(window)s"
 
 #: packages/router/src/llm_router/templates/analytics.html:554
 msgid ""
@@ -2238,7 +2234,7 @@ msgstr "Yer keys"
 #: packages/router/src/llm_router/templates/base.html:88
 #: packages/router/src/llm_router/templates/request_detail.html:112
 msgid "Tokens"
-msgstr "Tokens, arrr"
+msgstr "Yer tokens"
 
 #: packages/router/src/llm_router/templates/base.html:89
 #: packages/router/src/llm_router/templates/servers.html:332
@@ -2280,7 +2276,7 @@ msgstr "Walk the plank"
 
 #: packages/router/src/llm_router/templates/base.html:117
 msgid "Home"
-msgstr "Home port"
+msgstr "The Home Port"
 
 #: packages/router/src/llm_router/templates/base.html:118
 #: packages/router/src/llm_router/templates/login.html:2
@@ -2356,7 +2352,7 @@ msgstr "Live voyages by yer key:"
 
 #: packages/router/src/llm_router/templates/dashboard.html:55
 msgid "Requests (24h)"
-msgstr "Requests (24h), arrr"
+msgstr "Messages (24h)"
 
 #: packages/router/src/llm_router/templates/dashboard.html:59
 msgid "Errors (24h)"
@@ -2368,7 +2364,7 @@ msgstr "Routes we can't sail (24h)"
 
 #: packages/router/src/llm_router/templates/dashboard.html:82
 msgid "Input (24h)"
-msgstr "Input (24h), arrr"
+msgstr "Plunder (24h)"
 
 #: packages/router/src/llm_router/templates/dashboard.html:86
 msgid "Cached input (24h)"
@@ -2384,7 +2380,7 @@ msgstr "Plunder (24h)"
 
 #: packages/router/src/llm_router/templates/dashboard.html:98
 msgid "Total tokens (24h)"
-msgstr "Total tokens (24h), arrr"
+msgstr "All the tokens (24h), arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:102
 msgid "Last hour"
@@ -2397,10 +2393,9 @@ msgid ""
 "treating as a failure of that server) · dashed line: mean latency, own "
 "scale · minute buckets include the current (partial) minute."
 msgstr ""
-"Bars: requests per minute (red = faults, amber = attempts an engine "
-"answered \"no such route\" to, which the router failed over rather than "
-"treating as a failure of that server) · dashed line: mean latency, own "
-"scale · minute buckets include the current (partial) minute, matey"
+"Charts: requests per minute (red = bilge, amber = engine spat back 'no such"
+" route' but the router found a new way) · dashed line: mean latency, its "
+"own scale · minute buckets include the current (partial) minute."
 
 #: packages/router/src/llm_router/templates/dashboard.html:111
 msgid "Servers your keys can route to: ones you own, plus ones shared with you"
@@ -2445,7 +2440,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/dashboard.html:142
 msgid "Served"
-msgstr "Served, aye"
+msgstr "Deployed"
 
 #: packages/router/src/llm_router/templates/dashboard.html:159
 msgid ""
@@ -2463,7 +2458,7 @@ msgstr "Recent plunderin'"
 #: packages/router/src/llm_router/templates/requests.html:74
 #: packages/router/src/llm_router/templates/servers.html:855
 msgid "Time"
-msgstr "Time, arrr"
+msgstr "The Hour"
 
 #: packages/router/src/llm_router/templates/dashboard.html:172
 msgid "Latency"
@@ -2472,7 +2467,7 @@ msgstr "Lag"
 #: packages/router/src/llm_router/templates/dashboard.html:174
 #: packages/router/src/llm_router/templates/request_detail.html:83
 msgid "Streamed"
-msgstr "Streamed, matey"
+msgstr "Driftin'"
 
 #: packages/router/src/llm_router/templates/dashboard.html:196
 msgid "No requests logged yet."
@@ -2493,15 +2488,15 @@ msgstr "The Passage: <strong>%(period)s</strong>."
 #: packages/router/src/llm_router/templates/requests.html:23
 #, python-format
 msgid "Back to the last %(window)s hours"
-msgstr "Back to the last %(window)s hours, yarr"
+msgstr "Return to the last %(window)s hours"
 
 #: packages/router/src/llm_router/templates/digest.html:25
 #: packages/router/src/llm_router/templates/requests.html:40
 #, python-format
 msgid "last %(n)s hour"
 msgid_plural "last %(n)s hours"
-msgstr[0] "last %(n)s hour, arrr"
-msgstr[1] "last %(n)s hours, yarr"
+msgstr[0] "the last %(n)s hour"
+msgstr[1] "the last %(n)s hours"
 
 #: packages/router/src/llm_router/templates/digest.html:30
 msgid ""
@@ -2625,9 +2620,9 @@ msgid ""
 "shared with it, and never to another user's server. No key's requests ever "
 "record prompt or completion text, private or not."
 msgstr ""
-"A private key routes only to servers its owner owns — never to a server "
-"shared with it, and never to another user's server. No key's requests ever "
-"record prompt or completion text, private or not, arrr."
+"A private key steers only to hulls ye own — never to a shared vessel, and "
+"never to another matey's ship. No key's requests ever record the words of "
+"the prompt or the parley, private or not."
 
 #: packages/router/src/llm_router/templates/keys.html:52
 msgid "Create key"
@@ -2711,7 +2706,7 @@ msgstr "Scuttle"
 
 #: packages/router/src/llm_router/templates/keys.html:112
 msgid "No active keys."
-msgstr "No active keys, arrr."
+msgstr "Nay active keys to be found."
 
 #: packages/router/src/llm_router/templates/keys.html:116
 msgid "Revoked keys"
@@ -2739,8 +2734,8 @@ msgid ""
 "Copy-paste configs for common tools, pointed at <code>%(base)s/v1</code> "
 "using model <code>%(model)s</code> and its pinned generation params."
 msgstr ""
-"Copy-paste logs for common tools, pointed at <code>%(base)s/v1</code> usin'"
-" model <code>%(model)s</code> and its pinned generation params."
+"Copy-paste scrolls for common tools, aimed at <code>%(base)s/v1</code> "
+"usin' model <code>%(model)s</code> and its pinned generation params."
 
 #: packages/router/src/llm_router/templates/keys_config.html:22
 #, python-format
@@ -2808,7 +2803,7 @@ msgstr "Model to bake into the scraps"
 #: packages/router/src/llm_router/templates/keys_config.html:70
 #, python-format
 msgid "%(size)s context"
-msgstr "%(size)s context, arrr"
+msgstr "%(size)s bilge water"
 
 #: packages/router/src/llm_router/templates/keys_config.html:79
 #, python-format
@@ -2872,7 +2867,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/keys_config.html:95
 msgid "Include this model's pinned generation params in snippets that support them"
-msgstr "Toss this model's pinned generation params into scraps that support 'em"
+msgstr "Toss this model's pinned generation params into snippets that support 'em"
 
 #: packages/router/src/llm_router/templates/keys_config.html:96
 #: packages/router/src/llm_router/templates/models.html:56
@@ -2891,14 +2886,14 @@ msgid ""
 " no pinned params renders identical snippets either way — the router "
 "applies its defaults at request time regardless."
 msgstr ""
-"Scraps use <code>%(base_url)s</code> — the <code>public_url</code> setting "
-"when set, otherwise the host ye be browsin' as, the same rule behind the "
-"tunnel agent's <code>ROUTER_URL</code>. Pinned params be the per-model "
-"defaults kept on the <a href=\"/model-params\">Params</a> page; injectin' "
-"'em writes into the scrap what the router would fill in anyway, so a client"
-" can change it locally. Off by default, and a model with no pinned params "
-"renders identical scraps either way — the router applies its defaults at "
-"request time regardless."
+"Snippets use <code>%(base_url)s</code> — the <code>public_url</code> "
+"setting when set, otherwise the host ye be sailin' as, the same rule behind"
+" the tunnel agent's <code>ROUTER_URL</code>. Pinned params be the per-model"
+" defaults kept on the <a href=\"/model-params\">Params</a> page; injectin' "
+"'em writes into the snippet what the router would fill in anyway, so a "
+"client can change it locally. Off by default, and a model with no pinned "
+"params renders identical snippets either way — the router applies its "
+"defaults at request time regardless."
 
 #: packages/router/src/llm_router/templates/landing.html:144
 msgid "One OpenAI-compatible endpoint in front of all your inference engines."
@@ -2932,7 +2927,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/landing.html:161
 msgid "Log in"
-msgstr "Log in, matey"
+msgstr "Join the crew"
 
 #: packages/router/src/llm_router/templates/landing.html:162
 msgid "Create an account"
@@ -2946,6 +2941,10 @@ msgstr "Peek at the project repository"
 msgid "What it does"
 msgstr "What it be doin'"
 
+# Written by hand: the author refused this line nine times, the model either
+# copying the English or dropping the <strong> markers. The feature names stay
+# because a reader recognises an endpoint by them; the framing is where the
+# flavour belongs.
 #: packages/router/src/llm_router/templates/landing.html:174
 msgid ""
 "<strong>One API, many engines.</strong> Chat completions, the stateful "
@@ -2953,10 +2952,10 @@ msgid ""
 "moderations, and a model catalog — all through a single OpenAI-compatible "
 "endpoint."
 msgstr ""
-"<strong>One API, many engines.</strong> Chat completions, the stateful "
-"Responses API, legacy text completions, embeddings, images, audio, "
-"moderations, and a model catalog — all through a single OpenAI-compatible "
-"endpoint, yarr."
+"<strong>One API, many hulls.</strong> Chat completions, the stateful "
+"Responses API, old-time text completions, embeddings, images, audio, "
+"moderations, and the vessel manifest — all through a single OpenAI-"
+"compatible endpoint."
 
 #: packages/router/src/llm_router/templates/landing.html:175
 msgid ""
@@ -2984,9 +2983,9 @@ msgid ""
 "machines into one requestable id, with per-model add, remove, and reorder "
 "control."
 msgstr ""
-"<strong>Share and pool.</strong> Virtual models combine engines across "
-"machines into one requestable id, with per-model add, remove, and reorder "
-"control, yarr."
+"<strong>Share and pool the booty.</strong> Virtual models combine engines "
+"across machines into one requestable id, with per-model add, remove, and "
+"reorder control."
 
 #: packages/router/src/llm_router/templates/landing.html:178
 msgid ""
@@ -3003,8 +3002,8 @@ msgid ""
 "<strong>Monitoring and analytics.</strong> Live server status, model "
 "discovery, and usage broken down by user, key, server, and model."
 msgstr ""
-"<strong>Monitoring and analytics.</strong> Live server status, model "
-"discovery, and usage broken down by user, key, server, and model, matey."
+"<strong>Watchin' the seas and analytics.</strong> Live fleet status, model "
+"discovery, and usage broken down by user, key, server, and model."
 
 #: packages/router/src/llm_router/templates/landing.html:184
 msgid "Inside the router"
@@ -3247,10 +3246,10 @@ msgid ""
 "own: an administrator reads a foreign server's prices but cannot reprice "
 "them."
 msgstr ""
-"Edit booty for each model, hidden behind a collapsed summary so the column "
-"reads as gold rather than as 47 spinners. A closed box still submits, and "
-"whether each row be open be remembered per browser. It appears only on "
-"hulls ye own: an administrator reads a foreign hull's prices but cannot "
+"Edit the booty for each model, hid behind a collapsed summary so the column"
+" reads as doubloons rather than as 47 spinners. A closed box still submits,"
+" and whether each row be open is remembered per browser. It appears only on"
+" hulls ye own: an administrator reads a foreign ship's prices but cannot "
 "reprice 'em."
 
 #: packages/router/src/llm_router/templates/model_costs.html:95
@@ -3289,7 +3288,7 @@ msgstr "Change the booty"
 #: packages/router/src/llm_router/templates/model_costs.html:138
 #: packages/router/src/llm_router/templates/model_costs.html:142
 msgid "unset"
-msgstr "unset, arrr"
+msgstr "none set"
 
 #: packages/router/src/llm_router/templates/model_costs.html:146
 #: packages/router/src/llm_router/templates/model_params.html:58
@@ -3307,7 +3306,7 @@ msgstr "Only the owner o' this hull may set its booty, matey."
 
 #: packages/router/src/llm_router/templates/model_costs.html:153
 msgid "owner only"
-msgstr "owner only, aye"
+msgstr "for the Captain only"
 
 #: packages/router/src/llm_router/templates/model_costs.html:164
 #, python-format
@@ -3349,12 +3348,13 @@ msgid ""
 " <code>input</code>, <code>prompt</code>, <code>stream</code>, "
 "<code>previous_response_id</code>) cannot carry a default."
 msgstr ""
-"A health check never rewrites stored defaults, so they survive re-"
-"discovery. Extras with no field of their own, such as "
-"<code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields"
-" that define the request itself (<code>model</code>, <code>messages</code>,"
-" <code>input</code>, <code>prompt</code>, <code>stream</code>, "
-"<code>previous_response_id</code>) cannot carry a default, yarr."
+"A health check ne'er changes the stowage defaults, so they bide safe when "
+"re-scouted. Extras wi' no field o' their own, such as "
+"<code>chat_template_kwargs</code>, be tossed into <em>Custom fields</em>. "
+"The fields dat define the request itself (<code>model</code>, "
+"<code>messages</code>, <code>input</code>, <code>prompt</code>, "
+"<code>stream</code>, <code>previous_response_id</code>) cannot carry a "
+"default."
 
 #: packages/router/src/llm_router/templates/model_params.html:16
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
@@ -3375,7 +3375,7 @@ msgstr "Custom markings"
 
 #: packages/router/src/llm_router/templates/model_params.html:53
 msgid "engine extras, JSON"
-msgstr "engine extras, JSON, arrr"
+msgstr "engine scraps, JSON, arrr"
 
 #: packages/router/src/llm_router/templates/model_params.html:65
 #, python-format
@@ -3432,11 +3432,11 @@ msgstr ""
 #: packages/router/src/llm_router/templates/models.html:33
 #: packages/router/src/llm_router/templates/models.html:129
 msgid "Requestable now"
-msgstr "Requestable now, matey"
+msgstr "Ready for plunder"
 
 #: packages/router/src/llm_router/templates/models.html:34
 msgid "All known rows"
-msgstr "All known rows, arrr"
+msgstr "Every scrap o' loot"
 
 #: packages/router/src/llm_router/templates/models.html:35
 msgid "Door:"
@@ -3444,16 +3444,16 @@ msgstr "The Door:"
 
 #: packages/router/src/llm_router/templates/models.html:36
 msgid "OpenAI /v1"
-msgstr "OpenAI /v1, arrr"
+msgstr "OpenAI /v1"
 
 #: packages/router/src/llm_router/templates/models.html:37
 msgid "Anthropic Messages"
-msgstr "Anthropic Messages, arrr"
+msgstr "Anthropic Messages"
 
 #: packages/router/src/llm_router/templates/models.html:38
 #, python-format
 msgid "as %(name)s, as a privacy-mode key"
-msgstr "as %(name)s, as a secret-mode key"
+msgstr "as %(name)s, as a secret-mode key, arrr"
 
 #: packages/router/src/llm_router/templates/models.html:38
 msgid "as you, as a privacy-mode key"
@@ -3462,7 +3462,7 @@ msgstr "as ye, as a secret-mode key"
 #: packages/router/src/llm_router/templates/models.html:38
 #, python-format
 msgid "as %(name)s"
-msgstr "as %(name)s, arrr"
+msgstr "dubbed %(name)s"
 
 #: packages/router/src/llm_router/templates/models.html:38
 msgid "as you"
@@ -3538,7 +3538,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/models.html:92
 #: packages/router/src/llm_router/templates/models.html:157
 msgid "Model id"
-msgstr "Model id, matey"
+msgstr "Name o' the beast"
 
 #: packages/router/src/llm_router/templates/models.html:93
 msgid ""
@@ -3562,7 +3562,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/models.html:94
 #: packages/router/src/llm_router/templates/models.html:159
 msgid "Engine"
-msgstr "Engine, arrr"
+msgstr "The Engine"
 
 #: packages/router/src/llm_router/templates/models.html:95
 msgid ""
@@ -3576,7 +3576,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/models.html:95
 msgid "Row status"
-msgstr "Row status, arrr"
+msgstr "Row's fate"
 
 #: packages/router/src/llm_router/templates/models.html:96
 msgid ""
@@ -3590,7 +3590,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/models.html:96
 msgid "At this door"
-msgstr "At this door, matey"
+msgstr "At this port"
 
 #: packages/router/src/llm_router/templates/models.html:97
 msgid ""
@@ -3608,7 +3608,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/models.html:97
 msgid "Why not"
-msgstr "Why not, arrr"
+msgstr "Why nay?"
 
 #: packages/router/src/llm_router/templates/models.html:98
 #: packages/router/src/llm_router/templates/models.html:162
@@ -3638,25 +3638,24 @@ msgid ""
 "from a request that needs that capability; no answer yet only ranks it "
 "below one that says yes."
 msgstr ""
-"How this row answers a capability question: what an operator declares here "
-"beats what a wire was observed doing, and both beat the engine's own answer"
-" in the Capabilities column beside it. An explicit no removes the model "
-"from a request that needs that capability; no answer yet only ranks it "
-"below one that says yes, matey."
+"How this row settles a matter o' skill: what a master swears here beats "
+"what a wire be seen doin', and both beat the engine's own word in the "
+"Capabilities column beside it. A firm nay strikes the model from a voyage "
+"that needs that skill; no word yet only ranks it below one that says aye."
 
 #: packages/router/src/llm_router/templates/models.html:99
 #: packages/router/src/llm_router/templates/models.html:163
 #: packages/router/src/llm_router/templates/servers.html:729
 msgid "Declared / observed"
-msgstr "Declared / observed, yarr"
+msgstr "Claimed / seen"
 
 #: packages/router/src/llm_router/templates/models.html:114
 msgid "requestable"
-msgstr "requestable, aye"
+msgstr "ready fer plunder"
 
 #: packages/router/src/llm_router/templates/models.html:114
 msgid "not here"
-msgstr "not here, scuttle it"
+msgstr "lost to the depths"
 
 #: packages/router/src/llm_router/templates/models.html:126
 msgid "No model rows are known on the servers this account can see."
@@ -3753,7 +3752,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/models.html:161
 #: packages/router/src/llm_router/templates/servers.html:727
 msgid "Context"
-msgstr "Context, matey"
+msgstr "The lore"
 
 #: packages/router/src/llm_router/templates/models.html:164
 msgid ""
@@ -3779,7 +3778,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/models.html:196
 msgid "Bare model ids"
-msgstr "Bare model ids, matey"
+msgstr "Bare beast ids"
 
 #: packages/router/src/llm_router/templates/models.html:198
 #, python-format
@@ -3813,7 +3812,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/models.html:208
 msgid "Bare model id"
-msgstr "Bare model id, arrr"
+msgstr "Bare beast id"
 
 #: packages/router/src/llm_router/templates/models.html:209
 msgid ""
@@ -3876,8 +3875,8 @@ msgid ""
 "Request these as <code>username/profile</code>; the router picks a concrete"
 " model from the pool."
 msgstr ""
-"Request these as <code>username/profile</code>; the router picks a concrete"
-" model from the pool, matey."
+"Demand these as <code>username/profile</code>; the router picks a fine hull"
+" from the pool."
 
 #: packages/router/src/llm_router/templates/models.html:245
 msgid ""
@@ -3943,14 +3942,12 @@ msgstr "Yer Log"
 #: packages/router/src/llm_router/templates/profile.html:9
 #, python-format
 msgid "Signed in as <strong>%(name)s</strong> <span class=\"tag\">admin</span>."
-msgstr ""
-"Signed in as <strong>%(name)s</strong> <span class=\"tag\">admin</span>, "
-"matey."
+msgstr "Logged in as <strong>%(name)s</strong> <span class=\"tag\">admin</span>."
 
 #: packages/router/src/llm_router/templates/profile.html:11
 #, python-format
 msgid "Signed in as <strong>%(name)s</strong>."
-msgstr "Signed in as <strong>%(name)s</strong>, arrr."
+msgstr "Logged in as <strong>%(name)s</strong>."
 
 #: packages/router/src/llm_router/templates/profile.html:27
 #, python-format
@@ -4045,7 +4042,7 @@ msgstr "A new secret code"
 #: packages/router/src/llm_router/templates/users.html:73
 #, python-format
 msgid "At least %(n)s characters"
-msgstr "At least %(n)s characters, arrr"
+msgstr "At least %(n)s marks, arrr"
 
 #: packages/router/src/llm_router/templates/profile.html:79
 #: packages/router/src/llm_router/templates/signup.html:43
@@ -4100,7 +4097,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/profile.html:103
 msgid "Agent tokens"
-msgstr "Agent tokens, matey"
+msgstr "Scallywag tokens"
 
 #: packages/router/src/llm_router/templates/profile.html:108
 msgid ""
@@ -4199,7 +4196,7 @@ msgstr "The outcome"
 #: packages/router/src/llm_router/templates/request_detail.html:23
 #: packages/router/src/llm_router/templates/server_edits.html:25
 msgid "When"
-msgstr "When it happened"
+msgstr "The hour"
 
 #: packages/router/src/llm_router/templates/request_detail.html:34
 msgid "Route gap reason"
@@ -4207,11 +4204,11 @@ msgstr "Reason for route gap"
 
 #: packages/router/src/llm_router/templates/request_detail.html:36
 msgid "Why the router asked this host for a route it does not mount."
-msgstr "Why the router asked this host for a route it does not mount, yarr."
+msgstr "Why the router sought a route from this host dat it don't carry."
 
 #: packages/router/src/llm_router/templates/request_detail.html:42
 msgid "Admission note"
-msgstr "Admission note, arrr"
+msgstr "Logbook entry"
 
 #: packages/router/src/llm_router/templates/request_detail.html:44
 msgid ""
@@ -4226,14 +4223,14 @@ msgstr ""
 #: packages/router/src/llm_router/templates/request_detail.html:49
 #: packages/router/src/llm_router/templates/requests.html:75
 msgid "Client IP"
-msgstr "Client IP, matey"
+msgstr "Client's mark"
 
 #: packages/router/src/llm_router/templates/request_detail.html:56
 #: packages/router/src/llm_router/templates/request_detail.html:66
 #: packages/router/src/llm_router/templates/requests.html:106
 #: packages/router/src/llm_router/templates/requests.html:117
 msgid "router work"
-msgstr "router work, arrr"
+msgstr "router labors"
 
 #: packages/router/src/llm_router/templates/request_detail.html:69
 msgid "Model asked for"
@@ -4271,7 +4268,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/request_detail.html:101
 msgid "Time to first token"
-msgstr "Time to first token, arrr"
+msgstr "TTFT"
 
 #: packages/router/src/llm_router/templates/request_detail.html:105
 msgid "Total"
@@ -4287,15 +4284,15 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/request_detail.html:115
 msgid "In"
-msgstr "In the hold"
+msgstr "Board the ship"
 
 #: packages/router/src/llm_router/templates/request_detail.html:117
 msgid "cached"
-msgstr "cached, matey"
+msgstr "kept in the hold"
 
 #: packages/router/src/llm_router/templates/request_detail.html:118
 msgid "uncached"
-msgstr "uncached, matey"
+msgstr "fresh from the sea"
 
 #: packages/router/src/llm_router/templates/request_detail.html:119
 msgid "An em dash means the engine reported nothing, which is never read as a zero."
@@ -4303,32 +4300,32 @@ msgstr "An em dash means the engine reported naught, which be never read as a ze
 
 #: packages/router/src/llm_router/templates/request_detail.html:122
 msgid "Out"
-msgstr "Out to sea"
+msgstr "Abandon ship"
 
 #: packages/router/src/llm_router/templates/request_detail.html:123
 msgid "Prefill rate"
-msgstr "Prefill rate, arrr"
+msgstr "Prefill speed"
 
 #: packages/router/src/llm_router/templates/request_detail.html:124
 msgid "Decode rate"
-msgstr "Decode rate, matey"
+msgstr "Decode speed"
 
 #: packages/router/src/llm_router/templates/request_detail.html:125
 msgid "Output rate"
-msgstr "Output rate, yarrr"
+msgstr "Output speed"
 
 #: packages/router/src/llm_router/templates/request_detail.html:128
 msgid "Pin and warmth"
-msgstr "Pin and warmth, arrr"
+msgstr "Anchors and warmth"
 
 #: packages/router/src/llm_router/templates/request_detail.html:130
 msgid "Pin state"
-msgstr "Pin state, ye pin"
+msgstr "Anchor state"
 
 #: packages/router/src/llm_router/templates/request_detail.html:131
 #: packages/router/src/llm_router/templates/requests.html:92
 msgid "Model state"
-msgstr "Model state, the hull's state"
+msgstr "Hull state"
 
 #: packages/router/src/llm_router/templates/request_detail.html:134
 msgid "Shared-backlog shadow"
@@ -4347,11 +4344,11 @@ msgstr "Yer favored matey"
 
 #: packages/router/src/llm_router/templates/request_detail.html:147
 msgid "Other candidates"
-msgstr "Other candidates, more scallywags"
+msgstr "Other scallywags"
 
 #: packages/router/src/llm_router/templates/request_detail.html:151
 msgid "Could it start there?"
-msgstr "Could it start there, arrr?"
+msgstr "Could she weigh anchor there?"
 
 #: packages/router/src/llm_router/templates/request_detail.html:153
 msgid ""
@@ -4369,7 +4366,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/request_detail.html:157
 msgid "This row waited"
-msgstr "This row waited, aye"
+msgstr "This row sat idle"
 
 #: packages/router/src/llm_router/templates/request_detail.html:159
 msgid ""
@@ -4393,7 +4390,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/request_detail.html:167
 msgid "Eviction shadow"
-msgstr "Eviction shadow, arrr"
+msgstr "Shadow o' th' eviction"
 
 #: packages/router/src/llm_router/templates/request_detail.html:172
 msgid "Model it would evict"
@@ -4427,11 +4424,11 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/request_detail.html:192
 msgid "Rotation-lease shadow"
-msgstr "Rotation-lease shadow, arrr"
+msgstr "Shadow o' th' rotation-lease"
 
 #: packages/router/src/llm_router/templates/request_detail.html:197
 msgid "Model held or released"
-msgstr "Model held or released, matey"
+msgstr "If th' model be held or released"
 
 #: packages/router/src/llm_router/templates/request_detail.html:199
 msgid ""
@@ -4505,7 +4502,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/request_detail.html:229
 msgid "Pin-displacement shadow"
-msgstr "Pin-displacement shadow, yarrr"
+msgstr "Anchor-drift shadow"
 
 #: packages/router/src/llm_router/templates/request_detail.html:238
 msgid "Cost of moving"
@@ -4527,8 +4524,9 @@ msgid ""
 "server could start it at once, or the row was written before this was "
 "recorded."
 msgstr ""
-"Not weighed: the switch be off, this attempt had no pin, the pinned server "
-"coulda started it at once, or the row be written before this be recorded."
+"Nay evaluated: the switch be off, this attempt had no anchor, the anchored "
+"hull could start it straight away, or the row was scrawled 'fore this was "
+"recorded."
 
 #: packages/router/src/llm_router/templates/request_detail.html:248
 msgid "Conversation and residency"
@@ -4554,7 +4552,7 @@ msgstr "A turn"
 
 #: packages/router/src/llm_router/templates/request_detail.html:260
 msgid "Named parent"
-msgstr "Yer named captain"
+msgstr "Th' named captain"
 
 #: packages/router/src/llm_router/templates/request_detail.html:262
 msgid ""
@@ -4562,17 +4560,17 @@ msgid ""
 " The parent is evidence about the conversation, never a claim on a machine:"
 " no pin, hold or route was decided by it."
 msgstr ""
-"What the previous_response_id the caller supplied spat about this identity."
-" The captain be proof o' the parley, never a claim on a vessel: no pin, "
-"hold or route was decided by it."
+"What the previous_response_id the caller provided spat out about this "
+"identity. The parent be evidence o' the parley, never a claim on a vessel: "
+"no anchor, hold, or route was decided by it."
 
 #: packages/router/src/llm_router/templates/request_detail.html:266
 msgid "Prefix blocks"
-msgstr "Prefix blocks, arrr"
+msgstr "Yer foredeck blocks"
 
 #: packages/router/src/llm_router/templates/request_detail.html:267
 msgid "Chain length"
-msgstr "Chain length, matey"
+msgstr "Length o' th' chain"
 
 #: packages/router/src/llm_router/templates/request_detail.html:270
 msgid "Hold would help?"
@@ -4584,7 +4582,7 @@ msgstr "The hold"
 
 #: packages/router/src/llm_router/templates/request_detail.html:278
 msgid "Re-prefill saved"
-msgstr "Re-prefill saved, arrr"
+msgstr "Re-prefill booty saved"
 
 #: packages/router/src/llm_router/templates/request_detail.html:283
 msgid "Conversation interrupted"
@@ -4612,7 +4610,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/request_detail.html:298
 msgid "Held for residency"
-msgstr "Held for residency, yarrr"
+msgstr "Kept in the hold"
 
 #: packages/router/src/llm_router/templates/request_detail.html:299
 #, python-format
@@ -4680,7 +4678,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/requests.html:40
 #: packages/router/src/llm_router/templates/requests.html:42
 msgid "Latest 100 requests."
-msgstr "Latest 100 requests, arrr."
+msgstr "The last 100 requests."
 
 #: packages/router/src/llm_router/templates/requests.html:42
 #, python-format
@@ -4703,7 +4701,7 @@ msgstr "All the requests, arrr"
 
 #: packages/router/src/llm_router/templates/requests.html:49
 msgid "Errors only"
-msgstr "Errors only, blimey"
+msgstr "Scallywags and errors only"
 
 #: packages/router/src/llm_router/templates/requests.html:53
 msgid ""
@@ -4814,9 +4812,8 @@ msgid ""
 "The model id exactly as the client asked for it, before the router resolved"
 " it — a virtual profile or an alias reads here as the client wrote it."
 msgstr ""
-"The model id exactly as the client asked for it, before the router resolved"
-" it — a virtual profile or an alias reads here as the client wrote it, "
-"arrr."
+"The model id just as the client demanded it, 'fore the router sorted it out"
+" — a virtual profile or an alias shows here as the client wrote it."
 
 #: packages/router/src/llm_router/templates/requests.html:79
 msgid ""
@@ -4848,13 +4845,13 @@ msgid ""
 "`unsupported_error_body`, and beside it sits why the router asked that host"
 " at all. An em dash means the attempt did not fail."
 msgstr ""
-"Why the attempt failed, in the router's own classification rather than the "
-"engine's wording: an engine attempt reads `upstream_4xx`, `upstream_5xx`, "
-"`transport_error` or `warm_probe_failed`, an abort before dispatch groups "
-"under `other`, and a request refused before a server was picked carries its"
-" admission class. A route gap reads `unsupported_endpoint` or "
-"`unsupported_error_body`, and beside it sits why the router asked that host"
-" at all. An em dash means the attempt did not fail, yarr."
+"Why the attempt went overboard, in the router's own tongue rather than the "
+"engine's: an engine attempt reads `upstream_4xx`, `upstream_5xx`, "
+"`transport_error` or `warm_probe_failed`, an abort 'fore dispatch be "
+"grouped under `other`, and a request refused 'fore a hull was picked "
+"carries its admission class. A route gap reads `unsupported_endpoint` or "
+"`unsupported_error_body`, and beside it sits why the router even queried "
+"that host. An em dash means the attempt did not fail."
 
 #: packages/router/src/llm_router/templates/requests.html:82
 msgid ""
@@ -4946,7 +4943,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/requests.html:87
 msgid "Cached / Uncached in"
-msgstr "Cached / Uncached in Cached / Uncached in, yarr"
+msgstr "Stashed / Not stashed in"
 
 #: packages/router/src/llm_router/templates/requests.html:88
 msgid ""
@@ -4981,14 +4978,15 @@ msgid ""
 "`previous_response_id` instead of the pin table. An em dash means this path"
 " records no pin."
 msgstr ""
-"How this dispatch related to the (key, model) connection pin (§6.4): `hit` "
-"served the pin already named, `created` established it, `renewed` had a pin"
-" but served elsewhere, `sticky` was routed by `previous_response_id` "
-"instead of the pin table. An em dash means this path records no pin, matey."
+"How this dispatch tied to the (key, model) connection pin (§6.4): `hit` "
+"served by the server the pin already named, `created` established it, "
+"`renewed` had a pin but served elsewhere, `sticky` was routed by "
+"`previous_response_id` instead of the pin table. An em dash means this path"
+" records no pin."
 
 #: packages/router/src/llm_router/templates/requests.html:90
 msgid "Pin"
-msgstr "Pin The Pin"
+msgstr "The Pin"
 
 #: packages/router/src/llm_router/templates/requests.html:91
 msgid ""
@@ -5006,24 +5004,24 @@ msgid ""
 "judged &#8212; the shadow is off, this attempt had no pin, or the pinned "
 "server could start it at once. Older rows are blank for the same reason."
 msgstr ""
-"The shadow's verdict on pin-displacement for this attempt, alongside the "
-"machine the pin pointed at and the booty required to rebuild this client's "
-"prompt there. Recorded only: naught here moved, delayed or reordered the "
-"request. `displaced` &#8212; higher-priority traffic be queued on the "
-"pinned server while another hull this key may use could have started it "
+"The shadow's verdict on the pin-displacement for this attempt, beside the "
+"machine the pin pointed at and what rebuilding this client's prompt there "
+"would cost. Recorded only: nothing here moved, delayed or reordered the "
+"request. `displaced` &#8212; higher-priority traffic is queued on the "
+"pinned server while another server this key may use could have started it "
 "now, so moving it trades a prompt rebuild for that wait. `cooldown` &#8212;"
 " the same, inside this key and model's flip window, so it stays put. `load`"
-" &#8212; moved off the pin for capacity with no soul outranking it. "
-"`no_alt` &#8212; outranked, with no peer able to start. `chain` &#8212; a "
-"previous-response turn, where a flip be no option. Read the booty against "
-"this row's Wait column: that be the cost of leavin' the pin removed. An em "
-"dash means naught was judged &#8212; the shadow be off, this attempt had no"
-" pin, or the pinned server could start it at once. Older rows be blank for "
-"the same reason, arrr."
+" &#8212; moved off the pin for capacity with nobody outranking it. `no_alt`"
+" &#8212; outranked, with no peer able to start. `chain` &#8212; a previous-"
+"response turn, where a flip is not an option. Read the cost against this "
+"row's Wait column: that is what leaving the pin removed. An em dash means "
+"nothing was judged &#8212; the shadow is off, this attempt had no pin, or "
+"the pinned server could start it at once. Older rows are blank for the same"
+" reason. (, , , , , )"
 
 #: packages/router/src/llm_router/templates/requests.html:91
 msgid "Pin flip"
-msgstr "Flip the pin, arrr"
+msgstr "Switchin' pins"
 
 #: packages/router/src/llm_router/templates/requests.html:92
 msgid ""
@@ -5033,11 +5031,11 @@ msgid ""
 "swapping; read this beside 'Load wait (ms)' — a row saying 'ready' with a "
 "seconds-long load window is the swap, not a warm engine."
 msgstr ""
-"The warmth as the router read it at the dispatch boundary, not the engine's"
-" state when the row was written, matey. An engine that publishes no native "
-"load state answers the warm gate's probe and stays 'ready' while it be "
-"still swapping; read this beside 'Load wait (ms)' — a row sayin' 'ready' "
-"with a seconds-long load window be the swap, not a warm engine."
+"How warm the waters felt to the router at the dispatch boundary, not the "
+"engine's state when the row was written. An engine that publishes no native"
+" load state answers the warm gate's probe and stays 'ready' while it is "
+"still swapping; read this beside 'Load wait (ms)' — a row saying 'ready' "
+"with a seconds-long load window is the swap, not a warm engine."
 
 #: packages/router/src/llm_router/templates/requests.html:98
 msgid "Everything the router recorded about this attempt, on one page."
@@ -5231,7 +5229,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/server_edits.html:26
 msgid "Who"
-msgstr "Who did it"
+msgstr "Which scallywag"
 
 #: packages/router/src/llm_router/templates/server_edits.html:27
 msgid ""
@@ -5271,9 +5269,9 @@ msgid ""
 " parser: old → new for a setting, a named action for a revoke, a deletion "
 "or a forced re-probe, and the models that moved for a params apply."
 msgstr ""
-"What changed, as sentences written for the server's owner rather than for a"
-" parser: old → new for a setting, a named action for a revoke, a deletion "
-"or a forced re-probe, and the models that moved for a params apply, yarr."
+"What's altered: old → new for a setting, a named action for a revoke, a "
+"deletion or a forced re-probe, and the models that moved for a params "
+"apply."
 
 #: packages/router/src/llm_router/templates/server_edits.html:28
 msgid "What changed"
@@ -5328,7 +5326,7 @@ msgstr "Register a hull"
 
 #: packages/router/src/llm_router/templates/servers.html:43
 msgid "(Name pre-filled · 🎲 rolls another)"
-msgstr "(Name pre-filled · 🎲 rolls another, arrr)"
+msgstr "(Name be set · 🎲 roll the bones again)"
 
 #: packages/router/src/llm_router/templates/servers.html:46
 msgid ""
@@ -5383,7 +5381,7 @@ msgstr "Forge a new name"
 
 #: packages/router/src/llm_router/templates/servers.html:71
 msgid "Display name (optional)"
-msgstr "Display name (optional), matey"
+msgstr "Name to show (if ye please)"
 
 #: packages/router/src/llm_router/templates/servers.html:79
 #, python-format
@@ -5419,7 +5417,7 @@ msgstr "Forge a new label"
 #: packages/router/src/llm_router/templates/servers.html:88
 #: packages/router/src/llm_router/templates/servers.html:405
 msgid "Engine URL"
-msgstr "Engine URL, ye scallywag"
+msgstr "The engine's map address"
 
 #: packages/router/src/llm_router/templates/servers.html:91
 msgid "Connection mode"
@@ -5427,7 +5425,7 @@ msgstr "Way o' connectin'"
 
 #: packages/router/src/llm_router/templates/servers.html:93
 msgid "Tunnel (agent connects out)"
-msgstr "Tunnel (agent connects out), yarrr"
+msgstr "Tunnel (agent sails out)"
 
 #: packages/router/src/llm_router/templates/servers.html:94
 msgid "Direct (router calls engine)"
@@ -5435,7 +5433,7 @@ msgstr "Direct (router hails engine)"
 
 #: packages/router/src/llm_router/templates/servers.html:97
 msgid "Engine API key (optional)"
-msgstr "Engine API key (optional), matey"
+msgstr "Engine API key (if ye have one)"
 
 #: packages/router/src/llm_router/templates/servers.html:99
 msgid ""
@@ -5456,7 +5454,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/servers.html:101
 #: packages/router/src/llm_router/templates/servers.html:499
 msgid "Allow nested router"
-msgstr "Allow nested router, aye"
+msgstr "Let nested router pass"
 
 #: packages/router/src/llm_router/templates/servers.html:102
 msgid ""
@@ -5522,7 +5520,7 @@ msgstr "Search for mateys…"
 #: packages/router/src/llm_router/templates/virtual.html:40
 #, python-format
 msgid "A search needs at least %(n)s characters."
-msgstr "A search needs at least %(n)s characters, matey."
+msgstr "Ye need at least %(n)s characters to scour the seas."
 
 #: packages/router/src/llm_router/templates/servers.html:155
 #: packages/router/src/llm_router/templates/virtual.html:42
@@ -5532,7 +5530,7 @@ msgstr "Clear the search for mateys"
 #: packages/router/src/llm_router/templates/servers.html:163
 #, python-format
 msgid "· last %(hours)s hours"
-msgstr "· last %(hours)s hours, arrr"
+msgstr "· last %(hours)s bells"
 
 #: packages/router/src/llm_router/templates/servers.html:184
 #: packages/router/src/llm_router/templates/servers.html:889
@@ -5620,10 +5618,10 @@ msgid ""
 "Requests stay on the wire they arrived on — nothing is translated between "
 "the two, and nothing pins this."
 msgstr ""
-"Wire protocols: a probe found this engine answers the Anthropic Messages "
+"Wire protocols: a scout found this engine answers the Anthropic Messages "
 "API as well, on the same address, so a /v1/messages client can route here. "
 "Requests stay on the wire they arrived on — naught be translated between "
-"the two, and naught pins this, arrr"
+"the two, and naught pins this, arrr."
 
 #: packages/router/src/llm_router/templates/servers.html:233
 msgid ""
@@ -5649,11 +5647,11 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:233
 msgid "nested router: allowed"
-msgstr "nested router: allowed, aye"
+msgstr "nested router: aye"
 
 #: packages/router/src/llm_router/templates/servers.html:233
 msgid "nested router: refused"
-msgstr "nested router: refused, blimey"
+msgstr "nested router: nay"
 
 #: packages/router/src/llm_router/templates/servers.html:239
 #, python-format
@@ -5671,11 +5669,11 @@ msgstr "yer key set"
 
 #: packages/router/src/llm_router/templates/servers.html:262
 msgid "not measured"
-msgstr "not measured, arrr"
+msgstr "no reckonin' done"
 
 #: packages/router/src/llm_router/templates/servers.html:264
 msgid "routes not probed"
-msgstr "routes not probed, matey"
+msgstr "routes not scouted"
 
 #: packages/router/src/llm_router/templates/servers.html:270
 msgid ""
@@ -5687,13 +5685,13 @@ msgid ""
 "LAN or on localhost is never warned about, because this router terminates "
 "TLS for its own clients."
 msgstr ""
-"Direct engine URL over plain HTTP: the prompt, the answer and this server's"
-" engine API key travel unencrypted across the public internet to the "
+"Direct engine URL over plain HTTP: yer prompt, the answer, and this "
+"server's engine API key be sailin' unencrypted across the open seas to the "
 "address in its engine URL. Use https:// on the engine URL, or register this"
-" server in tunnel mode so its agent dials the engine on the engine's own "
-"machine. Nothing is refused — the row keeps routing, and an engine on your "
-"LAN or on localhost is never warned about, because this router terminates "
-"TLS for its own clients, yarr."
+" vessel in tunnel mode so its agent hails the engine on the engine's own "
+"deck. Naythin' be refused — the row keeps routin', and an engine on yer LAN"
+" or on localhost be never warned about, 'cause this router terminates TLS "
+"for its own crew."
 
 #: packages/router/src/llm_router/templates/servers.html:270
 msgid ""
@@ -5704,18 +5702,17 @@ msgid ""
 "— the row keeps routing, and an engine on your LAN or on localhost is never"
 " warned about, because this router terminates TLS for its own clients."
 msgstr ""
-"Direct engine URL over plain HTTP: the prompt, the answer travel "
-"unencrypted across the public internet to the address in its engine URL. "
-"Use https:// on the engine URL, or register this server in tunnel mode so "
-"its agent dials the engine on the engine's own machine. Nothing is refused "
-"— the row keeps routing, and an engine on your LAN or on localhost is never"
-" warned about, because this router terminates TLS for its own clients, "
-"blimey."
+"Direct engine URL over plain HTTP: yer prompt and the answer be sailin' "
+"unencrypted across the open seas to the address in its engine URL. Use "
+"https:// on the engine URL, or register this vessel in tunnel mode so its "
+"agent hails the engine on the engine's own deck. Naythin' be refused — the "
+"row keeps routin', and an engine on yer LAN or on localhost be never warned"
+" about, 'cause this router terminates TLS for its own crew."
 
 #: packages/router/src/llm_router/templates/servers.html:270
 #: packages/router/src/llm_router/templates/servers.html:411
 msgid "insecure transport"
-msgstr "insecure transport, avast"
+msgstr "unsafe passage"
 
 #: packages/router/src/llm_router/templates/servers.html:280
 #, python-format
@@ -5760,7 +5757,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:298
 msgid "Enable: routable again; its pins and discovered models are unchanged."
-msgstr "Enable: routable again; its pins and discovered models be unchanged."
+msgstr "Aye: routable once more; its pins and discovered models be as they were."
 
 #: packages/router/src/llm_router/templates/servers.html:314
 msgid "(an administrator) changed this server"
@@ -5784,7 +5781,7 @@ msgstr "Settings for &amp; hulls"
 
 #: packages/router/src/llm_router/templates/servers.html:342
 msgid "Identity"
-msgstr "Identity, arrr"
+msgstr "Yer Identity"
 
 #: packages/router/src/llm_router/templates/servers.html:361
 msgid ""
@@ -5877,12 +5874,12 @@ msgid ""
 "over, disable it or revoke its token. Every change you do make is recorded "
 "on this card and notified to its owner."
 msgstr ""
-"This hull belongs to another buccaneer. Ye may reduce what the cluster asks"
-" of it — lower its concurrency, make it a less preferred node, hide its "
-"models, disable it — and rename it. Its engine URL, engine key, protocol "
-"pin and tunnel token stay theirs: to stop the server without takin' it "
-"over, disable it or revoke its token. Every change ye make be recorded on "
-"this card and sent to the owner, arrr."
+"This vessel belongs to another buccaneer. Ye may lessen what the cluster "
+"demands of it — lower its concurrency, make it a less favored node, hide "
+"its models, disable it — and rename it. Its engine URL, engine key, "
+"protocol pin and tunnel token stay theirs: to stop the vessel without "
+"takin' it over, disable it or scuttle its token. Every change ye make be "
+"recorded on this card and sent to its owner."
 
 #: packages/router/src/llm_router/templates/servers.html:412
 msgid ""
@@ -5893,12 +5890,12 @@ msgid ""
 " LAN is never warned about — this router terminates TLS for its own "
 "clients, and nothing here is refused."
 msgstr ""
-"This engine URL be plain HTTP to a public port, so the prompt, the answer "
-"and this server's engine API key travel unencrypted to it. Set the URL to "
-"<code>https://</code>, or register the server in tunnel mode so its agent "
-"dials the engine locally. An engine on <code>localhost</code> or yer LAN be"
-" never warned about — this router terminates TLS for its own clients, and "
-"naught here be refused."
+"This engine URL be plain HTTP to a public port, so yer prompt, the answer, "
+"and this server's engine API key be sailin' unencrypted to it. Set the URL "
+"to <code>https://</code>, or register the vessel in tunnel mode so its "
+"agent hails the engine locally. An engine on <code>localhost</code> or yer "
+"LAN be never warned about — this router terminates TLS for its own crew, "
+"and naythin' here be refused."
 
 #: packages/router/src/llm_router/templates/servers.html:412
 msgid ""
@@ -5918,7 +5915,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:415
 msgid "Max concurrent"
-msgstr "Max concurrent, arrr"
+msgstr "Most souls aboard at once"
 
 #: packages/router/src/llm_router/templates/servers.html:418
 msgid "You may lower this, never raise it."
@@ -5926,7 +5923,7 @@ msgstr "Ye may lower this, but never raise it, arrr."
 
 #: packages/router/src/llm_router/templates/servers.html:420
 msgid "Node type"
-msgstr "Node type, matey"
+msgstr "Node sort"
 
 #: packages/router/src/llm_router/templates/servers.html:428
 msgid "(asks more traffic — not yours to set)"
@@ -5945,12 +5942,12 @@ msgid ""
 "first fingerprinted this engine, and it never touches a flag you have "
 "changed."
 msgstr ""
-"Run concurrent requests only for one model at a time (llama.cpp / LM Studio"
-" / oMLX); other models queue until the served model fully drains, then "
-"admission follows the router's request-order priority. Saving with the box "
-"moved makes the value yours for good: the router inferred it once, when it "
-"first fingerprinted this engine, and it never touches a flag you have "
-"changed, arrr."
+"Run concurrent requests for but one model at a time (llama.cpp / LM Studio "
+"/ oMLX); other models bide in the queue until the served model be fully "
+"drained, then admission follows the router's request-order priority. Savin'"
+" with the box checked makes the value yours for good: the router guessed it"
+" once, when it first fingerprinted this engine, and it never touches a flag"
+" ye have changed."
 
 #: packages/router/src/llm_router/templates/servers.html:449
 msgid ""
@@ -5958,9 +5955,9 @@ msgid ""
 "until the served model fully drains. Moving this box retires the router's "
 "inference for good."
 msgstr ""
-"Run concurrent requests only for one model at a time; other models queue "
-"until the served model fully drains. Moving this box retires the router's "
-"inference for good, matey."
+"Only let one model sail at a time; other models must wait in the queue "
+"until the current hull be fully emptied. Checkin' this box scuttles the "
+"router's inference for good."
 
 #: packages/router/src/llm_router/templates/servers.html:452
 msgid ""
@@ -6002,8 +5999,8 @@ msgid ""
 "Not the owner's choice: the router inferred it from what the engine "
 "reported, and only the owner can change it."
 msgstr ""
-"Nay, 'tis not the owner's choice: the router inferred it from what the "
-"engine reported, and only the owner can change it, yarr."
+"Nay be the owner's whim: the router reckoned it from what the engine spat "
+"out, and only the owner can change the course."
 
 #: packages/router/src/llm_router/templates/servers.html:482
 msgid "Hold conversations here"
@@ -6090,9 +6087,9 @@ msgid ""
 "answered the last time it ran; 'Refresh models' asks it again. Nothing pins"
 " this."
 msgstr ""
-"Wire protocols: <strong>%(labels)s</strong> — what the engine's own probe "
-"answered the last time it ran; 'Refresh models' asks it again. Naught pins "
-"this, arrr."
+"<strong>%(labels)s</strong> be the wire protocols — what the engine's own "
+"spy reported last time it sailed; 'Refresh models' sends the spy out again."
+" Naught can pin this."
 
 #: packages/router/src/llm_router/templates/servers.html:515
 msgid ""
@@ -6115,15 +6112,15 @@ msgstr "<strong>Route matrix: %(summary)s</strong> — %(note)s"
 
 #: packages/router/src/llm_router/templates/servers.html:522
 msgid "not probed yet"
-msgstr "not probed yet, yarr"
+msgstr "not scouted yet"
 
 #: packages/router/src/llm_router/templates/servers.html:530
 msgid "Engine API key"
-msgstr "Engine API key, arrr"
+msgstr "Engine's plunder key"
 
 #: packages/router/src/llm_router/templates/servers.html:532
 msgid "unchanged"
-msgstr "unchanged, matey"
+msgstr "no change, matey"
 
 #: packages/router/src/llm_router/templates/servers.html:532
 msgid "none set"
@@ -6131,7 +6128,7 @@ msgstr "naught set"
 
 #: packages/router/src/llm_router/templates/servers.html:533
 msgid "Stored — leave blank to keep, type to replace."
-msgstr "Stored — leave blank to keep, type to replace, arrr."
+msgstr "Stowed away — leave it empty to keep, or type to swap it out."
 
 #: packages/router/src/llm_router/templates/servers.html:533
 msgid "Optional — set if the engine requires a key."
@@ -6146,16 +6143,16 @@ msgid ""
 "Engine API key: <strong>stored</strong> — only its owner can set or clear "
 "it."
 msgstr ""
-"Engine API key: <strong>stored</strong> — only its owner can set or clear "
-"it, matey."
+"Engine API key: <strong>stored</strong> — only the owner can set or clear "
+"it."
 
 #: packages/router/src/llm_router/templates/servers.html:538
 msgid ""
 "Engine API key: <strong>none set</strong> — only its owner can set or clear"
 " it."
 msgstr ""
-"Engine API key: <strong>none set</strong> — only its owner can set or clear"
-" it, arrr."
+"Engine API key: <strong>none set</strong> — only the owner can set or clear"
+" it."
 
 #: packages/router/src/llm_router/templates/servers.html:545
 msgid "Sharing settings"
@@ -6164,7 +6161,7 @@ msgstr "Yer plunder rules"
 #: packages/router/src/llm_router/templates/servers.html:551
 #, python-format
 msgid "(%(scope)s · %(count)s granted)"
-msgstr "(%(scope)s · %(count)s granted, arrr)"
+msgstr "(%(scope)s · %(count)s booty claimed)"
 
 #: packages/router/src/llm_router/templates/servers.html:554
 msgid "Sharing"
@@ -6242,7 +6239,7 @@ msgstr[1] "%(count)s other souls available — search to list 'em"
 #: packages/router/src/llm_router/templates/virtual.html:120
 #: packages/router/src/llm_router/templates/virtual.html:236
 msgid "More matching users — keep typing to narrow"
-msgstr "More matchin' crew — keep typin' to narrow"
+msgstr "More mateys matchin' — keep typin' to narrow the crew"
 
 #: packages/router/src/llm_router/templates/servers.html:614
 #: packages/router/src/llm_router/templates/virtual.html:120
@@ -6259,7 +6256,7 @@ msgstr "No other scallywags to share with."
 #: packages/router/src/llm_router/templates/servers.html:626
 #: packages/router/src/llm_router/templates/servers.html:633
 msgid "Model availability"
-msgstr "Model availability, arrr"
+msgstr "If the hulls be ready"
 
 #: packages/router/src/llm_router/templates/servers.html:630
 #, python-format
@@ -6268,7 +6265,7 @@ msgstr "(%(mode)s · %(count)s picked, arrr)"
 
 #: packages/router/src/llm_router/templates/servers.html:634
 msgid "Mode"
-msgstr "Mode o' sailin'"
+msgstr "Way o' sailin'"
 
 #: packages/router/src/llm_router/templates/servers.html:635
 msgid ""
@@ -6288,7 +6285,7 @@ msgstr "only the chosen (allowlist)"
 
 #: packages/router/src/llm_router/templates/servers.html:638
 msgid "all disabled"
-msgstr "all disabled, matey"
+msgstr "all grounded"
 
 #: packages/router/src/llm_router/templates/servers.html:642
 msgid "Selected models"
@@ -6300,7 +6297,7 @@ msgstr "hidden from the crew"
 
 #: packages/router/src/llm_router/templates/servers.html:643
 msgid "the only routable ones"
-msgstr "the only routable ones, yarr"
+msgstr "the only ones fit to sail"
 
 #: packages/router/src/llm_router/templates/servers.html:643
 msgid "selection unused while disabled"
@@ -6342,7 +6339,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:678
 msgid "Refresh models"
-msgstr "Refresh models, arrr"
+msgstr "Scour for new hulls"
 
 #: packages/router/src/llm_router/templates/servers.html:687
 msgid "Regenerate token"
@@ -6379,7 +6376,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:704
 msgid "Model params"
-msgstr "Model params, arrr"
+msgstr "Hull specs"
 
 #: packages/router/src/llm_router/templates/servers.html:706
 #, python-format
@@ -6529,12 +6526,12 @@ msgstr "The engine stopped advertising this model; it may return to the fleet."
 
 #: packages/router/src/llm_router/templates/servers.html:747
 msgid "may be available later"
-msgstr "may be available later, matey"
+msgstr "might surface later"
 
 #: packages/router/src/llm_router/templates/servers.html:757
 #: packages/router/src/llm_router/templates/servers.html:830
 msgid "routable"
-msgstr "routable, matey"
+msgstr "fit to sail"
 
 #: packages/router/src/llm_router/templates/servers.html:759
 #, python-format
@@ -6558,7 +6555,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:759
 msgid "blocked"
-msgstr "blocked, avast"
+msgstr "barred from the crew"
 
 #: packages/router/src/llm_router/templates/servers.html:780
 #, python-format
@@ -6575,7 +6572,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:787
 msgid "run incomplete"
-msgstr "run incomplete, bilge"
+msgstr "sailin' incomplete"
 
 #: packages/router/src/llm_router/templates/servers.html:796
 #, python-format
@@ -6629,12 +6626,12 @@ msgid ""
 "Hidden by this server's model availability control. The model stays on the "
 "engine; only its owner can make it routable."
 msgstr ""
-"Hidden by this server's model availability control. The model stays on the "
-"engine; only its owner can make it routable, matey."
+"Kept under cover by this server's model availability control. The model "
+"stays on the engine; only its owner can make it sail the routes."
 
 #: packages/router/src/llm_router/templates/servers.html:832
 msgid "hidden"
-msgstr "hidden, yarr"
+msgstr "kept below deck"
 
 #: packages/router/src/llm_router/templates/servers.html:840
 msgid "Nothing routable here yet."
@@ -6662,8 +6659,8 @@ msgid ""
 "answered at all — a transport failure — rather than a status a client saw."
 msgstr ""
 "The HTTP status the attempt ended with. A `0` means the engine never "
-"answered at all — a transport failure — rather than a status a client saw, "
-"matey."
+"answered at all — a failure o' transport — rather than a status a client "
+"saw."
 
 #: packages/router/src/llm_router/templates/servers.html:858
 msgid ""
@@ -6812,7 +6809,7 @@ msgstr "names split by commas, matey"
 
 #: packages/router/src/llm_router/templates/settings.html:73
 msgid "set, hidden"
-msgstr "set, hidden from sight"
+msgstr "set and kept below deck"
 
 #: packages/router/src/llm_router/templates/settings.html:76
 msgid "Reset"
@@ -6932,7 +6929,7 @@ msgstr "protected booty:"
 #: packages/router/src/llm_router/templates/settings.html:404
 #: packages/router/src/llm_router/templates/settings.html:499
 msgid "Reset to env"
-msgstr "Reset to env, arrr"
+msgstr "Return to the home port"
 
 #: packages/router/src/llm_router/templates/settings.html:170
 msgid "Branding"
@@ -6970,7 +6967,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/settings.html:233
 msgid "Tunnel command &amp; deployment"
-msgstr "Tunnel command &amp; deployment, yarr"
+msgstr "&amp; deployment o' the Tunnel command"
 
 #: packages/router/src/llm_router/templates/settings.html:234
 msgid ""
@@ -7008,17 +7005,18 @@ msgid ""
 "dropped key cannot be read, and its server answers "
 "<code>server_misconfigured</code> until the key is re-entered."
 msgstr ""
-"Each server's engine API key be stored encrypted, and the table below says "
-"which key encrypted it. The two secrets be environment-only and be never "
-"shown or edited on this page: <code>LLM_ROUTER_SESSION_SECRET</code> signs "
-"browser sessions, <code>LLM_ROUTER_ENGINE_SECRET</code> encrypts those "
-"stored keys, and <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code> lists "
-"retired engine keys that be still accepted for decryption. Rotating the "
-"engine secret be therefore a procedure: put the new value in the "
-"environment, keep the old one in that list, restart, then re-encrypt below."
-" Drop a retired key only once its row count reaches zero — a row on a "
-"dropped key cannot be read, and its server answers "
-"<code>server_misconfigured</code> until the key be re-entered."
+"Each server's engine API key be stowed encrypted, and the ledger below "
+"shows which key encrypted it. The two secrets be for the environment only "
+"and be never shown or edited on this page: "
+"<code>LLM_ROUTER_SESSION_SECRET</code> signs browser sessions, "
+"<code>LLM_ROUTER_ENGINE_SECRET</code> encrypts those stowed keys, and "
+"<code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code> lists retired engine keys "
+"that be still accepted for decryption. Rotatin' the engine secret be a "
+"proper procedure: put the new value in the environment, keep the old one in"
+" that list, restart, then re-encrypt below. Drop a retired key only once "
+"its row count reaches zero — a row on a dropped key cannot be read, and its"
+" server answers <code>server_misconfigured</code> until the key be re-"
+"entered."
 
 #: packages/router/src/llm_router/templates/settings.html:288
 msgid ""
@@ -7030,7 +7028,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/settings.html:288
 msgid "Key id"
-msgstr "Key id, arrr"
+msgstr "Key's mark"
 
 #: packages/router/src/llm_router/templates/settings.html:289
 msgid ""
@@ -7062,7 +7060,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/settings.html:300
 msgid "unreadable"
-msgstr "unreadable, blimey"
+msgstr "Bilge-water scrawl"
 
 #: packages/router/src/llm_router/templates/settings.html:300
 msgid ""
@@ -7077,7 +7075,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/users.html:139
 #: packages/router/src/llm_router/templates/users.html:367
 msgid "active"
-msgstr "active, matey"
+msgstr "afloat"
 
 #: packages/router/src/llm_router/templates/settings.html:303
 msgid "the key new servers are encrypted under"
@@ -7085,11 +7083,11 @@ msgstr "the key new hulls be encrypted under"
 
 #: packages/router/src/llm_router/templates/settings.html:305
 msgid "due to move onto the active key"
-msgstr "due to move onto the active key, yarrr"
+msgstr "bound fer the active key, arrr"
 
 #: packages/router/src/llm_router/templates/settings.html:310
 msgid "No server stores an engine API key yet."
-msgstr "No hull stores an engine API key yet."
+msgstr "No server be stowing an engine API key yet."
 
 #: packages/router/src/llm_router/templates/settings.html:316
 #, python-format
@@ -7109,9 +7107,7 @@ msgstr "Every stored key be already on the active key."
 msgid ""
 "A background pass moves them on its own; this button does the same thing "
 "now."
-msgstr ""
-"A background pass moves them on its own; this button does the same thing "
-"now, arrr."
+msgstr "A background pass moves 'em on its own; this button does the same thing now."
 
 #: packages/router/src/llm_router/templates/settings.html:329
 msgid "Re-encrypt stored keys now"
@@ -7296,7 +7292,7 @@ msgstr "adjustin' the knobs"
 
 #: packages/router/src/llm_router/templates/settings.html:538
 msgid "Other"
-msgstr "Other booty"
+msgstr "The rest o' the lot"
 
 #: packages/router/src/llm_router/templates/settings.html:539
 msgid ""
@@ -7312,7 +7308,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/settings.html:551
 msgid "Reset all to defaults"
-msgstr "Reset all to defaults, ye scallywag"
+msgstr "Scuttle all back to the start"
 
 #: packages/router/src/llm_router/templates/settings.html:557
 msgid "Unsaved changes"
@@ -7320,7 +7316,7 @@ msgstr "Unsaved plunder"
 
 #: packages/router/src/llm_router/templates/settings.html:567
 msgid "Reset all settings to their environment defaults?"
-msgstr "Reset all settings to their environment defaults, matey?"
+msgstr "Reset all settings to the environment defaults, matey?"
 
 #: packages/router/src/llm_router/templates/settings.html:580
 msgid ""
@@ -7395,8 +7391,8 @@ msgid ""
 "Optional. A valid invite code creates your account immediately, skipping "
 "admin approval."
 msgstr ""
-"Optional. A proper invite code makes yer account instantly, skippin' admin "
-"approval."
+"If ye please. A valid invite code creates yer account immediately, skippin'"
+" the admin's nod."
 
 #: packages/router/src/llm_router/templates/signup.html:78
 msgid "Create account"
@@ -7418,7 +7414,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/tokens.html:2
 #: packages/router/src/llm_router/templates/tokens.html:7
 msgid "Agent Tokens"
-msgstr "Agent Tokens, arrr"
+msgstr "Agent's plunder"
 
 #: packages/router/src/llm_router/templates/tokens.html:9
 msgid ""
@@ -7601,7 +7597,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/tokens.html:106
 msgid "retired"
-msgstr "retired, arrr"
+msgstr "sent to Davy Jones' Locker"
 
 #: packages/router/src/llm_router/templates/tokens.html:113
 #, python-format
@@ -7614,7 +7610,9 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/tokens.html:123
 msgid "No tokens. This account has not handed the router to a program yet."
-msgstr "No tokens, matey. This account has not handed the router to a program yet."
+msgstr ""
+"Naught but empty coffers. This account has not yet handed the router to a "
+"program, arrr."
 
 #: packages/router/src/llm_router/templates/tokens.html:127
 msgid "Expired tokens"
@@ -7632,11 +7630,11 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/tokens.html:136
 msgid "The label the token had."
-msgstr "The label the token had, arrr"
+msgstr "The mark upon the token"
 
 #: packages/router/src/llm_router/templates/tokens.html:137
 msgid "When it was minted, in UTC."
-msgstr "When it was minted, in UTC, matey"
+msgstr "When it was forged, in UTC"
 
 #: packages/router/src/llm_router/templates/tokens.html:138
 msgid ""
@@ -7648,15 +7646,15 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/tokens.html:139
 msgid "The moment it stopped authenticating."
-msgstr "The moment it stopped authenticating, yarrr"
+msgstr "The precise tick when the auth failed, arrr."
 
 #: packages/router/src/llm_router/templates/tokens.html:139
 msgid "Expired"
-msgstr "Expired, blimey"
+msgstr "Out o' time"
 
 #: packages/router/src/llm_router/templates/tokens.html:140
 msgid "Which account minted it."
-msgstr "Which account minted it, aye"
+msgstr "Which account forged the coin."
 
 #: packages/router/src/llm_router/templates/tokens.html:141
 msgid ""
@@ -7669,7 +7667,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/tokens.html:156
 #: packages/router/src/llm_router/templates/users.html:367
 msgid "expired"
-msgstr "expired, arrr"
+msgstr "out o' time"
 
 #: packages/router/src/llm_router/templates/tokens.html:159
 #, python-format
@@ -7977,7 +7975,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/users.html:159
 msgid "agent token"
-msgstr "agent token, arrr"
+msgstr "an agent's token"
 
 #: packages/router/src/llm_router/templates/users.html:161
 #, python-format
@@ -7992,11 +7990,11 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/users.html:164
 msgid "Days"
-msgstr "Days at sea"
+msgstr "Sunsets"
 
 #: packages/router/src/llm_router/templates/users.html:167
 msgid "1 to 3650 days; blank means no expiry"
-msgstr "1 to 3650 days; blank means no expiry, arrr"
+msgstr "1 to 3650 sunsets; a blank map means no expiry"
 
 #: packages/router/src/llm_router/templates/users.html:169
 msgid "Mint"
@@ -8249,7 +8247,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/users.html:308
 #, python-format
 msgid "%(seconds)ss"
-msgstr "%(seconds)ss, arrr"
+msgstr "%(seconds)ss"
 
 #: packages/router/src/llm_router/templates/users.html:309
 #, python-format
@@ -8271,7 +8269,7 @@ msgstr "Scuttle all failed crew joins"
 
 #: packages/router/src/llm_router/templates/users.html:326
 msgid "No failed sign-ins recorded in the current window."
-msgstr "No failed sign-ins recorded in the current window, matey."
+msgstr "No botched entries found in this stretch o' sea."
 
 #: packages/router/src/llm_router/templates/users.html:329
 msgid "Invite codes"
@@ -8374,7 +8372,7 @@ msgstr "Scuttle invite %(name)s now?"
 
 #: packages/router/src/llm_router/templates/users.html:385
 msgid "expire now"
-msgstr "expire now, arrr"
+msgstr "let it expire this very instant"
 
 #: packages/router/src/llm_router/templates/users.html:396
 msgid "No invite codes yet."
@@ -8406,11 +8404,11 @@ msgstr "Forge a profile"
 
 #: packages/router/src/llm_router/templates/virtual.html:57
 msgid "any (least loaded)"
-msgstr "any (least loaded), arrr"
+msgstr "any o' the lot (the least burdened)"
 
 #: packages/router/src/llm_router/templates/virtual.html:58
 msgid "best (pool order)"
-msgstr "best (pool order), matey"
+msgstr "the finest (by the crew's order)"
 
 #: packages/router/src/llm_router/templates/virtual.html:59
 msgid "fastest (EWMA tok/s)"
@@ -8418,7 +8416,7 @@ msgstr "fastest (EWMA tok/s), yarrr"
 
 #: packages/router/src/llm_router/templates/virtual.html:60
 msgid "custom (pool order)"
-msgstr "custom (pool order), aye"
+msgstr "yer own (by the crew's order)"
 
 #: packages/router/src/llm_router/templates/virtual.html:66
 msgid ""
@@ -8441,7 +8439,7 @@ msgstr "Toss a known model…"
 #: packages/router/src/llm_router/templates/virtual.html:74
 #: packages/router/src/llm_router/templates/virtual.html:183
 msgid "or type a model id"
-msgstr "or type a model id, arrr"
+msgstr "or scrawl a model id, matey"
 
 #: packages/router/src/llm_router/templates/virtual.html:75
 #: packages/router/src/llm_router/templates/virtual.html:184
@@ -8480,7 +8478,7 @@ msgstr "The Crew"
 #: packages/router/src/llm_router/templates/virtual.html:142
 #, python-format
 msgid "· shared by %(name)s"
-msgstr "· shared by %(name)s, arrr"
+msgstr "· shared wi' %(name)s"
 
 #: packages/router/src/llm_router/templates/virtual.html:142
 msgid "· shared by another user"

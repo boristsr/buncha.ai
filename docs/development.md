@@ -609,6 +609,7 @@ locale's voice is data: `Brief` in `briefs.py`.
 uv run python -m scripts.locale.author --locale pir            # fill what is blank
 uv run python -m scripts.locale.author --locale pir --reauthor # re-translate everything
 uv run python -m scripts.locale.author --only "Tok/s"          # re-run one refusal
+uv run python -m scripts.locale.author --only "Tok/s" --only "Latest 100 requests."   # several
 ```
 
 The model is the docwriter's: `scripts/docwriter/gemma.py`, the same endpoint, the same
@@ -626,8 +627,9 @@ this:
    same order, no span invented and none whose *contents* moved, every number kept, nothing identical to
    the English and nothing that carries the English sentence *as well as* the translation (the shape a
    model hedges with on a long tooltip — two wordings on two lines, which the answer parser joins into
-   one entry), a length bound that depends on whether the id reads as a label or a sentence, and the
-   brief's `keep_terms` neither lost nor introduced. The last is what a column says it holds: a `Tok/s`
+   one entry), nothing that is the English with a flavour word bolted on (`Error rate, matey` — see the
+   flourish rule below), a length bound that depends on whether the id reads as a label or a sentence, and
+   the brief's `keep_terms` neither lost nor introduced. The last is what a column says it holds: a `Tok/s`
    where the English said "tokens" prints a rate under a count. `Brief.abbreviations` is the one
    exception, because the difference is real and only a person can state it — `tokens per second` may
    become `Tok/s`, `Tokens` may not, so each keep term that is short for something carries that phrase.
@@ -652,6 +654,32 @@ flavour could never reach a committed catalog, because every entry in it is "set
 switch, an entry a person settled is never overwritten — that rule is #353's and it binds for a locale
 whose translator is a person.
 
+**Two permissions a brief declares by id, and only by id.** A flavour locale's cheapest wrong answer is
+the English it was given with a decoration word bolted on the end — `Error rate, matey` refuses nothing
+the "is this the English?" check can see, and translates nothing either. Two structural rules find that
+shape: `flourish_tail` splits an answer into the English and the tail of words the English never used, and
+`english_head` catches the two variants that walk past a tail walk — an answer that *begins* with the whole
+English and goes on (`Engine API key` → `Engine API key the engine's secret code`), and one that repeats
+the English instead of translating it (`Pin` → `Pin The Pin`). Neither depends on a vocabulary of flavour
+words, which is why there is no list of them; both compare wording with the markup and interpolations
+lifted, and with the source's terminal punctuation given up on both sides.
+
+What *is* a list is the two things the ruling permits, both `frozenset`s of message ids on the brief:
+
+| Field | Grants | Why a list rather than a shape |
+|---|---|---|
+| `Brief.unit_headers` | Answering a **measurement and its unit** as the English plus a tail — `Avg TTFT (ms), arrr` | A column header is what the column says it holds. Renaming `Prefill tok/s` makes a table claim a figure it does not carry, so these are kept and the rest re-worded |
+| `Brief.name_ids` | Answering a **protocol or printed format** with exactly the English, nothing added — `OpenAI /v1` | There is nothing to re-word, and the flavour version is a third protocol the reader goes looking for. Without this the model obeys "never the English" by stamping on |
+
+Being a permission, each is audited from outside the brief by its own test in `tests/test_ui_locale.py`:
+a declared `unit_header` has to name a quantity and a unit, a declared `name_id` has to have no lowercase
+common word in it, both have to be ids the catalog really answers, and at least one entry has to use each
+permission so the lists cannot go stale. An exemption nobody checks grows into a way to ship English.
+
+`name_ids` is also the first list a real language needs, not just a flavour one: `zh-Hans` keeps `LLM
+Router`, model ids and protocol names in Latin script for the same reason, and the author would otherwise
+spend its whole retry budget trying to translate words that must not move.
+
 **The summary says what the run cost**, in `wall clock … N authored at M/min of model time`. Calls and
 minutes come apart enough that both are needed: the first pass over Pirate's 1,124 ids was ~80 calls and
 about twenty minutes on a quiet endpoint, while a warm pass over the last few refusals asks a tenth of
@@ -665,6 +693,21 @@ or so of a full corpus refusing all three asks — a two-word label the model an
 English — and every one of those entries is worth re-asking in a pass of its own. Re-run the same
 command: the good answers come from the cache at no cost, only the refusals hit the endpoint, and the
 smaller batch asks them out of the neighbourhood that swamped them. Two or three passes land 100 %.
+When it is a **check** that changed rather than the luck of one draw, the catalog guard names the ids it
+refuses and `--only` accepts them as a list, so the re-ask is those entries and nothing else.
+
+A retry asks at a **warmer sampler** than the ask before it (`TEMPERATURES`). The entries that refuse all
+three asks are nearly always one failure the model repeats into itself — it copies the line it was given,
+is told the copy is a copy, and copies it again — and a second ask that changes nothing but the feedback
+line usually reproduces the same copy. Moving the sampler is the one other thing the retry carries.
+
+**One entry in the Pirate catalog was not written by the model.** The landing page's hero sentence came
+back as the English with `arrr` on it, or as the English with its `<strong>` markers dropped, on nine asks
+in a row. `--reauthor` cannot be allowed to lose an entry, and the catalog's own rule (#353) is that a
+`msgstr` with no `fuzzy` flag is somebody's settled work, so it was written by hand once and is marked in
+the file with a comment saying exactly that. `test_the_one_line_a_person_wrote_says_so_beside_itself`
+keeps the mark in place: a catalog whose header tells a reader not to hand-edit has to be one where every
+entry can say who wrote it.
 
 Out of scope in #353, and each its own follow-up: the remaining templates (**#391**, now shipped: all
 20 carry `{% trans %}`/`_()`, measured 0 of 20 holding none — the pages a signed-out visitor sees are

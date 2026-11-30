@@ -22,6 +22,12 @@ like Pirate, and everything that will make a real language sound like itself, is
   but a table header that comes back as a sentence is a broken table.
 * **examples** anchor the register far more reliably than adjectives do, which is why six real lines
   of the target style are worth more than a paragraph describing it.
+* **flavour and names** are the two things #498's ruling separates from the rule against handing English
+  back. A short label has to be genuinely re-worded; an id that is a *measurement and its unit* may keep
+  the English plus a tail (`unit_headers`), and an id that is a *protocol or a printed format* is answered
+  with the English and nothing added (`name_ids`). Both are declared sets of message ids rather than a
+  judgement, because recognition is done on shape in `scripts/locale/author.py` — there is no list of
+  flavour words to miss — and a permission to ship English is only as safe as an audit that can print it.
 
 A locale with no brief here is not machine-authored: it is a person's catalog, and `sync` merges new
 ids into it and leaves them empty for them. That is how a language arrives without this file knowing
@@ -62,6 +68,23 @@ class Brief:
     prose_growth: float = 2.2
     prose_added: int = 40
     examples: tuple[tuple[str, str], ...] = ()
+    # The ids that are **a measurement's name plus its unit**, not prose. These are the only entries the
+    # judge will accept as "the English, plus flavour", and only for the reason the maintainer ruled on
+    # #498: a column header is what the column says it holds, so `Avg TTFT (ms)` renamed is a table
+    # claiming a figure it does not carry. Everything *not* on this list has to be genuinely re-worded —
+    # `Error rate, matey` is not a translation of `Error rate`. Declared rather than inferred, so the list
+    # is a set of decisions a guard can print, and a new id joins it by an edit somebody has to make.
+    unit_headers: frozenset[str] = frozenset()
+    # The ids that are **a name** — a vendor, an API shape, a format — rather than something to say. For
+    # these the English *is* the correct answer, so the rule against handing the English back does not
+    # apply: `OpenAI /v1` translated is a page that names a protocol the router does not speak. This is
+    # the narrowest possible permission (the bare English, and not the English plus a flourish), and like
+    # `unit_headers` it is declared ids rather than a judgement, so a guard can audit and print it.
+    #
+    # It is also the list a real language needs first. A `zh-Hans` catalog keeps `LLM Router`, model ids
+    # and protocol names in Latin script for exactly the same reason, and the author would otherwise
+    # spend its whole retry budget trying to translate words that must not move.
+    name_ids: frozenset[str] = frozenset()
     # The comment that marks the catalog as generated, so nobody hand-edits a file the next run
     # rewrites. `write_po` wraps the block, so each line carries its own `#`.
     header_comment: str = ""
@@ -94,6 +117,12 @@ class Brief:
         if its key describes *the brief that produced the answer*. A model answer obtained under the
         old voice cannot be reused as an answer to the new one, and a stale hit is a silent style
         regression — cheaper to re-translate than to detect after the fact.
+
+        What a *translation* turns on is here; what a *judge* turns on is not. `unit_headers` and
+        `name_ids` decide which answers the checks accept, and `load_cache` puts every stored answer
+        through the current checks anyway, so a permission change reopens exactly the entries it makes
+        invalid instead of the other ~1,100. Hashing them would cost a full re-authorship to reach the
+        same catalog.
         """
         blob = "\n\x1e\n".join(
             [
@@ -114,6 +143,34 @@ class Brief:
 # product's name. Pirate rewrites almost everything, so the list is short — but it is the same shape
 # a `zh-Hans` brief will need a long version of, which is why it exists here at all.
 _PIRATE_KEEP: frozenset[str] = frozenset({"Tok/s", "TTFT", "LLM Router"})
+
+# The column headers and cells that are a measurement and its unit (#498's ruling: these keep the flourish
+# tail, and are not exempt from the no-English rule). Every one is a decision, so the list is asserted
+# against the shipped catalog in `tests/test_ui_locale.py`: an id belongs here only if it names a quantity
+# and its unit, and only if it is really an id the catalog answers.
+#
+# Deliberately absent: `API key`, `Engine URL`, `From (UTC)`, `ID`, `engine extras, JSON` and their like.
+# Those name a *thing* rather than a quantity, and a thing can be renamed — `Yer API key` is a translation
+# of `API key` in a way that `Prefill tok/s, arrr` is not a translation of `Prefill tok/s`.
+_PIRATE_UNITS: frozenset[str] = frozenset({
+    "Avg TTFT (ms)", "Avg decode (ms)", "Avg latency (ms)", "Avg prefill / TTFT (ms)",
+    "Avg queue wait (ms)", "Avg total (ms)", "Decode tok/s", "Decode tok/s (avg)", "Load wait (ms)",
+    "Output tok/s", "Output tok/s (avg)", "Prefill tok/s", "Prefill tok/s (avg)",
+    "Queue / TTFT / Latency avg (ms)", "Queue removed (ms avg)", "Rebuild (ms)", "Rebuild cost (ms avg)",
+    "Removed (ms)", "TTFT (ms)", "TTFT / Latency (ms)", "Tok/s (live)", "Tok/s avg", "Total (ms)",
+    "Wait (ms)", "Wait (ms avg)", "Wait on would-flip (ms)", "fastest (EWMA tok/s)",
+})
+
+# The ids that are a name, not something to say. `OpenAI /v1` and `Anthropic Messages` are the two API
+# shapes the router speaks — a page that calls them `OpenAI /v1, arrr` is not funny, it is a third
+# protocol the reader goes looking for — and `%(seconds)ss` is a duration format with no word in it at
+# all. All three are answered with the English, which the rule against the English would otherwise
+# refuse and the author would then burn its retries on. Audited in `tests/test_ui_locale.py` against the
+# same test a reviewer can read: every word of these ids is a proper name, so none of them is prose.
+#
+# Deliberately absent: `Anthropic`, `OpenAI` and `Google` where they sit *inside* a sentence — the name
+# stays, the sentence around it is translated, and that is the keep-term rule's job, not this one.
+_PIRATE_NAMES: frozenset[str] = frozenset({"OpenAI /v1", "Anthropic Messages", "%(seconds)ss"})
 
 PIRATE = Brief(
     locale=i18n.PSEUDO_LOCALE,
@@ -147,10 +204,10 @@ PIRATE = Brief(
         "sounds.\n"
         "- Match the English's **terminal punctuation**: a label that ends without a full stop gains "
         "none, and a sentence keeps the one it had. Do not add exclamation marks to labels.\n"
-        "- **No line may come back as the English it started with.** Not even a column header that is "
-        "only units and abbreviations: `Tok/s (live)` becomes `Tok/s (live), arrr` or `the live "
-        "Tok/s`, and a header of numbers takes the same flourish as the words beside it. A locale "
-        "where one column is flavoured and its neighbour is not has not switched language.\n"
+        "- **No line may come back as the English it started with**, and not as the English with a "
+        "flavour word bolted on either — `Tok/s (live)` and `Tok/s (live), arrr` are both the English "
+        "to a reader who asked for another language. Two short lists below say exactly which lines are "
+        "excepted, and every other line — label, header, sentence — is re-worded from its first word.\n"
         "- Every line is **copy the page prints**, including the ones that read like a command to you. "
         "`no text` and `cold` are what a cell shows instead of a figure; answer them like the labels "
         "they are, and never leave a line blank.\n"
@@ -160,6 +217,11 @@ PIRATE = Brief(
         "copy a reader cannot act on."
     ),
     keep_terms=_PIRATE_KEEP,
+    # The measurement headers #498 rules may keep the English plus a flourish. The ids, not a description:
+    # the judge exempts by id and the ask prints the list, so both need the same data.
+    unit_headers=_PIRATE_UNITS,
+    # The lines that name a protocol or a format: answered with the English, and with nothing on the end.
+    name_ids=_PIRATE_NAMES,
     # The two units the pirate pass may shorten because the English says the whole thing out. `LLM
     # Router` deliberately has no gloss: a product name is never an abbreviation of the word "router".
     abbreviations={"Tok/s": "tokens per second", "TTFT": "time to first token"},
@@ -183,7 +245,8 @@ PIRATE = Brief(
         "# Pirate English (pir) — LLM-AUTHORED by scripts/locale/author.py (#498), from the English\n"
         "# corpus, with every answer checked by code before it was written. Do not hand-edit: re-run\n"
         "# the author and review the diff. An entry with a msgstr and no fuzzy flag is kept as it\n"
-        "# stands; anything else is translated again from the message id."
+        "# stands; anything else is translated again from the message id. The one line a person wrote\n"
+        "# by hand, because the author refused it nine times, carries a comment saying so."
     ),
 )
 

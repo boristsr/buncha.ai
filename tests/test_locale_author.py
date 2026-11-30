@@ -152,6 +152,34 @@ def test_a_translation_that_begins_with_a_number_is_not_read_as_an_answer_number
     assert author.parse_answer("1. 24 hours, arrr", 1) == ["24 hours, arrr"]
 
 
+def test_an_answer_that_copies_the_marker_legend_back_loses_the_legend():
+    """The ask annotates each line with what its markers stand for; a model that echoes it is not translating it.
+
+    #498's run hit this on the shortest lines in the corpus — `vs %(ratio)s×`, `%(seconds)ss` — where the
+    answer and its annotation are almost the same length. The annotation was glued onto the answer as a
+    wrapped line, `restore` saw the marker twice, and the entry was refused for duplicating a marker it had
+    used once. The refusal was also unwinnable: the reason told the model to put every marker back, which is
+    what it had done.
+    """
+    line = _line("vs %(ratio)s×")
+    echoed = "vs [[P0]]×, arrr ([[P0]] = %(ratio)s)"
+    assert author._drop_legend(echoed, line) == "vs [[P0]]×, arrr"
+    # The answer is now judged for what it is — the English wearing `arrr` — not for a marker count.
+    reasons = author.validate(line, echoed, PIRATE).reasons
+    assert any("decoration bolted on" in one for one in reasons)
+    assert not any("markers were not carried back" in one for one in reasons)
+    # Two candidate wordings, each with its legend: the legends come off and the duplicated marker still
+    # refuses it. Stripping the echo must not smuggle a two-answer line into the catalog.
+    two = "vs [[P0]]× ([[P0]] = %(ratio)s) aince [[P0]]× ([[P0]] = %(ratio)s)"
+    refused = author.validate(line, two, PIRATE).reasons
+    assert any("duplicated [[P0]]" in one for one in refused)
+    # An answer that legitimately holds a bracketed marker is left alone: only this line's own annotation
+    # is removed, and never by pattern.
+    assert author._drop_legend("See [[P0]] (<code>%(ratio)s</code>)", line) == (
+        "See [[P0]] (<code>%(ratio)s</code>)"
+    )
+
+
 # --- the checks, which are what makes a commit safe -------------------------------------------------
 
 def _line(text: str) -> author.Line:
@@ -191,8 +219,11 @@ def test_a_translation_that_swapped_two_protected_spans_is_refused():
     source = "From <code>fastest</code> to <code>cheapest</code>"
     reasons = _refused(source, "[[P1]] to [[P0]]")
     assert reasons == ("protected spans moved out of order",)
+    # The positive control is a real re-wording rather than the English with `arrr` on it: since #498 ruled
+    # that a tail is not a translation, `From [[P0]] to [[P1]], arrr` is itself a refusal and proves
+    # nothing about span order.
     assert not author.validate(
-        _line(source), "From [[P0]] to [[P1]], arrr", PIRATE
+        _line(source), "Saillin' tae [[P0]], plunderin' tae [[P1]]", PIRATE
     ).reasons
 
 
@@ -316,6 +347,113 @@ def test_an_abbreviation_of_what_the_english_spelled_out_is_not_a_lie():
 # --- the same checks on a finished pair, which is how the committed catalog is judged ---------------
 
 
+def test_a_flourish_bolted_on_the_end_of_an_english_label_is_not_a_translation():
+    """#498's rule: the identical-answer check has a loophole, and this is the shape that walks through it.
+
+    182 of the catalog's 1,126 ids came back as the English with a flavour word on the end, which is not
+    the English byte-for-byte and translates nothing either. Recognition is done on the *shape*, not
+    against a list of interjections, so the case that matters most is the one a word list would miss:
+    `scuttle` is Pirate's own flavour and no list of interjections carried it.
+    """
+    reasons = author.check_pair("Error rate", "Error rate, matey", PIRATE).reasons
+    assert any("decoration bolted on" in one for one in reasons)
+    # A flavour word nobody declared is caught the same way, which is the whole reason the rule is written
+    # as a shape rather than a vocabulary.
+    assert any("decoration bolted on" in one
+               for one in author.check_pair("Error rate", "Error rate, scuttle", PIRATE).reasons)
+    # The tail is named back to the model, because "not a translation" on its own does not say what to fix.
+    assert "matey" in reasons[0]
+    # A placeholder is not a word, so an echo that hides its tail behind one is still an echo.
+    assert any("decoration bolted on" in one
+               for one in author.check_pair("as %(name)s", "as %(name)s, arrr", PIRATE).reasons)
+
+
+def test_a_sentence_that_bolted_a_flourish_on_before_its_full_stop_is_refused():
+    """The rule has to see the echo on a *sentence*, not only on a label — and the full stop was the hole.
+
+    The shipped catalog carries 45 of these: a tooltip answered as the English it was given with `, matey`
+    where its `.` used to be. The tail was always visible to `_split_flourish`; what failed was the
+    comparison, which compared a head ending `requests,` against a source ending `requests.` and found them
+    different. A line whose only change is its terminal punctuation and a flavour word is the English.
+    """
+    for source, written in (
+        ("Latest 100 requests.", "Latest 100 requests, arrr."),
+        ("Could it start there?", "Could it start there, arrr?"),
+        ("No active keys.", "No active keys, arrr."),
+        ("— last %(count)s hour.", "— last %(count)s hour, matey."),
+        ("Click a bar below, or set a period under it, to read one fixed range instead.",
+         "Click a bar below, or set a period under it, to read one fixed range instead, matey."),
+    ):
+        reasons = author.check_pair(source, written, PIRATE).reasons
+        assert any("decoration bolted on" in one for one in reasons), f"{written!r} passed as {source!r}"
+    # A sentence that is genuinely re-worded keeps its full stop and is not this rule's business.
+    assert not author.flourish_tail("No servers yet.", "No hulls in these waters yet.")
+
+
+def test_an_answer_that_begins_with_the_english_and_goes_on_is_refused():
+    """Two shapes `flourish_tail`'s tail walk cannot reach, both of which #498's run produced.
+
+    A tail that carries a word the English used (`Engine API key the engine's secret code` — the walk stops
+    on `engine's`) and an English repeated instead of translated (`Pin` → `Pin The Pin` — the last token is
+    an English word, so there is no tail to strip) are both the line it was given, with something added.
+    Matching the word *sequence* at the front of the line is what sees them, and it is what a locale that
+    must keep Latin names would need too: `LLM Router` answered as `LLM Router the router of the name` is
+    not a translation of anything.
+    """
+    for source, written in (
+        ("Engine API key", "Engine API key the engine's secret code"),
+        ("Pin", "Pin The Pin"),
+        ("Cached / Uncached in", "Cached / Uncached in Cached / Uncached in, yarr"),
+        ("Held", "Held the line fast"),
+    ):
+        reasons = author.check_pair(source, written, PIRATE).reasons
+        assert any("decoration bolted on" in one for one in reasons), f"{written!r} passed as {source!r}"
+    # A prefix that re-words is the work, not the failure: none of these begins with the English.
+    for source, written in (("API key", "Yer API key"), ("Pin", "The Pin"), ("Servers", "Ye Olde Servers"),
+                            ("Model", "The vessel")):
+        assert not author.english_head(source, written), f"{written!r} is a re-wording of {source!r}"
+    # An answer that is the English and nothing more is the *identical* rule's to refuse, not this one:
+    # the head rule needs the answer to be longer than the line it was given.
+    assert not author.english_head("OpenAI /v1", "OpenAI /v1")
+
+
+def test_a_line_that_moves_or_adds_words_is_not_a_flourish():
+    """The rule must not refuse the work it exists to encourage.
+
+    A prefix does real translation, a tail that changes the wording is a re-wording rather than a stamp,
+    and an answer that keeps only *part* of the English is a different failure the length and keep-term
+    checks own. Each of these is the shape the author writes when it is doing its job.
+    """
+    for source, written in (
+        ("API key", "Yer API key"),
+        ("Load wait (ms)", "Waitin' for the haul (ms)"),
+        ("Errors by class", "What went wrang, an' why"),
+        ("cold", "stone cold"),
+    ):
+        assert not author.flourish_tail(source, written), f"{written!r} is a re-wording of {source!r}"
+    # An answer that is *only* decoration — `Apply` → `Aye` — is not the English with a tail on it. It is a
+    # label that lost its meaning, which is a different question and not this rule's to answer.
+    assert not author.flourish_tail("Apply", "Aye")
+
+
+def test_the_unit_header_permission_is_granted_by_id_and_by_nothing_else():
+    """The ruling's exemption, applied by id — and absent when the caller cannot name one.
+
+    `Avg TTFT (ms)` is a measurement and its unit, so a column answering it as the English plus a flourish
+    says exactly what the column holds and is accepted. `TTFT (ms)` answering the same way is refused while
+    the caller names no id, because the exemption is a permission and an unnamed entry holds none. Nothing
+    about the answer differs between the two asks: only the id does, which is why the list has to be
+    declared in the brief rather than guessed at check time.
+    """
+    assert not author.check_pair("Avg TTFT (ms)", "Avg TTFT (ms), arrr", PIRATE,
+                                 msgid="Avg TTFT (ms)").reasons
+    assert any("decoration bolted on" in one
+               for one in author.check_pair("Avg TTFT (ms)", "Avg TTFT (ms), arrr", PIRATE).reasons)
+    # A measurement header is not exempt from the no-English rule either: bare English is still bare English.
+    assert any("English unchanged" in one
+               for one in author.check_pair("TTFT (ms)", "TTFT (ms)", PIRATE, msgid="TTFT (ms)").reasons)
+
+
 def test_a_committed_pair_is_checked_by_the_same_code_as_a_model_answer():
     """`check_pair` is the reason a shipped file cannot drift from the rules that gated it.
 
@@ -323,7 +461,7 @@ def test_a_committed_pair_is_checked_by_the_same_code_as_a_model_answer():
     column that means cheapest. Tag count and tag order are both perfect, so no marker-level check can
     see it, and an answer that had already been restored into a catalog looked like a translation.
     """
-    assert not author.check_pair("Strategy: <code>fastest</code>", "Strategy: <code>fastest</code>, arrr",
+    assert not author.check_pair("Strategy: <code>fastest</code>", "Yer strategy: <code>fastest</code>",
                                  PIRATE).reasons
     reasons = author.check_pair("Strategy: <code>fastest</code>",
                                "Strategy: <code>cheapest</code>", PIRATE).reasons
@@ -400,6 +538,26 @@ def test_a_line_that_fails_every_attempt_is_left_out_rather_than_written_anyway(
     assert len(endpoint.requests) == author.ATTEMPTS
 
 
+def test_a_retry_asks_the_refused_line_again_at_a_warmer_sampler():
+    """The second ask has to be a different question, or it is the same failure asked three times.
+
+    The entries that refuse every attempt are nearly always an echo the model repeats into itself: it
+    copies the line, is told the copy is a copy, and copies it again. The feedback line names the failure
+    and has not been enough on its own, so the retry also moves the sampler.
+    """
+    refused = "1. Servers, arrr"
+    settled = "1. Ye Olde Servers"
+    endpoint = _Endpoint([refused, settled])
+    accepted, _reasons, asked = author.author_lines(
+        _batch("Servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=endpoint,
+    )
+    assert accepted == ["Ye Olde Servers"]
+    temperatures = [one["body"]["temperature"] for one in endpoint.requests]
+    assert len(temperatures) == asked == 2, "the retry happened"
+    assert temperatures[1] > temperatures[0], f"the retry asked at {temperatures[1]} after {temperatures[0]}"
+
+
 def test_a_refusal_from_the_endpoint_is_retried_and_then_reported():
     """A 503 from a loaded router is an ordinary part of a run, not a crash and not a written entry."""
     endpoint = _Endpoint([_Response(503, text="queue_full") for _ in range(author.ATTEMPTS)])
@@ -411,15 +569,19 @@ def test_a_refusal_from_the_endpoint_is_retried_and_then_reported():
     assert "503" in reasons[0][0]
 
 
-def test_a_plural_pair_that_differs_only_by_its_flourish_is_asked_again():
-    """`… models …, yarrr` / `… models …, arrr` passes the identical check and still prints `1 models`.
+def test_a_plural_pair_whose_singular_wears_the_plural_english_word_is_asked_again():
+    """`… models …, matey` for the *singular* form passes every other check and still prints `1 models`.
 
     The rule reads the English pair, not the translation's taste: the word the English adds *only* in its
     plural form may not appear in the translation of the singular. For a locale whose plural is not an
     `-s`, that English word never shows up in its own translation and the rule says nothing.
+
+    The two forms have to come back accepted together for this to be the reason they are refused, so the
+    plural form here is properly re-worded — a flavour tail on it is now refused as English-plus-decoration
+    (`flourish_tail`), and a pair split between one accepted and one refused is not a plural pair any more.
     """
     pair = _batch("%(count)s model here.", "%(count)s models here.")
-    decorated = "1. [[P0]] models here, yarrr\n2. [[P0]] models here, arrr"
+    decorated = "1. [[P0]] models in these waters, matey\n2. [[P0]] hulls in these waters"
     proper = "1. [[P0]] hull in these waters\n2. [[P0]] hulls in these waters"
     endpoint = _Endpoint([decorated, proper])
     accepted, reasons, _asked = author.author_lines(
@@ -614,14 +776,14 @@ def test_a_cached_answer_the_current_checks_refuse_is_asked_again(locale_dir):
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["entries"]["Keys"]["out"] = ["Tok/s, arrr"]
     path.write_text(json.dumps(payload), encoding="utf-8")
-    second = _Endpoint(["1. Keys o' yer own"])
+    second = _Endpoint(["1. Yer own keys"])
     report = author.author_catalog(i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x",
                                    model="gemma-test", batch=16, timeout=5.0, client=second,
                                    reauthor=True)
     assert report.translated == 1 and report.from_cache == 2
     assert len(second.requests) == 1, "only the poisoned answer is re-asked"
     strings = {msg.id: msg.string for msg in _catalog(i18n.PSEUDO_LOCALE) if msg.id}
-    assert strings["Keys"] == "Keys o' yer own"
+    assert strings["Keys"] == "Yer own keys"
 
 
 def test_a_settled_entry_is_left_alone_and_a_fuzzy_one_is_authored_again(locale_dir):
@@ -660,12 +822,25 @@ def test_a_new_plural_is_on_the_todo_list_even_though_babel_fills_it():
 
 
 def test_only_the_entries_asked_for_are_considered(locale_dir):
-    """`--only` is how a refusal is re-run without paying for the whole catalog again."""
+    """`--only` is how a refusal is re-run without paying for the whole catalog again.
+
+    It takes a list as well as one string, because the usual reason to re-ask is a check that just named
+    several entries, and a guard's output should go back to the author in one pass rather than one.
+    """
     existing = Catalog(locale=i18n.PSEUDO_LOCALE)
     existing.add("Servers")
     existing.add("Server keys")
+    existing.add("Latest 100 requests.")
     assert [unit.key for unit in author.units_to_author(existing, reauthor=True, only="keys")] == [
         "Server keys"
+    ]
+    asked = author.units_to_author(existing, reauthor=True, only=["Server keys", "Latest 100"])
+    assert [unit.key for unit in asked] == ["Server keys", "Latest 100 requests."]
+    # An empty filter is no filter: every entry is on the list, in the catalog's own order.
+    assert [unit.key for unit in author.units_to_author(existing, reauthor=True, only=[])] == [
+        "Servers",
+        "Server keys",
+        "Latest 100 requests.",
     ]
 
 

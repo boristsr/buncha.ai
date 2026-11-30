@@ -75,6 +75,12 @@ CACHE_DIR = REPO / ".cache" / "locale-author"
 # answer, which is what makes it safe to leave this number alone when a check only widens what it
 # accepts. What it guards against either way is the same: a catalog reporting 100 % under checks it was
 # never put through.
+#
+# #498's flourish rule is a stricter check that did **not** bump it, and the reason is the re-check: a
+# stored answer that the new rule refuses fails `_still_accepted` on load and is asked again, which drops
+# the ~120 echoed entries and keeps the ~995 answers already reviewed and shipped. Bumping would have
+# thrown away approved copy to achieve the same result. Bump this number for a change the pair alone
+# cannot see — a different prompt, a different model, a rule that depends on more than one string.
 RULES_VERSION = "498.4"
 
 DEFAULT_BATCH = 16
@@ -85,6 +91,14 @@ BATCH_CHARS = 2200
 # Rounds of ask → check → feed the reason back. Two is usually enough; a third catches a model that
 # answered the previous ask's numbering.
 ATTEMPTS = 3
+
+# What each ask of one batch is sampled at, in order. A retry that repeats the first question at the same
+# temperature is the same question, and the entries that refuse all three asks are nearly always one
+# failure the model keeps repeating into itself — it copies the line it was given, is told the copy is a
+# copy, and copies it again. Wording the answer hotter is the only other thing the second ask carries
+# besides the feedback line, and it is what breaks that loop on the handful of long sentences where it
+# happens.
+TEMPERATURES = (0.85, 1.05, 1.25)
 
 # What is not prose in a UI message id, and must come back byte-for-byte. Ordered, first match wins:
 #
@@ -190,7 +204,7 @@ def validate(line: Line, answer: str, brief: briefs.Brief) -> Verdict:
     judges the committed catalog.
     """
     try:
-        restored = line.guarded.restore(answer)
+        restored = line.guarded.restore(_drop_legend(answer, line))
     except ValueError as exc:
         # The wording matters because it goes back to the model as feedback: `missing [[P0]]` on its
         # own reads like a formatting complaint, and the mistake it names is usually that the model
@@ -210,7 +224,7 @@ def validate(line: Line, answer: str, brief: briefs.Brief) -> Verdict:
             f"your answer for that line — not the text it stands for, and never one it did not have"
             f"{shape}",
         ))
-    return check_pair(line.raw, restored, brief)
+    return check_pair(line.raw, restored, brief, msgid=line.unit)
 
 
 def _without_spans(source: str, text: str) -> str:
@@ -226,7 +240,153 @@ def _without_spans(source: str, text: str) -> str:
     return out
 
 
-def check_pair(source: str, translated: str, brief: briefs.Brief) -> Verdict:
+# A word, kept whole: apostrophes and the slash inside a unit belong to the word (`tok/s`, `Waitin'`).
+# Digits count, because `p95` and `24` are what a header says the column holds.
+_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9/’']*", re.UNICODE)
+
+# What joins a flourish to the line, and so belongs to neither half when the line is split.
+_JOINERS = " ,;:—–…"
+
+
+def _words(text: str) -> list[str]:
+    """The words of ``text``, casefolded — the only part of a line the translator may choose."""
+    return [one.casefold() for one in _WORD_RE.findall(text)]
+
+
+# One character standing for a protected span while the flourish rule reads a line. It is not a word to
+# `_WORD_RE`, so it neither anchors the tail walk nor counts as wording.
+_SPAN_MARK = "\x00"
+
+
+def _prose_only(text: str) -> str:
+    """A line with every protected span replaced by a single mark that is not a word.
+
+    The flourish test compares wording, and a placeholder or a tag is not wording: `Revoke %(name)s,
+    arrr` is the English with a tail on it, and a raw string comparison would have to notice that the tail
+    sits *between* the placeholder and the end of the line. Lifting the spans on both sides with the same
+    mark leaves only the words the translator chose; whether those spans survived intact is the job of the
+    marker checks beside this one.
+    """
+    return " ".join(_PROTECTED.sub(_SPAN_MARK, text).split())
+
+
+def _bare(text: str) -> str:
+    """``text`` without the punctuation that decorates its end.
+
+    Comparison for the flourish rule is made on wording, and an answer is allowed to move a line's closing
+    bracket or full stop around when it bolts something on — `(%(scope)s · %(count)s granted, arrr)` keeps
+    its `)`, one token after the flourish, so a head built from the tokens before the flourish cannot match
+    the source byte for byte. Both sides give their trailing punctuation up, so only the words are compared;
+    a line that changed *nothing but* its terminal punctuation is still the English, which is the thing this
+    rule is about.
+
+    Sentence punctuation has to come off as well as brackets and joiners. The first version of this stripped
+    `)]}` and the commas and dashes that attach a tail, and left `.` and `?` on, which let every entry whose
+    English ends in a full stop walk straight past the rule: `Latest 100 requests.` answered as `Latest 100
+    requests, arrr.` has a head of `Latest 100 requests,` and a source of `Latest 100 requests.`, and neither
+    matched the other. The tail was visible, the comparison was not, and 45 entries in the shipped catalog
+    were English plus a flourish that the check in this file had been written to refuse.
+    """
+    return text.rstrip(f"{_JOINERS})]}}»\"'”’" + ".?!")
+
+
+def _split_flourish(source: str, translated: str) -> tuple[str, str]:
+    """``translated`` split into the part that is the English and the tail bolted onto it.
+
+    This is the shape the flourish rule has to recognise, and it is recognised **structurally** rather
+    than against a list of interjections. A vocabulary would be evadable in the obvious way: the author
+    that produced `Avg decode (ms), scuttle` used a flavour word no list of interjections carried, and a
+    list the model can step one word off is not a check. So the tail is whatever runs off the end of the
+    answer made of words the English never said, and the head is everything up to the first of the
+    English's own words going backwards. A prefix does real work — `Yer API key` is a re-wording — so only
+    the tail is stripped, and a token carrying a word the English used stops the walk: `Total (ms) arrr`
+    strips, `Yer total (ms) arrr` does not.
+
+    A token with no words in it at all — a span mark, bare punctuation — is never decoration, so it stays
+    with the head rather than being swallowed. Nothing here knows anything about pirates either, which is
+    what keeps the rule usable by a language with no interjections: with nothing to recognise, only the
+    identical-answer rule can fire.
+    """
+    said = set(_words(source))
+    tokens = translated.split()
+    cut = len(tokens)
+    while cut:
+        found = _words(tokens[cut - 1])
+        if not found or any(one in said for one in found):
+            break
+        cut -= 1
+    return " ".join(tokens[:cut]), " ".join(tokens[cut:]).strip(_JOINERS)
+
+
+def _repeats_the_english(source: str, tail: str) -> bool:
+    """Whether ``tail`` re-says wording the English already used, instead of only decorating it.
+
+    This is what decides *which* reason an echo gets. A tail that carries the English's own words is a
+    second wording of the line and the model has to throw one of them away; a tail made only of words the
+    English never used is decoration, and the model has to re-word the line from the front. Apostrophes are
+    given up on both sides, because `engine's` and `engine` are the same word said twice, and one-letter
+    fragments (`a'`, `o'`) are too weak a signal to decide anything on.
+    """
+    said = {one.strip("’'") for one in _words(source)}
+    return any(one.strip("’'") in said for one in _words(tail) if len(one) > 2)
+
+
+def flourish_tail(source: str, translated: str) -> str:
+    """The decoration this answer has bolted onto the English, or `""` when it is not doing that.
+
+    #388 already refuses an answer *identical* to the English, and #498's author found the loophole that
+    check cannot see: 182 of the catalog's 1,126 ids came back as the English plus a flourish (`Error
+    rate, matey`), which satisfies "not the English" while translating nothing. The maintainer's ruling
+    splits it by what the line *is* — an ordinary label has to be genuinely re-worded, while a header that
+    is a measurement and its unit keeps its tail, because a header is what the column says it holds — and
+    the exemption is the declared id list `Brief.unit_headers`, applied by the caller rather than here.
+    """
+    source_prose = _prose_only(source)
+    head, tail = _split_flourish(source_prose, _prose_only(translated))
+    if not tail or _bare(head).casefold() != _bare(source_prose).casefold():
+        return ""
+    # The comparison gives up the source's own trailing punctuation (see `_bare`); the *displayed* tail
+    # should not show it, because `plus 'arrr)'` reads like the answer added a bracket.
+    return tail.strip(f"{_JOINERS})]}}")
+
+
+def english_head(source: str, translated: str) -> str:
+    """The wording this answer piled on top of the English, when it *begins* with the English word for word.
+
+    The tail walk in :func:`flourish_tail` finds an answer that is the English and then decoration. It
+    cannot see the same failure in two other shapes, both of which #498's run actually produced:
+
+    * the tail carries a word the English used — `Engine API key` answered as `Engine API key the engine's
+      secret code`, where the walk stops on `engine's` and calls the rest of the line the head;
+    * the English is repeated before anything else — `Pin` answered as `Pin The Pin`, where the very last
+      token is an English word and there is no tail to strip at all.
+
+    A line that starts with everything the English said, in order, and then goes on, has not translated
+    anything either way round: whatever follows the English is decoration or an added claim. Matching on
+    the word *sequence* rather than on a substring is what keeps the legitimate prefix alive — `Yer API key`
+    and `The Pin` are re-wordings and do not begin with the English, while a keep term or a units header
+    appearing once inside a real translation is not the whole line at the front of it.
+    """
+    source_words = _words(_prose_only(source))
+    written = _words(_prose_only(translated))
+    if len(written) <= len(source_words) or written[: len(source_words)] != source_words:
+        return ""
+    # The tail is cut at the *word* count rather than the token count, so a token holding two words —
+    # `a-b`, `<code>x</code> y` once lifted — cannot shift where the split lands.
+    seen = 0
+    tokens = _prose_only(translated).split()
+    for index, token in enumerate(tokens):
+        seen += len(_words(token))
+        if seen >= len(source_words):
+            # The tail is shown to the model as feedback, and a span mark in it reads as a character the
+            # answer added. What the tail *is* is the wording after the English.
+            return " ".join(" ".join(tokens[index + 1 :]).replace(_SPAN_MARK, "").split())
+    return ""
+
+
+def check_pair(
+    source: str, translated: str, brief: briefs.Brief, *, msgid: str | None = None
+) -> Verdict:
     """Every check on a translation that is already in the shape a page renders.
 
     Split out of :func:`validate` because a *committed catalog* holds restored text, not the model's
@@ -238,6 +398,10 @@ def check_pair(source: str, translated: str, brief: briefs.Brief) -> Verdict:
     ``source`` and ``translated`` are compared as bytes, so a protected span whose *contents* moved —
     `<code>fastest</code>` rendered under a column that means cheapest — is a failure here even though
     the tag count and order are perfect.
+
+    ``msgid`` is the entry's message id, and the judge needs it for exactly one rule: the ids a brief
+    declares as measurement headers may be answered as "the English, plus flavour", and no other entry may.
+    A caller that does not name an id gets the stricter reading, because nothing is exempt.
     """
     hard: list[str] = []
     soft: list[str] = []
@@ -295,15 +459,40 @@ def check_pair(source: str, translated: str, brief: briefs.Brief) -> Verdict:
     if added_markup:
         hard.append(f"markup characters added: {' '.join(added_markup)}")
 
-    if translated == source:
+    # A name is not prose: `OpenAI /v1` and `Anthropic Messages` are the two API shapes the router speaks,
+    # and `%(seconds)ss` is a duration rendered without a word. Refusing the English for those asks the
+    # author to invent a protocol name, which is worse than English and is what a locale that must keep
+    # Latin identifiers — model ids, `LLM Router` — would hit on every one of them.
+    if translated == source and msgid not in brief.name_ids:
         soft.append("the answer is the English unchanged")
+    # The near-echo the identical rule above cannot see, and the shape #498's author actually produced:
+    # the line back with a flourish attached, which is not the English byte-for-byte and translates nothing
+    # either. Exempt only for the ids the brief declares as measurements — see `flourish_tail`.
+    tail = ""
+    if msgid not in brief.unit_headers:
+        tail = flourish_tail(source, translated) or english_head(source, translated)
+    if tail:
+        soft.append(
+            f"the answer is the line it was given with decoration bolted on: `{translated}` is the English "
+            f"`{source}` plus `{tail}`, and a tail is not a translation. Name what the line names in your "
+            "own style — every word of it, from its first word — rather than handing the English back with "
+            "something on the end"
+        )
     # A longer echo, and the one the identical rule cannot see: on a tooltip the model often writes the
     # wording it was given *and* the wording it prefers, on two lines, and the answer parser joins them
     # into one entry. The result is not identical to the English, sits inside the length budget for a
     # sentence, and puts two paragraphs on a page. 60 characters is where "contains the whole source"
     # stops being an accident: `Yer Olde Servers` contains `Servers`, and a units header flavoured as the
     # register asks — `Tok/s (live), arrr` — contains `Tok/s (live)`.
-    if len(source) >= 60 and source in translated:
+    #
+    # It is said once, and the choice of which is said is a real distinction. A tail that re-says the
+    # English — sharing its words — is a second wording, and the model has to throw one away. A tail that
+    # adds only words the English never used is decoration, and the model has to re-word from the front.
+    # Tell it the wrong one and the entry never escapes: a model told it "carries the English and the
+    # translation" answers `...endpoint, yarr`, is told it "carries both", drops the tail, and hands back
+    # the English unchanged.
+    hedge = len(source) >= 60 and source in translated and _repeats_the_english(source, tail)
+    if hedge:
         hard.append(
             "the answer carries the English sentence as well as the translation — pick one wording and "
             "give only that"
@@ -335,17 +524,50 @@ def system_prompt(brief: briefs.Brief) -> str:
             "product, so swapping one in for the words the English used re-labels what the page is "
             "showing.\n"
         )
+    flourish = ""
+    if brief.unit_headers:
+        # Named in the ask rather than only in the judge, so the model is not asked three times for the same
+        # thing it was never told about. The list is printed rather than described: "leave the units alone"
+        # is a rule a model can guess wrong about on `Avg queue wait (ms)`, and the ids are 27 lines out of
+        # 1,115, which costs a fraction of the prompt.
+        declared = ", ".join(f"`{one}`" for one in sorted(brief.unit_headers))
+        flourish = (
+            "- **A flourish is not a translation.** For any line — a chip, a column header, a button, a "
+            "whole tooltip — the cheapest wrong answer is the English you were given with a flavour word "
+            "bolted on the end, and that answer is refused: `Error rate, matey` translates nothing, and so "
+            "does a sentence that ends `..., matey.` Re-word every word of it, from the first word, in your "
+            "own voice. "
+            f"{declared} are the only lines you may answer that way: each is a measurement and its unit, so"
+            " renaming one would make a column claim a figure it does not hold.\n"
+        )
+    names = ""
+    if brief.name_ids:
+        # The one place the ask *asks for* the English, and why: these ids name a protocol or a format, so
+        # there is nothing to re-word and every flavour word on them is a wrong label. Without this the
+        # model does what it did #498's run — `OpenAI /v1, arrr` — because the only rule it was told was
+        # "never hand back the English", and it obeys by stamping on rather than by thinking.
+        #
+        # The prose form is what gets printed, because that is what the model is being shown: the ask hands
+        # it `[[P0]]s` for `%(seconds)ss`, and naming the id it cannot see invites it to "restore" the
+        # placeholder text it was told to keep, which is the marker error the checks then refuse.
+        listed = ", ".join(f"`{protect(one).prose}`" for one in sorted(brief.name_ids))
+        names = (
+            "- **Some lines are names, not things to say.** " + listed + " name an API shape or a printed"
+            " format: answer each of those with exactly the line it is, with nothing added, because the page"
+            " has to print the name a reader types back. Everything else still has to be re-worded.\n"
+        )
     return (
         f"You translate an admin interface's copy from English into {brief.language}.\n\n"
         "The style you are writing in:\n"
         f"{brief.voice}\n\n"
         "About the lines you are given:\n"
         f"{brief.register}\n"
-        f"{kept}"
+        f"{kept}{flourish}{names}"
         "- A line may carry `[[Pn]]` markers. Each one stands for text that is not yours — a value the "
         "program fills in, a literal inside `<code>`, an HTML tag, an entity. Every marker in a line "
         "must appear in your answer for that line exactly once, wherever it reads best, and never "
-        "invent one.\n"
+        "invent one. Carry the **marker**, never the text behind it: writing `<strong>` or `%(count)s` "
+        "yourself puts markup on the page that the program cannot place, and it is refused.\n"
         "- Say exactly what the English says: add no facts, features, limits or claims, drop nothing, "
         "keep every number.\n"
         "- Answer with the numbered lines only: one per input line, the same numbering, no preamble, no "
@@ -445,6 +667,31 @@ def _clean(text: str) -> str:
     return text
 
 
+# Brackets left empty when an echoed legend is dropped, so the tidy-up does not leave punctuation a page
+# would print.
+_EMPTY_BRACKETS = re.compile(r"[\({\[][ \t]*[)}\]]")
+
+
+def _drop_legend(answer: str, line: Line) -> str:
+    """``answer`` with the ask's own annotation off it, when the model copied that back.
+
+    `_render` prints `([[P0]] = %(ratio)s)` under a line to say what its markers stand for, and on a
+    two-token line the model sometimes answers *with* it — #498's run did exactly that on the shortest ids
+    in the corpus, twice over. `restore` then reads the marker twice and refuses the entry for duplicating
+    a marker it used once, which is the worst kind of refusal: the reason sends the model back to produce
+    the same output again, and the entry never gets a translation.
+
+    Removal is by exact fragment, not by pattern, and the fragments are known because this file wrote them
+    for this line and no other. A pattern cannot work here — the span `%(ratio)s` holds the very brackets a
+    pattern would have to reach across — and a pattern that guessed would risk eating wording a real
+    translation has.
+    """
+    out = answer
+    for index, span in enumerate(line.guarded.spans):
+        out = out.replace(f"{PLACEHOLDER.format(index=index)} = {span}", "")
+    return " ".join(_EMPTY_BRACKETS.sub("", out).split())
+
+
 def translate_lines(
     lines: Sequence[Line],
     *,
@@ -455,6 +702,7 @@ def translate_lines(
     timeout: float,
     client: httpx.Client | None = None,
     feedback: Sequence[str] = (),
+    temperature: float = TEMPERATURES[0],
 ) -> list[str]:
     """One call, one answer per line, with the markers still in the answers."""
     source_chars = sum(len(line.source) for line in lines)
@@ -475,7 +723,7 @@ def translate_lines(
             user_prompt=user_prompt(lines, brief, feedback),
             # Above the docwriter's 0.3, which is what a clarity pass wants and would make a flavour
             # pass read as the original with two words changed — the exact outcome #498 replaced.
-            temperature=0.85,
+            temperature=temperature,
         )
     except gemma.RewriteError as exc:
         raise AuthorError(str(exc)) from exc
@@ -519,6 +767,7 @@ def author_lines(
             answers = translate_lines(
                 ask, brief=brief, base_url=base_url, api_key=api_key, model=model,
                 timeout=timeout, client=client, feedback=feedback,
+                temperature=TEMPERATURES[min(_attempt, len(TEMPERATURES) - 1)],
             )
         except AuthorError as exc:
             for index in pending:
@@ -527,7 +776,7 @@ def author_lines(
         for index, line, answer in zip(pending, ask, answers, strict=True):
             verdict = validate(line, answer, brief)
             if verdict.ok:
-                accepted[index] = line.guarded.restore(answer)
+                accepted[index] = line.guarded.restore(_drop_legend(answer, line))
             else:
                 reasons[index] = verdict.reasons
         _drop_mismatched_plurals(lines, accepted, reasons)
@@ -556,8 +805,8 @@ def plural_mismatch(sources: Sequence[str], texts: Sequence[str]) -> str | None:
     if len({str(one) for one in texts}) == 1:
         return "both plural forms came back as the same sentence"
     singular, plural = sources[0], sources[1]
-    english_plural_words = _words(plural) - _words(singular)
-    leaked = english_plural_words & _words(str(texts[0]))
+    english_plural_words = _alpha_words(plural) - _alpha_words(singular)
+    leaked = english_plural_words & _alpha_words(str(texts[0]))
     if leaked:
         return (
             f"the singular form uses the plural word {', '.join(sorted(leaked))}: a flourish on "
@@ -590,9 +839,21 @@ def _drop_mismatched_plurals(
                 reasons[index] = (why,)
 
 
-def _words(text: str) -> set[str]:
-    """The word tokens of ``text``, lowercased, ignoring interpolation and punctuation."""
-    return set(re.findall(r"[a-z]+", text.lower()))
+# Letters only, on purpose: `%(count)s`, `p95` and `engine's` are not wording a plural rule can compare.
+_ALPHA_RE = re.compile(r"[a-z]+")
+
+
+def _alpha_words(text: str) -> set[str]:
+    """The letters-only words of ``text``, lowercased: a *set*, for the plural check.
+
+    This is not :func:`_words`, and the two must not share a name. `_words` keeps order and carries digits
+    and apostrophes, because the flourish rule compares a line word by word; this one answers "does the
+    singular translation use a word only the plural English has?", where order is irrelevant and `%(count)s`
+    must not count as a word. It lived under the same name for two rounds of this file's history, which
+    meant the flourish rule was silently reading the *set* version — no order, no digits — and an answer
+    that began with the English looked like a translation.
+    """
+    return set(_ALPHA_RE.findall(text.lower()))
 
 
 def pack(units: Sequence[Unit], *, count: int, chars: int) -> list[list[Line]]:
@@ -628,7 +889,7 @@ def cache_path(locale: str) -> Path:
     return CACHE_DIR / f"{locale}.json"
 
 
-def _still_accepted(entry: dict[str, object], brief: briefs.Brief) -> bool:
+def _still_accepted(key: str, entry: dict[str, object], brief: briefs.Brief) -> bool:
     """Whether a cached answer still passes the checks that are running now.
 
     The version stamp and the brief fingerprint say an answer was produced by *this* ask. They cannot say
@@ -637,6 +898,12 @@ def _still_accepted(entry: dict[str, object], brief: briefs.Brief) -> bool:
     passed, which is #388's exemption-list failure in a different file. Re-running the checks on load is
     pure arithmetic over a thousand short strings, so the cache cannot outrun the code; `RULES_VERSION`
     stays as the cheap wholesale gate for a change the pair alone does not describe.
+
+    ``key`` is the entry's message id, which the judge needs to know which permission applies to it. It is
+    also why the declared lists in a brief are allowed to stay out of the fingerprint: adding an id to
+    `Brief.unit_headers` or `Brief.name_ids` can only *admit* answers that were never cached (a refusal is
+    not written to the cache), and removing one makes its stored answer fail this re-check and be asked
+    again.
     """
     sources, texts = entry.get("src"), entry.get("out")
     if not isinstance(sources, list) or not isinstance(texts, list) or len(sources) != len(texts):
@@ -644,7 +911,7 @@ def _still_accepted(entry: dict[str, object], brief: briefs.Brief) -> bool:
     english, written = [str(one) for one in sources], [str(one) for one in texts]
     if plural_mismatch(english, written):
         return False
-    return all(not check_pair(one, other, brief).reasons
+    return all(not check_pair(one, other, brief, msgid=key).reasons
                for one, other in zip(english, written, strict=True))
 
 
@@ -673,7 +940,7 @@ def load_cache(locale: str, *, model: str, brief: briefs.Brief) -> dict[str, dic
     if not isinstance(entries, dict):
         return {}
     before = len(entries)
-    for key in [one for one, value in entries.items() if not _still_accepted(value, brief)]:
+    for key in [one for one, value in entries.items() if not _still_accepted(one, value, brief)]:
         del entries[key]
     if before - len(entries):
         print(
@@ -703,7 +970,9 @@ def save_cache(locale: str, entries: dict[str, dict[str, object]], *, model: str
     )
 
 
-def units_to_author(catalog: Catalog, *, reauthor: bool, only: str | None) -> list[Unit]:
+def units_to_author(
+    catalog: Catalog, *, reauthor: bool, only: str | Sequence[str] | None
+) -> list[Unit]:
     """Every entry this run is to author: the unsettled ones, the fuzzy ones, and all of them with ``reauthor``.
 
     An entry with a `msgstr` and no `fuzzy` flag is settled — a person's finished work — and is left
@@ -712,14 +981,20 @@ def units_to_author(catalog: Catalog, *, reauthor: bool, only: str | None) -> li
     carried an older translation across, so re-authoring it is the point. `reauthor` is for a catalog
     this tool owns end to end, which is what lets a change of *flavour* reach the committed file instead
     of only the strings added after it (#388).
+
+    ``only`` narrows the run to ids containing the text, and takes a list as well as one string: a check
+    that named the entries it refused can hand them straight back in one pass. Matching one id per pass
+    was the alternative, and 51 passes over a catalog that merges and re-reads itself each time is not a
+    way to get anything done.
     """
+    needles = tuple(one.lower() for one in ((only,) if isinstance(only, str) else only or ()))
     units: list[Unit] = []
     for message in catalog:
         if not message.id:
             continue
         forms = message.id if isinstance(message.id, tuple) else (message.id,)
         key = str(forms[0])
-        if only and only.lower() not in key.lower():
+        if needles and not any(one in key.lower() for one in needles):
             continue
         if i18n.is_translated(message) and not reauthor:
             continue
@@ -795,7 +1070,7 @@ def author_catalog(
     api_key: str,
     model: str,
     reauthor: bool = False,
-    only: str | None = None,
+    only: str | Sequence[str] | None = None,
     limit: int | None = None,
     batch: int = DEFAULT_BATCH,
     chars: int = BATCH_CHARS,
@@ -972,7 +1247,8 @@ def main(argv: list[str] | None = None) -> int:
                         default=float(_setting("LOCALE_AUTHOR_TIMEOUT") or gemma.DEFAULT_TIMEOUT_S),
                         help="keep this above the endpoint's queue_wait_timeout_s (600 s default)")
     parser.add_argument("--batch", type=int, default=DEFAULT_BATCH, help="entries per call")
-    parser.add_argument("--only", default=None, help="author only entries containing this text")
+    parser.add_argument("--only", action="append", default=None, metavar="TEXT",
+                        help="author only entries whose id contains this text; repeat the flag for more")
     parser.add_argument("--limit", type=int, default=None, help="author at most this many entries")
     parser.add_argument("--reauthor", action="store_true",
                         help="re-translate every entry, not only the unsettled ones")
