@@ -173,7 +173,15 @@ jobs:
       # A branch that is not in the table is an error rather than a default: a default would publish a family
       # some other branch owns, which is the same class of silent failure as the empty-expression bug the
       # guard step below exists to catch.
+      # `id: family` is load-bearing, and its absence is the one thing this file got wrong when #525 landed:
+      # a step that sets outputs but has no id publishes nothing, and `${{ steps.family.outputs.prefix }}`
+      # "evaluates to an empty string" rather than failing. Measured on the first run after #525: the metadata
+      # step was green and emitted `eee8673` and `2026-11-30-0111Z` — unprefixed tags, one of them a bare
+      # timestamp — and the guard step below is what stopped that from being pushed. Without the guard the
+      # same run would have published `2026-11-30-0111Z` into a repository whose only other family is
+      # `prevstable-…`, which is precisely the cross-family collision the family table exists to prevent.
       - name: Which tag family this branch publishes
+        id: family
         if: github.ref_type != 'tag'
         env:
           REF: ${{ github.ref_name }}
@@ -288,6 +296,14 @@ jobs:
           import os, re, sys
 
           prefix = os.environ["PREFIX"]
+          # An empty prefix means the family step never wrote its outputs — it has no `id`, or its `if` skipped
+          # it. Say that in one line rather than reporting three missing tags, because the three-way message
+          # reads as a metadata-action problem and sends an operator to the wrong step.
+          if not prefix:
+              print("::error::no tag family: the family step wrote no outputs, so every tag name below it is "
+                    "unprefixed. Check that the step that decides the family has an `id` and that its name "
+                    "matches the `steps.<id>` references in the metadata and guard steps.")
+              sys.exit(1)
           names = [t.rsplit(":", 1)[-1] for t in os.environ["TAGS"].splitlines() if t.strip()]
           checks = {
               "the moving tag": lambda t: t == prefix.rstrip("-"),
