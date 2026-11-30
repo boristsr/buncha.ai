@@ -9,6 +9,17 @@ dependencies = [
     "llm-router-mcp",
 ]
 
+# Supply-chain window: never resolve a package that was published less than three days ago, so a
+# freshly-pushed malicious release has to survive that long before it can reach a lock here. It
+# filters *candidates for resolution*, not the environment — `uv sync --frozen` on an existing lock
+# is unaffected, and the pinned set below is all older than the window, so adding this changed no
+# hashes. An urgent security release inside the window is not blocked: give that package its own
+# cutoff with `exclude-newer-package = { some-package = "2026-12-01" }`, or run
+# `uv lock --exclude-newer 0 days`. A relative value is stored as a span (`exclude-newer-span = "P3D"`
+# in uv.lock), so the window moves with the clock instead of pinning a date that silently rots.
+[tool.uv]
+exclude-newer = "3 days"
+
 [tool.uv.workspace]
 members = ["packages/router", "packages/agent", "packages/mcp"]
 
