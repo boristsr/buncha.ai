@@ -5,6 +5,13 @@ description = "Inference-server agent: outbound WebSocket tunnel client + local 
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "httpx>=0.27",
+    # Not imported by the agent: httpcore imports it, inside the function, every time it builds a
+    # lock/event/cancellation object. The agent holds one httpx.AsyncClient for its whole life
+    # (`client.py:112`), so this is the keep-alive shape where httpcore probes 6 times per request
+    # — 48.7 µs each when the package is missing, 0.2 µs when it is present, so ~0.3 ms of agent
+    # CPU per tunnelled request derived from those two rates (#536 measured the rates; no live-fleet
+    # run of this path has been measured).
+    "sniffio>=1.1",
     "websockets>=14",
     "typer>=0.15",
     "structlog>=24.4",
