@@ -951,6 +951,25 @@ name the `<sha>` tag, and settle "what is actually in this image" with
 `docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'`, which answers
 the commit whose tree the venv was built from.
 
+**A rollback taken before that family exists has a better handle, and it is the tag of the build already
+running.** The live instance's container reads `org.opencontainers.image.revision = 4dd15d8`, and the run that
+built it published `dev` and `dev-4dd15d8` under the workflow that tree carried — `type=sha,prefix=dev-`, before
+this ticket added the stamp tag. So the pinned name for the build serving traffic today is `dev-4dd15d8`,
+available without waiting for `dev-prevstable`'s first successful run; confirm it with §5's registry read
+before deploying against it. `dev-prevstable` publishes `prevstable-88940eb`, and its two commits past
+`4dd15d8` touch only `.github/workflows/images.yml`, which `Dockerfile.router` does not copy into the image —
+so both names point at the same code, and naming either one is a rollback to exactly what is running now.
+
+Naming `432c20a` in the same breath as `dev-4dd15d8` is deliberate, because the gap between them is the bug
+this section would otherwise hide. The first two runs after #525 **failed**, at the guard step: the step that
+decides the family set `moving` and `prefix` outputs but carried no `id`, so the references resolved to empty
+strings and the metadata step offered `eee8673` and `2026-11-30-0111Z` — tags with no family on them. The guard
+refused the push, which is why a failed run left the registry unchanged rather than publishing a bare
+timestamp beside the other family's tags. Until `432c20a`, no `prevstable-*` tag existed at all: a branch
+created so that a rollback *could* be named had never published the name. That is the failure mode of an
+Actions expression that "evaluates to an empty string" instead of erroring, and the reason the guard checks the
+tags the metadata step actually produced rather than trusting the template.
+
 ---
 
 ## 7. Health, readiness, and graceful shutdown
