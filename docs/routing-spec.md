@@ -502,6 +502,32 @@ re-prefill avoided (the same rows carry both), against **0** `price` declines, w
 `conv_residency_enabled` true and `conv_residency_enforce_ratio` **0.0**: 2.8 s of someone's wait per 1 s of
 prefix saved, under a gate configured never to refuse anything.
 
+### SPEC-H4 — the machine that serves is the machine that is asked
+
+**Rule.** [SPEC-H4](routing-principles.md).
+**Status:** implemented (#531, 2026-12-01). Was contradicted by #497's fleet award: the acting gate was asked
+of the candidate the walk stepped up to, and a slot granted by another machine never re-asked it.
+**Today.** `proxy/router.py`'s `_residency_hold_for(asked, …)` takes the machine as an argument, and the acting
+path asks it twice: once of the candidate it queued against, and — downstream of `fleet_award_rehome` — of the
+machine that actually granted the slot. When the second ask owes a hold, `slot.release()` returns the capacity
+before the wait and `acquire_slot` re-parks the caller in that machine's queue with the **same** `arrival_at`
+and a `ResidencyStand` whose `cap_at` is what is left of `conv_residency_hold_cap_s`; `_stand_head` keeps the
+place worth having while the hold is owed. `rehome_asks` bounds the correction to one re-admission per request,
+a `queue_full` on the re-entry is #314's hop to the next candidate, and a hop with no ask left logs
+`fleet_award_residency_unasked` rather than serving unasked in silence. Both waits sum into
+`residency_wait_ms` and `queue_wait_ms`; the bound and decline columns describe the machine that answered last.
+The residency switches are the only switches this obeys — #532 ruled against a new knob and against Shape 2
+(the award refusing to move a residency-eligible request), which stays open on #499.
+**Proves it.** **Witness:** `tests/test_residency_profile_rehome.py::test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there`
+— a two-box rig (one residency-enabled, one not) in which a pool turn is admitted against the non-residency
+box and granted the residency box's freed slot; the moved row is asked (`residency_wait_ms` > 0,
+`residency_wait_bound` `grace`, `residency_declined_by` NULL), the router logs the re-home and the requeue, and
+the box's resident turn ends before the moved turn begins. The file's two controls hold the direct
+`server/model` spelling and the pool-listed-first case against the same ruling. It is a witness, not a design
+read: it proves the moved dispatch is asked, not what a hold moved twice is worth under real traffic.
+`scripts/queue_guard.py` carries no SPEC-H4 check yet; the live signal today is `residency_wait_ms` being NULL
+on rows whose `server_id` is a residency-enabled machine.
+
 ## Fairness over one warm machine
 
 Four entries from the rulings of 2026-11-25, recorded on
@@ -1079,16 +1105,18 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 29 rules.** Twenty-four ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
+**Coverage of the 30 rules.** Twenty-four ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
 `SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
 `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); thirteen are read by a live guard check — the ids
 `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
 `SPEC-C1`, `SPEC-H1`–`H3`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
-The five with no simulated proof split two ways. One is guarded as **behaviour** only, by the witness tests
-named in its entry — `SPEC-M3` — which keeps the behaviour from breaking but cannot say the design is met, and
-whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that does not
-exist yet. The other four are read live and not by a rig: `SPEC-Q2`, and `SPEC-H1`–`H3` — the last three
-because what they rule on is what a hold costs under real traffic, which a simulated fleet cannot say.
+The six with no simulated proof split two ways. Two are guarded as **behaviour** only, by the witness tests
+named in their entries — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design is met
+and whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that does
+not exist yet; and `SPEC-H4`, which since #531 has a simulated-fleet witness that proves the moved dispatch is
+asked but cannot price a hold that moved. The other four are read live and not by a rig: `SPEC-Q2`, and
+`SPEC-H1`–`H3` — the last three because what they rule on is what a hold costs under real traffic, which a
+simulated fleet cannot say.
 No id is without a proof of some kind:
 `SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
 `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.

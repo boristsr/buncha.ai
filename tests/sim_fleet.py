@@ -636,6 +636,17 @@ class SimFleet:
         """The ledger-visible name of a fleet model: `uid`-namespaced so `rows()` is exact."""
         return f"{self.uid}-{short}"
 
+    def direct_model(self, server_name: str, short: str) -> str:
+        """The `<server>/<model>` spelling, which §4 resolves to **one** candidate.
+
+        `proxy/eligibility.py` reads a leading `<server-name>/` as the caller naming a machine. The
+        servers a rig names are the short `ServerSpec` names while the rows are `uid`-namespaced — the
+        same split `server_ids` keys by. A test that wants to ask for a box, rather than for whatever can
+        answer, spells the model this way; `tests/test_residency_profile_rehome.py` is the contrast that
+        needs both spellings side by side.
+        """
+        return f"{self.uid}-{server_name}/{self.model(short)}"
+
     def engine(self, server_name: str) -> FakeEngine:
         return self.engines[self.server_engine[server_name]]
 

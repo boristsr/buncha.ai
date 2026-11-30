@@ -1,6 +1,6 @@
 # Routing principles — the guiding lights
 
-Twenty-nine rules, one to three sentences each. This is the short form: what was ruled, in words that
+Thirty rules, one to three sentences each. This is the short form: what was ruled, in words that
 settle an argument. It carries no status, no measurements and no code paths — those live in
 [`routing-spec.md`](routing-spec.md), which uses the same ids. What the router does *today* is
 [`routing.md`](routing.md); why a rule changed, and every reversal, is
@@ -186,6 +186,14 @@ A hold is worth what the prefix it protects is worth: charge the wait, credit th
 gate refuse when the trade inverts.
 **Decides:** expensive holds are refused by price rather than absorbed, and a window that spent hours of
 wait under a gate that never fired is a broken gate, not a quiet fleet. — #165, #438, #466
+
+### SPEC-H4 — The machine that serves is the machine that is asked
+A residency hold belongs to the machine that will dispatch, so when the fleet's queue hands a waiter a slot on
+a different box, the hold is asked again of that box: the slot is given back before the wait and the caller
+stands in the new machine's queue, at its own arrival, until the hold ends — one re-ask per request, inside
+one hold ceiling.
+**Decides:** a virtual pool and a direct `server/model` spelling are held the same way — which machine serves
+decides the ask, not how the model was named. — #531, #532
 
 ## Fairness over one warm machine
 

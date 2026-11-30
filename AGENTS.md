@@ -23,7 +23,7 @@ development guide: [`docs/development.md`](docs/development.md).
    maintainer (the triage rule below); when behaviour moves, this file is rewritten in the same commit
    and #309 gets a log entry.
 5. **Routing design intent — two files, one id set:**
-   [`docs/routing-principles.md`](docs/routing-principles.md) is the ruled wording: 29 principles, one to
+   [`docs/routing-principles.md`](docs/routing-principles.md) is the ruled wording: 30 principles, one to
    three sentences each, each one ending with **Decides:** naming the edge case it settles. Quote it in a
    ticket or a design discussion; it is the shortest statement of what was ruled.
    [`docs/routing-spec.md`](docs/routing-spec.md) carries what each id is worth today — status

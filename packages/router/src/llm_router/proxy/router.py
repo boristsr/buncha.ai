@@ -2818,6 +2818,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # candidate's answer is cleared here too — a hop (#314) or a skip must not carry one machine's
         # queue verdict onto the next machine's row (#66).
         ctx.backlog_shadow = None
+        # #531: the residency answer is a fact about the machine that serves, and the acting gate is asked
+        # per candidate, so a previous candidate's answer is cleared here like the verdicts above (#66).
+        # #439's hold ceiling is read back off `residency_wait_ms` when the fleet award re-asks (#531), so
+        # an inherited figure would also spend a ceiling the caller never paid. A candidate that paid a hold
+        # and then hopped (#314) leaves the next machine's row NULL rather than wearing a hold that machine
+        # was never asked about; the wait the caller spent is still in `latency_ms`.
+        ctx.residency_wait_ms = None
+        ctx.residency_saved_ms = None
+        ctx.residency_declined_by = None
+        ctx.residency_wait_bound = None
+        ctx.residency_pair_waiters = None
         if route_gaps.has(ch.server.id, engine_path):
             # #233: this engine has already answered "no such route" for this path, and the answer is
             # remembered in memory. Skipping it before the slot is grabbed costs no queue time, no
@@ -2936,9 +2947,40 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # it was made to pay happened to end. Reset per candidate, like every other per-attempt fact on `ctx`
         # (#66: a value from a candidate that was passed over must not ride onto the next one).
         arrival_at = time.monotonic()
-        stand: ResidencyStand | None = None
-        hold_wait: Callable[[], Awaitable[None]] | None = None
-        if conv is not None and ch.model is not None and ch.server.residency_enabled:
+
+        def _residency_hold_for(
+            asked: Choice, *, arrival_at: float, spent_ms: int = 0,
+        ) -> tuple[ResidencyStand | None, Callable[[], Awaitable[None]] | None]:
+            """Ask #439's acting gate of `asked`, and return what `acquire_slot` needs to pay it.
+
+            Both returns are None when nothing is owed: residency off on `asked`, a request with no
+            conversation identity, an answer that declines the hold, and — since #531 — a caller that has
+            already spent its hold ceiling. When a hold IS owed, `stand` is this caller's place in
+            `asked`'s queue at `arrival_at` and `hold_wait` is its own await of the hold, which
+            `acquire_slot` runs after the entry is parked (#473 item 1).
+
+            The answer also rides on `ctx`, which is the row's only record that residency was consulted
+            about *this machine* at all: NULL means never asked, `0` means asked and owed nothing (#66).
+
+            #531 is why the machine is an argument rather than the closure's candidate: SPEC-Q1's fleet
+            award (#497) can grant the slot on a machine the walk never asked, and the residency question
+            belongs to the machine that serves. `spent_ms` carries what an earlier ask already made this
+            caller wait, so #439's ceiling stays one ceiling per request rather than becoming one per ask.
+            Both asks are passed the **same** `arrival_at`: a request the award moved and then sent back
+            through the queue keeps the place it had, which is what #473's stand exists to protect — a move
+            costs it nothing in the line.
+            """
+            if conv is None or asked.model is None or not asked.server.residency_enabled:
+                return None, None
+            # #439's ceiling is per request, not per ask. A second question about a second machine has to
+            # fit inside what is left of it; a caller that has spent it is admitted by #439's own ruling
+            # rather than paying a second hold.
+            cap_ms = max(0, int(get_settings().conv_residency_hold_cap_s * 1000) - spent_ms)
+            if cap_ms <= 0:
+                return None, None
+            stand: ResidencyStand | None = None
+            hold_wait: Callable[[], Awaitable[None]] | None = None
+
             def _pair_waiters() -> int:
                 """#446 (SPEC-H1): how many requests are standing for **this machine and this model**,
                 other than this one and the conversation that currently holds the pair.
@@ -2954,7 +2996,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 telling a hold with a real queue behind it from one without, and counting the asker
                 would make every held row at least 1 and the instrument blind.
                 """
-                sched = scheduler_registry.peek(ch.server.id)
+                sched = scheduler_registry.peek(asked.server.id)
                 if sched is None:
                     return 0
                 # The id residency itself keeps — `note_dispatch` records `conv.conversation_id`, and
@@ -2962,21 +3004,21 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # ledger's resolved id here instead would exclude a conversation the pair has never
                 # heard of, and leave the owner counted as a waiter against itself.
                 exclude = {conv.conversation_id}
-                owner = residency_planner.resident_conv(ch.server.id, ch.model)
+                owner = residency_planner.resident_conv(asked.server.id, asked.model)
                 if owner is not None:
                     exclude.add(owner)
-                return sched.pair_waiters(ch.model, exclude=frozenset(exclude))
+                return sched.pair_waiters(asked.model, exclude=frozenset(exclude))
 
             try:
                 hold = residency_planner.hold_before_dispatch(
-                    ch.server.id,
-                    ch.model,
+                    asked.server.id,
+                    asked.model,
                     conv,
                     # The row's own reported context window (#85/#218). A prefix that cannot fit it
                     # has no warm KV to defend, so holding here would spend this caller's wait for a
                     # benefit that physically cannot exist. None stays "the engine said nothing" and
                     # declines nothing.
-                    context_length=getattr(ch.sm, "context_length", None),
+                    context_length=getattr(asked.sm, "context_length", None),
                     # #446: whose claim this is being contested. Counted again on every re-ask, since
                     # the line behind a pair is not the same line it was 250 ms ago.
                     pair_waiters=_pair_waiters(),
@@ -3009,7 +3051,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # outranks (#472's window: 7–11 conversations served on the pair first, on all ten of the
                     # 300 s holds).
                     stand = ResidencyStand(
-                        server_id=ch.server.id,
+                        server_id=asked.server.id,
                         arrived_at=arrival_at,
                         # The hold's outer bound from *this* evaluation, which #441 warns is only an outer
                         # bound: it is re-read on every re-ask below, and the dispatcher treats it as a
@@ -3017,8 +3059,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         until=time.monotonic() + hold.wait_ms / 1000.0,
                         # The instant the hold is guaranteed to end, whatever the re-asks say: #439 rules a
                         # caller that paid the ceiling is admitted. It is the outer bound on how long a
-                        # machine may reserve its next slot for this waiter.
-                        cap_at=time.monotonic() + get_settings().conv_residency_hold_cap_s,
+                        # machine may reserve its next slot for this waiter, and since #531 it is the part
+                        # of that ceiling this request has left, not the whole of it.
+                        cap_at=time.monotonic() + cap_ms / 1000.0,
                     )
 
                     def _reask() -> ResidencyHold | None:
@@ -3028,10 +3071,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # a residency error must never become a stalled request.
                         try:
                             answer = residency_planner.hold_before_dispatch(
-                                ch.server.id,
-                                ch.model,
+                                asked.server.id,
+                                asked.model,
                                 conv,
-                                context_length=getattr(ch.sm, "context_length", None),
+                                context_length=getattr(asked.sm, "context_length", None),
                                 # #446: re-counted every slice. This is where the ruling bites — a pair
                                 # that was uncontested when the wait began is not necessarily uncontested
                                 # 100 s later, and "while another conversation waits, the claim ends at
@@ -3052,7 +3095,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # its disconnect poll and its grant all start when the hold ends, not when it began.
                         held = await _await_residency_hold(
                             _reask,
-                            cap_ms=get_settings().conv_residency_hold_cap_s * 1000,
+                            cap_ms=cap_ms,
                             # Same switch as the queue's own disconnect polling (#169): a deployment that
                             # does not cancel queued callers on disconnect should not start cancelling
                             # held ones either.
@@ -3060,7 +3103,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                               if get_settings().cancel_queued_on_disconnect else None),
                             stand=stand,
                         )
-                        ctx.residency_wait_ms = held.waited_ms
+                        # #531: a request the fleet award moved can be asked twice, once of the machine
+                        # it queued on and once of the machine that granted. The column counts what the
+                        # caller actually waited, so the second hold **adds** rather than replaces; the
+                        # descriptive columns below keep the last answer's rule, which is the one about
+                        # the machine that served.
+                        ctx.residency_wait_ms = (ctx.residency_wait_ms or 0) + held.waited_ms
                         # #446: which rule bounded this wait, and how many others were standing for the
                         # pair when that was decided. Both come from the last answer that imposed a wait,
                         # so the two describe one evaluation rather than two moments. `bound_by` is what
@@ -3083,66 +3131,96 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # best candidate for a free slot.
                         stand.open = True
                         stand.opened_at = time.monotonic()
-                        held_by = scheduler_registry.peek(ch.server.id)
+                        held_by = scheduler_registry.peek(asked.server.id)
                         if held_by is not None:
                             held_by.redispatch()
 
                     hold_wait = _hold_then_open
                 else:
-                    ctx.residency_wait_ms = 0
+                    # #531: "asked and owed nothing" may only be written by an ask that found nothing to
+                    # replace — a request the award moved can be asked twice, and a second answer of
+                    # "nothing owed" must not erase the hold the first ask already made it pay.
+                    if ctx.residency_wait_ms is None:
+                        ctx.residency_wait_ms = 0
+            return stand, hold_wait
+
+        # #439's acting gate, asked of the machine this walk queued against. #531's second question — of
+        # the machine that actually granted the slot — happens below, after `acquire_slot`.
+        stand, hold_wait = _residency_hold_for(ch, arrival_at=arrival_at)
 
         try:
-            enqueue_at = time.monotonic()
-            slot = await acquire_slot(
-                ch.server, principal.user_id, rank, ch.model,
-                family=_model_family(ch.sm, path, ch.model),  # #154 drain affinity
-                # #169: queued waiters race their client's ASGI disconnect. The check is
-                # transport code, so it is injected here rather than known to the scheduler.
-                disconnect_check=(request.is_disconnected
-                                  if get_settings().cancel_queued_on_disconnect else None),
-                # #315: the waiter's allowed-server rule, so the shared-backlog shadow can say what a
-                # single queue would have dispatched to this machine. Read-only: the waiter still queues
-                # here exactly as it did before.
-                allowed=allowed_ids,
-                # #473 item 1 (SPEC-F2): this caller's residency stand and its hold-await, so a held caller
-                # pays the hold with its place in the line already taken. Both None when no hold was owed,
-                # which is every ordinary request and every non-residency server.
-                stand=stand, hold_wait=hold_wait,
-                # #342: this credential's own line, and the exception its row names for it, so the queue
-                # can tell one caller's waiting from the fleet's. A keyless caller (#208) arrives with
-                # key_id None and is not bounded — #342 left that case out rather than deciding it.
-                key_id=principal.key_id, waiting_bound=principal.waiting_bound,
-                # #446: this waiter's conversation, on the residency identity (`note_dispatch` keeps the
-                # same one). Nothing in the queue uses it; it is there so `pair_waiters` can tell whose
-                # waiter it is looking at, which is the only fact #446's ruling needs and the queue did
-                # not have.
-                conv_id=conv.conversation_id if conv is not None else None,
-            )
-            # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
-            # instant a residency stand opened when there was one: #211's three windows are windows on a
-            # *slot*, and the hold this caller paid is already booked in `residency_wait_ms`. Reading it from
-            # the park would double-count the hold, which is the arithmetic #439 kept separate on purpose.
-            ctx.queue_wait_ms = int(
-                (time.monotonic() - (stand.opened_at if stand is not None else enqueue_at)) * 1000)
-            # #315: the verdict the dispatcher booked on this waiter while it waited — `same` when one
-            # shared backlog would have chosen this request too, otherwise the rule whose removal made
-            # the two queues differ. A non-blocking grab carries none: nothing was held up.
-            ctx.backlog_shadow = slot.shadow
-            # #513: whose place this wait took, and whose place took it. Read off the slot for the same
-            # reason as the verdict above — only the scheduler knows the line, and a request can be both
-            # the pusher and the pushed before its wait ends.
-            ctx.queue_displacement = slot.displacement
-            # SPEC-Q1 (#497): the queue is the fleet's, so the slot that ended this wait may belong to a
-            # machine other than the candidate this iteration stepped up to. The slot is the granting
-            # machine's capacity, so the request goes there: swap to the `Choice` the walk already ranked
-            # — every machine the award can pick is in `allowed_ids`, which is built from `choices` — and
-            # rebuild the two things that are per-machine, `resolved` and the forward body. Everything
-            # downstream of here (the #103 warm gate, `build_client`, the residency note, the attempt rows
-            # and the metrics) then describes the machine that actually serves the request.
-            if slot.server_id != ch.server.id:
+            # #531: the acting gate above is asked of the machine this walk queued against, and SPEC-Q1's
+            # fleet award (#497) can grant the slot on a machine the walk never asked. The loop below is
+            # that correction: a moved request is asked of the machine that granted it, and when the ask
+            # owes a hold it gives the slot back and stands in *that* machine's queue instead (#473).
+            # `rehome_asks` bounds the correction to **one re-admission per request** — the ruling #532
+            # chose — so the path cannot recurse, and what the queue grants the second time is served
+            # whatever machine it comes from.
+            rehome_asks = 1
+            # Waits for a slot are summed rather than replaced: a request the correction put back in the
+            # line really did wait twice, and reporting only the last wait would hide up to
+            # `queue_wait_timeout_s` of the latency the caller actually paid (#211's windows stay windows
+            # on a slot — the residency hold is still booked separately in `residency_wait_ms`).
+            slot_wait_ms = 0
+            hop = False  # #314: a grant the walk cannot address releases and moves on, as it always did
+            while True:
+                enqueue_at = time.monotonic()
+                slot = await acquire_slot(
+                    ch.server, principal.user_id, rank, ch.model,
+                    family=_model_family(ch.sm, path, ch.model),  # #154 drain affinity
+                    # #169: queued waiters race their client's ASGI disconnect. The check is
+                    # transport code, so it is injected here rather than known to the scheduler.
+                    disconnect_check=(request.is_disconnected
+                                      if get_settings().cancel_queued_on_disconnect else None),
+                    # #315: the waiter's allowed-server rule, so the shared-backlog shadow can say what a
+                    # single queue would have dispatched to this machine. Read-only: the waiter still queues
+                    # here exactly as it did before.
+                    allowed=allowed_ids,
+                    # #473 item 1 (SPEC-F2): this caller's residency stand and its hold-await, so a held
+                    # caller pays the hold with its place in the line already taken. Both None when no hold
+                    # was owed, which is every ordinary request and every non-residency server — and, on a
+                    # re-admission (#531), the stand the *granting* machine's ask produced.
+                    stand=stand, hold_wait=hold_wait,
+                    # #342: this credential's own line, and the exception its row names for it, so the queue
+                    # can tell one caller's waiting from the fleet's. A keyless caller (#208) arrives with
+                    # key_id None and is not bounded — #342 left that case out rather than deciding it.
+                    key_id=principal.key_id, waiting_bound=principal.waiting_bound,
+                    # #446: this waiter's conversation, on the residency identity (`note_dispatch` keeps the
+                    # same one). Nothing in the queue uses it; it is there so `pair_waiters` can tell whose
+                    # waiter it is looking at, which is the only fact #446's ruling needs and the queue did
+                    # not have.
+                    conv_id=conv.conversation_id if conv is not None else None,
+                )
+                # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
+                # instant a residency stand opened when there was one: #211's three windows are windows on a
+                # *slot*, and the hold this caller paid is already booked in `residency_wait_ms`. Reading it
+                # from the park would double-count the hold, which is the arithmetic #439 kept separate on
+                # purpose.
+                slot_wait_ms += int(
+                    (time.monotonic() - (stand.opened_at if stand is not None else enqueue_at)) * 1000)
+                ctx.queue_wait_ms = slot_wait_ms
+                # #315: the verdict the dispatcher booked on this waiter while it waited — `same` when one
+                # shared backlog would have chosen this request too, otherwise the rule whose removal made
+                # the two queues differ. A non-blocking grab carries none: nothing was held up. The last
+                # admission's verdict is the one that describes the slot this request holds.
+                ctx.backlog_shadow = slot.shadow
+                # #513: whose place this wait took, and whose place took it. Read off the slot for the same
+                # reason as the verdict above — only the scheduler knows the line, and a request can be both
+                # the pusher and the pushed before its wait ends.
+                ctx.queue_displacement = slot.displacement
+                if slot.server_id == ch.server.id:
+                    break
+                # SPEC-Q1 (#497): the queue is the fleet's, so the slot that ended this wait may belong to a
+                # machine other than the candidate this iteration stepped up to. The slot is the granting
+                # machine's capacity, so the request goes there: swap to the `Choice` the walk already
+                # ranked — every machine the award can pick is in `allowed_ids`, which is built from
+                # `choices` — and rebuild the two things that are per-machine, `resolved` and the forward
+                # body. Everything downstream of here (the #103 warm gate, `build_client`, the residency
+                # note, the attempt rows and the metrics) then describes the machine that actually serves
+                # the request.
                 admitted_to = ch.server.id
-                target = next((c for c in choices if c.server.id == slot.server_id), None)
-                if target is None:
+                moved = next((c for c in choices if c.server.id == slot.server_id), None)
+                if moved is None:
                     # Unreachable by construction: the award only selects a waiter whose allowed set holds
                     # this request's candidate ids, and `choices` is that set. Releasing rather than
                     # forwarding is the honest answer to a grant the walk cannot address (#66) — it must not
@@ -3150,14 +3228,47 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     log.warning("fleet_award_unhomed", granted_server_id=slot.server_id,
                                 admitted_to=admitted_to, model=ch.model)
                     slot.release()
-                    continue
-                ch = target
+                    hop = True
+                    break
+                ch = moved
                 resolved = ch.model if requested is not None else None
                 forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
                                                                payload, endpoint, path, stream,
                                                                ignore_prev)
                 log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,
                          server=ch.server.name, model=ch.model, queue_wait_ms=ctx.queue_wait_ms)
+                # #531: the residency question now has to be asked of *this* machine, because the one the
+                # walk asked was `admitted_to` and nothing about its answer describes the pair being
+                # entered here. Skipping it was the defect: on the live fleet, every request that reached a
+                # residency-enabled box through the award spent that box's warm prefix with
+                # `residency_wait_ms` NULL — not `0`, which is "asked and owed nothing", but never asked.
+                if rehome_asks <= 0 or conv is None or ch.model is None or not ch.server.residency_enabled:
+                    if rehome_asks <= 0 and ch.server.residency_enabled:
+                        # The bound is spent, so the second hop serves unasked. Named rather than silent:
+                        # this is the residual of the same gap, and a reader counting NULLs needs to be
+                        # able to tell "never had a second ask left" from "never had a first one".
+                        log.info("fleet_award_residency_unasked", granted_server_id=ch.server.id,
+                                 server=ch.server.name, model=ch.model, reason="reask-spent")
+                    break
+                stand, hold_wait = _residency_hold_for(
+                    ch, arrival_at=arrival_at, spent_ms=ctx.residency_wait_ms or 0)
+                if hold_wait is None:
+                    # Asked, and this machine owes nothing: the row now says so instead of staying NULL,
+                    # and the slot is kept. Nothing is given back for a hold that was never imposed.
+                    break
+                rehome_asks -= 1
+                log.info("fleet_award_residency_requeue", admitted_to=admitted_to,
+                         granted_server_id=ch.server.id, server=ch.server.name, model=ch.model,
+                         pair_waiters=ctx.residency_pair_waiters,
+                         already_waited_ms=ctx.residency_wait_ms or 0)
+                # The slot goes back before the wait, which is the whole point: the hold is what protects
+                # a conversation that is still generating, so holding the capacity through it would spend
+                # the engine's turn on a caller that is not dispatching (#439 moved the hold in front of
+                # the queue for exactly this reason). `acquire_slot` puts the caller back at its original
+                # arrival, and `_stand_head` is what keeps that place worth having while the hold is owed.
+                slot.release()
+            if hop:
+                continue
             # #165 Phase 2b: this request now owns the pair's cache — the next arrival on the
             # pair decides against *it*. Nothing about the grab itself changed.
             if conv is not None and ch.model is not None:
