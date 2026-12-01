@@ -1,0 +1,162 @@
+"""Declared locale gaps: copy this build shows in English because it has no message id yet (#546).
+
+`scripts/locale` reports coverage over the ids extraction found, so a catalog can read 100 % while a page
+still prints English — because the English on that page was never an id. #543 measured the residue on this
+build: 115 setting labels and 9,285 words of help prose in `settings_catalog.py`, 91 flash strings in route
+handlers, 38 bare `title="…"` tooltips in templates, plus the hint strings in `names.py` and the graph
+labels `static/dashboard.js` writes. No catalog can reach any of it, and no coverage number will ever
+mention it.
+
+This module is the declaration of that residue, and it lives on the product side on purpose: the page and
+the guard read the **same** table, so a template cannot claim a gap the guard does not know about, and the
+guard cannot permit a gap the page has not admitted to the reader. A declaration is a ceiling, not a
+licence — `scripts/locale/page_gaps.py` refuses *more* Latin than was declared (new unwrapped copy is
+caught even inside a region somebody has already given up on) and refuses a declaration whose English is
+gone (a stale claim). Each entry names the ticket that decided it, which is the half a reviewer reads, and
+each shrinks to nothing as #543's commits wrap the copy.
+
+The three kinds of exemption stay separate on purpose (#544's follow-up, comment 15751): the guide's
+*Kept Latin* words and *Kept shapes* rules say what a **word** or a **form** is in any language;
+`PRINTED_VALUES` below says what the **product itself prints**; and this file's gaps say what the
+**catalog still lacks**. Merging the last into the first is how a missing translation hides behind "this
+is a proper noun", which is the lie #388 was filed for.
+"""
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass
+from typing import Final
+
+from . import models
+
+# Values the router stores and its APIs return that are not `enum` members, so a guard cannot derive them
+# by reflection. Each is named where the product documents it, and a value the product no longer defines
+# is a gap the guard should notice: `docs/routing.md`'s ledger table is the source for the pin states, and
+# `unset` is what `settings_catalog` prints for a setting nobody set.
+PRINTED_VALUES: Final[frozenset[str]] = frozenset({
+    "hit", "created", "renewed", "sticky",  # `RequestLog.pin_state` (`docs/routing.md` §the ledger table)
+    "unset",  # a setting or a stored price with no value in it
+    "true", "false",  # a JSON boolean, as the API and the setting picker spell it
+})
+
+
+def enum_values() -> frozenset[str]:
+    """Every value the router's own enums define — the strings its APIs and its tables print.
+
+    Read from `llm_router.models` rather than written out, so a value that stops existing stops being
+    exempt: `ready`, `degraded`, `tunnel`, `blocklist`, `fastest` are exempt because the product defines
+    them, not because somebody listed them. A *word* that happens to spell one of them inside a sentence is
+    still copy, and `scripts/locale/page_gaps.py` enforces that split.
+    """
+    out: set[str] = set()
+    for member in vars(models).values():
+        if isinstance(member, type) and issubclass(member, enum.Enum) and member.__module__ == __package__ + ".models":
+            out.update(str(one.value) for one in member)
+    return frozenset(out)
+
+
+@dataclass(frozen=True)
+class Gap:
+    """One admitted translation gap: where it sits, how much Latin it holds, and who decided it.
+
+    ``name`` is what a failure message and a reviewer read. ``contexts`` name the markup regions the gap
+    covers — `div.stat[title]`, `small.hint`, `td` — which is stable across copy edits and disappears when
+    #543 wraps the copy; a context also covers its own spellings, so `button.tip` covers
+    `button.tip[data-tip]` and `button.tip[aria-label]`. ``max_words`` is the ceiling on the Latin words the
+    guard counts there, set from what the page measured with #546's fixture world and rounded up enough that
+    rewording existing copy costs nothing while adding a sentence costs an edit here. ``reason`` names the
+    ticket or ruling that decided this English stands.
+    """
+
+    name: str
+    contexts: tuple[str, ...]
+    max_words: int
+    reason: str
+
+
+# Copy every page carries, declared once rather than thirteen times.
+SHARED_GAPS: Final[tuple[Gap, ...]] = (
+    Gap("theme control label", ("button.theme-toggle",), 3,
+        "the control's wording is written by `static/base.js`, which has no catalog access (#543)"),
+    # A flash is `base.html`'s `div.flash`; a route handler's refusal that a page prints inline — the account
+    # rules on the Profile page — arrives in the same shape with a `p` and its own tone class. Both are the
+    # same corpus: Python strings that never became message ids.
+    Gap("flash message", ("div.flash", "p.flash"), 60,
+        "the 91 `message=` strings route handlers pass to `add_flash` are Python literals (#543)"),
+)
+
+# Per-page residue, measured on the #546 fixture world rather than described. The ceilings are that
+# measurement rounded up; each one names the source the copy has to leave.
+PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
+    "dashboard.html": (
+        Gap("stat tile tooltips", ("div.stat[title]",), 640,
+            "the tiles' explanatory tooltips are bare `title=\"…\"` attributes (#543)"),
+        Gap("table header tooltips", ("th",), 380,
+            "column headers explain themselves in bare `title=\"…\"` attributes (#543)"),
+        Gap("graph labels", ("svg[aria-label]", "text.graph-peak", "text.graph-axis"), 30,
+            "the in-plot labels are written by `static/dashboard.js`, and the no-JS fallback beside it is "
+            "template markup with no id (#543)"),
+    ),
+    "analytics.html": (
+        Gap("window phrases", ("span.muted", "p.muted"), 30,
+            "`admin/web.py` builds the period sentence (\"in the last 24 hours\") as a Python string (#543)"),
+    ),
+    "servers.html": (
+        Gap("capability probe hint", ("span.tag", "p.hint"), 110,
+            "the probe-never-ran explanation is assembled in `admin/web.py` (#543)"),
+        Gap("name field hint", ("input[title]", "small.hint"), 45,
+            "`names.SLUG_HINT` is a Python string shown in both the field's tooltip and its hint line (#543)"),
+    ),
+    "virtual.html": (
+        Gap("name field hint", ("input[title]", "small.hint"), 30,
+            "`names.SLUG_HINT` again, on the profile form (#543)"),
+    ),
+    "keys.html": (
+        Gap("key table header tooltips", ("th",), 250,
+            "bare `title=\"…\"` attributes on the key table (#543)"),
+    ),
+    "settings.html": (
+        Gap("setting help prose", ("button.tip",), 20_300,
+            "the 115 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
+            "one button, so it counts twice (#543)"),
+        Gap("setting labels", ("td", "strong"), 500,
+            "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
+        Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
+                                             "div.muted"), 950,
+            "section names and descriptions assembled with the setting list in `admin/web.py` (#543)"),
+    ),
+    "users.html": (
+        Gap("account form hints", ("input[title]", "small.hint"), 35,
+            "`names.SLUG_HINT` and the username length rule, both Python strings (#543)"),
+    ),
+    "model_params.html": (
+        Gap("parameter field hints", ("button.tip",), 130,
+            "the capability hints in `capabilities.CAPABILITY_FIELDS` (#543)"),
+        Gap("parameter labels", ("span.params-label",), 25,
+            "the same dictionaries' field labels (#543)"),
+    ),
+}
+
+
+def gaps_for(template: str) -> tuple[Gap, ...]:
+    """Every gap this page declares: the shared ones, plus the ones named for this template."""
+    return SHARED_GAPS + PAGE_GAPS.get(template, ())
+
+
+def covers(gap: Gap, context: str) -> bool:
+    """Whether a declaration's region is this text's region, or a region above it.
+
+    `td` covers `td.muted`; `button.tip` covers `button.tip[data-tip]`. A declaration names the element
+    rather than every class and attribute spelling it appears with, which is what keeps the table short
+    enough for a person to review.
+    """
+    return any(context == one or context.startswith(f"{one}[") or context.startswith(f"{one}.")
+               for one in gap.contexts)
+
+
+# The class a page writes when it admits part of itself is untranslated, and the class the guard requires.
+# One constant, because the page and the guard are looking at the same sentence: `base.html` writes it, and
+# `scripts/locale/page_gaps.py` refuses a page that declares a gap without showing it. A gap only the guard
+# can see is a page claiming it is translated, which is the claim #388 was filed against. The sentence is a
+# catalog id, so the notice itself has to be translated like everything else on the page.
+NOTICE_CLASS: Final[str] = "locale-gap-notice"

@@ -259,6 +259,13 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
 .flash-error { background: rgba(255,107,107,0.12); color: var(--error); }
 .flash-success { background: rgba(78,203,113,0.12); color: var(--success); }
 .flash-info { background: rgba(var(--accent-rgb), 0.12); color: var(--info); }
+/* #546: the line a page shows when it declares a translation gap (`llm_router.locale_gaps`). It is a
+   statement about the page's own completeness rather than an event that happened, so it reads quieter than
+   a flash: the same box, a dashed edge, muted text, no colour claiming success or failure. */
+.locale-gap-notice {
+  padding: 0.5rem 0.9rem; border-radius: 8px; margin-bottom: 1rem;
+  border: 1px dashed var(--border); color: var(--muted); font-size: 0.9rem;
+}
 .tag {
   display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px;
   background: var(--accent); color: #fff; font-size: 0.75rem;

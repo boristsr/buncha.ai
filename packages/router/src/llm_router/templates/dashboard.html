@@ -187,7 +187,10 @@
             {# #201: same "In / Out tok" cell as the request log (#112), so a row's cost is
                visible without leaving the dashboard. NULL stays an em dash (#159). #}
             <td>{{ r.prompt_tokens | nsep }} / {{ r.completion_tokens | nsep }}</td>
-            <td>{{ 'yes' if r.streamed else 'no' }}</td>
+            {# #546: this cell used to print `{{ 'yes' if r.streamed else 'no' }}` — a verdict word the
+               page says, not a value the router printed, so it stayed English under every locale. Same
+               shape as the user table's admin cell: the catalog decides the answer. #}
+            <td>{% if r.streamed %}{% trans %}yes{% endtrans %}{% else %}{% trans %}no{% endtrans %}{% endif %}</td>
           </tr>
         {% endfor %}
       </tbody>

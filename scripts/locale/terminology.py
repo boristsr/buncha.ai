@@ -36,6 +36,7 @@ TERMINOLOGY = REPO / "docs" / "terminology.md"
 _KINDS: dict[str, str] = {
     "Ruled terms": "terms",
     "Kept Latin": "latin",
+    "Kept shapes": "kept_shapes",
     "Never in the catalog": "never",
     "Ruled entries": "entries",
     "Phrase shapes": "shapes",
@@ -90,6 +91,7 @@ class Guide:
     never: tuple[tuple[str, str], ...] = ()
     entries: tuple[EntryRow, ...] = ()
     shapes: tuple[ShapeRow, ...] = ()
+    kept_shapes: tuple[str, ...] = ()
     inverse: tuple[InverseRow, ...] = ()
     prose: str = ""
 
@@ -376,6 +378,11 @@ def _finish(section: tuple[str, str, list[str]]) -> Guide:
         for cells in _table_rows(groups.get("inverse", []))
         if _require(len(cells) >= 3, code, "Reading Chinese", cells))
     latin = tuple(_clean(cells[0]) for cells in _table_rows(groups.get("latin", [])))
+    # *Kept shapes* names rules about **form** (`quoted literal`, `key, env name or code`), and
+    # `scripts/locale/page_gaps.py` is where each name becomes a pattern. Only the names are parsed here:
+    # the guide decides that a key name stays Latin, the guard decides what a key name looks like, and
+    # `test_a_kept_shape_is_enforced_somewhere` refuses the two to drift.
+    kept_shapes = tuple(_clean(cells[0]) for cells in _table_rows(groups.get("kept_shapes", [])))
     # "Never in the catalog" is a bullet list, not a table: `* **词元** — why`. A ban reads better as prose
     # and the guard only needs the word, so the two shapes are deliberately different.
     never = tuple(
@@ -385,7 +392,7 @@ def _finish(section: tuple[str, str, list[str]]) -> Guide:
     )
 
     return Guide(locale=code, label=label, terms=terms, latin=latin, never=never,
-                 entries=entries, shapes=shapes, inverse=inverse,
+                 entries=entries, shapes=shapes, kept_shapes=kept_shapes, inverse=inverse,
                  prose="\n".join(prose).strip())
 
 

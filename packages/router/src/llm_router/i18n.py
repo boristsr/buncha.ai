@@ -39,6 +39,8 @@ Pirate English, so `<html lang="pir">` is a registered tag rather than an invent
 """
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -235,7 +237,10 @@ def load_catalog(locale: str) -> Strings:
         return cached
     path = catalog_path(locale)
     singular: dict[str, str] = {}
-    plural: dict[str, tuple[str, str]] = {}
+    # The forms of every plural site, keyed by the singular id, at whatever length the catalog declares: the
+    # one-form plural locale #539 shipped writes one, and an entry whose second form is empty falls back to
+    # the English `msgid_plural`, which is how a catalog reporting 100 % can still render English.
+    plural: dict[str, tuple[str, ...]] = {}
     untranslated: list[str] = []
     rule = TWO_FORM_PLURAL_RULE
     if path.exists():
@@ -441,6 +446,33 @@ def validate_locale(value: Any) -> str:
             f"{value!r} has no message catalog here"
         )
     return locale
+
+
+_NON_LATIN_SCRIPT = re.compile(r"[^\x00-\x7f]")
+
+
+def answers_in_other_script(answers: Iterable[str]) -> bool:
+    """Whether a set of catalog answers is written in a script other than Latin (#546, #533 decision 2).
+
+    The question "why is this English still on the page" has no answer for a locale that answers in Latin,
+    so the rule reads the **script of the answers** rather than a name somebody has to add to a list: a
+    language joins the enforced set the day its catalog starts answering in Han, and `pir` is exempt
+    because Pirate answers in Latin. Majority rather than any, so one Latin term a locale is ruled to keep
+    (a model id, `tok/s`) inside an otherwise Han catalog does not flip the answer.
+    """
+    filled = [one for one in answers if one.strip()]
+    if not filled:
+        return False
+    other = sum(1 for one in filled if _NON_LATIN_SCRIPT.search(one))
+    return other * 2 > len(filled)
+
+
+def catalog_answers_in_other_script(locale: str) -> bool:
+    """`answers_in_other_script`, over the answers one locale's catalog actually holds."""
+    strings = load_catalog(locale)
+    answers = list(strings.singular.values())
+    answers.extend(form for forms in strings.plural.values() for form in forms)
+    return answers_in_other_script(answers)
 
 
 def coverage(locale: str) -> Coverage:

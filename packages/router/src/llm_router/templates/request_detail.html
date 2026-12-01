@@ -81,7 +81,9 @@
     </tr>
     <tr>
       <th>{% trans %}Streamed{% endtrans %}</th>
-      <td>{{ 'yes' if row.streamed else 'no' }}</td>
+      {# #546: a verdict word the page says, not a stored value: the old `{{ 'yes' if … }}`
+         printed English under every locale, which the per-page guard reads as untranslated copy. #}
+      <td>{% if row.streamed %}{% trans %}yes{% endtrans %}{% else %}{% trans %}no{% endtrans %}{% endif %}</td>
     </tr>
   </table>
 
@@ -268,7 +270,8 @@
       {% if row.shadow_conv_eligible is not none %}
         <tr>
           <th>{% trans %}Hold would help?{% endtrans %}</th>
-          <td>{{ 'yes' if row.shadow_conv_eligible else 'no' }}</td>
+          {# #546: same reason as the streamed cell above. #}
+          <td>{% if row.shadow_conv_eligible %}{% trans %}yes{% endtrans %}{% else %}{% trans %}no{% endtrans %}{% endif %}</td>
         </tr>
         <tr>
           <th>{% trans %}Hold{% endtrans %}</th>

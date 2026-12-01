@@ -535,6 +535,8 @@ measured number rather than a claim.
 | `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations |
 | `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
 | `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498) |
+| `scripts/locale/page_gaps.py` | The guard that reads the **served page** instead of the catalog: every Latin word on a rendered page, tagged with the *Kept shapes* rule that permits it, and the page's declared gaps checked against it (#546) |
+| `packages/router/src/llm_router/locale_gaps.py` | The declaration table on the product side: which regions of which page still print English, how many words each may, and why — the same table `base.html` renders the reader's notice from (#546) |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
 
 Two commands, in this order:
@@ -570,7 +572,7 @@ Two things that locale decides for itself, neither of which needs a render chang
   crossing, applied only where a locale is handed to Babel; the catalog directory keeps the tag a reader
   sees.
 
-Six rules that are the design, not details:
+Eight rules that are the design, not details:
 
 * **English is the identity, not a catalog read.** `i18n.gettext` returns the message id for `en`, so
   `locale/en/messages.po` is the record of the corpus at 100 % and cannot change what an English page
@@ -632,6 +634,18 @@ Six rules that are the design, not details:
   rule one of them. `tests/test_terminology.py` now runs every answer the guide rules through the judge that
   answer will be sent to — which is how it found that the guide's own credential copy was being refused by
   the keep rule the guide feeds the author.
+* **A page may show English only where it has declared a gap** (#546). Coverage over the ids extraction
+  found is not the state of a translated build: #543 measured the copy that never became an id — 115 setting
+  labels and 9,285 words of help prose in `settings_catalog.py`, 91 flash strings in route handlers, 38 bare
+  `title="…"` tooltips. So `scripts/locale/page_gaps.py` reads every rendered page of a locale that answers in
+  another script and refuses the English no declaration permits. A gap is declared in
+  `llm_router.locale_gaps.PAGE_GAPS` — the regions, a word **ceiling**, and a reason naming the ticket that
+  ruled it — and the same table is what `base.html` renders the reader's notice from (`p.locale-gap-notice`),
+  because a gap the reader cannot see is a page claiming it is translated, which is the claim #388 was filed
+  against. The guard refuses more English than was declared (new unwrapped copy is caught even inside a region
+  someone has already given up on), refuses a declaration whose English is gone, and knows no exemptions of its
+  own: what may stay Latin is the guide's *Kept shapes*, implemented in the guard and checked against the guide
+  by `tests/test_terminology.py`, so an exemption cannot be invented in code.
 * **The chain is `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` →
   `en`, and it never refuses.** An unknown language is an English page, not a 400, because a browser
   extension appending `?lang=fr` must not break the admin UI. The two middle rungs came from #353's

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 from babel.messages.pofile import read_po
-from scripts.locale import author, briefs
+from scripts.locale import author, briefs, page_gaps
 from scripts.locale import extract as extract_mod
 from scripts.locale.terminology import TERMINOLOGY, _alts, _bare, glossary_block, parse
 
@@ -240,6 +240,31 @@ def test_a_kept_latin_word_is_not_also_translated() -> None:
             f"{code}: a whole-id row says it overrides a rule the guide does not state — the override is "
             f"how the author knows the line is an exception, so it has to name a real rule:\n  "
             + "\n  ".join(unexplained)
+        )
+
+
+def test_a_kept_shape_is_enforced_somewhere() -> None:
+    """The guide's *Kept shapes* table and `scripts/locale/page_gaps.py` are one rule seen from two sides.
+
+    The guide is where a shape was decided (`quoted literal`, `key, env name or code`, `figure or instant` —
+    #353 ruled them in prose and #546 gave the table a row each); the guard is where a shape becomes a pattern
+    that runs over served markup. Either half drifting alone is the failure: a row nobody implemented is a
+    ruling with no effect, and a pattern the guide does not rule is an exemption somebody granted in code
+    without deciding it. #538's follow-up (comment 15804) is why this is a test rather than a note.
+    """
+    for code, guide in _guides().items():
+        ruled = set(guide.kept_shapes)
+        assert ruled, f"{code}: the guide rules no *Kept shapes*, so the guard's rules have no ruling"
+        missing = sorted(ruled - page_gaps.ALL_SHAPES)
+        unruled = sorted(page_gaps.ALL_SHAPES - ruled)
+        assert not missing, (
+            f"{code}: *Kept shapes* rows with no implementation in scripts/locale/page_gaps.py: "
+            f"{', '.join(missing)}"
+        )
+        assert not unruled, (
+            f"{code}: scripts/locale/page_gaps.py enforces shapes the guide does not rule: {', '.join(unruled)} "
+            "— a shape is a decision to leave copy untranslated, so it has to be written down where it can be "
+            "argued with"
         )
 
 

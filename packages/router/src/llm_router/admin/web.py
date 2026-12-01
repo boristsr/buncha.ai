@@ -16,7 +16,7 @@ from sqlalchemy import case, delete, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import email_validation, i18n, settings_catalog
+from .. import email_validation, i18n, locale_gaps, settings_catalog
 from ..account_rules import validate_username_password
 from ..auth.account_state import (
     DISABLED_ADMIN_REFUSAL,
@@ -538,6 +538,14 @@ def render(request: Request, name: str, *, user: User | None = None,
     # and `user.locale` itself would be a second copy of the order that can drift.
     locale, source = i18n.locale_source(request, user, settings.ui_locale)
     i18n.current_locale.set(locale)
+    # #546: a page that shows English the catalog has no id for says so out loud. `locale_gap_notice` joins
+    # the context every template already receives because the declaration lives in one table
+    # (`llm_router.locale_gaps`): the notice in `base.html` and the verdict in `scripts/locale/page_gaps.py`
+    # both read that table, so a page cannot show a gap the guard has not been told about, or permit one it has
+    # not admitted to the reader. A Latin-answering locale (`en`, `pir`) has nothing untranslated to admit, so
+    # its viewers never see the sentence.
+    extra.setdefault("locale_gap_notice",
+                     bool(locale_gaps.gaps_for(name)) and i18n.catalog_answers_in_other_script(locale))
     # Branding (#45) is injected into every page so base.html can show the instance name
     # before the project name and the landing page can link the repo, without each handler
     # having to pass it.

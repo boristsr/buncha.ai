@@ -176,6 +176,34 @@ line in the corpus needs it translated.
 | `vLLM` | an engine name |
 | `MLX` | an engine name |
 
+### Kept shapes
+
+What stays Latin because of **how it is written**, not which word it is. #353 ruled these in prose — never
+translate a backquoted literal, a refusal code, a model id or a credential — and this table is that ruling
+where a program can read it. `scripts/locale/page_gaps.py` implements each name and
+`tests/test_terminology.py` refuses a name here with no implementation, or an implementation for a name this
+table does not rule. A shape is the structural half of the keep rule: it keys on form, so it applies to
+`zh-Hans`, `zh-Hant`, Japanese or Cyrillic identically and no vocabulary list is involved. The last three
+names are implemented from the product's own data rather than from a pattern on text — no pattern on a word
+can tell a priority value away from the adjective in a tooltip, or a server somebody named away from an
+English adjective — so their implementation reads the enums in `llm_router.models` and the ledger columns in
+`docs/routing.md`, the tags and labels in `llm_router.i18n`, and the names the caller's own world contains.
+The guard reads the copy a reader is **shown**: the element's own text plus `title`, `data-tip`, `alt` and
+`aria-label`, and not a `placeholder`. A placeholder is an example of what to type (`sk-lr-…`, a slug, a
+model id), and #533 keeps a string the reader must reproduce Latin; counting it would declare half the form
+fields as gaps without adding one translated word.
+
+| Shape | Why it stays Latin |
+|---|---|
+| `quoted literal` | A `` `…` `` span in copy is the string the router prints or accepts; translating it makes an instruction the reader cannot follow. |
+| `code element` | The same rule when the markup says so: text inside `<code>`, `<pre>`, `<kbd>`, `<samp>` or `<var>`. |
+| `key, env name or code` | A settings key, an env var, a refusal code, a door path: the reader types it into a config file or searches the docs for it. `queue_full` in a Chinese page is still `queue_full`. |
+| `protocol or header name` | A header as the wire spells it (`X-Forwarded-For`, `Content-Type`): a translation would not match what the reader pastes. |
+| `figure or instant` | A figure with its unit on it, glued or spaced (`512MB`, `24 h`, `120 ms`), an ISO instant, an address. #112 and #40 keep number and date formatting out of localisation, so these are Latin in every locale by rule, and half-translating a figure is worse than leaving it whole. |
+| `value the router or the API prints` | A value the product defines and its APIs return — `ready`, `created`, `medium`, `direct`, `owner`, `blocklist`: the reader meets the same word in a JSON response and in `docs/routing.md`, so a translated cell would not match what they search for or paste back. This is not the UI's status *word*: a card says 在线 rather than `online`, because a status word is product copy and translates (#533 decision 4a). Only a value the product actually defines is exempt — the list is read from the enums in `llm_router.models` and the ledger's documented columns, and a named value the product no longer defines is refused. |
+| `language tag or language name` | A BCP 47 tag (`zh-Hans`, the value a `?lang=` carries, #540) and a language's own name in the picker: a language's name is written in that language, which is why the control offers `English` beside 简体中文 instead of translating one into the other. |
+| `name the operator typed` | A server name, a key label, a username, a model id somebody invented: the operator's data rather than the product's copy, and a translation of it would mislabel the thing they named. Exempt only where a region's whole text is such a name — a table cell, a card heading, the topbar's link to the signed-in account — because the same letters inside a sentence are the page speaking, and #546 refuses that. |
+
 ### Never in the catalog
 
 Words the locale must not use at all, whatever the English says. `tests/test_terminology.py` checks the
