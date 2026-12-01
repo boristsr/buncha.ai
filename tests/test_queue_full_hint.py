@@ -11,6 +11,10 @@ still answers 1, and a server with no served sample answers 1 rather than a fabr
 The integration tests prove the header is the computed value on the wire, for one saturated machine and
 for the fleet-wide refusal (#314's "every candidate was full"), and that #133's row shape is untouched:
 one null-server refusal row, no queue wait, no coalescing.
+The fleet-wide rig pins the two things that number is measured against — a served-time sample on **each**
+candidate, and an arrival schedule that fixes the queue depth — because #547 showed that a rig pinning
+neither answers `Retry-After: 1` under load, which is indistinguishable from the defect this module exists
+to catch.
 """
 from __future__ import annotations
 
@@ -21,11 +25,13 @@ import uuid
 
 import httpx
 import pytest
+from sqlmodel import select
 
 import test_refusal_log as rl
 import test_start_now_admission as sta
 from llm_router.config import get_settings
-from llm_router.models import ConnectMode, Server
+from llm_router.db import get_session_factory
+from llm_router.models import ConnectMode, Server, ServerModel
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.scheduler import acquire_slot, queue_full_retry_after, scheduler_registry
@@ -182,27 +188,87 @@ async def test_a_saturated_machine_hints_its_measured_drain_not_one_second() -> 
     assert [r.server_id for r in rows if r.server_id is not None] == [server_id] * 3
 
 
+async def _advertised_model(server_id: int) -> str:
+    """The model id one server advertises, read back from the ledger.
+
+    A request for the virtual profile may run on either machine, so it cannot put a served-latency sample on
+    a machine the test *chose*; asking a box by the model only it advertises is the only way to do that, and
+    #547's fleet-wide assertion needs a sample on both candidates before it can say anything about their
+    drains.
+    """
+    async with get_session_factory()() as session:
+        row = (await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))).first()
+    assert row is not None, f"server {server_id} advertises no model, so the rig cannot warm it"
+    return row.model_id
+
+
 async def test_the_fleet_wide_refusal_repeats_the_soonest_candidate_drain() -> None:
-    """#314's final refusal (every candidate full) used to answer 1 whatever the machines were doing."""
+    """#314's final refusal (every candidate full) used to answer 1 whatever the machines were doing.
+
+    The refusal takes the `min` over the candidates that were full, and #547's flake was that `min` answering
+    `1` for a reason the rig had nothing to say about. Both of #547's causes are pinned here:
+
+    * **An unsampled candidate won the `min`.** `queue_full_retry_after` answers the 1-second floor with
+      `measured=False` when the machine has no served-latency memory — the answer `docs/routing.md` records
+      as "not guessed (#66)" — and `min` let that floor override the other box's measured drain. Warming with
+      two profile requests put both warm runs on one machine, leaving the other unmeasured. Each box is now
+      warmed on the model only *it* advertises, which is the only way to ask a specific box for a sample.
+      Whether an unmeasured box should get that vote at all is #548; this test only makes sure the floor is
+      not the answer by accident.
+    * **The depth is read live** (`scheduler_registry.global_queued()` at the moment the candidate is
+      skipped), so a schedule that drains mid-flight answers a different number. The arrivals are staged so
+      the depth is known: `queue_global_depth` bounds the waiters across the whole fleet, so two arrivals take
+      the two slots, two more 0.2 s apart are queued, and the fifth is refused while both engines are still
+      inside their 2 s sleep — nothing drains between the bound firing and the read. This is how
+      `test_a_saturated_machine_hints_its_measured_drain_not_one_second` pins its depth in the same file.
+
+    Two waiters ahead on a fleet whose recent served time is ~2 s is a ~4 s drain, which is the number the
+    header has to carry: a caller that obeyed `1` re-issues into the back of that line (#362).
+    """
     uid = uuid.uuid4().hex[:8]
-    (client, key, profile, _a, _b, servers) = await sta._fleet(uid, slow_a=2.0, slow_b=2.0)
+    (client, key, profile, server_a, server_b, processes) = await sta._fleet(uid, slow_a=2.0, slow_b=2.0)
     try:
-        warmed = await asyncio.gather(sta._chat(client, key, profile), sta._chat(client, key, profile))
+        # Warm **each machine**, not just the fleet. A request for the profile can run on either box, so two
+        # profile requests left one box with no served-latency memory — and a box with no sample votes the
+        # 1-second floor (`queue_full_retry_after` answers `measured=False` for it, the answer
+        # `docs/routing.md` records as "not guessed (#66)"), which `min` then let win the fleet-wide header.
+        # Asking each box by the model only *it* advertises is the only way to put a sample on both.
+        # Whether an unmeasured box should have that vote at all is #548; here the point is that it is not
+        # what produced the number by accident.
+        model_a, model_b = await _advertised_model(server_a), await _advertised_model(server_b)
+        warmed = await asyncio.gather(sta._chat(client, key, model_a), sta._chat(client, key, model_b))
         assert [r.status_code for r in warmed] == [200, 200], [r.text for r in warmed]
 
-        with sta._settings(queue_global_depth=2):  # 2 slots in flight + 2 waiting, the 5th refused
-            responses = await asyncio.gather(*[sta._chat(client, key, profile) for _ in range(5)])
-        refused = [r for r in responses if r.status_code == 503]
-        served = [r for r in responses if r.status_code == 200]
-        assert len(served) == 4 and len(refused) == 1, [r.status_code for r in responses]
-        assert "Every server" in refused[0].json()["error"]["message"]
-        hint = int(refused[0].headers["retry-after"])
-        assert 1 < hint <= int(get_settings().queue_wait_timeout_s), refused[0].headers
+        # The depth is read live (`scheduler_registry.global_queued()` when the candidate is skipped), so the
+        # schedule has to pin it, as the single-server test above does. `queue_global_depth` bounds the waiters
+        # **across the whole fleet**, so: two arrivals take the two slots, two more 0.2 s apart are queued
+        # (depth 2), and the fifth is refused while both engines are still inside their 2 s sleep — nothing
+        # drains between the bound firing and the read.
+        with sta._settings(queue_global_depth=2):
+            held = [asyncio.create_task(sta._chat(client, key, profile)) for _ in range(2)]
+            await asyncio.sleep(0.2)
+            waiters = [asyncio.create_task(sta._chat(client, key, profile)) for _ in range(2)]
+            await asyncio.sleep(0.2)
+            refused = await sta._chat(client, key, profile)
+            served = await asyncio.gather(*held, *waiters)
+
+        assert refused.status_code == 503, refused.text
+        assert "Every server" in refused.json()["error"]["message"]
+        assert [r.status_code for r in served] == [200, 200, 200, 200], [r.text for r in served]
+        hint = int(refused.headers["retry-after"])
+        # Two waiters ahead, on a fleet whose recent served time is the engine's 2 s:
+        # ceil(2 x 2 000 ms) = 4, plus whatever the engine's own overhead adds to the mean.
+        assert 4 <= hint <= 6, refused.headers
+        assert hint <= int(get_settings().queue_wait_timeout_s)
     finally:
         await client.aclose()
-        await sta._shutdown(*servers)
+        await sta._shutdown(*processes)
 
     rows = await sta._rows(profile)
     refusals = [r for r in rows if r.status == 503]
     assert len(refusals) == 1 and refusals[0].error_class == "queue_full"
     assert refusals[0].server_id is None and not refusals[0].queue_wait_ms
+    # The depth the header was computed against, read from the ledger rather than assumed: exactly the two
+    # rows that waited. A third waited row would mean the global bound admitted more than the rig set.
+    waited = [r for r in rows if r.status == 200 and r.queue_wait_ms]
+    assert len(waited) == 2, [(r.server_id, r.queue_wait_ms) for r in rows if r.status == 200]
