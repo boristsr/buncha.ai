@@ -569,7 +569,7 @@ Two things that locale decides for itself, neither of which needs a render chang
   crossing, applied only where a locale is handed to Babel; the catalog directory keeps the tag a reader
   sees.
 
-Four rules that are the design, not details:
+Five rules that are the design, not details:
 
 * **English is the identity, not a catalog read.** `i18n.gettext` returns the message id for `en`, so
   `locale/en/messages.po` is the record of the corpus at 100 % and cannot change what an English page
@@ -597,6 +597,14 @@ Four rules that are the design, not details:
   added to the author judges the catalog in the same commit it lands in. That file used to hold four
   guards, each carrying its own copy of one rule, and the copy for keep-terms looked only one way — which
   is how twelve entries sat in a catalog reporting 100 % while claiming a rate where the English counted.
+* **A backquoted span is a byte no locale may change, so it is only for literals.** Refusal codes,
+  environment variables, door paths and `server_id:reason` pairs stay backquoted and stay Latin in every
+  language. A word the page prints as a chip or a header is *not* a literal — it has a message id, and the
+  locale answers it — so prose pointing at such a word names it in typographic quotes (`&#8220;…&#8221;`),
+  which a translator renders into the chip's own word. Quoting a chip in backquotes makes the chip
+  untranslatable and leaves the page explaining a word it no longer prints; #537 removed those quotations,
+  and `tests/test_terminology.py` refuses any new one, allowing only the two tooltips that must spell an
+  admission reason code exactly as the ledger row does.
 * **The chain is `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` →
   `en`, and it never refuses.** An unknown language is an English page, not a 400, because a browser
   extension appending `?lang=fr` must not break the admin UI. The two middle rungs came from #353's

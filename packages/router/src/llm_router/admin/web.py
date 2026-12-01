@@ -71,7 +71,6 @@ from ..models import (
     ProfileUser,
     Server,
     ServerModel,
-    ServerStatus,
     ServerUser,
     ShareScope,
     User,
@@ -142,6 +141,7 @@ from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_bo
 from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
 from .digest import digest_text, human_ms
+from .display import status_display, status_note
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
 from .keys import last_used_by_key
 from .login_guard import (
@@ -308,34 +308,18 @@ templates.env.filters["protocol_label"] = _protocol_label
 
 
 def _status_label(raw) -> str:
-    """Human label for a ``ServerStatus`` (#115).
+    """Human label for a ``ServerStatus`` (#115), delegated to :mod:`admin.display` (#537).
 
-    ``degraded`` means the health monitor cannot reach the engine at all — it is excluded from
-    routing and auto-recovers once a probe succeeds. To an operator, **unreachable** states that
-    plainly, where "degraded" reads like a reachable-but-sick server that might still serve.
-    Display-only like ``engine_label``: stored values, badge CSS classes, filter chips, and the
-    admin API keep the internal ``degraded``, so diagnostics stay precise (the badge title
-    repeats the technical term). ``online``/``offline`` pass through. This axis is separate from
-    ``enabled`` — an unreachable server may still be deliberately enabled and simply fail over.
-
-    #537: the three words it can return are message ids, resolved here at render. The badge is the
-    first thing a reader looks at, so a locale that cannot say ``online`` shows English exactly where
-    the page is asking whether the fleet is healthy. The enum value is never the id — ``degraded``
-    maps to ``unreachable`` above, and that mapping is the part that stays Python.
+    The delegation is the point: the live poll used to keep its own copy of this mapping and of the
+    tooltip beside it, so a translated page said the translated word on first paint and English five
+    seconds later. One function answers both surfaces. Display-only like ``engine_label`` — stored
+    values, badge CSS classes, filter chips and the admin API keep the internal ``degraded``.
     """
-    if raw is None:
-        return ""
-    value = raw.value if isinstance(raw, ServerStatus) else str(raw)
-    if value == ServerStatus.degraded.value:
-        return gettext("unreachable")
-    if value == ServerStatus.online.value:
-        return gettext("online")
-    if value == ServerStatus.offline.value:
-        return gettext("offline")
-    return value
+    return status_display(raw)
 
 
 templates.env.filters["status_label"] = _status_label
+templates.env.globals["status_note"] = status_note
 
 
 def _model_state_label(raw) -> str:

@@ -139,8 +139,8 @@
         <tr>
           <th title="The model id a client pastes — the server's name, a slash, then the model. A model on two servers is two rows here, because the two machines are not comparable.">{% trans %}Model{% endtrans %}</th>
           <th title="Which engine served it. Speed is measured per server, not per model, so the same model reads differently on each machine offering it.">{% trans %}Server{% endtrans %}</th>
-          <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than `cold`.">{% trans %}Served{% endtrans %} ({{ speed_hours }} h)</th>
-          <th class="num" title="The mean of each served request's own rate, written prefill / decode. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number.>{% trans %}Tok/s avg{% endtrans %} ({{ speed_hours }} h)</th>
+          <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than &#8220;cold&#8221;.">{% trans %}Served{% endtrans %} ({{ speed_hours }} h)</th>
+          <th class="num" title="The mean of each served request's own rate, written prefill / decode. &#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number.>{% trans %}Tok/s avg{% endtrans %} ({{ speed_hours }} h)</th>
         </tr>
       </thead>
       <tbody>

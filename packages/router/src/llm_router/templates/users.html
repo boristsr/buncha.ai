@@ -194,7 +194,7 @@
           <th title="{% trans trimmed %}The account's id, unchanged by deletion — this is what makes a deleted account's old request rows traceable.{% endtrans %}">{% trans %}ID{% endtrans %}</th>
           <th title="{% trans trimmed %}A tombstone label built from the account's id plus random text — `deleted-ID-random` — not the name they signed up with: deletion replaces it, so the name is free for someone else to take and the id column beside it is the only reliable identifier.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
           <th title="{% trans trimmed %}Always an em dash: deletion clears the stored address, so nothing here can be used to contact or identify the account.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
-          <th title="{% trans trimmed %}Always `no`: deletion clears admin as well, so a deleted account cannot have been an admin of anything after the fact. Kept for the same shape as the live table.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
+          <th title="{% trans trimmed %}Always &#8220;no&#8221;: deletion clears admin as well, so a deleted account cannot have been an admin of anything after the fact. Kept for the same shape as the live table.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
           <th title="{% trans trimmed %}Deleted: no sign-in, keys revoked, servers tombstoned, and its request history and server metrics retained for analytics.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
         </tr>
       </thead>
@@ -351,7 +351,7 @@
       <thead>
         <tr>
           <th title="{% trans trimmed %}The code's label if it has one, and the code itself underneath — the code is what you hand to someone, so it is always shown even when a name was given.{% endtrans %}">{% trans %}Name / Code{% endtrans %}</th>
-          <th title="{% trans trimmed %}Read in that order: `used` once its uses are spent, `expired` once its date has passed, `active` otherwise. A code that ran out of uses before its date reads `used` rather than `expired` — spending the last use is what ended it.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+          <th title="{% trans trimmed %}Read in that order: &#8220;used&#8221; once its uses are spent, &#8220;expired&#8221; once its date has passed, &#8220;active&#8221; otherwise. A code that ran out of uses before its date reads &#8220;used&#8221; rather than &#8220;expired&#8221; — spending the last use is what ended it.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans trimmed %}Sign-ups taken against the code, out of how many it was allowed. The count only moves on a successful sign-up, so a rejected or duplicate attempt leaves it alone.{% endtrans %}">{% trans %}Uses{% endtrans %}</th>
           <th title="{% trans trimmed %}The accounts that signed up with this code. An em dash means nobody has used it yet, which is not the same as it being spent or expired.{% endtrans %}">{% trans %}Signed up{% endtrans %}</th>
           <th title="{% trans trimmed %}When the code stops working, in UTC; your browser shows local time once JavaScript runs. A code past this date is refused even if it still has uses left, and even when public sign-up is closed.{% endtrans %}">{% trans %}Expires{% endtrans %}</th>

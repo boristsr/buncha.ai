@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
+from llm_router import i18n, models
 from llm_router.admin.web import _hour_graph_svg
 from llm_router.auth.tokens import hash_token
 from llm_router.db import get_engine, get_session_factory
@@ -353,6 +353,47 @@ def test_dashboard_endpoint_payload_totals_and_live_state():
             assert any(b["minute"] == floor.isoformat() and b["count"] >= 1 for b in series)
     finally:
         scheduler_registry.drop(sid)
+
+
+def test_the_poll_answers_in_the_language_of_the_page_that_asked():
+    """#537: the payload carries badge *words*, so the API request has to resolve a locale too.
+
+    `status_label`, `status_note` and the disable pair come from the same functions the templates call,
+    and those read `i18n.current_locale` — a context var only ``render()`` used to set. On this route it
+    kept its default, so a page in another language painted its own words and then had English written
+    over them by the first refresh. The assertions compare against the shipped catalog's own entries
+    rather than typed-out translations, which is what keeps a guard from quoting last week's flavour.
+    """
+    degraded_note = ("degraded: the health monitor cannot reach this engine, so it is excluded from"
+                     " routing")
+    admin_id = _ensure_admin()
+    sid = _seed_server(admin_id, "live-words")
+
+    async def _take_out_of_rotation() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(Server, sid)
+            row.status = models.ServerStatus.degraded
+            row.enabled = False
+            session.add(row)
+            await session.commit()
+
+    asyncio.run(_take_out_of_rotation())
+    words = i18n.load_catalog(i18n.PSEUDO_LOCALE).singular
+    with TestClient(app) as c:
+        _login(c)
+        plain = c.get("/admin/api/v1/analytics/dashboard").json()["servers"][0]
+        assert plain["status"] == "degraded", "the stored enum value is not a word (#115)"
+        assert plain["status_label"] == "unreachable"
+        assert plain["status_note"] == degraded_note
+        assert plain["disable_label"] == "disabled"
+
+        asked = c.get("/admin/api/v1/analytics/dashboard?lang=pir").json()["servers"][0]
+        assert asked["status"] == "degraded", "the CSS class and the diagnostic stay English"
+        assert asked["status_label"] == words["unreachable"]
+        assert asked["status_note"] == words[degraded_note]
+        assert asked["disable_label"] == words["disabled"]
+        assert asked["status_label"] != "unreachable", "the payload answered the default locale"
 
 
 # --------------------------------------------------------------------------- SSR page

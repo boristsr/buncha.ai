@@ -39,12 +39,13 @@ POT_NAME = "messages.pot"
 TEMPLATE_GLOB = "packages/router/src/llm_router/templates/**.html"
 TEMPLATE_DIR = TEMPLATE_GLOB.split("**", 1)[0].rstrip("/")
 TEMPLATE_ABS = REPO / TEMPLATE_DIR
-# #537: two Python modules, named one file at a time for the same reason `babel.cfg` names them. A
+# #537: three Python modules, named one file at a time for the same reason `babel.cfg` names them. A
 # directory pattern here would pull every admin error detail and flash string into the catalog before
 # anything renders it — which is #543's scope, not this one.
 PYTHON_GLOBS = (
     "packages/router/src/llm_router/admin/web.py",
     "packages/router/src/llm_router/admin/engine_policy.py",
+    "packages/router/src/llm_router/admin/display.py",
 )
 # The roots the walk must descend into: the template directory and the directories holding each named
 # module. `extract_from_dir` prunes a directory it is told to skip, so an ancestor of a corpus file has

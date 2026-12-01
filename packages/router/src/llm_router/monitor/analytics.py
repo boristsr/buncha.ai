@@ -18,6 +18,7 @@ from sqlalchemy.orm import aliased
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..admin.display import status_display, status_note
 from ..admin.engine_policy import disable_label, disable_note
 from ..models import (
     AUTH_SOURCE_ANONYMOUS,
@@ -46,6 +47,7 @@ from ..routing.lease import (
 )
 from ..routing.metrics import metrics_registry
 from ..routing.residency import _EVICT_ENFORCE_RATIO, EVICT_VERDICTS, VERDICT_COSTLY, VERDICT_EVICT
+
 # #408's digest counts both shadow vocabularies in one dict, and both modules call theirs `VERDICTS`.
 # Aliasing here is what keeps that from being a silent bug: displacement's five names and the shared
 # backlog's six are different questions, and a digest that read one list against the other's column
@@ -899,6 +901,13 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             # engine (direct vs tunnel agent) is part of how it is set up.
             "connect_mode": s.connect_mode.value,
             "status": s.status.value,
+            # #537: the badge's own word and its tooltip, from the same two functions the templates
+            # call. `dashboard.js` used to carry its own copy of the degraded → "unreachable" mapping
+            # and of the tooltip sentence, so a translated page said the translated sentence on first
+            # paint and English five seconds later. The enum value stays in `status` for the CSS class
+            # and for any consumer that wants the internal state (#115).
+            "status_label": status_display(s.status),
+            "status_note": status_note(s.status),
             # #348: the enable flag travels beside the health status, and it is deliberately **not**
             # in `OWNER_ONLY_SERVER_FIELDS`. #245 settled that disabling leaves `status` alone — a
             # disabled engine's agent stays connected and keeps refreshing its model list — so a row

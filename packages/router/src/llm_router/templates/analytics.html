@@ -201,7 +201,7 @@
   {% if by_user %}
     <table class="data">
       <thead><tr>
-        <th title="{% trans trimmed %}The account behind these requests. An `anonymous` row presented no credential at all or was never attributed to an account by an older router; a masked row is everything other accounts ran on servers you own, counted rather than named.{% endtrans %}">{% trans %}User{% endtrans %}</th>
+        <th title="{% trans trimmed %}The account behind these requests. An &#8220;anonymous&#8221; row presented no credential at all or was never attributed to an account by an older router; a masked row is everything other accounts ran on servers you own, counted rather than named.{% endtrans %}">{% trans %}User{% endtrans %}</th>
         <th title="{% trans trimmed %}Logged attempts in the window, failures included. The Errors and Unsupported columns beside it are slices of this count, never an addition to it.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
         <th title="{% trans trimmed %}Attempts the router logged as a failure on this account's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server. An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it. A slice of the Requests column, never an addition to it.{% endtrans %}">{% trans %}Errors{% endtrans %}</th>
         <th title="{% trans trimmed %}Attempts on this account's rows that an engine answered &#8220;no such route&#8221; to. The router kept walking to a server that could answer, so the request usually succeeded anyway; this column says how often the client asked for something the fleet cannot do.{% endtrans %}">{% trans %}Unsupported{% endtrans %}</th>
@@ -237,7 +237,7 @@
   {% if by_key %}
     <table class="data">
       <thead><tr>
-        <th title="{% trans trimmed %}The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own: their labels stay theirs. An `anonymous` row carried no key — keyless traffic admitted by policy, or a row an older router left unattributed.{% endtrans %}">{% trans %}API key{% endtrans %}</th>
+        <th title="{% trans trimmed %}The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own: their labels stay theirs. An &#8220;anonymous&#8221; row carried no key — keyless traffic admitted by policy, or a row an older router left unattributed.{% endtrans %}">{% trans %}API key{% endtrans %}</th>
         <th title="{% trans trimmed %}Logged attempts in the window, failures included; Errors and Unsupported beside it are slices of this count.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
         <th title="{% trans trimmed %}Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server. An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it. A slice of the Requests column.{% endtrans %}">{% trans %}Errors{% endtrans %}</th>
         <th title="{% trans trimmed %}Attempts on this key's rows that an engine answered &#8220;no such route&#8221; to: what this client asked for that the fleet cannot serve.{% endtrans %}">{% trans %}Unsupported{% endtrans %}</th>

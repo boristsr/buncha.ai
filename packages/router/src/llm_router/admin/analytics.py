@@ -21,11 +21,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
+from ..config import get_settings
 from ..db import session_scope
+from ..i18n import current_locale, locale_source
 from ..models import User, utcnow
 from ..monitor import analytics, thrash
 
@@ -270,6 +272,7 @@ async def get_queue(
 
 @router.get("/dashboard")
 async def get_dashboard(
+    request: Request,
     minutes: int = Query(default=60, ge=10, le=360),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -288,35 +291,47 @@ async def get_dashboard(
     question the scheduling model asks, and a machine whose load is withheld contributes no
     waiters to it.
     """
-    servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
-    series = await analytics.minute_series(db, minutes=minutes, user_id=_scope(user))
-    # #270: realtime sockets ride beside the scheduler's counters rather than inside them — an idle
-    # session takes no slot, so the two totals below can read 0 while a key holds four open.
-    realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
-    backlog = await analytics.queue_backlog(db, user_id=user.id, is_admin=user.is_admin)
-    return {
-        "servers": servers,
-        "totals": {
-            # `is not None` rather than `or 0`: a withheld figure must not become a load number.
-            "active": sum(s["active"] for s in servers if s["active"] is not None),
-            "queued": sum(s["queued"] for s in servers if s["queued"] is not None),
-            "realtime": sum(r["sessions"] for r in realtime),
-        },
-        "backlog": backlog["models"],
-        "realtime": realtime,
-        "series": [
-            {
-                "minute": b["minute"].isoformat(),
-                "count": b["count"],
-                "errors": b["errors"],
-                # #234: route gaps travel beside the faults so the polled graph draws the same
-                # three slices the server-side SVG does.
-                "unsupported": b["unsupported"],
-                "avg_latency_ms": b["avg_latency_ms"],
-            }
-            for b in series
-        ],
-    }
+    # #537: this payload carries badge *words*, not only numbers, so the request has to resolve the
+    # viewer's language the way a page render does. `i18n.current_locale` is otherwise set only inside
+    # ``admin/web.py``'s ``render()`` and defaults to the source locale, which meant the poll handed
+    # English to a page that had just painted its own language. The `lr_locale` cookie the language
+    # control writes (#353's follow-up) travels on this same-origin fetch, so the payload and the page
+    # agree about who is reading them.
+    token = current_locale.set(locale_source(request, user, get_settings().ui_locale)[0])
+    try:
+        servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
+        series = await analytics.minute_series(db, minutes=minutes, user_id=_scope(user))
+        # #270: realtime sockets ride beside the scheduler's counters rather than inside them — an idle
+        # session takes no slot, so the two totals below can read 0 while a key holds four open.
+        realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
+        backlog = await analytics.queue_backlog(db, user_id=user.id, is_admin=user.is_admin)
+        return {
+            "servers": servers,
+            "totals": {
+                # `is not None` rather than `or 0`: a withheld figure must not become a load number.
+                "active": sum(s["active"] for s in servers if s["active"] is not None),
+                "queued": sum(s["queued"] for s in servers if s["queued"] is not None),
+                "realtime": sum(r["sessions"] for r in realtime),
+            },
+            "backlog": backlog["models"],
+            "realtime": realtime,
+            "series": [
+                {
+                    "minute": b["minute"].isoformat(),
+                    "count": b["count"],
+                    "errors": b["errors"],
+                    # #234: route gaps travel beside the faults so the polled graph draws the same
+                    # three slices the server-side SVG does.
+                    "unsupported": b["unsupported"],
+                    "avg_latency_ms": b["avg_latency_ms"],
+                }
+                for b in series
+            ],
+        }
+    finally:
+        # The context var is this request's, and a FastAPI task can outlive the call it was set in;
+        # leaving a locale parked here would be the next request's wrong language.
+        current_locale.reset(token)
 
 
 # --------------------------------------------------------------------------- routing analytics (§11)

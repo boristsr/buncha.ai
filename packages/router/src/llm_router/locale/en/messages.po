@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-01 11:49+1100\n"
+"POT-Creation-Date: 2026-12-01 12:13+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -17,6 +17,27 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.19.0\n"
+
+#: packages/router/src/llm_router/admin/display.py:40
+msgid "unreachable"
+msgstr "unreachable"
+
+#: packages/router/src/llm_router/admin/display.py:42
+msgid "online"
+msgstr "online"
+
+#: packages/router/src/llm_router/admin/display.py:44
+#: packages/router/src/llm_router/admin/web.py:358
+msgid "offline"
+msgstr "offline"
+
+#: packages/router/src/llm_router/admin/display.py:61
+msgid ""
+"degraded: the health monitor cannot reach this engine, so it is excluded "
+"from routing"
+msgstr ""
+"degraded: the health monitor cannot reach this engine, so it is excluded "
+"from routing"
 
 #: packages/router/src/llm_router/admin/engine_policy.py:453
 msgid "guard off"
@@ -80,40 +101,27 @@ msgstr ""
 "running or already waiting in this server's queue finish on their own — "
 "disabling drains it rather than cutting it off%(owner)s"
 
-#: packages/router/src/llm_router/admin/web.py:330
-msgid "unreachable"
-msgstr "unreachable"
-
-#: packages/router/src/llm_router/admin/web.py:332
-msgid "online"
-msgstr "online"
-
-#: packages/router/src/llm_router/admin/web.py:334
-#: packages/router/src/llm_router/admin/web.py:374
-msgid "offline"
-msgstr "offline"
-
-#: packages/router/src/llm_router/admin/web.py:351
+#: packages/router/src/llm_router/admin/web.py:335
 msgid "ready"
 msgstr "ready"
 
-#: packages/router/src/llm_router/admin/web.py:353
+#: packages/router/src/llm_router/admin/web.py:337
 msgid "loading"
 msgstr "loading"
 
-#: packages/router/src/llm_router/admin/web.py:355
+#: packages/router/src/llm_router/admin/web.py:339
 msgid "unloaded"
 msgstr "unloaded"
 
-#: packages/router/src/llm_router/admin/web.py:372
+#: packages/router/src/llm_router/admin/web.py:356
 msgid "ok"
 msgstr "ok"
 
-#: packages/router/src/llm_router/admin/web.py:376
+#: packages/router/src/llm_router/admin/web.py:360
 msgid "unknown"
 msgstr "unknown"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:52
+#: packages/router/src/llm_router/templates/_server_stats.html:61
 #, python-format
 msgid ""
 "The decode rate needs %(samples)s served requests that each generated at "
@@ -126,7 +134,7 @@ msgstr ""
 "measured on the prompt, so it still prints. Nothing here was measured yet —"
 " that is not the same as being slow."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:52
+#: packages/router/src/llm_router/templates/_server_stats.html:61
 #, python-format
 msgid ""
 "The decode rate needs %(samples)s served requests that each generated at "
@@ -139,11 +147,11 @@ msgstr ""
 "Prefill is measured on the prompt, so it still prints. Nothing here was "
 "measured yet — that is not the same as being slow."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:52
+#: packages/router/src/llm_router/templates/_server_stats.html:61
 msgid "no text"
 msgstr "no text"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:53
+#: packages/router/src/llm_router/templates/_server_stats.html:62
 #, python-format
 msgid ""
 "Needs %(need)s served requests in %(bounds)s before an average is worth "
@@ -154,7 +162,7 @@ msgstr ""
 "showing — this group has %(have)s. One quick request cannot rank a server, "
 "and an engine that merely has no traffic is not a slow one."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:53
+#: packages/router/src/llm_router/templates/_server_stats.html:62
 #, python-format
 msgid ""
 "Needs %(need)s served requests in the last %(hours)s h before an average is"
@@ -165,11 +173,11 @@ msgstr ""
 " worth showing — this group has %(have)s. One quick request cannot rank a "
 "server, and an engine that merely has no traffic is not a slow one."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:53
+#: packages/router/src/llm_router/templates/_server_stats.html:62
 msgid "cold"
 msgstr "cold"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:66
+#: packages/router/src/llm_router/templates/_server_stats.html:75
 msgid ""
 "Not shown to you: this figure is part of how someone else's engine is "
 "running, so the router does not send it to you. It is withheld, not zero, "
@@ -179,29 +187,29 @@ msgstr ""
 "running, so the router does not send it to you. It is withheld, not zero, "
 "and not a rate the window failed to measure."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:78
+#: packages/router/src/llm_router/templates/_server_stats.html:87
 #: packages/router/src/llm_router/templates/dashboard.html:173
 #: packages/router/src/llm_router/templates/requests.html:86
 msgid "In / Out tok"
 msgstr "In / Out tok"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:79
+#: packages/router/src/llm_router/templates/_server_stats.html:88
 msgid "Queue / TTFT / Latency avg (ms)"
 msgstr "Queue / TTFT / Latency avg (ms)"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:80
+#: packages/router/src/llm_router/templates/_server_stats.html:89
 msgid "TTFT / Latency (ms)"
 msgstr "TTFT / Latency (ms)"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:81
+#: packages/router/src/llm_router/templates/_server_stats.html:90
 msgid "Tok/s (live)"
 msgstr "Tok/s (live)"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:82
+#: packages/router/src/llm_router/templates/_server_stats.html:91
 msgid "Pin · Warm"
 msgstr "Pin · Warm"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:83
+#: packages/router/src/llm_router/templates/_server_stats.html:92
 #, python-format
 msgid ""
 "Prompt and completion tokens served in %(bounds)s. A zero means no engine "
@@ -212,7 +220,7 @@ msgstr ""
 "reported usage for these attempts, not that the prompt was empty; an em "
 "dash means the value was never collected."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:83
+#: packages/router/src/llm_router/templates/_server_stats.html:92
 #, python-format
 msgid ""
 "Prompt and completion tokens served in the last %(hours)s h. A zero means "
@@ -223,7 +231,7 @@ msgstr ""
 "no engine reported usage for these attempts, not that the prompt was empty;"
 " an em dash means the value was never collected."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:84
+#: packages/router/src/llm_router/templates/_server_stats.html:93
 msgid ""
 "Averaged over served requests only, so a failed attempt cannot pull the "
 "numbers down with its partial latency. Written queue wait / TTFT (time to "
@@ -233,7 +241,7 @@ msgstr ""
 "numbers down with its partial latency. Written queue wait / TTFT (time to "
 "first token) / total latency, in milliseconds."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:85
+#: packages/router/src/llm_router/templates/_server_stats.html:94
 msgid ""
 "Not the windowed average beside it: a live exponentially weighted estimate "
 "(EWMA) over the last few requests, so recent traffic counts for more and "
@@ -245,7 +253,7 @@ msgstr ""
 "the figure moves as the machine does. Written TTFT / total latency, in "
 "milliseconds."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:86
+#: packages/router/src/llm_router/templates/_server_stats.html:95
 msgid ""
 "A live exponentially weighted estimate (EWMA) from the last few requests "
 "rather than a windowed average — this is the number the `fastest` strategy "
@@ -255,7 +263,7 @@ msgstr ""
 "rather than a windowed average — this is the number the `fastest` strategy "
 "ranks a server on, so it stays separate from the windowed column beside it."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:87
+#: packages/router/src/llm_router/templates/_server_stats.html:96
 msgid ""
 "Pin hit rate — of the served requests that already had a pin, how many went"
 " back to that same server (a first request has none to hit) · warm-ready "
@@ -267,7 +275,7 @@ msgstr ""
 "rate — of the served requests that recorded a model state, how many found "
 "the model already loaded."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:134
+#: packages/router/src/llm_router/templates/_server_stats.html:143
 #, python-format
 msgid ""
 "Every windowed column below covers <strong>%(bounds)s</strong> — an "
@@ -276,22 +284,22 @@ msgstr ""
 "Every windowed column below covers <strong>%(bounds)s</strong> — an "
 "absolute range the page was asked for, not a rolling window."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:136
+#: packages/router/src/llm_router/templates/_server_stats.html:145
 #, python-format
 msgid "Every windowed column below covers the last <strong>%(hours)s h</strong>."
 msgstr "Every windowed column below covers the last <strong>%(hours)s h</strong>."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:143
+#: packages/router/src/llm_router/templates/_server_stats.html:152
 msgid ""
 "The server's label, then the slug clients address it by — the server's "
-"name, a slash, then the model. A `shared` chip names the account that owns "
-"it; its capacity, load and windowed figures stay theirs."
+"name, a slash, then the model. A &#8220;shared&#8221; chip names the "
+"account that owns it; its capacity, load and windowed figures stay theirs."
 msgstr ""
 "The server's label, then the slug clients address it by — the server's "
-"name, a slash, then the model. A `shared` chip names the account that owns "
-"it; its capacity, load and windowed figures stay theirs."
+"name, a slash, then the model. A &#8220;shared&#8221; chip names the "
+"account that owns it; its capacity, load and windowed figures stay theirs."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:143
+#: packages/router/src/llm_router/templates/_server_stats.html:152
 #: packages/router/src/llm_router/templates/analytics.html:521
 #: packages/router/src/llm_router/templates/dashboard.html:141
 #: packages/router/src/llm_router/templates/dashboard.html:169
@@ -302,27 +310,29 @@ msgstr ""
 msgid "Server"
 msgstr "Server"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:144
+#: packages/router/src/llm_router/templates/_server_stats.html:153
 msgid ""
 "Health as the monitor last saw it, plus a second badge when the engine is "
 "out of rotation, both refreshed by the live poll without a reload. "
-"`unreachable` means the monitor could not reach the engine, so the router "
-"takes it out of routing and retries it automatically. The badge beside it "
-"names who stopped the server and why: `disabled` is its owner's switch, "
-"`guard off` the private-engine URL switch, `address off` the engine-address"
-" guard. A status alone is not a promise that this machine takes requests: "
-"disabling leaves the health status alone."
+"&#8220;unreachable&#8221; means the monitor could not reach the engine, so "
+"the router takes it out of routing and retries it automatically. The badge "
+"beside it names who stopped the server and why: &#8220;disabled&#8221; is "
+"its owner's switch, &#8220;guard off&#8221; the private-engine URL switch, "
+"&#8220;address off&#8221; the engine-address guard. A status alone is not a"
+" promise that this machine takes requests: disabling leaves the health "
+"status alone."
 msgstr ""
 "Health as the monitor last saw it, plus a second badge when the engine is "
 "out of rotation, both refreshed by the live poll without a reload. "
-"`unreachable` means the monitor could not reach the engine, so the router "
-"takes it out of routing and retries it automatically. The badge beside it "
-"names who stopped the server and why: `disabled` is its owner's switch, "
-"`guard off` the private-engine URL switch, `address off` the engine-address"
-" guard. A status alone is not a promise that this machine takes requests: "
-"disabling leaves the health status alone."
+"&#8220;unreachable&#8221; means the monitor could not reach the engine, so "
+"the router takes it out of routing and retries it automatically. The badge "
+"beside it names who stopped the server and why: &#8220;disabled&#8221; is "
+"its owner's switch, &#8220;guard off&#8221; the private-engine URL switch, "
+"&#8220;address off&#8221; the engine-address guard. A status alone is not a"
+" promise that this machine takes requests: disabling leaves the health "
+"status alone."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:144
+#: packages/router/src/llm_router/templates/_server_stats.html:153
 #: packages/router/src/llm_router/templates/dashboard.html:170
 #: packages/router/src/llm_router/templates/keys.html:78
 #: packages/router/src/llm_router/templates/keys.html:132
@@ -339,7 +349,7 @@ msgstr ""
 msgid "Status"
 msgstr "Status"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:145
+#: packages/router/src/llm_router/templates/_server_stats.html:154
 msgid ""
 "Live scheduler state, not windowed: requests running now / waiting for a "
 "slot, against this server's concurrency cap."
@@ -347,11 +357,11 @@ msgstr ""
 "Live scheduler state, not windowed: requests running now / waiting for a "
 "slot, against this server's concurrency cap."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:145
+#: packages/router/src/llm_router/templates/_server_stats.html:154
 msgid "Active / Queued"
 msgstr "Active / Queued"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:146
+#: packages/router/src/llm_router/templates/_server_stats.html:155
 msgid ""
 "The model this server is batching right now, and whether its single-model "
 "gate is holding other models in the queue. A `swaps` chip beside it is the "
@@ -361,11 +371,11 @@ msgstr ""
 "gate is holding other models in the queue. A `swaps` chip beside it is the "
 "router's model-swap cooldown at work on that machine."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:146
+#: packages/router/src/llm_router/templates/_server_stats.html:155
 msgid "Serving"
 msgstr "Serving"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:147
+#: packages/router/src/llm_router/templates/_server_stats.html:156
 msgid ""
 "Every logged attempt attributed to this server over the period these "
 "columns cover, failures included — the pair in the Errors / Unsupported "
@@ -379,7 +389,7 @@ msgstr ""
 "it. Out-of-queue refusals are the router's own admission decision, so no "
 "server owns that row."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:147
+#: packages/router/src/llm_router/templates/_server_stats.html:156
 #: packages/router/src/llm_router/templates/analytics.html:87
 #: packages/router/src/llm_router/templates/analytics.html:188
 #: packages/router/src/llm_router/templates/analytics.html:205
@@ -389,7 +399,7 @@ msgstr ""
 msgid "Requests"
 msgstr "Requests"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:153
+#: packages/router/src/llm_router/templates/_server_stats.html:162
 msgid ""
 "Written faults / route gaps over the same period. Faults are the attempts "
 "that are this server's fault: an engine's own 4xx or 5xx, a transport "
@@ -413,11 +423,11 @@ msgstr ""
 " count and keeps a clean rate. Both counts sit inside the Requests total; "
 "neither is added to the other."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:153
+#: packages/router/src/llm_router/templates/_server_stats.html:162
 msgid "Errors / Unsupported"
 msgstr "Errors / Unsupported"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:161
+#: packages/router/src/llm_router/templates/_server_stats.html:170
 #, python-format
 msgid ""
 "Each request's own rate is worked out first, then these are averaged over "
@@ -440,7 +450,7 @@ msgstr ""
 "Below %(samples)s served requests the cell reads cold, and a request whose "
 "reply was shorter than %(tokens)s tokens measures no generation at all."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:161
+#: packages/router/src/llm_router/templates/_server_stats.html:170
 #: packages/router/src/llm_router/templates/dashboard.html:143
 #: packages/router/src/llm_router/templates/models.html:164
 #: packages/router/src/llm_router/templates/models.html:210
@@ -448,7 +458,7 @@ msgstr ""
 msgid "Tok/s avg"
 msgstr "Tok/s avg"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:191
+#: packages/router/src/llm_router/templates/_server_stats.html:200
 #, python-format
 msgid ""
 "Owned by %(name)s. As an admin you read this server in full: its capacity, "
@@ -457,7 +467,7 @@ msgstr ""
 "Owned by %(name)s. As an admin you read this server in full: its capacity, "
 "load, models and metrics are all shown to you."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:191
+#: packages/router/src/llm_router/templates/_server_stats.html:200
 #, python-format
 msgid ""
 "Owned by %(name)s, who shares it with you. You may route to it and see "
@@ -468,25 +478,17 @@ msgstr ""
 "whether the health monitor reaches it; its capacity, load, models and "
 "metrics stay its owner's."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:191
+#: packages/router/src/llm_router/templates/_server_stats.html:200
 #: packages/router/src/llm_router/templates/servers.html:280
 msgid "shared"
 msgstr "shared"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:209
-msgid ""
-"degraded: the health monitor cannot reach this engine, so it is excluded "
-"from routing"
-msgstr ""
-"degraded: the health monitor cannot reach this engine, so it is excluded "
-"from routing"
-
-#: packages/router/src/llm_router/templates/_server_stats.html:212
+#: packages/router/src/llm_router/templates/_server_stats.html:221
 #, python-format
 msgid "of %(cap)s"
 msgstr "of %(cap)s"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:214
+#: packages/router/src/llm_router/templates/_server_stats.html:223
 msgid ""
 "Not shown to you: how busy someone else's engine is, and how many slots it "
 "allows, is its owner's operating picture — a shared server still tells you "
@@ -496,12 +498,12 @@ msgstr ""
 "allows, is its owner's operating picture — a shared server still tells you "
 "whether it is reachable."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:214
-#: packages/router/src/llm_router/templates/_server_stats.html:230
+#: packages/router/src/llm_router/templates/_server_stats.html:223
+#: packages/router/src/llm_router/templates/_server_stats.html:239
 msgid "not shown to you"
 msgstr "not shown to you"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:220
+#: packages/router/src/llm_router/templates/_server_stats.html:229
 msgid ""
 "Single-model mode: only one model's requests run concurrently; other models"
 " queue until it drains. This is why a server can show queued requests while"
@@ -511,13 +513,13 @@ msgstr ""
 " queue until it drains. This is why a server can show queued requests while"
 " slots are free."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:220
+#: packages/router/src/llm_router/templates/_server_stats.html:229
 #: packages/router/src/llm_router/templates/servers.html:212
 #: packages/router/src/llm_router/templates/servers.html:391
 msgid "single-model"
 msgstr "single-model"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:221
+#: packages/router/src/llm_router/templates/_server_stats.html:230
 #: packages/router/src/llm_router/templates/servers.html:214
 msgid ""
 "Conversation residency: a long conversation keeps this server's model pair "
@@ -530,13 +532,13 @@ msgstr ""
 "window; a request from another conversation waits for that, never past the "
 "hold cap. Only active while Residency enforcement is on in Settings."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:221
+#: packages/router/src/llm_router/templates/_server_stats.html:230
 #: packages/router/src/llm_router/templates/servers.html:214
 #: packages/router/src/llm_router/templates/servers.html:391
 msgid "residency"
 msgstr "residency"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:227
+#: packages/router/src/llm_router/templates/_server_stats.html:236
 #, python-format
 msgid ""
 "Model-swap cooldown is active on this machine: %(swaps)s router-caused "
@@ -551,12 +553,12 @@ msgstr ""
 "held out of a reload right now. Both windows and the swap cap are the Warm-"
 "handoff guard card on the Settings page."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:227
+#: packages/router/src/llm_router/templates/_server_stats.html:236
 #, python-format
 msgid "swaps %(swaps)s &#183; refused %(refused)s"
 msgstr "swaps %(swaps)s &#183; refused %(refused)s"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:230
+#: packages/router/src/llm_router/templates/_server_stats.html:239
 msgid ""
 "Not shown to you: which model someone else's engine is batching right now, "
 "and whether its queue is gated."
@@ -564,7 +566,7 @@ msgstr ""
 "Not shown to you: which model someone else's engine is batching right now, "
 "and whether its queue is gated."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:267
+#: packages/router/src/llm_router/templates/_server_stats.html:276
 msgid ""
 "Five figures this row does not show at tablet width: tokens, the windowed "
 "timing average, the two live-estimate columns and the pin and warm rates. "
@@ -574,11 +576,11 @@ msgstr ""
 "timing average, the two live-estimate columns and the pin and warm rates. "
 "The same values the desktop columns hold, with the same definitions."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:267
+#: packages/router/src/llm_router/templates/_server_stats.html:276
 msgid "More figures for this server"
 msgstr "More figures for this server"
 
-#: packages/router/src/llm_router/templates/_server_stats.html:268
+#: packages/router/src/llm_router/templates/_server_stats.html:277
 msgid ""
 "Tap a figure's name for what it means — the same definition the column "
 "header gives on a wider screen."
@@ -586,7 +588,7 @@ msgstr ""
 "Tap a figure's name for what it means — the same definition the column "
 "header gives on a wider screen."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:296
+#: packages/router/src/llm_router/templates/_server_stats.html:305
 msgid ""
 "A second badge on the Status column says an engine is out of rotation and "
 "who stopped it: <strong>disabled</strong> is its owner's switch, "
@@ -604,7 +606,7 @@ msgstr ""
 "beside it still means only what it says — a disabled engine keeps reading "
 "<em>online</em>, because disabling is not a connection cut."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:303
+#: packages/router/src/llm_router/templates/_server_stats.html:312
 #, python-format
 msgid ""
 "<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / "
@@ -637,7 +639,7 @@ msgstr ""
 "shows zeroes rather than vanishing: silence is a fact about it. Out-of-"
 "queue refusals are counted fleet-wide, never against a server."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:314
+#: packages/router/src/llm_router/templates/_server_stats.html:323
 #, python-format
 msgid ""
 "<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / "
@@ -670,7 +672,7 @@ msgstr ""
 "shows zeroes rather than vanishing: silence is a fact about it. Out-of-"
 "queue refusals are counted fleet-wide, never against a server."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:327
+#: packages/router/src/llm_router/templates/_server_stats.html:336
 msgid ""
 "On a server shared with you its owner's capacity, load and windowed numbers"
 " are withheld: live cells read <em>not shown to you</em> and measured "
@@ -690,7 +692,7 @@ msgstr ""
 "measure, or nothing loaded — so the two statements cannot read as one "
 "another."
 
-#: packages/router/src/llm_router/templates/_server_stats.html:334
+#: packages/router/src/llm_router/templates/_server_stats.html:343
 msgid ""
 "<strong>Errors / Unsupported</strong> is one cell holding two counts: the "
 "faults that are the engine's or the router's fault (an engine's own 4xx or "
@@ -1006,15 +1008,15 @@ msgstr "By user"
 
 #: packages/router/src/llm_router/templates/analytics.html:204
 msgid ""
-"The account behind these requests. An `anonymous` row presented no "
-"credential at all or was never attributed to an account by an older router;"
-" a masked row is everything other accounts ran on servers you own, counted "
-"rather than named."
+"The account behind these requests. An &#8220;anonymous&#8221; row presented"
+" no credential at all or was never attributed to an account by an older "
+"router; a masked row is everything other accounts ran on servers you own, "
+"counted rather than named."
 msgstr ""
-"The account behind these requests. An `anonymous` row presented no "
-"credential at all or was never attributed to an account by an older router;"
-" a masked row is everything other accounts ran on servers you own, counted "
-"rather than named."
+"The account behind these requests. An &#8220;anonymous&#8221; row presented"
+" no credential at all or was never attributed to an account by an older "
+"router; a masked row is everything other accounts ran on servers you own, "
+"counted rather than named."
 
 #: packages/router/src/llm_router/templates/analytics.html:204
 #: packages/router/src/llm_router/templates/request_detail.html:65
@@ -1172,13 +1174,13 @@ msgstr "By API key"
 msgid ""
 "The client key these requests authenticated with, by label and id. A masked"
 " row is other accounts' keys used on servers you own: their labels stay "
-"theirs. An `anonymous` row carried no key — keyless traffic admitted by "
-"policy, or a row an older router left unattributed."
+"theirs. An &#8220;anonymous&#8221; row carried no key — keyless traffic "
+"admitted by policy, or a row an older router left unattributed."
 msgstr ""
 "The client key these requests authenticated with, by label and id. A masked"
 " row is other accounts' keys used on servers you own: their labels stay "
-"theirs. An `anonymous` row carried no key — keyless traffic admitted by "
-"policy, or a row an older router left unattributed."
+"theirs. An &#8220;anonymous&#8221; row carried no key — keyless traffic "
+"admitted by policy, or a row an older router left unattributed."
 
 #: packages/router/src/llm_router/templates/analytics.html:240
 msgid "API key"
@@ -3679,13 +3681,15 @@ msgstr "Engine"
 
 #: packages/router/src/llm_router/templates/models.html:95
 msgid ""
-"How the engine reported this model's own state: `ready`, `loading`, or "
-"`unloaded`. That is warmth on that engine, not whether a request can reach "
-"the row — the next two columns answer that."
+"How the engine reported this model's own state: &#8220;ready&#8221;, "
+"&#8220;loading&#8221;, or &#8220;unloaded&#8221;. That is warmth on that "
+"engine, not whether a request can reach the row — the next two columns "
+"answer that."
 msgstr ""
-"How the engine reported this model's own state: `ready`, `loading`, or "
-"`unloaded`. That is warmth on that engine, not whether a request can reach "
-"the row — the next two columns answer that."
+"How the engine reported this model's own state: &#8220;ready&#8221;, "
+"&#8220;loading&#8221;, or &#8220;unloaded&#8221;. That is warmth on that "
+"engine, not whether a request can reach the row — the next two columns "
+"answer that."
 
 #: packages/router/src/llm_router/templates/models.html:95
 msgid "Row status"
@@ -3694,12 +3698,12 @@ msgstr "Row status"
 #: packages/router/src/llm_router/templates/models.html:96
 msgid ""
 "Whether a request can reach this row at the door selected above (`/v1` or "
-"`/v1/messages`). `not here` means it cannot, and the reason is the column "
-"beside it."
+"`/v1/messages`). &#8220;not here&#8221; means it cannot, and the reason is "
+"the column beside it."
 msgstr ""
 "Whether a request can reach this row at the door selected above (`/v1` or "
-"`/v1/messages`). `not here` means it cannot, and the reason is the column "
-"beside it."
+"`/v1/messages`). &#8220;not here&#8221; means it cannot, and the reason is "
+"the column beside it."
 
 #: packages/router/src/llm_router/templates/models.html:96
 msgid "At this door"
@@ -3842,15 +3846,17 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/models.html:160
 msgid ""
-"How the engine reported this model's own state: `ready`, `loading` or "
-"`unloaded` — warmth on that engine, not whether a request can reach the "
-"row. A model the server hides or the engine stopped advertising is simply "
-"absent here; look for it under All known rows."
+"How the engine reported this model's own state: &#8220;ready&#8221;, "
+"&#8220;loading&#8221; or &#8220;unloaded&#8221; — warmth on that engine, "
+"not whether a request can reach the row. A model the server hides or the "
+"engine stopped advertising is simply absent here; look for it under All "
+"known rows."
 msgstr ""
-"How the engine reported this model's own state: `ready`, `loading` or "
-"`unloaded` — warmth on that engine, not whether a request can reach the "
-"row. A model the server hides or the engine stopped advertising is simply "
-"absent here; look for it under All known rows."
+"How the engine reported this model's own state: &#8220;ready&#8221;, "
+"&#8220;loading&#8221; or &#8220;unloaded&#8221; — warmth on that engine, "
+"not whether a request can reach the row. A model the server hides or the "
+"engine stopped advertising is simply absent here; look for it under All "
+"known rows."
 
 #: packages/router/src/llm_router/templates/models.html:161
 #: packages/router/src/llm_router/templates/servers.html:727
@@ -3871,14 +3877,14 @@ msgstr "Context"
 #: packages/router/src/llm_router/templates/models.html:164
 msgid ""
 "The mean of each served request's own rate for this model on this server, "
-"written prefill / decode. `cold` means the sample gate is not met and `no "
-"text` that too few replies were long enough to measure generation — neither"
-" is a zero."
+"written prefill / decode. &#8220;cold&#8221; means the sample gate is not "
+"met and &#8220;no text&#8221; that too few replies were long enough to "
+"measure generation — neither is a zero."
 msgstr ""
 "The mean of each served request's own rate for this model on this server, "
-"written prefill / decode. `cold` means the sample gate is not met and `no "
-"text` that too few replies were long enough to measure generation — neither"
-" is a zero."
+"written prefill / decode. &#8220;cold&#8221; means the sample gate is not "
+"met and &#8220;no text&#8221; that too few replies were long enough to "
+"measure generation — neither is a zero."
 
 #: packages/router/src/llm_router/templates/models.html:190
 msgid ""
@@ -3946,14 +3952,14 @@ msgid ""
 "The same rate figure pooled across every server offering this bare id, "
 "written prefill / decode. Read it as a fleet average for the id, not as "
 "what any one machine does — the row above names the servers, and the same "
-"id on two machines has two different speeds. `cold` and `no text` are "
-"sample gates, not zeros."
+"id on two machines has two different speeds. &#8220;cold&#8221; and "
+"&#8220;no text&#8221; are sample gates, not zeros."
 msgstr ""
 "The same rate figure pooled across every server offering this bare id, "
 "written prefill / decode. Read it as a fleet average for the id, not as "
 "what any one machine does — the row above names the servers, and the same "
-"id on two machines has two different speeds. `cold` and `no text` are "
-"sample gates, not zeros."
+"id on two machines has two different speeds. &#8220;cold&#8221; and "
+"&#8220;no text&#8221; are sample gates, not zeros."
 
 #: packages/router/src/llm_router/templates/models.html:228
 msgid "No concrete models are advertised yet."
@@ -4906,32 +4912,34 @@ msgid ""
 "The client key that submitted the request, written as its label and its id."
 " The label survives a revoke or a delete — names are joined from history, "
 "so old rows stay attributable. Another account's key reads as a masked "
-"label. `anonymous` means no credential was presented at all: keyless "
-"traffic admitted by policy. `router work` means no client made this request"
-" at all: the router asked its own engine to load a model while nothing was "
-"waiting."
+"label. &#8220;anonymous&#8221; means no credential was presented at all: "
+"keyless traffic admitted by policy. &#8220;router work&#8221; means no "
+"client made this request at all: the router asked its own engine to load a "
+"model while nothing was waiting."
 msgstr ""
 "The client key that submitted the request, written as its label and its id."
 " The label survives a revoke or a delete — names are joined from history, "
 "so old rows stay attributable. Another account's key reads as a masked "
-"label. `anonymous` means no credential was presented at all: keyless "
-"traffic admitted by policy. `router work` means no client made this request"
-" at all: the router asked its own engine to load a model while nothing was "
-"waiting."
+"label. &#8220;anonymous&#8221; means no credential was presented at all: "
+"keyless traffic admitted by policy. &#8220;router work&#8221; means no "
+"client made this request at all: the router asked its own engine to load a "
+"model while nothing was waiting."
 
 #: packages/router/src/llm_router/templates/requests.html:77
 msgid ""
 "The account that owns that key. On a row belonging to another account that "
 "ran on a server you own, the account is masked: the load it caused is yours"
-" to read, the identity is not. `anonymous` means the request had no "
-"credential, so there is no account behind it. `router work` means the "
-"router ran this on its own initiative, so there is nobody behind it."
+" to read, the identity is not. &#8220;anonymous&#8221; means the request "
+"had no credential, so there is no account behind it. &#8220;router "
+"work&#8221; means the router ran this on its own initiative, so there is "
+"nobody behind it."
 msgstr ""
 "The account that owns that key. On a row belonging to another account that "
 "ran on a server you own, the account is masked: the load it caused is yours"
-" to read, the identity is not. `anonymous` means the request had no "
-"credential, so there is no account behind it. `router work` means the "
-"router ran this on its own initiative, so there is nobody behind it."
+" to read, the identity is not. &#8220;anonymous&#8221; means the request "
+"had no credential, so there is no account behind it. &#8220;router "
+"work&#8221; means the router ran this on its own initiative, so there is "
+"nobody behind it."
 
 #: packages/router/src/llm_router/templates/requests.html:78
 msgid ""
@@ -6559,15 +6567,17 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:725
 msgid ""
-"How the engine reported this model's state: `ready`, `loading` or "
-"`unloaded`. That is warmth, not availability — the Routing column beside it"
-" is the second question, and a load the engine is still carrying is what "
-"the warm gate holds a slot through."
+"How the engine reported this model's state: &#8220;ready&#8221;, "
+"&#8220;loading&#8221; or &#8220;unloaded&#8221;. That is warmth, not "
+"availability — the Routing column beside it is the second question, and a "
+"load the engine is still carrying is what the warm gate holds a slot "
+"through."
 msgstr ""
-"How the engine reported this model's state: `ready`, `loading` or "
-"`unloaded`. That is warmth, not availability — the Routing column beside it"
-" is the second question, and a load the engine is still carrying is what "
-"the warm gate holds a slot through."
+"How the engine reported this model's state: &#8220;ready&#8221;, "
+"&#8220;loading&#8221; or &#8220;unloaded&#8221;. That is warmth, not "
+"availability — the Routing column beside it is the second question, and a "
+"load the engine is still carrying is what the warm gate holds a slot "
+"through."
 
 #: packages/router/src/llm_router/templates/servers.html:725
 msgid "Load state"
@@ -6609,40 +6619,40 @@ msgstr "Cost in / out ($/Mtok)"
 #: packages/router/src/llm_router/templates/servers.html:731
 msgid ""
 "The mean of each served request's own rate, written prefill / decode. "
-"`cold` means the sample gate is not met; `no text` means too few of its "
-"replies were long enough to measure generation at all. Neither is a zero — "
-"a measured rate prints as a number. The prose above this table states the "
-"window this column covers and the gates it used."
+"&#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; "
+"means too few of its replies were long enough to measure generation at all."
+" Neither is a zero — a measured rate prints as a number. The prose above "
+"this table states the window this column covers and the gates it used."
 msgstr ""
 "The mean of each served request's own rate, written prefill / decode. "
-"`cold` means the sample gate is not met; `no text` means too few of its "
-"replies were long enough to measure generation at all. Neither is a zero — "
-"a measured rate prints as a number. The prose above this table states the "
-"window this column covers and the gates it used."
+"&#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; "
+"means too few of its replies were long enough to measure generation at all."
+" Neither is a zero — a measured rate prints as a number. The prose above "
+"this table states the window this column covers and the gates it used."
 
 #: packages/router/src/llm_router/templates/servers.html:737
 msgid ""
 "What a benchmark measured on this machine for this model, as three figures:"
-" `first answer` (a fixed prompt asked once, so it pays any model load plus "
-"a cold prefix), `prefill` (that cost per thousand prompt characters) and "
-"`decode` (tokens per second over a fixed output size). Three em dashes "
-"means nobody has ever benchmarked this pair. A benchmark is a deliberate "
-"ask, taken with the machine held and nothing waiting, so these figures are "
-"never averaged with the `Tok/s avg` beside them, which is what traffic "
-"happened to pay. Press Benchmark in the cell to ask for one: it is refused "
-"while this machine has anything in flight or queued, and presses per "
-"machine per day are bounded."
+" the first answer (a fixed prompt asked once, so it pays any model load "
+"plus a cold prefix), the prefill cost (that cost per thousand prompt "
+"characters) and the decode rate (tokens per second over a fixed output "
+"size). Three em dashes means nobody has ever benchmarked this pair. A "
+"benchmark is a deliberate ask, taken with the machine held and nothing "
+"waiting, so these figures are never averaged with the &#8220;Tok/s "
+"avg&#8221; column beside them, which is what traffic happened to pay. Press"
+" Benchmark in the cell to ask for one: it is refused while this machine has"
+" anything in flight or queued, and presses per machine per day are bounded."
 msgstr ""
 "What a benchmark measured on this machine for this model, as three figures:"
-" `first answer` (a fixed prompt asked once, so it pays any model load plus "
-"a cold prefix), `prefill` (that cost per thousand prompt characters) and "
-"`decode` (tokens per second over a fixed output size). Three em dashes "
-"means nobody has ever benchmarked this pair. A benchmark is a deliberate "
-"ask, taken with the machine held and nothing waiting, so these figures are "
-"never averaged with the `Tok/s avg` beside them, which is what traffic "
-"happened to pay. Press Benchmark in the cell to ask for one: it is refused "
-"while this machine has anything in flight or queued, and presses per "
-"machine per day are bounded."
+" the first answer (a fixed prompt asked once, so it pays any model load "
+"plus a cold prefix), the prefill cost (that cost per thousand prompt "
+"characters) and the decode rate (tokens per second over a fixed output "
+"size). Three em dashes means nobody has ever benchmarked this pair. A "
+"benchmark is a deliberate ask, taken with the machine held and nothing "
+"waiting, so these figures are never averaged with the &#8220;Tok/s "
+"avg&#8221; column beside them, which is what traffic happened to pay. Press"
+" Benchmark in the cell to ask for one: it is refused while this machine has"
+" anything in flight or queued, and presses per machine per day are bounded."
 
 #: packages/router/src/llm_router/templates/servers.html:737
 msgid "Measured"
@@ -6689,12 +6699,14 @@ msgid ""
 "First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
 "decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
 "stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
-"waiting, so read it beside `Tok/s avg`, never merged with it."
+"waiting, so read it beside the &#8220;Tok/s avg&#8221; column, never merged"
+" with it."
 msgstr ""
 "First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
 "decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
 "stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
-"waiting, so read it beside `Tok/s avg`, never merged with it."
+"waiting, so read it beside the &#8220;Tok/s avg&#8221; column, never merged"
+" with it."
 
 #: packages/router/src/llm_router/templates/servers.html:787
 msgid "run incomplete"
@@ -6741,13 +6753,15 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:820
 msgid ""
-"Whether a request carrying this id reaches the engine: `routable`, or "
-"`hidden` by the server's own model availability control. A hidden model is "
-"still loaded on the engine; only its owner can put it back."
+"Whether a request carrying this id reaches the engine: "
+"&#8220;routable&#8221;, or &#8220;hidden&#8221; by the server's own model "
+"availability control. A hidden model is still loaded on the engine; only "
+"its owner can put it back."
 msgstr ""
-"Whether a request carrying this id reaches the engine: `routable`, or "
-"`hidden` by the server's own model availability control. A hidden model is "
-"still loaded on the engine; only its owner can put it back."
+"Whether a request carrying this id reaches the engine: "
+"&#8220;routable&#8221;, or &#8220;hidden&#8221; by the server's own model "
+"availability control. A hidden model is still loaded on the engine; only "
+"its owner can put it back."
 
 #: packages/router/src/llm_router/templates/servers.html:832
 msgid ""
@@ -6835,13 +6849,15 @@ msgstr "More about %(label)s (%(key)s)"
 
 #: packages/router/src/llm_router/templates/settings.html:20
 msgid ""
-"The setting's display name, with an `overridden` chip when a stored value "
-"has replaced the environment default. Its `?` badge carries the settings "
-"key, the environment variable it falls back to, and what changing it does."
+"The setting's display name, with an &#8220;overridden&#8221; chip when a "
+"stored value has replaced the environment default. Its `?` badge carries "
+"the settings key, the environment variable it falls back to, and what "
+"changing it does."
 msgstr ""
-"The setting's display name, with an `overridden` chip when a stored value "
-"has replaced the environment default. Its `?` badge carries the settings "
-"key, the environment variable it falls back to, and what changing it does."
+"The setting's display name, with an &#8220;overridden&#8221; chip when a "
+"stored value has replaced the environment default. Its `?` badge carries "
+"the settings key, the environment variable it falls back to, and what "
+"changing it does."
 
 #: packages/router/src/llm_router/templates/settings.html:20
 msgid "Setting"
@@ -7174,14 +7190,14 @@ msgstr "Stored keys"
 #: packages/router/src/llm_router/templates/settings.html:290
 msgid ""
 "Whether this version can still decrypt, and whether it is the one new "
-"credentials are written under. `unreadable` means its secret is no longer "
-"in the environment — re-enter those servers' engine keys, or put the "
-"retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`."
+"credentials are written under. &#8220;unreadable&#8221; means its secret is"
+" no longer in the environment — re-enter those servers' engine keys, or put"
+" the retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`."
 msgstr ""
 "Whether this version can still decrypt, and whether it is the one new "
-"credentials are written under. `unreadable` means its secret is no longer "
-"in the environment — re-enter those servers' engine keys, or put the "
-"retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`."
+"credentials are written under. &#8220;unreadable&#8221; means its secret is"
+" no longer in the environment — re-enter those servers' engine keys, or put"
+" the retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`."
 
 #: packages/router/src/llm_router/templates/settings.html:300
 msgid "unreadable"
@@ -7648,23 +7664,25 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/tokens.html:80
 msgid ""
-"The last admin API call that authenticated with this token. `never` means "
-"nothing has used it since it was minted — it is still live and still able "
-"to call."
+"The last admin API call that authenticated with this token. "
+"&#8220;never&#8221; means nothing has used it since it was minted — it is "
+"still live and still able to call."
 msgstr ""
-"The last admin API call that authenticated with this token. `never` means "
-"nothing has used it since it was minted — it is still live and still able "
-"to call."
+"The last admin API call that authenticated with this token. "
+"&#8220;never&#8221; means nothing has used it since it was minted — it is "
+"still live and still able to call."
 
 #: packages/router/src/llm_router/templates/tokens.html:81
 msgid ""
-"When it stops authenticating. `never` means no expiry was set, so revoking "
-"here is the only way to retire it. Enforced at auth: an expired token "
-"answers 401, and it is listed below as expired rather than silently kept."
+"When it stops authenticating. &#8220;never&#8221; means no expiry was set, "
+"so revoking here is the only way to retire it. Enforced at auth: an expired"
+" token answers 401, and it is listed below as expired rather than silently "
+"kept."
 msgstr ""
-"When it stops authenticating. `never` means no expiry was set, so revoking "
-"here is the only way to retire it. Enforced at auth: an expired token "
-"answers 401, and it is listed below as expired rather than silently kept."
+"When it stops authenticating. &#8220;never&#8221; means no expiry was set, "
+"so revoking here is the only way to retire it. Enforced at auth: an expired"
+" token answers 401, and it is listed below as expired rather than silently "
+"kept."
 
 #: packages/router/src/llm_router/templates/tokens.html:81
 #: packages/router/src/llm_router/templates/users.html:357
@@ -7673,13 +7691,15 @@ msgstr "Expires"
 
 #: packages/router/src/llm_router/templates/tokens.html:82
 msgid ""
-"Which account minted this token. `you` is the ordinary case; a username "
-"here means an administrator minted it for you, which is the dedicated-"
-"operator pattern the admin guide recommends, and the audit trail survives."
+"Which account minted this token. &#8220;you&#8221; is the ordinary case; a "
+"username here means an administrator minted it for you, which is the "
+"dedicated-operator pattern the admin guide recommends, and the audit trail "
+"survives."
 msgstr ""
-"Which account minted this token. `you` is the ordinary case; a username "
-"here means an administrator minted it for you, which is the dedicated-"
-"operator pattern the admin guide recommends, and the audit trail survives."
+"Which account minted this token. &#8220;you&#8221; is the ordinary case; a "
+"username here means an administrator minted it for you, which is the "
+"dedicated-operator pattern the admin guide recommends, and the audit trail "
+"survives."
 
 #: packages/router/src/llm_router/templates/tokens.html:82
 #: packages/router/src/llm_router/templates/tokens.html:140
@@ -7688,19 +7708,19 @@ msgstr "Minted by"
 
 #: packages/router/src/llm_router/templates/tokens.html:83
 msgid ""
-"Whether the token still authenticates. `active` means its expiry has not "
-"passed. `retired` means the account changed its password with `Require all "
-"clients to log in again`, which stops every credential minted before that "
-"change — the row is kept so you can see the credential that is failing "
-"rather than only reading a 401 in somebody's log. An expired token is "
-"listed below instead."
+"Whether the token still authenticates. &#8220;active&#8221; means its "
+"expiry has not passed. &#8220;retired&#8221; means the account changed its "
+"password while ticking &#8220;Require all clients to log in again&#8221;, "
+"which stops every credential minted before that change — the row is kept so"
+" you can see the credential that is failing rather than only reading a 401 "
+"in somebody's log. An expired token is listed below instead."
 msgstr ""
-"Whether the token still authenticates. `active` means its expiry has not "
-"passed. `retired` means the account changed its password with `Require all "
-"clients to log in again`, which stops every credential minted before that "
-"change — the row is kept so you can see the credential that is failing "
-"rather than only reading a 401 in somebody's log. An expired token is "
-"listed below instead."
+"Whether the token still authenticates. &#8220;active&#8221; means its "
+"expiry has not passed. &#8220;retired&#8221; means the account changed its "
+"password while ticking &#8220;Require all clients to log in again&#8221;, "
+"which stops every credential minted before that change — the row is kept so"
+" you can see the credential that is failing rather than only reading a 401 "
+"in somebody's log. An expired token is listed below instead."
 
 #: packages/router/src/llm_router/templates/tokens.html:100
 #: packages/router/src/llm_router/templates/tokens.html:155
@@ -7709,11 +7729,13 @@ msgstr "you"
 
 #: packages/router/src/llm_router/templates/tokens.html:106
 msgid ""
-"Stopped by a password change that ticked `Require all clients to log in "
-"again`. Mint a replacement above; revoke this row when nobody needs it."
+"Stopped by a password change that ticked &#8220;Require all clients to log "
+"in again&#8221;. Mint a replacement above; revoke this row when nobody "
+"needs it."
 msgstr ""
-"Stopped by a password change that ticked `Require all clients to log in "
-"again`. Mint a replacement above; revoke this row when nobody needs it."
+"Stopped by a password change that ticked &#8220;Require all clients to log "
+"in again&#8221;. Mint a replacement above; revoke this row when nobody "
+"needs it."
 
 #: packages/router/src/llm_router/templates/tokens.html:106
 msgid "retired"
@@ -7756,11 +7778,11 @@ msgstr "When it was minted, in UTC."
 
 #: packages/router/src/llm_router/templates/tokens.html:138
 msgid ""
-"The last call that authenticated with it, in UTC. A `never` here means the "
-"token was never used at all."
+"The last call that authenticated with it, in UTC. A &#8220;never&#8221; "
+"here means the token was never used at all."
 msgstr ""
-"The last call that authenticated with it, in UTC. A `never` here means the "
-"token was never used at all."
+"The last call that authenticated with it, in UTC. A &#8220;never&#8221; "
+"here means the token was never used at all."
 
 #: packages/router/src/llm_router/templates/tokens.html:139
 msgid "The moment it stopped authenticating."
@@ -8175,13 +8197,13 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/users.html:197
 msgid ""
-"Always `no`: deletion clears admin as well, so a deleted account cannot "
-"have been an admin of anything after the fact. Kept for the same shape as "
-"the live table."
+"Always &#8220;no&#8221;: deletion clears admin as well, so a deleted "
+"account cannot have been an admin of anything after the fact. Kept for the "
+"same shape as the live table."
 msgstr ""
-"Always `no`: deletion clears admin as well, so a deleted account cannot "
-"have been an admin of anything after the fact. Kept for the same shape as "
-"the live table."
+"Always &#8220;no&#8221;: deletion clears admin as well, so a deleted "
+"account cannot have been an admin of anything after the fact. Kept for the "
+"same shape as the live table."
 
 #: packages/router/src/llm_router/templates/users.html:198
 msgid ""
@@ -8436,15 +8458,17 @@ msgstr "Name / Code"
 
 #: packages/router/src/llm_router/templates/users.html:354
 msgid ""
-"Read in that order: `used` once its uses are spent, `expired` once its date"
-" has passed, `active` otherwise. A code that ran out of uses before its "
-"date reads `used` rather than `expired` — spending the last use is what "
-"ended it."
+"Read in that order: &#8220;used&#8221; once its uses are spent, "
+"&#8220;expired&#8221; once its date has passed, &#8220;active&#8221; "
+"otherwise. A code that ran out of uses before its date reads "
+"&#8220;used&#8221; rather than &#8220;expired&#8221; — spending the last "
+"use is what ended it."
 msgstr ""
-"Read in that order: `used` once its uses are spent, `expired` once its date"
-" has passed, `active` otherwise. A code that ran out of uses before its "
-"date reads `used` rather than `expired` — spending the last use is what "
-"ended it."
+"Read in that order: &#8220;used&#8221; once its uses are spent, "
+"&#8220;expired&#8221; once its date has passed, &#8220;active&#8221; "
+"otherwise. A code that ran out of uses before its date reads "
+"&#8220;used&#8221; rather than &#8220;expired&#8221; — spending the last "
+"use is what ended it."
 
 #: packages/router/src/llm_router/templates/users.html:355
 msgid ""

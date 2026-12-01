@@ -11,11 +11,6 @@
     note.hidden = false;
   }
 
-  function statusLabel(status) {
-    // Same mapping as the status_label filter (#115): degraded reads as "unreachable".
-    return status === "degraded" ? "unreachable" : status;
-  }
-
   function drawGraph(series) {
     var fig = document.getElementById("hour-graph");
     if (!fig || !series || !series.length) return;
@@ -100,10 +95,14 @@
       if (cell && s.queued != null) cell.textContent = s.queued;
       var st = document.getElementById("live-status-" + s.id);
       if (st) {
-        st.textContent = statusLabel(s.status);
+        // #537: both the word and its tooltip come from the payload, where the same two functions the
+        // templates call build them in the page's language. The old code kept its own "unreachable"
+        // mapping and its own copy of the sentence, so a translated page went half-English on the
+        // first refresh — a screenshot taken before the poll would never have shown it.
+        st.textContent = s.status_label;
         st.className = "status status-" + s.status;
-        if (s.status === "degraded") {
-          st.setAttribute("title", "degraded: the health monitor cannot reach this engine, so it is excluded from routing");
+        if (s.status_note) {
+          st.setAttribute("title", s.status_note);
         } else {
           st.removeAttribute("title");
         }
@@ -124,7 +123,10 @@
           badge.removeAttribute("title");
           badge.hidden = true;
         } else {
-          badge.textContent = s.disable_label || "disabled";
+          // No fallback word here on purpose: `"disabled"` was a second English copy of a badge the
+          // catalog answers. A disabled row's payload always carries `disable_label` (#348), and a
+          // row that arrived without one is a payload bug, not a wording choice.
+          badge.textContent = s.disable_label;
           if (s.disable_note) badge.setAttribute("title", s.disable_note);
           badge.hidden = false;
         }

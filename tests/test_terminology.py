@@ -41,6 +41,12 @@ LOCALES_DIR = REPO / "packages" / "router" / "src" / "llm_router" / "locale"
 # to reword, and a row whose English is part of a longer id is not a row the author can answer.
 PENDING_537 = {"degraded"}
 
+# Backquoted spans that stay verbatim even though the same word is also a chip's message id: the
+# admission reason codes, which the ledger prints as `server_id:reason` and a tooltip has to spell
+# exactly. Everything else that is both backquoted and a message id is a chip's own word, and quoting it
+# as a literal blocks translating the chip (#537 reworded those to typographic quotes).
+VERBATIM_LEDGER_CODES = {("analytics.html", "offline"), ("requests.html", "offline")}
+
 
 def _corpus_ids() -> list[str]:
     out: list[str] = []
@@ -265,6 +271,37 @@ def test_a_ruled_entry_keeps_what_its_english_quotes_in_backquotes() -> None:
     assert not blocked, (
         "ruled entries that drop a protected span — change the English wording first, then the ruling:\n  "
         + "\n  ".join(blocked)
+    )
+
+
+def test_no_copy_quotes_a_chip_word_as_a_literal() -> None:
+    """A tooltip that puts a badge's word in backquotes makes that badge untranslatable.
+
+    A backquoted span is protected bytes: `scripts/locale/author.py` refuses an answer that drops it, so
+    a locale must reproduce the English even after the chip itself is translated. The page would then
+    explain `routable` beside a chip reading 可路由 — a word it no longer prints. #537 reworded the tooltips
+    to name such words in typographic quotes, which a translator may render, and left backquotes to what
+    the router prints verbatim.
+
+    The guard reads the corpus, not a list of phrases, so a new tooltip that reaches for backquotes around
+    a translatable word fails in the commit that adds it. It reports the file and line the id came from.
+    """
+    ids = set(_corpus_ids())
+    offenders = []
+    for message in extract_mod.extract():
+        msgid = message.id
+        if not msgid or isinstance(msgid, tuple):
+            continue
+        text = str(msgid)
+        where = ",".join(f"{Path(p[0]).name}:{p[1]}" for p in (message.locations or []))
+        files = {Path(p[0]).name for p in (message.locations or [])}
+        for span in re.findall(r"`([^`]+)`", text):
+            allowed = bool(files) and all((f, span) in VERBATIM_LEDGER_CODES for f in files)
+            if span in ids and not allowed:
+                offenders.append(f"{where}: `{span}` is a message id quoted as a literal")
+    assert not offenders, (
+        "copy that quotes a translatable word as a protected literal — name it in typographic quotes "
+        "instead, or the chip cannot be translated:\n  " + "\n  ".join(sorted(offenders))
     )
 
 

@@ -269,11 +269,14 @@ Two things this table cannot rule yet, both found while writing it and both logg
   revoked state* and, two lines away, a **column header** meaning *the moment it was revoked*. One Chinese
   answer cannot serve both: 已撤销 reads correctly on the chip and wrongly as a timestamp, and 撤销时间 reads
   correctly as the header and wrongly as a state. The header id has to be split before either is translated.
-* **A tooltip that quotes a badge word blocks translating it.** The Routing column's header tooltip says
-  "…reaches the engine: `routable`, or `hidden` by the server's own model availability control", and
-  backquoted spans are protected byte for byte in every locale. Translating the two badges while that
-  sentence stands would leave the page explaining words it no longer prints, so the **English copy changes
-  first** and the ruling then applies to both.
+* **A tooltip that quotes a badge word blocks translating it.** The Routing column's header tooltip used to
+  say "…reaches the engine: `routable`, or `hidden` by the server's own model availability control", and
+  backquoted spans are protected byte for byte in every locale, so translating the badges while that
+  sentence stood would leave the page explaining words it no longer prints. #537 changed the English copy:
+  prose that points at a chip now writes it in **typographic quotes**, which a locale renders into its own
+  word, and backquotes are reserved for what the router prints verbatim — a refusal code, an environment
+  variable, a door path. `tests/test_terminology.py` guards that, allowing only the two tooltips that spell
+  admission reason codes (`server_id:reason`) exactly as the ledger rows print them.
 
 ### Phrase shapes
 

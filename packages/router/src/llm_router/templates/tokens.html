@@ -77,10 +77,10 @@
         <tr>
           <th title="{{ _('The label you gave the token. The token itself is shown once, at mint, and cannot be read back.') }}">{% trans %}Name{% endtrans %}</th>
           <th title="{{ _('When the token was minted, in UTC; your browser shows local time once JavaScript runs.') }}">{% trans %}Created{% endtrans %}</th>
-          <th title="{{ _('The last admin API call that authenticated with this token. `never` means nothing has used it since it was minted — it is still live and still able to call.') }}">{% trans %}Last used{% endtrans %}</th>
-          <th title="{{ _('When it stops authenticating. `never` means no expiry was set, so revoking here is the only way to retire it. Enforced at auth: an expired token answers 401, and it is listed below as expired rather than silently kept.') }}">{% trans %}Expires{% endtrans %}</th>
-          <th title="{{ _('Which account minted this token. `you` is the ordinary case; a username here means an administrator minted it for you, which is the dedicated-operator pattern the admin guide recommends, and the audit trail survives.') }}">{% trans %}Minted by{% endtrans %}</th>
-          <th title="{{ _('Whether the token still authenticates. `active` means its expiry has not passed. `retired` means the account changed its password with `Require all clients to log in again`, which stops every credential minted before that change — the row is kept so you can see the credential that is failing rather than only reading a 401 in somebody\'s log. An expired token is listed below instead.') }}">{% trans %}Status{% endtrans %}</th>
+          <th title="{{ _('The last admin API call that authenticated with this token. &#8220;never&#8221; means nothing has used it since it was minted — it is still live and still able to call.') }}">{% trans %}Last used{% endtrans %}</th>
+          <th title="{{ _('When it stops authenticating. &#8220;never&#8221; means no expiry was set, so revoking here is the only way to retire it. Enforced at auth: an expired token answers 401, and it is listed below as expired rather than silently kept.') }}">{% trans %}Expires{% endtrans %}</th>
+          <th title="{{ _('Which account minted this token. &#8220;you&#8221; is the ordinary case; a username here means an administrator minted it for you, which is the dedicated-operator pattern the admin guide recommends, and the audit trail survives.') }}">{% trans %}Minted by{% endtrans %}</th>
+          <th title="{{ _('Whether the token still authenticates. &#8220;active&#8221; means its expiry has not passed. &#8220;retired&#8221; means the account changed its password while ticking &#8220;Require all clients to log in again&#8221;, which stops every credential minted before that change — the row is kept so you can see the credential that is failing rather than only reading a 401 in somebody\'s log. An expired token is listed below instead.') }}">{% trans %}Status{% endtrans %}</th>
           <th></th>
         </tr>
       </thead>
@@ -103,7 +103,7 @@
                  token cannot tell the operator two stories. Retired rows stay in this table — the row
                  is still the thing you revoke — but they do not read as live. #}
               {% if t.retired %}<span class="status status-offline"
-                  title="{{ _('Stopped by a password change that ticked `Require all clients to log in again`. Mint a replacement above; revoke this row when nobody needs it.') }}">{% trans %}retired{% endtrans %}</span>
+                  title="{{ _('Stopped by a password change that ticked &#8220;Require all clients to log in again&#8221;. Mint a replacement above; revoke this row when nobody needs it.') }}">{% trans %}retired{% endtrans %}</span>
               {% else %}<span class="status status-online">{% trans %}active{% endtrans %}</span>{% endif %}
             </td>
             <td>
@@ -135,7 +135,7 @@
         <tr>
           <th title="{{ _('The label the token had.') }}">{% trans %}Name{% endtrans %}</th>
           <th title="{{ _('When it was minted, in UTC.') }}">{% trans %}Created{% endtrans %}</th>
-          <th title="{{ _('The last call that authenticated with it, in UTC. A `never` here means the token was never used at all.') }}">{% trans %}Last used{% endtrans %}</th>
+          <th title="{{ _('The last call that authenticated with it, in UTC. A &#8220;never&#8221; here means the token was never used at all.') }}">{% trans %}Last used{% endtrans %}</th>
           <th title="{{ _('The moment it stopped authenticating.') }}">{% trans %}Expired{% endtrans %}</th>
           <th title="{{ _('Which account minted it.') }}">{% trans %}Minted by{% endtrans %}</th>
           <th title="{{ _('Expired: the token answers 401, and only revoking this row clears it from the list.') }}">{% trans %}Status{% endtrans %}</th>
