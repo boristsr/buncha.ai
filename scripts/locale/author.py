@@ -63,6 +63,7 @@ from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded
 
 from . import briefs
 from . import extract as extract_mod
+from . import page_gaps
 from . import terminology
 
 REPO = Path(__file__).resolve().parents[2]
@@ -417,22 +418,196 @@ def in_other_script(text: str) -> bool:
     )
 
 
+def _keeps_pattern(terms: frozenset[str], flags: int = 0) -> re.Pattern[str] | None:
+    """One alternation over the declared keep-terms, each matched **as a word**, longest first.
+
+    The keep rule asks whether a line *uses* a term, and "uses" cannot mean "contains". #550's approved
+    `ms` row made the substring reading bite on the guide's own copy: `Params` contains `ms`, so 参数 read
+    as a unit that had been translated, and twenty of the forty corpus ids containing `ms` were ordinary
+    words with the unit hiding inside them (`params`, `items`, `administrator`). A keep list that holds a
+    short word would then ask every one of those lines to keep a unit it never said.
+
+    Two details of the bound are deliberately not `\\b`:
+
+    * The bounds are **letters**, so a Han character does not count as one. An answer in another script
+      writes the unit glued to its own wording (`平均ms`), and `\\b` is a boundary against `\\w`, which
+      counts 平 as a word character — so `\\bms\\b` would not see the unit in precisely the answer the
+      ruling exists to allow.
+    * The tail accepts the plural an English line writes on the term, so `cookie` matches `cookies`. The
+      corpus spells both, and a keep term names the thing rather than one number of it; without this the
+      plural would stop the rule firing at all, which is exactly where an answer could most easily
+      translate it.
+
+    ``flags`` exists for one caller: the *must-keep* direction above is held to the exact spelling the
+    English wrote (`Tok/s` is not `tok/s`), while a word being **allowed** to stand at all is a statement
+    about the word, not its case, so the strict rule passes :data:`re.IGNORECASE`.
+    """
+    if not terms:
+        return None
+    bounded = []
+    for term in sorted(terms, key=len, reverse=True):
+        head = r"(?<![A-Za-z])" if term[:1].isalpha() else ""
+        tail = r"(?:e?s)?" if term[-1:].isalpha() else ""
+        bounded.append(f"{head}(?:{re.escape(term)}{tail})(?![A-Za-z])")
+    return re.compile("|".join(bounded), flags)
+
+
+def _keeps_used(text: str, terms: frozenset[str], pattern: re.Pattern[str]) -> set[str]:
+    """Which of ``terms`` ``text`` writes. Case-sensitive: each entry is held to the spelling it was given.
+
+    The whole match, not ``findall``: an alternation with a group per branch makes ``findall`` return one
+    tuple per match, so every term looks absent. Each hit is mapped back to the declared spelling when the
+    only difference is the plural the English was free to write.
+    """
+    found: set[str] = set()
+    for match in pattern.finditer(text):
+        written = match.group()
+        if written in terms:
+            found.add(written)
+            continue
+        for cut in ("es", "s"):
+            if written.endswith(cut) and written[: -len(cut)] in terms:
+                found.add(written[: -len(cut)])
+                break
+    return found
+
+
+def _keeps_sides(source: str, translated: str, terms: frozenset[str]) -> tuple[set[str], set[str]]:
+    """The keep terms the English used, and the ones the answer wrote — one pattern, measured both ways."""
+    pattern = _keeps_pattern(terms)
+    if pattern is None:
+        return set(), set()
+    return _keeps_used(source, terms, pattern), _keeps_used(translated, terms, pattern)
+
+
 def _unkept(text: str, terms: frozenset[str]) -> str:
     """``text`` with the brief's declared keep-terms removed, each on whole words only.
 
     A bare `str.replace` would also cut a term out of the middle of an ordinary word — a declared `ms`
-    turning `items` into `ite` and leaving a fragment no answer contains. That only silences the rule
-    beside this one, so the removal is bounded where the term itself begins and ends on a word
-    character. A term that does not (`(ms)`, `tok/s`) is matched as written.
+    turning `items` into `ite` and leaving a fragment no answer contains. The bound is the same
+    :func:`_keeps_pattern` the keep rule beside it uses, so the two rules cannot disagree about whether a
+    line said the word.
     """
-    if not terms:
+    pattern = _keeps_pattern(terms)
+    if pattern is None:
         return text
-    bounded = []
-    for term in sorted(terms, key=len, reverse=True):
-        head = r"\b" if term[:1].isalnum() else ""
-        tail = r"\b" if term[-1:].isalnum() else ""
-        bounded.append(f"{head}{re.escape(term)}{tail}")
-    return re.sub("|".join(bounded), " ", text)
+    return pattern.sub(" ", text)
+
+
+# A Latin word in an answer needs one of these to be allowed, and the list is the guide's own: *Kept Latin*,
+# a *Kept shapes* rule, a *Ruled entries* row this line names the figure of, `name_ids`. Four of the eight
+# *Kept shapes* are patterns on the text here. `code element` needs no pattern, because :func:`_prose_only`
+# has already lifted those spans out of what this reads; `language tag or language name` is measured from the
+# picker's own data rather than from a pattern, since no pattern knows which hyphenated string is a tag; and
+# two are deliberately **absent** — `value the router or the API prints`, because #533 decision 4a rules a
+# status *word* translates (a card says 在线, not `online`), and `name the operator typed`, because an answer
+# cannot know what somebody called a server and every one of them arrives through a placeholder anyway.
+# `quoted literal` is on the list because copy holds a backquoted string as *characters*, not as markup:
+# `<code>` is lifted by `_prose_only`, `` `queue_full` `` in a tooltip is not, and the guide rules both the
+# same shape.
+_STRICT_KEEP_SHAPES = ("quoted literal", "key, env name or code", "protocol or header name",
+                       "figure or instant")
+
+# A Latin word, delimited by letters rather than by `\w` for the same reason :func:`_keeps_pattern` is: an
+# answer in another script writes `平均ms` and `\w` counts 平. A hyphen is **not** inside a word, so
+# `OpenAI-compatible` gives `OpenAI` and `compatible` — the first licensed, the second refused, which is
+# exactly the distinction. A dot and a slash are inside, because `llama.cpp` and `Tok/s` are one thing.
+_LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[./][A-Za-z0-9]+)*")
+
+
+# A word that is part of an **address** rather than a word: a scheme (`https://`), a door path
+# (`/v1/messages`), a host with a port (`127.0.0.1:8000`). The guide rules these Latin in two places —
+# *figure or instant* ("an address") and *key, env name or code* ("a door path") — and `page_gaps`' patterns
+# cover the IPv4 form only, because on a rendered page the rest is nearly always inside `<code>`. Copy says
+# otherwise: `Use https:// on the engine URL` and `a /v1/messages client` are Latin bytes a reader pastes, and
+# asking a Chinese answer to translate them would ask it to mis-spell a URL. The leading slash is the whole
+# distinction: `/v1/messages` is a path, while the slash inside `on/off` joins two words that translate.
+_ADDRESS_RE = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9+.-]*://|(?<![A-Za-z0-9/])/[A-Za-z0-9][A-Za-z0-9/._~:%-]*"
+)
+
+
+def _names(sequence: list[str], words: list[str]) -> bool:
+    """Whether ``sequence`` appears in ``words`` as consecutive words, ignoring everything between them."""
+    if not sequence or len(sequence) > len(words):
+        return False
+    span = len(sequence)
+    return any(words[start : start + span] == sequence for start in range(len(words) - span + 1))
+
+
+def _figure_latin(source: str, guide: terminology.Guide) -> set[str]:
+    """The Latin this guide licenses **for one line**, because that line names the figure it rules.
+
+    #550 settled the last open half of #533's decision 3: a tooltip explaining the `Completion Tokens`
+    column keeps `Tokens`, because `Tokens` is the word the reader is looking at in the header above it.
+    That ruling is already in the guide as data — `Completion tokens` → 输出 Tokens says, in the only
+    notation the guide has, what this locale writes for that figure — so the licence is read from those
+    rows rather than from a second list that would have to be kept in step with them.
+
+    The licence is **per line**, and that is what keeps `token` out of *Kept Latin*: the guide rules 令牌 in
+    a sentence and for a credential, so a line may not borrow the header's Latin unless it says the header's
+    own words. `tokens per request` borrows nothing (令牌); `per million completion tokens` names the ruled
+    figure and keeps it. The *keep* direction is a different rule and stays held to the exact spelling the
+    English was given; a licensed word here only **may** stay.
+    """
+    words = _words(_prose_only(source))
+    licensed: set[str] = set()
+    for row in guide.entries:
+        written = _LATIN_WORD_RE.findall(_prose_only(row.target))
+        if not written:
+            continue
+        if _names(_words(_prose_only(row.msgid)), words):
+            licensed.update(written)
+    # Both numbers of the unit are licensed: the guide spells `Tokens`, and a Chinese line is free to write
+    # the singular the English happened to use. The *must-keep* direction stays held to the given spelling;
+    # this is only permission to stand.
+    return licensed | {one[:-1] for one in licensed if one[-1:] == "s"}
+
+
+def latin_not_declared(
+    source: str, translated: str, guide: terminology.Guide, keeps: frozenset[str]
+) -> tuple[str, ...]:
+    """Every Latin word an answer wrote that nothing in this locale declares it may write.
+
+    The residue of #533's decision 2. An answer that rewrote the line and left one English word standing
+    (`每个请求的 token 数`) failed nothing: the two flourish rules walk ASCII words, so one foreign word is
+    invisible to them, and :func:`english_left_standing` fires only when **every** English word survives.
+    So a machine-authored catalog could re-import English one word at a time, and the only thing that would
+    notice is a person reading the page.
+
+    A word is allowed when a keep list holds it (any case: a keep list rules the *word*, while the must-keep
+    direction above stays held to the spelling it was given), when it sits inside a phrase one of those lists
+    holds, when a *Kept shapes* rule covers it where it sits, when it is part of an address or a door path,
+    when it is a language tag or a language's own name, or when :func:`_figure_latin` licenses it for **this**
+    line because the English names a figure the guide already answers in Latin.
+    """
+    licensed = {one.casefold() for one in keeps} | {
+        one.casefold() for one in page_gaps.language_names()
+    }
+    prose = _prose_only(translated)
+    covered = [(match.start(), match.end()) for name in _STRICT_KEEP_SHAPES
+               for match in page_gaps.SHAPE_PATTERNS[name].finditer(prose)]
+    covered += [(match.start(), match.end()) for match in _ADDRESS_RE.finditer(prose)]
+    # Phrases and plurals are measured where they sit, exactly as the shape rules above are: a keep list and
+    # the picker's own names both hold multi-word entries (`LLM Router`, `LM Studio`, `zh-Hans`), and a word
+    # extractor that splits on the space or the hyphen would ask a correct answer to translate half of a
+    # product name, or half of a language tag a `?lang=` carries (#540). The units licensed for *this* line
+    # join the same span list, case-insensitively: the guide spells `Tokens` and an answer is free to write
+    # the singular.
+    declared = keeps | page_gaps.language_names()
+    for pattern in filter(None, (_keeps_pattern(declared),
+                                _keeps_pattern(frozenset(_figure_latin(source, guide)), re.IGNORECASE))):
+        covered += [(match.start(), match.end()) for match in pattern.finditer(prose)]
+    stray: list[str] = []
+    for match in _LATIN_WORD_RE.finditer(prose):
+        word = match.group()
+        if word.casefold() in licensed:
+            continue
+        if any(lo <= match.start() and match.end() <= hi for lo, hi in covered):
+            continue
+        if word.casefold() not in {one.casefold() for one in stray}:
+            stray.append(word)
+    return tuple(stray)
 
 
 def english_left_standing(
@@ -560,7 +735,8 @@ def check_pair(
     # `keeps` is the list **this entry** is held to, and that is the half #533's `token` ruling needs:
     # *Overrides* in `docs/terminology.md` says which locale-wide keeps a given id is exempt from, and a
     # keep list that cannot be overruled per id can only ever get half of `token`'s senses right.
-    lost_terms = {term for term in keeps if term in source and term not in translated}
+    said, wrote = _keeps_sides(source, translated, keeps)
+    lost_terms = said - wrote
     if lost_terms:
         hard.append(
             f"terms to keep were translated: {', '.join(sorted(lost_terms))}"
@@ -568,14 +744,42 @@ def check_pair(
                "an exception, in which case that row is what needs writing")
         )
     added_terms = {
-        term for term in keeps
-        if term in translated and term not in source and not brief.may_introduce(source, term)
+        term for term in wrote - said
+        if not brief.may_introduce(source, term)
     }
     if added_terms:
         hard.append(
             f"terms the English never used appeared: {', '.join(sorted(added_terms))} — the English's "
             "own wording for that idea is the wording to keep; the keep list is only for terms it used"
         )
+
+    # The strict half of #533's decision 2, which #550 approved and this is the build of. Refusing the
+    # whole-line echo left a hole the same width as the rule: an answer that translated the sentence and
+    # left one English word in it (`每个请求的 token 数` for "tokens per request") passed, because both
+    # flourish rules walk ASCII words and :func:`english_left_standing` needs **every** English word to
+    # survive. Over ~1,100 entries that is a catalog quietly re-importing English one word at a time, with
+    # only a person's eyes between it and a reader — which is the failure the guide exists to make
+    # reviewable, so the guide is what decides what is allowed here, and only a brief that names a guide is
+    # held to it. Pirate is not: #498 rules a flavour locale may clothe the English, and its answers are
+    # Latin, so the rule has nothing to say about them.
+    #
+    # `soft`, like the identical-answer rule beside it, because it is a statement about the *locale*: the
+    # entry is blocked either way, and the fix is a row in `docs/terminology.md` rather than a re-draw. The
+    # ids a brief licenses wholesale — a measurement header, a protocol name — are exempt, because for those
+    # the English is the answer another rule already permits.
+    if guide is not None and in_other_script(translated) and msgid not in (brief.name_ids | brief.unit_headers):
+        stray = latin_not_declared(source, translated, guide, keeps)
+        if stray:
+            named = ", ".join(f"`{one}`" for one in stray[:8])
+            rest = f" and {len(stray) - 8} more" if len(stray) > 8 else ""
+            soft.append(
+                f"the answer leaves {named}{rest} in Latin, and nothing in this locale declares those words. "
+                "A Latin word is permitted by exactly four things: *Kept Latin* in docs/terminology.md, a "
+                "*Kept shapes* rule covering it where it sits, a *Ruled entries* row this line names the "
+                "figure of, or the brief's `name_ids`. Translate it — or, if the reader types that word rather "
+                "than reads it, so a translation would not match what they paste back, or if this line names a "
+                "figure a Latin header names, add the row in docs/terminology.md that says so"
+            )
 
     # Only the translator's own characters, which means both sides have the *source's* spans taken out
     # rather than each side having whatever spans it happens to hold lifted. A `<` that came back from a
@@ -737,12 +941,25 @@ def system_prompt(brief: briefs.Brief) -> str:
         # a word is decided, so a brief that restated it would be a second answer to change. A model that
         # has never seen the rulings re-invents them — which is how #533's pilot wrote 驻留地 — and a judge
         # that only checks the brief would pass it.
+        #
+        # The strict-keep rule is said here as well as judged there (#550), for the reason the flourish rule
+        # beside it was: a model that is refused for a shape it was never told about spends its retries on
+        # the same shape. Naming it *after* the rulings are printed is what makes it answerable — the list
+        # below is the permission, so the model does not have to guess which Latin survives.
         block = terminology.glossary_block(brief.terminology_locale)
         glossary = (
             "\nThe words this project has already ruled for this language. Use them; do not invent an "
             "alternative, and never a word listed as one not to write:\n"
             + block
             + "\n"
+            "- **Latin has to be allowed, not merely left.** Every word of a line is yours to write in this "
+            "language, and the only Latin that may stand in it is what the rulings above permit: a kept word, "
+            "a literal inside `<code>`, a settings key or refusal code, a header name as the wire spells it, "
+            "a figure with its unit on it, a language tag, and the unit of a figure the rulings above answer "
+            "in Latin — a line about the `Completion Tokens` column keeps `Tokens`, because that is the word "
+            "the reader is looking at in the header above it. A line that names no ruled figure translates the "
+            "unit: 每个请求的令牌数 for `tokens per request`. Translating the sentence and leaving one English "
+            "word in it is a page half translated, and it is refused.\n"
         )
     return (
         f"You translate an admin interface's copy from English into {brief.language}.\n\n"

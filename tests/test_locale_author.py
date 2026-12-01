@@ -17,7 +17,7 @@ from io import BytesIO
 import pytest
 from babel.messages.catalog import Catalog
 from babel.messages.pofile import read_po, write_po
-from scripts.locale import author, briefs
+from scripts.locale import author, briefs, terminology
 
 from llm_router import i18n
 
@@ -56,6 +56,12 @@ class _Endpoint:
 
 
 PIRATE = briefs.brief_for(i18n.PSEUDO_LOCALE)
+
+# A brief that names the guide and nothing else. #550's strict-keep rule is the *guide's*, so the tests that
+# exercise it need a brief that has one, and `zh-Hans` is not wired into `i18n` yet — so it is built here.
+# Nothing in the rule reads a locale name: it reads the script of the answer and the rows of the guide, which
+# is what lets a probe brief stand in for a locale that does not exist.
+ZH = briefs.Brief(locale="zh-probe", language="Simplified Chinese", voice="", terminology_locale="zh-Hans")
 
 
 # --- what the model is shown, and what is kept from it --------------------------------------------
@@ -559,6 +565,128 @@ def test_the_unit_header_permission_is_granted_by_id_and_by_nothing_else():
     # A measurement header is not exempt from the no-English rule either: bare English is still bare English.
     assert any("English unchanged" in one
                for one in author.check_pair("TTFT (ms)", "TTFT (ms)", PIRATE, msgid="TTFT (ms)").reasons)
+
+
+def test_a_keep_term_is_measured_as_a_word_and_not_as_letters_inside_one():
+    """#550's `ms` row is held to whole words, because `Params` contains `ms`.
+
+    A keep list read as a substring makes every line that happens to contain the letters of a short unit owe
+    that unit: 参数 read as a translated `ms`, and twenty of the forty corpus ids containing `ms` were ordinary
+    words with the unit hiding inside them (`params`, `items`, `administrator`). The bound is letters rather
+    than `\b` for the opposite reason: an answer in another script glues the unit to its own wording
+    (`平均ms`), and `\\b` is a boundary against `\\w`, which counts 平 as a word character — so the boundary
+    would not see the one thing the row exists to keep.
+
+    The plural tail is the same problem in the other direction: the table holds `cookie` and `slug`, the copy
+    writes `cookies` and says "not a slug", and a plural that stopped the rule firing is where an answer
+    could most easily translate the term.
+    """
+    assert not author.check_pair("Params", "参数", ZH, msgid="Params").reasons
+    assert not author.check_pair("administrator", "管理员", ZH, msgid="administrator").reasons
+    reasons = author.check_pair("Avg latency (ms)", "平均延迟", ZH, msgid="Avg latency (ms)").reasons
+    assert any("terms to keep were translated: ms" in one for one in reasons), reasons
+    assert not author.check_pair("Avg latency (ms)", "平均延迟ms", ZH, msgid="Avg latency (ms)").reasons
+
+    slug = ("Roll a generated label into this box. Spaces, not a slug: this label is for people, not for "
+            "client configs.")
+    assert not author.check_pair(slug, "在此输入生成的名称。这里用的是显示名称而非 slug：它给人看，不给客户端配置用。",
+                                 ZH, msgid=slug).reasons
+    reasons = author.check_pair(slug, "在此输入生成的名称。这里用的是显示名称而非标识：它给人看，不给客户端配置用。",
+                                ZH, msgid=slug).reasons
+    assert any("terms to keep were translated: slug" in one for one in reasons), reasons
+    # A keep list decides the *credential* sense too, and only the word it holds: `cookie` stands, and the
+    # guide's `Never write` list is what stops a locale-wide keep from swallowing `token`, which is ruled per
+    # id instead (#533's decision 3).
+    assert not author.check_pair("The browser holds a session cookie.", "浏览器持有一个会话 cookie。", ZH,
+                                 msgid="The browser holds a session cookie.").reasons
+    reasons = author.check_pair("The browser holds a session cookie.", "浏览器持有一个会话浏览器标记。", ZH,
+                                msgid="The browser holds a session cookie.").reasons
+    assert any("cookie" in one for one in reasons), reasons
+
+
+def test_an_answer_in_another_script_may_not_leave_latin_the_locale_never_declared():
+    """#550's build: `每个请求的 token 数` translated the words that were asked and failed nothing.
+
+    The hole left by refusing the whole-line echo is one word wide. Both flourish rules walk ASCII words, so
+    a single surviving English word is invisible to them, and :func:`english_left_standing` fires only when
+    **every** word survives. Over ~1,100 entries that is a catalog quietly re-importing English one word at a
+    time with only a person's eyes between it and a reader — so the guide decides what is allowed, and a brief
+    with no guide is not held to one: Pirate clothes the English (#498) and its answers are Latin anyway.
+
+    The refusal names the four places a Latin word is permitted, because the fix for a word the reader pastes
+    is one row in `docs/terminology.md`, not another draw from the model.
+    """
+    reasons = author.check_pair("tokens per request", "每个请求的 token 数", ZH,
+                                msgid="tokens per request").reasons
+    assert any("in Latin" in one and "`token`" in one for one in reasons), reasons
+    assert any("docs/terminology.md" in one for one in reasons), reasons
+    assert not author.check_pair("An agent token authenticates the admin API.", "代理令牌用于对管理 API 鉴权。",
+                                 ZH, msgid="An agent token authenticates the admin API.").reasons
+
+    # A kept word and an unruled one sitting side by side: the distinction the rule exists to make.
+    assert not author.check_pair("OpenAI-compatible engines", "OpenAI 兼容的引擎", ZH,
+                                 msgid="OpenAI-compatible engines").reasons
+    reasons = author.check_pair("OpenAI-compatible engines", "OpenAI compatible 引擎", ZH,
+                                msgid="OpenAI-compatible engines").reasons
+    assert any("`compatible`" in one and "OpenAI" not in one for one in reasons), reasons
+
+    # What the *Kept shapes* table licenses where the word sits: a backquoted literal, a settings key, an
+    # address and a door path. Refusing these would ask a Chinese answer to mis-spell a string the reader pastes.
+    for source, written in (
+        ("Set `queue_full` to reject traffic", "设置 `queue_full` 以拒绝流量"),
+        ("engine_url is the address the router calls", "engine_url 是路由器调用的地址"),
+        ("Use https:// on the engine URL", "引擎 URL 请使用 https://"),
+        ("a /v1/messages client can route here", "/v1/messages 客户端可以路由到此服务器"),
+    ):
+        assert not author.check_pair(source, written, ZH, msgid=source).reasons, (source, written)
+
+    # #498's ruling, untouched: the same answer through a brief that names no guide.
+    assert not author.check_pair("tokens per request", "每个请求的 token 数", PIRATE).reasons
+
+
+def test_a_latin_unit_is_licensed_for_the_line_that_names_the_figure_a_ruled_header_names():
+    """#550 settled which lines keep the unit, and the licence is read from the rows that rule it.
+
+    `token` cannot be a locale-wide keep: it names a metered figure (`Total tokens`) and a credential
+    (`Agent tokens`), and one list can hold only one of those senses. The answer is per line — the unit stays
+    where the line **names a figure a Latin header names**, because that is the word the reader is looking at
+    in the column above the tooltip. That ruling is already the guide's data (输入 Tokens, 输出 Tokens,
+    总计 Tokens), so the licence is read from *Ruled entries* rather than from a second list that would drift
+    from the first: a tooltip that says "completion tokens" keeps `Tokens`, and the 64 corpus ids that name a
+    token without naming a ruled header say 令牌.
+    """
+    priced = "Dollars per million completion tokens for this model on this server."
+    assert not author.check_pair(priced, "该模型在此服务器上每百万输出 Token 的费用。", ZH, msgid=priced).reasons
+    combined = ("Prompt plus completion tokens. The cached slice is already inside the prompt total, so "
+                "nothing is counted twice.")
+    assert not author.check_pair(combined, "输入 Tokens 加输出 Tokens。缓存部分已包含在输入总量内，因此不会重复计数。",
+                                 ZH, msgid=combined).reasons
+    # The header itself, answered as the guide rules it, and the singular the English happened to write: the
+    # licence is about the unit, not the number of it or the case the row spelled it in.
+    assert not author.check_pair("Total tokens", "总计 Tokens", ZH, msgid="Total tokens").reasons
+    assert not author.check_pair("Time to first token", "首个 Token 时间", ZH, msgid="Time to first token").reasons
+    # And the licence is *this line's*: a line that names no ruled figure gets nothing from the header rows.
+    reasons = author.check_pair("How many tokens this key has routed.", "此密钥已路由的 token 数。", ZH,
+                                msgid="How many tokens this key has routed.").reasons
+    assert any("`token`" in one for one in reasons), reasons
+
+
+def test_a_declared_name_covers_the_string_the_reader_pastes_not_the_halves_of_it():
+    """`slug-id` and `zh-Hans` are one string each, and a word extractor sees two.
+
+    The strict rule reads words, so a declared name with a hyphen in it would license its first half and
+    refuse its second — which asks a correct answer to translate part of a string it wrote correctly. So a
+    declared name is measured as a span where it sits, exactly as the *Kept shapes* rules are, and the picker's
+    own tags and language names (#540) join the same list from the product's data.
+    """
+    guide = terminology.guide_for("zh-Hans")
+    assert author.latin_not_declared("Roll a slug", "生成 slug-id？", guide, frozenset({"slug-id"})) == ()
+    assert author.latin_not_declared("Roll a slug", "生成 slug-id？", guide, frozenset()) == ("slug", "id")
+    # A tag the picker itself offers needs nothing in a brief to be allowed, and the product's own two-word
+    # name is one entry in the keep list rather than two words a half-translated answer may split.
+    assert author.latin_not_declared("Switch language", "切换语言：pir", guide, frozenset()) == ()
+    assert not author.check_pair("LLM Router is a reverse proxy", "LLM Router 是反向代理", ZH,
+                                 msgid="LLM Router is a reverse proxy").reasons
 
 
 def test_a_committed_pair_is_checked_by_the_same_code_as_a_model_answer():
