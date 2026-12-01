@@ -131,13 +131,25 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | median | 中位数 | | universal |
 | capability | 能力 | 能力缺失 | [bailian-regions] |
 | memory | 内存 | 显存 | 显存 is GPU memory specifically [baidu-deploy] |
-| token | 令牌 | 词元 | #533 decision 3 **as ruled 2026-12-01**: the unit register only. 令牌 is the word in a sentence and for a credential; the ids that *name the metered figure* keep the Latin unit and are each ruled in *Ruled entries* below |
+| token | 令牌 | 词元 | #533 decision 3 **as ruled 2026-12-01**: the unit register only. 令牌 is the word in a sentence and for a credential; #550 settled the rest the same day — a line that *names a metered figure* this table's Latin headers name keeps that unit, which is what licenses `Tokens` in the prose tooltips that have no row of their own. The headers themselves are ruled per id in *Ruled entries*, because a locale-wide keep list cannot hold a word with two senses |
 | shadow | 影子 | 流量镜像 · 影子模式 | #533 decision 4b; 流量镜像 means mirrored traffic [istio-zh] |
 | pin / pinned | 固定 | 钉住 · 置顶 | #533 decision 4b; gloss with 会话保持 at first use |
 | slot | 空闲并发位 | 槽位 | #533 decision 4b |
 | drain | 排空 | 清空 | #533 decision 4b; [k8s-drain] writes 清空 for draining a *node*, another concept |
 | would-flip | 预计翻转 | | #533 decision 4b, one entry |
 | virtual profile | 虚拟档案 | 虚拟配置 | #533 decision 4b; 配置 collides with 设置 |
+| proxy / reverse proxy | 反向代理 | 代理 | what Aliyun and Tencent console copy prints; and 代理 is the word this guide already uses for **agent** (`Agent Tokens` → 代理令牌), so the two must not collide — #550 approved 2026-12-01 |
+| agent (the tunnel process) | 代理 | 客户端 | 31 ids say it; the guide already writes it in four ruled credential ids — #550 approved 2026-12-01 |
+| admin / administrator | 管理员 | 超级管理员 | 39 + 19 ids; 超级管理员 names a superuser role this product does not have — #550 approved 2026-12-01 |
+| profile | 档案 | 配置文件 | consistency with the ruling this file already carries: `Virtual` → 虚拟档案 — #550 approved 2026-12-01 |
+| virtual | 虚拟 | | 9 ids, and the header `Virtual` is already ruled — #550 approved 2026-12-01 |
+| completion (tokens) | 输出 | 补全 | this file already rules `Completion tokens` → 输出 Tokens, so a tooltip that says the same quantity has to use the same word — #550 approved 2026-12-01 |
+| cooldown | 冷却 | 降温 | 10 ids, all model-swap copy — #550 approved 2026-12-01 |
+| benchmark | 基准测试 | 跑分 | 1 id — #550 approved 2026-12-01 |
+| churn | 抖动 | 流失 | 1 id; 抖动 is what Chinese ops copy uses for flip-flopping — #550 approved 2026-12-01 |
+| ledger | 台账 | 账本 | 2 ids — #550 approved 2026-12-01 |
+| badge | 状态标签 | 徽章 | 3 ids; 徽章 is the literal gloss and not what the column holds — #550 approved 2026-12-01 |
+| tooltip | 工具提示 | 悬浮提示 | 1 id; 工具提示 is what Microsoft's zh-Hans UI docs print — #550 approved 2026-12-01 |
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
@@ -148,10 +160,23 @@ Identifiers and units, not prose: the whole target is the English, in the Englis
 what the author's keep-term rule reads on **every** line that uses the word, so a term listed here cannot
 also be translated — which is why a word with two senses cannot live here. `token` is that word: it names a
 metered figure (`Total tokens`) and a credential (`Your tokens`), and a locale-wide list can only rule one of
-them. #533's ruling (2026-12-01) is the unit register — 令牌 in a sentence and for a credential, the Latin
-unit only where the line *is* the figure's name — so `token` is ruled per id, in *Ruled entries*, and the
+them. #533's ruling (2026-12-01) is the unit register — 令牌 in a sentence and for a credential — and #550's
+answer settled the half that ruling left open: the Latin unit stays wherever the line **names the figure a
+Latin header names**, so a tooltip explaining the `Completion Tokens` column keeps `Tokens`, because that is
+the word the reader is looking at above it. That is why `token` is ruled per id, in *Ruled entries*, and the
 `Overrides` column is how the judge learns that a given id is exempt. A word joins this table only when no
 line in the corpus needs it translated.
+
+The table works in **two directions**, and `scripts/locale/author.py` enforces both (#550, which approved
+building the second one). A word here *must* stay whenever the English used it. And a Latin word an answer
+left standing that nothing licenses — not this table, not a *Kept shapes* rule, not a *Ruled entries* row,
+not a language tag, not the brief's `name_ids` — is refused: before that rule an answer that translated the
+sentence and kept one English word (`每个请求的 token 数` for `tokens per request`) failed nothing at all.
+The licence the *Ruled entries* carry is read **per line**, so no second list has to be kept in step with
+the first: a row ruling `Completion tokens` as 输出 Tokens licenses `Tokens` for every line that names that
+figure (`per million completion tokens` keeps it), and for no other line — which is what keeps `token` out
+of this table while the header and its tooltips still use it. A word the whole language should keep in
+Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 
 | Latin | Why |
 |---|---|
@@ -175,6 +200,20 @@ line in the corpus needs it translated.
 | `llama.cpp` | an engine name |
 | `vLLM` | an engine name |
 | `MLX` | an engine name |
+| `ms` | a unit symbol on compact headers (`Queue / TTFT / Latency avg (ms)`); this table already keeps `Tok/s` and `TTFT` for the same reason — #550 approved 2026-12-01 |
+| `UTC` | `From (UTC)`, `To (UTC)`, and a clock readers compare against the ledger's own rows; #549's fix keeps the zone with the time it names — #550 approved 2026-12-01 |
+| `JavaScript` | a product name, in four tooltips that say the browser runs it — #550 approved 2026-12-01 |
+| `OpenCode` | a product name — #550 approved 2026-12-01 |
+| `Docker` | a product name, in the text that explains the tunnel command — #550 approved 2026-12-01 |
+| `CIDR` | a notation the operator types back into a box — #550 approved 2026-12-01 |
+| `cookie` | browser state the UI names, and Chinese console copy writes Cookie in Latin — #550 approved 2026-12-01, the row offered for editing and kept |
+| `slug` | the string clients address a server by, which the reader types, not reads — #550 approved 2026-12-01, the row offered for editing and kept |
+| `NAT` | [aliyun-nat] names its own product NAT 网关 and keeps the abbreviation in the page title; 网络地址转换 is the expansion a textbook writes, not a console |
+| `REST` | [aliyun-rest] writes REST API through its Chinese docs, as its API-gateway pages do throughout; the sentence around it is translated, as with `OpenAI` |
+| `oMLX` | an engine name, kept like `MLX`, `vLLM` and `LM Studio`; the corpus names it beside them |
+| `Strata` | an engine name, in the same list as those four on the landing page and in the code that probes it |
+| `Responses` | the API shape's own name (`/v1/responses`): the reader meets it in a path, an SDK and a request log, so a translated label would not match what they search for |
+| `Mtok` | the per-million-token unit on a compact price header (`Cost cached in ($/Mtok)`); the same reason this table keeps `Tok/s` |
 
 ### Kept shapes
 
@@ -427,6 +466,8 @@ The tag each *Why* column cites. Full research write-up with the terms the corpu
 [aliyun-endpoint]: https://help.aliyun.com/zh/oss/user-guide/regions-and-endpoints
 [aliyun-fault]: https://help.aliyun.com/zh/redis/support/impact-of-data-shard-failure-on-request-success-rate
 [aliyun-slb]: https://help.aliyun.com/zh/slb/application-load-balancer/configure-session-persistence-1
+[aliyun-nat]: https://help.aliyun.com/zh/nat-gateway/product-overview/what-is-nat-gateway
+[aliyun-rest]: https://help.aliyun.com/zh/api-gateway/cloud-native-api-gateway/user-guide/manage-rest-apis
 [tencent-failover]: https://cloud.tencent.com/document/product/236/101880
 [huawei-dli]: https://support.huaweicloud.com/usermanual-dli/dli_01_0506.html
 [huawei-maas]: https://support.huaweicloud.com/model-call-maas/model-call-014.html
