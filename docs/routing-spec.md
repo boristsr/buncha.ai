@@ -505,7 +505,7 @@ prefix saved, under a gate configured never to refuse anything.
 ### SPEC-H4 — the machine that serves is the machine that is asked
 
 **Rule.** [SPEC-H4](routing-principles.md).
-**Status:** implemented (#531, 2026-12-01). Was contradicted by #497's fleet award: the acting gate was asked
+**Status:** implemented (#531, 2026-12-01; its record half built by #532 the same day). Was contradicted by #497's fleet award: the acting gate was asked
 of the candidate the walk stepped up to, and a slot granted by another machine never re-asked it.
 **Today.** `proxy/router.py`'s `_residency_hold_for(asked, …)` takes the machine as an argument, and the acting
 path asks it twice: once of the candidate it queued against, and — downstream of `fleet_award_rehome` — of the
@@ -516,17 +516,32 @@ place worth having while the hold is owed. `rehome_asks` bounds the correction t
 a `queue_full` on the re-entry is #314's hop to the next candidate, and a hop with no ask left logs
 `fleet_award_residency_unasked` rather than serving unasked in silence. Both waits sum into
 `residency_wait_ms` and `queue_wait_ms`; the bound and decline columns describe the machine that answered last.
+Since #532 the row also names **the machine each ask was about**: `residency_asked_server_id` is the box the
+candidate walk queued against and priced its wait against, `residency_reask_server_id` the box the award granted
+from, both NULL exactly where that question was never asked (#66), both bare ids withheld from another account's
+row like the pin's and the chain re-home's (#206). `residency_reask_server_id` being non-NULL is also the ledger's
+only record that a dispatch was moved by the fleet award at all — until now that fact existed only as the
+`fleet_award_rehome` log line, which is how #531 was found by reading a ledger by hand. What the pair does **not**
+do is split the summed wait: the pre-queue hold at box A is not removed by #531's correction, and whether
+`residency_wait_ms` should become its two terms is the half of #532 still open.
 The residency switches are the only switches this obeys — #532 ruled against a new knob and against Shape 2
 (the award refusing to move a residency-eligible request), which stays open on #499.
 **Proves it.** **Witness:** `tests/test_residency_profile_rehome.py::test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there`
 — a two-box rig (one residency-enabled, one not) in which a pool turn is admitted against the non-residency
 box and granted the residency box's freed slot; the moved row is asked (`residency_wait_ms` > 0,
-`residency_wait_bound` `grace`, `residency_declined_by` NULL), the router logs the re-home and the requeue, and
-the box's resident turn ends before the moved turn begins. The file's two controls hold the direct
-`server/model` spelling and the pool-listed-first case against the same ruling. It is a witness, not a design
-read: it proves the moved dispatch is asked, not what a hold moved twice is worth under real traffic.
-`scripts/queue_guard.py` carries no SPEC-H4 check yet; the live signal today is `residency_wait_ms` being NULL
-on rows whose `server_id` is a residency-enabled machine.
+`residency_wait_bound` `grace`, `residency_declined_by` NULL, `residency_reask_server_id` naming the box that
+served), the router logs the re-home and the requeue, and the box's resident turn ends before the moved turn
+begins. The file's two controls hold the direct `server/model` spelling and the pool-listed-first case against
+the same ruling, and each names the machine its hold was priced against rather than leaving the wait anonymous.
+A fourth witness, `test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box`, puts residency on **both**
+boxes and records the shape #532 exists to count: the caller is held at the box it parked at, the award hands it
+a slot elsewhere, and the row names both boxes so the wasted half is countable instead of invisible. All four are
+witnesses, not design reads: they prove the moved dispatch is asked and recorded, not what a hold moved twice is
+worth under real traffic.
+`scripts/queue_guard.py` carries no SPEC-H4 check yet (#541). The live signal for the never-asked half is
+`residency_wait_ms` being NULL on rows whose `server_id` is a residency-enabled machine; the signal for the half
+#531's correction cannot remove — a hold paid for a box the request never served — is
+`residency_asked_server_id` differing from `server_id`, which is the column #532 was built to make countable.
 
 ## Fairness over one warm machine
 

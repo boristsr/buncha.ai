@@ -797,6 +797,25 @@ class RequestLog(SQLModel, table=True):
     residency_declined_by: str | None = None
     residency_wait_bound: str | None = None
     residency_pair_waiters: int | None = None
+    # Which machine each residency wait was priced against (#532's record half, ruled 2026-12-01, built
+    # on #531's path). The acting gate is asked **per candidate**, and SPEC-Q1's fleet award (#497) can
+    # hand the slot to a machine other than the one the walk asked — so a row that shows a hold paid has
+    # to name the machine that hold was priced against, or seconds spent defending a box the request never
+    # used read identical to seconds spent defending the box it served on.
+    # `residency_asked_server_id` is the machine the gate was asked about on the candidate walk: the box
+    # this request queued against, and the box its wait was priced against before the queue.
+    # `residency_reask_server_id` is the machine it was asked about afterwards, after the award moved the
+    # request (#531's correction) — which also makes it the ledger's only record that a dispatch was moved
+    # by the fleet award at all, a fact this build otherwise only logs (`fleet_award_rehome`).
+    # Both are NULL exactly where that question was never asked (#66), like the five columns above, and a
+    # row whose first id is not `server_id` is the shape #532 asked to be able to count: a hold paid for a
+    # machine the request did not serve. Bare ids with no foreign key, as `flip_pinned_server_id` and
+    # `chain_rehome_server_id` below are: the row outlives the machine, and an instrument column must not
+    # become a link a server removal has to maintain (#206). What neither id can do is split
+    # `residency_wait_ms` between the two asks — the total is a sum by #531's ruling, and whether it should
+    # become two columns is the half of #532 still open.
+    residency_asked_server_id: int | None = None
+    residency_reask_server_id: int | None = None
     # Pin displacement shadow (#352), recorded at the dispatch boundary and never acted on: whether
     # holding this request on its pinned server is worth its cache, in the vocabulary
     # `routing/displacement` defines (`displaced` / `cooldown` / `load` / `no_alt` / `chain`).

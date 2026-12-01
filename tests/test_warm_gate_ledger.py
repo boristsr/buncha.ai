@@ -15,7 +15,10 @@ The file has since become where the ledger's **column migrations** are pinned: t
 names whichever revision is head today, and #446's two residency columns (`residency_wait_bound`,
 `residency_pair_waiters`) are held to the same discipline as the gate window above — nullable with no
 default, a batch ALTER an older row survives as NULL through, and the same `0`-against-NULL difference
-carried into the admin listing that `scripts/queue_guard.py` reads its SPEC-H1 verdict from.
+carried into the admin listing that `scripts/queue_guard.py` reads its SPEC-H1 verdict from. #532's two
+residency machine ids (`residency_asked_server_id`, `residency_reask_server_id`) join them, with one ruling
+of their own: a machine id on a ledger row is a bare integer with no foreign key, so it keeps naming a box
+a later removal has taken out of the table (#206).
 """
 from __future__ import annotations
 
@@ -39,7 +42,7 @@ from llm_router import models
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ClientKey, RequestLog, User, utcnow
+from llm_router.models import ClientKey, ConnectMode, RequestLog, Server, User, utcnow
 from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -203,15 +206,25 @@ HOLD_BOUND_REVISION_FILE = "e8b3d5a1c9f4_residency_wait_bound_columns.py"
 # not a third answer for a row that either came from the engine or did not, and every row this router had
 # ever written came from the engine's own list. Discovery rewrites it on every cycle.
 MODEL_PROVENANCE_REVISION = "e5b7d3a9c4f2"
-HEAD_REVISION = MODEL_PROVENANCE_REVISION
+# #532's two nullable `requestlog` columns — `residency_asked_server_id`, `residency_reask_server_id`. They
+# answer the question #531's fix left unanswered: a residency hold is priced against **one** machine, but the
+# acting gate is asked per candidate and SPEC-Q1's fleet award (#497) lets a different machine hand out the
+# slot, so `residency_wait_ms` alone cannot say whether those seconds defended the box that served the request
+# or one it walked away from. Each id is NULL exactly where that question was never asked (#66), and each is a
+# bare integer with no foreign key for the same reason `flip_pinned_server_id` and `chain_rehome_server_id`
+# are: the row outlives the machine, and an instrument column must not become a link a server removal has to
+# maintain (#206).
+RESIDENCY_ASKED_REVISION = "c9d5e7b1a3f6"
+RESIDENCY_ASKED_REVISION_FILE = "c9d5e7b1a3f6_residency_asked_server_columns.py"
+HEAD_REVISION = RESIDENCY_ASKED_REVISION
 
 
-def _login(client: TestClient) -> None:
+def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
     client.get("/login")
     token = client.cookies.get("lr_csrf")
     r = client.post(
         "/login",
-        data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        data={"username": username, "password": password, "csrf_token": token},
         follow_redirects=False,
     )
     assert r.status_code == 303
@@ -370,6 +383,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#446's residency bound columns did not extend #513's revision"
     assert revisions[MODEL_PROVENANCE_REVISION] == HOLD_BOUND_REVISION, \
         "#523's provenance column did not extend #446's revision"
+    assert revisions[RESIDENCY_ASKED_REVISION] == MODEL_PROVENANCE_REVISION, \
+        "#532's residency attribution columns did not extend #523's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
@@ -492,6 +507,87 @@ def test_a_database_written_before_the_residency_columns_upgrades_to_rows_that_r
     engine.dispose()
 
 
+# --------------------------------------------------------------------------- #532's two attribution columns
+def test_the_residency_attribution_columns_are_nullable_with_no_default():
+    """"Never asked about any machine" and "asked about a machine that owes nothing" stay two facts (#66).
+
+    The shape that decides whether these columns are readable at all is the pair, not either id on its own:
+    a row with a residency wait and no `residency_asked_server_id` was written by a router that predates the
+    record, and a row with a `residency_reask_server_id` was moved by SPEC-Q1's fleet award. A default of `0`
+    would name a machine (id 0, no such server) on every row residency never consulted, which is the opposite
+    of what the pair is for.
+
+    The bare-id half is the other ruling these columns inherit: no foreign key, because the row has to outlive
+    the machine it names — a hold priced against a box a later removal deletes must still say which box it
+    was, exactly as `chain_rehome_server_id` and `flip_pinned_server_id` do (#206).
+    """
+    for name in ("residency_asked_server_id", "residency_reask_server_id"):
+        column = models.RequestLog.__table__.columns[name]
+        assert column.nullable is True, name
+        assert column.default is None and column.server_default is None, name
+        assert not column.foreign_keys, f"{name} must stay a bare id, not a link a server removal maintains"
+
+
+def test_a_database_written_before_the_attribution_columns_upgrades_to_rows_that_read_null(tmp_path):
+    """Round trip on #532's own operation: a `requestlog` that has #446's columns but not these two.
+
+    The old rows must come back as "no machine was recorded", not as machine 0, and a new row must be able to
+    name the two machines separately — including the shape #532 exists to count, where the machine the hold was
+    priced against is not the machine that served.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "residency_asked_migration", os.path.join(VERSIONS_DIR, RESIDENCY_ASKED_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'attribution-ledger.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("server_id", Integer, nullable=True),
+        Column("residency_wait_ms", Integer, nullable=True),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(id=1, model_requested="old/row", status=200,
+                                            server_id=4, residency_wait_ms=2_700))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("requestlog")}
+        for name in ("residency_asked_server_id", "residency_reask_server_id"):
+            assert name in columns, f"{name} missing after the migration"
+            assert columns[name]["nullable"] is True, f"{name} is NOT NULL"
+        # No foreign key on either, checked the way a schema inspection reports them: the row has to keep
+        # naming a machine that a later removal takes out of the table (#206).
+        linked = {fk["constrained_columns"][0] for fk in inspect(engine).get_foreign_keys("requestlog")}
+        assert not ({"residency_asked_server_id", "residency_reask_server_id"} & linked), \
+            f"a residency attribution column gained a foreign key: {linked}"
+        row = conn.execute(sa.text(
+            "SELECT residency_asked_server_id, residency_reask_server_id FROM requestlog WHERE id = 1"
+        )).one()
+        assert row == (None, None), f"an older row read as a machine it never named: {row}"
+        # The moved dispatch: parked and held at 9, served by 4, and both facts on the row.
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, server_id, residency_wait_ms,"
+            " residency_asked_server_id, residency_reask_server_id)"
+            " VALUES (2, 'moved/row', 200, 4, 3_100, 9, 4)"
+        ))
+        conn.commit()
+        assert conn.execute(sa.text(
+            "SELECT residency_asked_server_id, residency_reask_server_id FROM requestlog WHERE id = 2"
+        )).one() == (9, 4), "a hold priced against a box other than the serving one is not recorded as such"
+    engine.dispose()
+
+
 # --------------------------------------------------------------------------- the surfaces that read it
 def _seed_hold_rows() -> dict[str, str]:
     """Three rows under one dedicated key, in the three shapes #446 could not tell apart before it.
@@ -506,6 +602,14 @@ def _seed_hold_rows() -> dict[str, str]:
 
     The three share every other timing column so the only differences between the rendered rows are the
     two new ones.
+
+    Since #532 each row also names the machine its residency verdicts are about, because that is the fact
+    `residency_wait_ms` could not carry: the `alone` row is the ordinary shape, held at the box its own
+    candidate walk chose, and the `contended` row is the shape #532 was opened to count — held at one box and
+    then granted a slot by another, so the machine its seconds were spent predicting is not the machine that
+    served it. The `unasked` row names neither. The ids are literals rather than real `server` rows on purpose:
+    the ledger keeps a bare id precisely so a row can outlive and still name a machine that is no longer in the
+    table (#206).
     """
     tag = uuid.uuid4().hex[:10]
     models_by_shape = {
@@ -517,6 +621,12 @@ def _seed_hold_rows() -> dict[str, str]:
         "unasked": (None, None, None),
         "alone": (63_000, "grace", 0),
         "contended": (300_000, "hold-cap", 3),
+    }
+    # (asked, re-asked): the two machines this row's residency answers describe.
+    machines = {
+        "unasked": (None, None),
+        "alone": (41_001, None),
+        "contended": (41_001, 41_002),
     }
 
     async def _go() -> None:
@@ -549,12 +659,14 @@ def _seed_hold_rows() -> dict[str, str]:
                 "latency_ms": 222, "ttft_ms": 11, "queue_wait_ms": 5,
             }
             for shape, (wait_ms, bound, waiters) in shapes.items():
+                asked, reasked = machines[shape]
                 session.add(RequestLog(
                     ts=utcnow(), model_requested=models_by_shape[shape],
                     model_resolved=models_by_shape[shape],
                     prompt_tokens=1, completion_tokens=1,
                     residency_wait_ms=wait_ms, residency_wait_bound=bound,
                     residency_pair_waiters=waiters,
+                    residency_asked_server_id=asked, residency_reask_server_id=reasked,
                     **common,
                 ))
             await session.commit()
@@ -625,3 +737,98 @@ def test_the_requests_listing_keeps_which_bound_ran_apart_from_who_was_waiting()
     assert by_model[rows["unasked"]]["residency_wait_ms"] is None
     assert (by_model[rows["alone"]]["residency_wait_ms"],
             by_model[rows["contended"]]["residency_wait_ms"]) == (63_000, 300_000)
+
+
+def test_the_requests_listing_names_the_machine_each_residency_hold_was_priced_against():
+    """#532's record has to survive the read, or the guard cannot count it.
+
+    `scripts/queue_guard.py`'s SPEC-H4 live check is a window scan over these fields, so the shape that matters
+    is the difference between the two attributed rows: `alone` names one machine and no second ask, `contended`
+    names the box its wait was priced against *and* the box that granted the slot. The pair is the whole point —
+    a wait with no machine on the row is exactly the reading #531 left open, and a listing that dropped the ids
+    would leave that gap countable only from log lines.
+    """
+    rows = _seed_hold_rows()
+    with TestClient(app) as c:
+        _login(c)
+        payload = c.get("/admin/api/v1/analytics/requests?window=1&limit=500").json()
+
+    by_model = {row["model"]: row for row in payload}
+    assert (by_model[rows["unasked"]]["residency_asked_server_id"],
+            by_model[rows["unasked"]]["residency_reask_server_id"]) == (None, None), (
+        "a row residency never consulted arrived naming a machine it was never asked about"
+    )
+    assert (by_model[rows["alone"]]["residency_asked_server_id"],
+            by_model[rows["alone"]]["residency_reask_server_id"]) == (41_001, None), (
+        "the ordinary shape lost its machine, or invented a second ask it never made"
+    )
+    moved = by_model[rows["contended"]]
+    assert (moved["residency_asked_server_id"], moved["residency_reask_server_id"]) == (41_001, 41_002), (
+        "the moved dispatch lost the pair #532 exists to record"
+    )
+    assert moved["residency_asked_server_id"] != moved["residency_reask_server_id"], (
+        "the two asks collapsed onto one machine, so a hold priced against a box the request did not serve "
+        "is not distinguishable from one that defended the box it served on"
+    )
+
+
+def test_the_listing_withholds_a_strangers_residency_machines_and_keeps_the_wait():
+    """Which box a stranger's conversation was defending is that account's map, not the machine owner's (#206).
+
+    The viewer here is the owner of the box the traffic ran on, not an admin: an admin audits the whole ledger,
+    while an operator sees a stranger's load on their own machine — the waits, the bound, the machine that
+    served — and nothing of that stranger's routing map. `residency_asked_server_id` and
+    `residency_reask_server_id` name machines the viewer has no claim on, so they are withheld exactly as
+    `flip_pinned_server_id` and `chain_rehome_server_id` are.
+    """
+    tag = uuid.uuid4().hex[:10]
+
+    async def _seed_foreign_rows() -> dict[str, object]:
+        async with get_session_factory()() as s:
+            owner = User(username=f"hold-owner-{tag}", password_hash=hash_password("holdpass123"),
+                         is_admin=False, is_active=True)
+            theirs = User(username=f"hold-stranger-{tag}", password_hash=hash_password("holdpass123"),
+                          is_admin=False, is_active=True)
+            s.add_all([owner, theirs])
+            await s.commit()
+            await s.refresh(owner)
+            await s.refresh(theirs)
+            machine = Server(owner_id=owner.id, name=f"hold-owned-{tag}",
+                             connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:59995")
+            s.add(machine)
+            await s.commit()
+            await s.refresh(machine)
+            common = {
+                "server_id": machine.id, "status": 200, "latency_ms": 300, "queue_wait_ms": 800,
+                "residency_wait_ms": 1_400, "residency_wait_bound": "grace", "residency_pair_waiters": 0,
+                "residency_asked_server_id": machine.id, "residency_reask_server_id": machine.id,
+            }
+            s.add(RequestLog(ts=utcnow(), user_id=owner.id, model_requested=f"hold-mine-{tag}", **common))
+            s.add(RequestLog(ts=utcnow(), user_id=theirs.id, model_requested=f"hold-foreign-{tag}", **common))
+            await s.commit()
+            return {"owner_name": owner.username, "machine_id": machine.id,
+                    "stranger_name": theirs.username}
+
+    seed = asyncio.run(_seed_foreign_rows())
+    with TestClient(app) as c:
+        _login(c, seed["owner_name"], "holdpass123")
+        payload = c.get("/admin/api/v1/analytics/requests?window=1&limit=500").json()
+
+    by_model = {row["model"]: row for row in payload}
+    assert {f"hold-mine-{tag}", f"hold-foreign-{tag}"} <= set(by_model), \
+        "the box owner could not see the traffic that ran on their own machine"
+    # The owner's own held row on their own box: both ids, because it is their map.
+    mine = by_model[f"hold-mine-{tag}"]
+    assert mine["masked"] is False
+    assert (mine["residency_asked_server_id"], mine["residency_reask_server_id"]) == (
+        seed["machine_id"], seed["machine_id"],
+    )
+    # Another account's row on the same box: the wait and its bound describe this router's own admission
+    # decision on the machine the viewer owns, so they stay; the machines that decision was about do not.
+    foreign = by_model[f"hold-foreign-{tag}"]
+    assert foreign["masked"] is True and foreign["username"] != seed["stranger_name"]
+    assert foreign["server_id"] == seed["machine_id"], "the viewer lost their own machine"
+    assert (foreign["residency_wait_ms"], foreign["residency_wait_bound"]) == (1_400, "grace")
+    assert foreign["residency_asked_server_id"] is None, "a stranger's residency machine was published"
+    assert foreign["residency_reask_server_id"] is None, "a stranger's residency machine was published"
+    assert seed["stranger_name"] not in str(payload)

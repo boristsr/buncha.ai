@@ -30,7 +30,8 @@ asked of the machine that serves. The ruling this file holds the two spellings a
 maintainer's: *whether you are using a virtual pool or a full machine name and model, it shouldn't
 matter. The residency hold should work as expected on both.*
 
-Three tests, same contention, same landing machine — only the spelling and the pool's order change:
+Four tests, same contention, same landing machine — only the spelling, the pool's order, and which boxes
+have residency enabled change:
 
 * `test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there` — the report's path, now
   ruled: asked of the box that serves, held for its pair, and the box never begins the moved turn while
@@ -39,6 +40,10 @@ Three tests, same contention, same landing machine — only the spelling and the
 * `test_the_same_pool_lists_the_residency_box_first_and_the_hold_is_asked` — the discriminator: before
   #531 the pool's order decided which machine was ever asked, which is why the live NULLs were a property
   of a pool's order rather than evidence about the residency rule itself.
+* `test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box` — #532's record half, on the shape
+  #531's fix does **not** remove: with residency on both boxes the walk's ask was correctly made about the
+  wrong one, the caller paid a hold priced against the box it parked at, and the fleet award then handed it
+  a slot elsewhere. The row now names both machines, so that wasted half is countable instead of invisible.
 """
 
 from __future__ import annotations
@@ -243,9 +248,9 @@ async def _profile_turn(fleet, *, profile_model: str, chain: str):
     return resp, row
 
 
-def _rig(servers_first: str = "gatey") -> dict:
+def _rig(servers_first: str = "gatey", gatey_residency: bool = False) -> dict:
     specs = {
-        "gatey": ServerSpec(name="gatey", engine="gatey", max_concurrent=1, residency_enabled=False),
+        "gatey": ServerSpec(name="gatey", engine="gatey", max_concurrent=1, residency_enabled=gatey_residency),
         "resid": ServerSpec(name="resid", engine="resid", max_concurrent=1, residency_enabled=True),
     }
     order = [specs["gatey"], specs["resid"]] if servers_first == "gatey" else [specs["resid"], specs["gatey"]]
@@ -317,6 +322,19 @@ async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_th
             "#446's count is missing from the moved dispatch's answer, so the bound on this wait has "
             "no contention figure beside it"
         )
+        # #532's two ids, on the row #531 moved. `gatey` was never asked — residency is off there, so the
+        # walk's queue produced no residency answer at all and the column stays NULL rather than naming a
+        # machine that was consulted (#66). The re-ask's machine is the residency box, and it is the same
+        # box `server_id` names: after #531 the hold on this row is priced against the box that served it.
+        assert row.residency_asked_server_id is None, (
+            f"the row names {row.residency_asked_server_id} as a machine its residency verdict is about, "
+            "but the walk queued on a box with residency off, where no question was asked"
+        )
+        assert row.residency_reask_server_id == fleet.server_ids["resid"], (
+            "the re-ask's machine is not on the row, so a moved dispatch still cannot say which box its "
+            f"hold was priced against (asked={row.residency_asked_server_id}, "
+            f"reask={row.residency_reask_server_id}, served={row.server_id})"
+        )
         assert row.shadow_conv_eligible is True, (
             "the shadow did not say this caller owed a hold, so there is nothing here to compare the "
             "acting verdict against"
@@ -386,6 +404,16 @@ async def test_the_same_ask_spelled_for_one_server_is_asked_and_held():
             f"declined_by={row.residency_declined_by}): the resident's turn was not in flight, so the "
             "rig is not holding the pair it claims to"
         )
+        # The direct spelling queues on the box it is served by, so one id is enough and the second never
+        # appears: this is the shape every residency row should have, and what the moved row above shows is
+        # a deviation from it, not a different rule.
+        assert row.residency_asked_server_id == fleet.server_ids["resid"], (
+            "the direct spelling's hold is not attributed to the machine it queued against "
+            f"(asked={row.residency_asked_server_id}, served={row.server_id})"
+        )
+        assert row.residency_reask_server_id is None, (
+            "a request the fleet award never moved reports a second residency machine it was never asked about"
+        )
 
 
 async def test_the_same_pool_lists_the_residency_box_first_and_the_hold_is_asked():
@@ -410,4 +438,83 @@ async def test_the_same_pool_lists_the_residency_box_first_and_the_hold_is_asked
         assert row.residency_wait_ms is not None, (
             "the acting gate was skipped even with the residency box listed first, so the defect is "
             "not the pool order and this file's diagnosis is wrong"
+        )
+        # The pool lists the residency box first, so the walk's own ask is about the box that serves and
+        # one id covers the row: no second machine was ever consulted (#532).
+        assert row.residency_asked_server_id == fleet.server_ids["resid"], (
+            f"the hold on this row is attributed to {row.residency_asked_server_id}, not to the box the "
+            "pool put first and the request was served by"
+        )
+        assert row.residency_reask_server_id is None, (
+            "a dispatch the fleet award never moved reports a second residency machine"
+        )
+
+
+async def test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box():
+    """#532's record: a row whose wait was priced against a box it did not serve now says so.
+
+    This is the shape the two columns exist to make countable, and it is *not* #531's bug: residency is
+    enabled on **both** boxes here, so the walk's ask was correctly made, of the machine that candidate
+    was. It happened to be the wrong machine. The caller queued at `gatey`, paid a hold priced against
+    `gatey`'s resident conversation, and was then granted the slot `resid` freed — SPEC-Q1 makes the
+    award fleet-wide and `scheduler.py`'s `_stand_owed` binds a stand to the machine it was priced
+    against, so a stand owed to `gatey` does not stop `resid` awarding that waiter mid-hold.
+
+    Before #532 a row like this read exactly like a well-behaved one: `residency_wait_ms` above zero, a
+    bound named, the serving box named by `server_id`. What it was actually reporting was seconds spent
+    predicting a machine the request then walked away from, and nothing in the row could tell the two
+    apart. `residency_asked_server_id` is the difference: it names the parking box, and this row is the
+    count #532 was opened to allow (`asked != server_id`).
+
+    The pre-ask's wait is *not* removed by #531's correction and this test does not pretend otherwise:
+    `residency_wait_ms` is the sum of both asks by that ruling, so the row reports what the caller really
+    waited and the two ids say what was summed. Whether the sum should become two columns is the half of
+    #532 still open.
+    """
+    async with sim_fleet(**_rig(gatey_residency=True)) as fleet:
+        profile = f"pool-{fleet.uid}"
+        await _seed_profile(ADMIN, profile, [fleet.model("shared")])
+        profile_model = f"{ADMIN}/{profile}"
+
+        first = await _ask(fleet, "agent", fleet.direct_model("resid", "shared"), chain="owner", turn=1, history=True)
+        assert first.status_code == 200
+        assert (await fleet.wait_rows(1))[0].server_id == fleet.server_ids["resid"]
+
+        resp, row = await _profile_turn(fleet, profile_model=profile_model, chain="victim")
+
+        assert resp.status_code == 200, await resp.aread()
+        assert row.server_id == fleet.server_ids["resid"], (
+            "the fleet award did not move this request, so the row is not the shape under test"
+        )
+        assert row.residency_wait_ms is not None and row.residency_wait_ms > 0, (
+            f"no residency wait was imposed on either ask (wait={row.residency_wait_ms}, "
+            f"declined_by={row.residency_declined_by}), so there is nothing here to attribute"
+        )
+        # The whole point of the column: the wait this caller paid was priced against the box it parked
+        # at, and that is not the box that answered it.
+        assert row.residency_asked_server_id == fleet.server_ids["gatey"], (
+            "the pre-queue ask is not attributed to the machine this request queued against "
+            f"(asked={row.residency_asked_server_id}, served={row.server_id})"
+        )
+        assert row.residency_asked_server_id != row.server_id, (
+            "a hold priced against a machine the request never served is still indistinguishable from a "
+            f"hold that defended the serving box (asked={row.residency_asked_server_id}, "
+            f"served={row.server_id}) — #532's record is not being written"
+        )
+        # #531's correction ran afterwards, so the serving box was asked too and names itself as such.
+        assert row.residency_reask_server_id == fleet.server_ids["resid"], (
+            "the second ask is missing from the row, so the sum in `residency_wait_ms` still has no "
+            "second term to read it against"
+        )
+        # `queue_wait_ms` reads 0 on this row and that is not a contradiction: #211's windows are windows on a
+        # *slot*, and the wait this caller paid was a residency hold, already booked in `residency_wait_ms`.
+        # With residency on both boxes the caller kept its place in the line through the hold, so it met the
+        # granted slot with no slot wait left. The residency column is what carries the cost here — which is
+        # exactly why the machine those seconds were spent on has to be on the row.
+        assert row.residency_wait_bound in {"turn", "window", "grace", "hold-cap"}, (
+            f"the wait was bounded by {row.residency_wait_bound!r}, which is not one of #446's four rules"
+        )
+        assert row.residency_pair_waiters is not None, (
+            "the answer's contention count is missing, so the row cannot say whether anybody was waiting "
+            "behind the pair this caller was made to defend"
         )

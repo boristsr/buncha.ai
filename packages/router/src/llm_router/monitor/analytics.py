@@ -2862,6 +2862,14 @@ def _request_row(
         # could not price. NULL means residency never asked; 0 on the count is an answer (#66).
         "residency_wait_bound": log.residency_wait_bound,
         "residency_pair_waiters": log.residency_pair_waiters,
+        # #532: which machine each answer above was about — the box this request's candidate walk queued
+        # against, and the box the fleet award handed its slot from after it moved the request (#531). They
+        # are what makes a residency wait attributable: `residency_wait_ms` alone cannot say whether those
+        # seconds defended the machine that served or one the request walked away from. Both name a machine
+        # in the caller's routing map, so on another account's row they are withheld exactly as the pin's
+        # and the chain re-home's are (#206). NULL means that question was never asked (#66).
+        "residency_asked_server_id": None if pinned_masked else log.residency_asked_server_id,
+        "residency_reask_server_id": None if pinned_masked else log.residency_reask_server_id,
         "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
         # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
         # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

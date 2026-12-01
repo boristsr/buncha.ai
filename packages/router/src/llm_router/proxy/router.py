@@ -607,6 +607,15 @@ class _Ctx:
     residency_declined_by: str | None = None
     residency_wait_bound: str | None = None
     residency_pair_waiters: int | None = None
+    # #532's record half: which machine each of those asks was about. The gate is asked per candidate, and
+    # SPEC-Q1's fleet award can grant the slot elsewhere, so `residency_wait_ms` on its own cannot say
+    # whether the seconds defended the box that served or one the request walked away from.
+    # `residency_asked_server_id` is the machine asked on the candidate walk (the box this attempt queued
+    # against); `residency_reask_server_id` is the machine asked after the award moved the request (#531),
+    # and its being non-NULL is also the record that this dispatch was moved at all. None where that
+    # question was never asked, like the five above (#66).
+    residency_asked_server_id: int | None = None
+    residency_reask_server_id: int | None = None
     # #352 shadow displacement verdict for this attempt, evaluated at the same dispatch boundary as
     # the residency shadow above and for the same reason: the answer rides the log row and changes
     # nothing. All three stay None when no question was asked (shadow off, no pin, or the pinned
@@ -839,6 +848,14 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "shadow_saved_ms": ctx.shadow_saved_ms, "shadow_interrupt_id": ctx.shadow_interrupt_id,
         "residency_wait_ms": ctx.residency_wait_ms, "residency_saved_ms": ctx.residency_saved_ms,
         "residency_declined_by": ctx.residency_declined_by,
+        # #532: which machine each of this row's residency answers was about. `residency_asked_server_id`
+        # is the box the candidate walk queued against, `residency_reask_server_id` the box the fleet award
+        # handed the slot from after it moved this request (#531), non-NULL only when that second question
+        # was actually asked. Read against `server_id`: the first id equal to it means the hold defended the
+        # machine that served, different means the caller paid for a box it never used. Bare ids, no foreign
+        # key, masked like the pin's and the chain's (#206). NULL where that question was never asked (#66).
+        "residency_asked_server_id": ctx.residency_asked_server_id,
+        "residency_reask_server_id": ctx.residency_reask_server_id,
         # #352: the displacement counterfactual for this dispatch — why holding the pin was or was
         # not worth its cache, which machine the pin named, and what a rebuild there would cost. The
         # wait a flip would have removed is this row's own `queue_wait_ms`, so the two halves of the
@@ -2829,6 +2846,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         ctx.residency_declined_by = None
         ctx.residency_wait_bound = None
         ctx.residency_pair_waiters = None
+        # #532: the two machine ids above are answers about specific machines, so they are cleared with
+        # the verdicts they belong to. A row that inherits a passed-over candidate's id would name a box
+        # this request never queued against (#66).
+        ctx.residency_asked_server_id = None
+        ctx.residency_reask_server_id = None
         if route_gaps.has(ch.server.id, engine_path):
             # #233: this engine has already answered "no such route" for this path, and the answer is
             # remembered in memory. Skipping it before the slot is grabbed costs no queue time, no
@@ -2949,7 +2971,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         arrival_at = time.monotonic()
 
         def _residency_hold_for(
-            asked: Choice, *, arrival_at: float, spent_ms: int = 0,
+            asked: Choice, *, arrival_at: float, spent_ms: int = 0, after_award: bool = False,
         ) -> tuple[ResidencyStand | None, Callable[[], Awaitable[None]] | None]:
             """Ask #439's acting gate of `asked`, and return what `acquire_slot` needs to pay it.
 
@@ -2961,6 +2983,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
             The answer also rides on `ctx`, which is the row's only record that residency was consulted
             about *this machine* at all: NULL means never asked, `0` means asked and owed nothing (#66).
+            `after_award` says **which of the row's two residency machines `asked` is** — the box this walk
+            queued against, or the box SPEC-Q1's fleet award handed the slot from — and is what decides
+            which of `residency_asked_server_id` / `residency_reask_server_id` the answer is written to
+            (#532). Naming it matters because the two can be different boxes and the wait column sums
+            them, so without it a row cannot say which box its seconds defended. It has nothing to do with
+            #441's `_reask` below, which re-evaluates the *same* machine in slices.
 
             #531 is why the machine is an argument rather than the closure's candidate: SPEC-Q1's fleet
             award (#497) can grant the slot on a machine the walk never asked, and the residency question
@@ -3035,6 +3063,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # `residency_wait_ms`, the same spent-not-planned discipline the queue's wait follows.
                 ctx.residency_declined_by = hold.declined_by
                 ctx.residency_saved_ms = hold.saved_ms
+                # #532: the answer is written beside the machine it was given about. A request the fleet
+                # award moved is asked twice, `residency_wait_ms` adds the two waits together, and without
+                # these ids a row cannot say whether its seconds defended the box that served it or one it
+                # walked away from. Set wherever an answer was given, so the two ids are NULL on exactly the
+                # rows where the residency verdicts are NULL (#66) and the family reads as one fact.
+                if after_award:
+                    ctx.residency_reask_server_id = asked.server.id
+                else:
+                    ctx.residency_asked_server_id = asked.server.id
                 # #446: how many others were standing for this pair, echoed from the planner's answer so
                 # the row's count and the row's bound are facts about the same evaluation. Set even when
                 # nothing was owed — a door decline with 4 requests behind it is a different situation
@@ -3251,7 +3288,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                  server=ch.server.name, model=ch.model, reason="reask-spent")
                     break
                 stand, hold_wait = _residency_hold_for(
-                    ch, arrival_at=arrival_at, spent_ms=ctx.residency_wait_ms or 0)
+                    ch, arrival_at=arrival_at, spent_ms=ctx.residency_wait_ms or 0, after_award=True)
                 if hold_wait is None:
                     # Asked, and this machine owes nothing: the row now says so instead of staying NULL,
                     # and the slot is kept. Nothing is given back for a hold that was never imposed.
