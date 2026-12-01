@@ -118,3 +118,24 @@ def test_utc_fallback_text_remains_for_no_js():
         # The <time> element still carries human-readable UTC text (used when JS is disabled).
         m = re.search(r'<time class="ts" datetime="[^"]+">(\d{2}-\d{2} \d{2}:\d{2}:\d{2})</time>', page.text)
         assert m, "expected a UTC fallback text node inside the <time> element"
+
+
+def test_the_request_detail_page_keeps_the_zone_with_the_time_it_names():
+    """#549: the fallback text and the `UTC` that names it are rewritten together.
+
+    `static/base.js` replaces a `time.ts` element's **text content** with the viewer's local time and puts the
+    ISO instant in its `title`. A `UTC` printed outside the element is the one part of the cell the rewrite
+    leaves, so the page used to show a reader in UTC+8 their own local time labelled UTC. Inside the element,
+    the marker goes with the digits it qualifies, which is what every other page's timestamp already does.
+    """
+    _seed()
+    with TestClient(app) as c:
+        _login(c)
+        listing = c.get("/requests?window=1")
+        link = re.search(r'href="(/requests/\d+)"', listing.text)
+        assert link, "the seeded request is not linked from the log"
+        detail = c.get(link.group(1))
+        assert detail.status_code == 200
+        assert re.search(r'<time class="ts" datetime="[^"]+">\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC</time>',
+                         detail.text), "expected the UTC marker inside the <time> element the script rewrites"
+        assert " UTC</td>" not in detail.text, "the marker is outside the element again"

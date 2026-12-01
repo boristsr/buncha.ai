@@ -21,7 +21,10 @@
   <table class="data kv">
     <tr>
       <th>{% trans %}When{% endtrans %}</th>
-      <td><time class="ts" datetime="{{ row.ts | iso_utc }}">{{ row.ts.strftime('%Y-%m-%d %H:%M:%S') }}</time> UTC</td>
+      {# #549: the `UTC` belongs *inside* the element. `static/base.js` rewrites `time.ts`'s text content to
+         the viewer's local time, so a marker sitting outside it survives the rewrite and labels a local time
+         UTC. Inside, the fallback text and the zone it names travel together, as on every other page. #}
+      <td><time class="ts" datetime="{{ row.ts | iso_utc }}">{{ row.ts.strftime('%Y-%m-%d %H:%M:%S') }} UTC</time></td>
     </tr>
     <tr>
       <th>{% trans %}Status{% endtrans %}</th>
