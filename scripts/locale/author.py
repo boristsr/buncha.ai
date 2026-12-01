@@ -59,7 +59,7 @@ from babel.messages.pofile import read_po, write_po
 
 from llm_router import i18n
 from scripts.docwriter import gemma
-from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded, numbers
+from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded
 
 from . import briefs
 from . import extract as extract_mod
@@ -435,7 +435,9 @@ def _unkept(text: str, terms: frozenset[str]) -> str:
     return re.sub("|".join(bounded), " ", text)
 
 
-def english_left_standing(source: str, translated: str, brief: briefs.Brief) -> tuple[str, ...]:
+def english_left_standing(
+    source: str, translated: str, brief: briefs.Brief, keeps: frozenset[str] | None = None
+) -> tuple[str, ...]:
     """Every English word of ``source`` an answer in another script left standing, in the English's order.
 
     `()` when the answer rewrote the line — which is what makes this a rule about the failure rather
@@ -449,25 +451,50 @@ def english_left_standing(source: str, translated: str, brief: briefs.Brief) -> 
     expected to say the line in its own words.
 
     Declared wording is not surviving English: protected spans (a placeholder, a `<code>` literal, an
-    entity) and the brief's `keep_terms` come out of both sides first, so an id made only of terms —
+    entity) and the declared keep-terms come out of both sides first, so an id made only of terms —
     `OpenAI /v1` — has nothing left to survive and passes. **Every** remaining word must still be
     present, in order: one English word inside a genuine translation is a term the brief should declare,
     not a reason to refuse the translation. An answer equal to the English is the identical rule's
     business, and `name_ids` is that rule's permission, so neither is reported twice.
+
+    ``keeps`` is the list the *judge* resolved for this id — the guide's locale-wide words plus the
+    brief's own, minus the id's overrides — so a word this entry is exempt from cannot make an answer look
+    like English with decoration bolted on it. `token` is that case: ruled Latin in `Total tokens`, ruled
+    令牌 in `Your tokens`.
     """
     if not in_other_script(translated) or len(translated) <= len(source):
         return ()
-    said = _words(_unkept(_prose_only(source), brief.keep_terms))
+    kept = brief.keep_terms if keeps is None else keeps
+    said = _words(_unkept(_prose_only(source), kept))
     if not said:
         return ()
-    written = _words(_unkept(_prose_only(translated), brief.keep_terms))
+    written = _words(_unkept(_prose_only(translated), kept))
     cursor = 0
     for one in said:
         try:
             cursor = written.index(one, cursor) + 1
         except ValueError:
             return ()
-    return tuple(_WORD_RE.findall(_unkept(_prose_only(source), brief.keep_terms)))
+    return tuple(_WORD_RE.findall(_unkept(_prose_only(source), kept)))
+
+
+_FIGURE_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def figures(text: str) -> set[str]:
+    """Digit runs in a line, whichever letter they are sitting on — the number rule a language pass needs.
+
+    :func:`scripts.docwriter.spans.numbers` finds whole numeric *tokens*, which is the right thing for a
+    prose rewrite and the wrong thing for a translation. The corpus writes `Total tokens (24h)`, and
+    `docs/terminology.md` rules `24 小时总计 Tokens` for it: under the whole-token reading the English
+    carries **no** number (the digits are glued to a unit letter, so there is no word boundary around
+    them) and the answer carries one, so the guide's own ruling was refused for inventing a figure it was
+    handed. A run of digits is the figure; a language may put a space between it and what it counts.
+
+    Everything the rule guarded stays guarded: a dropped `3650`, a `1.5` rounded to `1`, a `50 %` that
+    becomes `5 %`. What it stops guarding is a unit letter, which is prose in every language but ours.
+    """
+    return set(_FIGURE_RE.findall(text))
 
 
 def check_pair(
@@ -485,12 +512,19 @@ def check_pair(
     `<code>fastest</code>` rendered under a column that means cheapest — is a failure here even though
     the tag count and order are perfect.
 
-    ``msgid`` is the entry's message id, and the judge needs it for exactly one rule: the ids a brief
-    declares as measurement headers may be answered as "the English, plus flavour", and no other entry may.
-    A caller that does not name an id gets the stricter reading, because nothing is exempt.
+    ``msgid`` is the entry's message id, and the judge needs it for two rules. The ids a brief declares
+    as measurement headers may be answered as "the English, plus flavour", and no other entry may. And the
+    id is the key into `docs/terminology.md`: which keep terms this entry is held to, which whole wording is
+    ruled for it, and which English word a *Never write* column is wrong for. A caller that does not name
+    an id gets the stricter reading, because nothing is exempt.
     """
     hard: list[str] = []
     soft: list[str] = []
+    # The rulings `docs/terminology.md` holds for this brief's locale, and the keep list *this entry* is
+    # held to: the locale-wide words plus the brief's own, minus the ones this id's row overrides. A brief
+    # with no guide — Pirate, whose rulings are a flavour brief in `briefs.py` — is unchanged by any of it.
+    guide = terminology.guide_for(brief.terminology_locale)
+    keeps = brief.keep_terms if guide is None else guide.keeps_for(msgid, brief.keep_terms)
 
     if not translated.strip():
         hard.append("the answer is empty")
@@ -510,23 +544,31 @@ def check_pair(
             if added:
                 hard.append(f"markup the line never had: {', '.join(sorted(added))}")
 
-    lost = numbers(source) - numbers(translated)
-    added = numbers(translated) - numbers(source)
-    if lost:
-        hard.append(f"numbers dropped: {', '.join(sorted(lost))}")
-    if added:
-        hard.append(f"numbers added: {', '.join(sorted(added))}")
+    lost_figures = figures(source) - figures(translated)
+    added_figures = figures(translated) - figures(source)
+    if lost_figures:
+        hard.append(f"numbers dropped: {', '.join(sorted(lost_figures))}")
+    if added_figures:
+        hard.append(f"numbers added: {', '.join(sorted(added_figures))}")
 
-    lost_terms = {term for term in brief.keep_terms if term in source and term not in translated}
+    # The two directions of one rule, and the second is the one that actually bit: `Tokens` came back as
+    # `Tok/s, arrr`, and four tooltips that said "completion tokens" said "completion Tok/s". A term on the
+    # keep list is a unit or a product name — it is not prose, so it may not move in *either* direction.
+    # Putting one in where the English had none makes a column state a measurement it does not hold, which
+    # is the same class of failure as a number appearing out of nowhere, and checked the same way.
+    #
+    # `keeps` is the list **this entry** is held to, and that is the half #533's `token` ruling needs:
+    # *Overrides* in `docs/terminology.md` says which locale-wide keeps a given id is exempt from, and a
+    # keep list that cannot be overruled per id can only ever get half of `token`'s senses right.
+    lost_terms = {term for term in keeps if term in source and term not in translated}
     if lost_terms:
-        hard.append(f"terms to keep were translated: {', '.join(sorted(lost_terms))}")
-    # The other direction, and the one that actually bit: `Tokens` came back as `Tok/s, arrr`, and four
-    # tooltips that said "completion tokens" said "completion Tok/s". A term on the keep list is a unit
-    # or a product name — it is not prose, so it may not move in *either* direction. Putting one in
-    # where the English had none makes a column state a measurement it does not hold, which is the same
-    # class of failure as a number appearing out of nowhere, and checked the same way.
+        hard.append(
+            f"terms to keep were translated: {', '.join(sorted(lost_terms))}"
+            + ("" if guide is None else " — unless this id's own row in docs/terminology.md rules it as "
+               "an exception, in which case that row is what needs writing")
+        )
     added_terms = {
-        term for term in brief.keep_terms
+        term for term in keeps
         if term in translated and term not in source and not brief.may_introduce(source, term)
     }
     if added_terms:
@@ -569,7 +611,7 @@ def check_pair(
     # rather than the page, so it is `soft`, and `soft` still blocks the entry: nothing here is a
     # licence to ship English onto a Chinese page. `name_ids` is the permission for an id whose correct
     # answer *is* English text.
-    standing = () if msgid in brief.name_ids else english_left_standing(source, translated, brief)
+    standing = () if msgid in brief.name_ids else english_left_standing(source, translated, brief, keeps)
     if standing:
         named = ", ".join(f"`{one}`" for one in standing[:8])
         rest = f" and {len(standing) - 8} more" if len(standing) > 8 else ""
@@ -580,6 +622,37 @@ def check_pair(
             "than prose — a unit, a product name, a protocol — declare it in the brief's `keep_terms` "
             "(or this id in `name_ids`), which is one edit to the brief and not another draw"
         )
+    # The guide binds here, which is the whole point of #538 writing it as data. `docs/terminology.md` is
+    # already in the ask through `glossary_block`, but a prompt that *shows* a ruling while the judge
+    # ignores it is the drift that file exists to prevent: an answer using 词元 or 伺服器 would reach the
+    # catalog, and the only thing that noticed would be a guard over the shipped file, after the run, on a
+    # page nobody had read. Three separate rulings, three separate reasons, because the fix differs for
+    # each: re-word the line, or write the wording the guide chose, or stop using a word the guide says is
+    # wrong for *this* English word. Only a brief that names a guide is held to any of it.
+    if guide is not None:
+        row = guide.entry(msgid) if isinstance(msgid, str) else None
+        if row is not None and translated != row.target:
+            soft.append(
+                f"docs/terminology.md rules this whole id as {row.target!r}, and that is the wording the "
+                "page prints: answer with it rather than a synonym of it, which would put two names on one "
+                "thing" + (f" (ruled because: {row.why})" if row.why else "")
+            )
+        banned = guide.banned_in(translated)
+        if banned:
+            named = "; ".join(f"{one} — {why}" if why else one for one, why in banned[:4])
+            rest = f"; and {len(banned) - 4} more" if len(banned) > 4 else ""
+            soft.append(
+                f"this locale bans {named}{rest}: that list is a ruling about what the locale may say at "
+                "all, so the word is not a synonym a reviewer would accept"
+            )
+        wrong = guide.avoided_in(source, translated)
+        if wrong:
+            named = ", ".join(f"{one} (say {instead})" for one, instead in wrong[:4])
+            soft.append(
+                f"the guide rules a different word for what this line says: {named}. That column names the "
+                "word that is wrong for *this* English word, not a locale-wide ban — 请求 is the ruling for "
+                "`request` and the wrong answer for `call`"
+            )
     # A longer echo, and the one the identical rule cannot see: on a tooltip the model often writes the
     # wording it was given *and* the wording it prefers, on two lines, and the answer parser joins them
     # into one entry. The result is not identical to the English, sits inside the length budget for a

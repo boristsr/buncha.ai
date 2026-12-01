@@ -311,8 +311,9 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
   def _login(client: TestClient) -> None:
       client.get("/login")
       token = client.cookies.get("lr_csrf")
-      r = client.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS,
-                                      "csrf_token": token}, follow_redirects=False)
+      r = client.post(
+          "/login", data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token}, follow_redirects=False
+      )
       assert r.status_code == 303
   ```
 
@@ -610,11 +611,27 @@ Six rules that are the design, not details:
   which is both flourish rules, so the entry passed and the page rendered English. `#533`'s decision 2
   refuses it in `check_pair`, on the **answer's own script** rather than on a locale flag: a Latin answer
   cannot trigger it, so Pirate's front-inserted flavour (#498's ruling, 85 shipped entries) stands.
-  Protected spans and the brief's `keep_terms` are lifted from both sides before the comparison, so
+  Protected spans and the declared keep-terms are lifted from both sides before the comparison, so
   `OpenAI /v1` and `平均 TTFT (ms)` are accepted; the refusal names the words still standing in English,
-  because the alternative fix is declaring a term in the brief rather than drawing the answer again. What
-  this makes load-bearing: any Latin word a non-Latin answer keeps must be on `keep_terms`, or it counts
-  as the English surviving.
+  because the alternative fix is declaring a term rather than drawing the answer again. What this makes
+  load-bearing: any Latin word a non-Latin answer keeps must be **declared** — on the brief's `keep_terms`
+  or on the guide's *Kept Latin* list — or it counts as the English surviving. #533's decision 6 rules that
+  list against the whole corpus before a language pass, not as refusals arrive during one.
+* **A ruling the judge does not read is not a ruling** (#538). `docs/terminology.md` was already in the ask
+  through `glossary_block`, which is how a model learns the product's words; a prompt that *shows* a ruling
+  while `check_pair` ignores it is exactly the drift that file exists to prevent. So three of its columns
+  bind in the judge. A *Ruled entries* row is the **required** wording for that id — a synonym is refused
+  with the ruled wording named, because two names on one thing is a defect the catalog cannot see. A *Never
+  in the catalog* word is refused wherever the answer writes it. A row's *Never write* word is refused on a
+  line that says the English word it is wrong for, unless that same line says another word whose ruling *is*
+  that word: 请求 is the ruling for `request` and the wrong answer for `call`, and a sentence naming both may
+  use it. Chinese has no word boundaries, so both matches compare character offsets — 目录 is banned, and a
+  ruled answer that merely contains those two characters is not a translator who wrote it. The keep list is
+  read **per id**: *Kept Latin* is the locale-wide half and the *Overrides* column subtracts from it, because
+  `token` names a metered figure in `Total tokens` and a credential in `Your tokens`, and one list can only
+  rule one of them. `tests/test_terminology.py` now runs every answer the guide rules through the judge that
+  answer will be sent to — which is how it found that the guide's own credential copy was being refused by
+  the keep rule the guide feeds the author.
 * **The chain is `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` →
   `en`, and it never refuses.** An unknown language is an English page, not a 400, because a browser
   extension appending `?lang=fr` must not break the admin UI. The two middle rungs came from #353's
@@ -658,15 +675,20 @@ this:
    tooltip a call of its own), at `temperature 0.85`; the brief's voice is the system prompt and the
    protected spans are spelled out in a legend, so a marker is not a mystery glyph.
 4. **Deterministic check** of each answer, without a model: every span back byte-identical and in the
-   same order, no span invented and none whose *contents* moved, every number kept, nothing identical to
+   same order, no span invented and none whose *contents* moved, every figure kept, nothing identical to
    the English and nothing that carries the English sentence *as well as* the translation (the shape a
    model hedges with on a long tooltip — two wordings on two lines, which the answer parser joins into
    one entry), nothing that is the English with a flavour word bolted on (`Error rate, matey` — see the
    flourish rule below), a length bound that depends on whether the id reads as a label or a sentence, and
-   the brief's `keep_terms` neither lost nor introduced. The last is what a column says it holds: a `Tok/s`
-   where the English said "tokens" prints a rate under a count. `Brief.abbreviations` is the one
-   exception, because the difference is real and only a person can state it — `tokens per second` may
-   become `Tok/s`, `Tokens` may not, so each keep term that is short for something carries that phrase.
+   the entry's keep terms neither lost nor introduced. A figure is a run of digits, not a numeric word:
+   `24h` and `24 小时` are the same measurement, and a rule that saw a number appear where the English had
+   none refused the guide's own ruling (#538). The keep terms are the brief's `keep_terms` plus the guide's
+   *Kept Latin* list for the locale, minus what this id's *Ruled entries* row overrides — `token` names a
+   figure in one id and a credential in another, and only a per-id list can hold both. Keeping is what a
+   column says it holds: a `Tok/s` where the English said "tokens" prints a rate under a count.
+   `Brief.abbreviations` is the one exception, because the difference is real and only a person can state
+   it — `tokens per second` may become `Tok/s`, `Tokens` may not, so each keep term that is short for
+   something carries that phrase.
 5. **Retry with the reason** up to three rounds, re-asking only the lines that failed. A plural entry's
    two forms are checked *together* too, because that is the only way to see the two failures the per-
    line checks cannot: both forms answering one sentence, and one sentence wearing two flourishes

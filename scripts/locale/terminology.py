@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import argparse
 import re
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -133,6 +134,103 @@ class Guide:
         """Whether a whole target is the English identifier, in the English's own case."""
         return any(w == word for w in self.latin)
 
+    def entry(self, msgid: str) -> EntryRow | None:
+        """The ruling for one whole message id, matched byte for byte.
+
+        Ids are never split or case-folded: `Errors / Unsupported` is an id whose slash is data, and the
+        catalog is keyed on the string the extractor wrote.
+        """
+        for row in self.entries:
+            if row.msgid == msgid:
+                return row
+        return None
+
+    def keeps_for(self, msgid: str | None, declared: Iterable[str] = ()) -> frozenset[str]:
+        """The kept-Latin words this **entry** is held to: the locale-wide list, minus what it overrides.
+
+        #533's ruling on `token` is what this is for. 词元-vs-Token cannot be decided per language, only per
+        line: `Prompt tokens` names a metered figure and keeps the Latin unit, `Your tokens` names a
+        credential and becomes 令牌. A locale-wide keep list can only say one of those, so the exception is
+        written on the row that needs it — the *Ruled entries* table's `Overrides` column — and this is
+        where the author's judge reads it. Before this, `Overrides` was documentation the judge never
+        consulted, which meant the guide's own credential copy was refused by the keep rule the guide feeds
+        it — the collision the guide's own copy test now catches.
+
+        ``declared`` is the brief's own `keep_terms`, resolved the same way: a brief that keeps a word
+        everywhere can still be overruled on one id, and cannot smuggle a kept word back past an override.
+        """
+        keeps = frozenset(self.latin) | frozenset(declared)
+        row = self.entry(msgid) if msgid else None
+        if not row or not row.overrides:
+            return keeps
+        gone = {name.casefold() for name in row.overrides}
+        return frozenset(term for term in keeps if term.casefold() not in gone)
+
+    def _ruled_wordings(self) -> tuple[str, ...]:
+        """Every wording this guide rules, longest first: the shapes a banned word can sit inside."""
+        written = {row.target for row in self.entries} | {row.target for row in self.terms}
+        return tuple(sorted(written, key=len, reverse=True))
+
+    def _says(self, text: str, word: str, licensed: Iterable[str] = ()) -> bool:
+        """Whether ``text`` writes ``word`` at a place that is not part of a longer ruled wording.
+
+        Chinese has no word boundaries, so a ban can sit *inside* copy the guide itself ruled, and a plain
+        substring match refuses the guide's own answer for holding part of a ban it wrote. An occurrence
+        counts only when nothing longer covers it: 目录 is banned as a label for a model list, so a line
+        answering it with 模型目录 — if that were ever ruled — is not a translator using 目录. ``licensed``
+        adds the wordings the guide chose for **this** line, and those count at any length, because a
+        ruling cannot be evidence against itself.
+        """
+        covered = [(s, s + len(one)) for one in self._ruled_wordings() if len(one) > len(word)
+                   for s in _occurrences(text, one)]
+        covered += [(s, s + len(one)) for one in licensed if len(one) >= len(word)
+                    for s in _occurrences(text, one)]
+        return any(not any(lo <= start and start + len(word) <= hi for lo, hi in covered)
+                   for start in _occurrences(text, word))
+
+    def banned_in(self, text: str) -> tuple[tuple[str, str], ...]:
+        """Every word the guide bans that this answer actually uses, each with the guide's own reason.
+
+        The bans are locale-wide by the guide's wording ("whatever the English says"), so this is a string
+        match, not a judgement about which sense the line means — and the reason is quoted from the guide
+        rather than invented here, because the guide is the document that decided it and the author has to
+        be able to see what to write instead.
+        """
+        return tuple((word, why) for word, why in self.never if self._says(text, word))
+
+    def avoided_in(self, source: str, translated: str) -> tuple[tuple[str, str], ...]:
+        """Wrong-for-this-word rulings this answer actually used: (the wrong word, what to say).
+
+        A term row's *Never write* column is advice about one English word — 请求 is right for `request` and
+        wrong for `call` — so it can only bind on a line that says that English word. That is what this
+        answers: the rows whose key appears in ``source``, reported when their wrong word is in the answer.
+        Locale-wide bans are the other half, in :meth:`banned_in`.
+
+        A wrong word that is **another row's ruling** is licensed on the same line, and this is the case the
+        rule has to get right rather than guess about: a line that says `request` may print 请求 even though
+        the *call* row lists it as wrong, because 请求 is the guide's own answer for the other word. The
+        guide says as much in prose; here that is the rule, so a sentence legitimately using two ruled words
+        is not refused for using the one that is correct. Both halves of the character-offset problem —
+        another ruling licensing it, a longer ruling containing it — are :meth:`_says`.
+        """
+        said = source.casefold()
+
+        def speaks(row: TermRow) -> bool:
+            # A word *family* match: the guide's key is the dictionary form (`server`, `load`, `call`) and
+            # the corpus says `servers`, `loading`, `called`. Anchoring at the start of a word is what keeps
+            # `pin` from firing on `mapping` while still firing on `pinned`.
+            keys = [re.escape(_bare(alt).casefold()) for alt in _alts(row.english)]
+            return any(re.search(rf"\b{key}[a-z]*", said) for key in keys if len(key) > 1)
+
+        licensed = {row.target for row in self.terms if speaks(row)} | {
+            row.target for row in self.entries if row.msgid == source}
+        out: list[tuple[str, str]] = []
+        for row in self.terms:
+            if not row.avoid or not speaks(row):
+                continue
+            out.extend((w, row.target) for w in row.avoid if self._says(translated, w, licensed))
+        return tuple(dict.fromkeys(out))
+
     def english_for(self, source: str) -> tuple[str, ...] | None:
         """The inverse direction: what this project calls what a Chinese reader wrote.
 
@@ -194,6 +292,9 @@ def _clean(cell: str) -> str:
     if len(cell) >= 2 and cell.startswith("`") and cell.endswith("`"):
         return cell[1:-1].strip()
     return cell
+
+
+_GUIDES: dict[tuple[str, int], dict[str, Guide]] = {}
 
 
 def parse(path: Path = TERMINOLOGY) -> dict[str, Guide]:
@@ -295,6 +396,40 @@ def _require(ok: bool, code: str, table: str, cells: list[str]) -> bool:
     return True
 
 
+def _occurrences(text: str, needle: str) -> tuple[int, ...]:
+    """Every start offset of ``needle`` in ``text``, including overlapping ones.
+
+    Character offsets, not words: Chinese copy has no separators to walk, so the only way to say "this
+    banned pair of characters sits inside that ruled four-character word" is to compare positions.
+    """
+    if not needle:
+        return ()
+    found: list[int] = []
+    start = text.find(needle)
+    while start != -1:
+        found.append(start)
+        start = text.find(needle, start + 1)
+    return tuple(found)
+
+
+def guide_for(locale: str, path: Path = TERMINOLOGY) -> Guide | None:
+    """The guide for one locale, parsed once per edit of the file.
+
+    `check_pair` runs this on every entry of a run — around a thousand times per catalog — and the guide is
+    one markdown file. Keyed on the file's mtime rather than just its path so a ruling edited mid-run is
+    seen by the next entry instead of serving the whole run a stale table.
+    """
+    if not locale:
+        return None
+    key = (str(path), path.stat().st_mtime_ns)
+    guides = _GUIDES.get(key)
+    if guides is None:
+        guides = parse(path)
+        _GUIDES.clear()
+        _GUIDES[key] = guides
+    return guides.get(locale)
+
+
 def glossary_block(locale: str, path: Path = TERMINOLOGY) -> str:
     """The ruled words for one locale, as the block a prompt embeds. Empty when nothing is ruled.
 
@@ -305,17 +440,25 @@ def glossary_block(locale: str, path: Path = TERMINOLOGY) -> str:
     if guide is None:
         return ""
     lines = [f"Ruled terminology for {guide.locale} ({guide.label}) — {TERMINOLOGY.relative_to(REPO)}:"]
-    for row in guide.terms:
-        avoid = f" (never {', '.join(row.avoid)})" if row.avoid else ""
-        lines.append(f"  {row.english} → {row.target}{avoid}")
+    for term in guide.terms:
+        avoid = f" (never {', '.join(term.avoid)})" if term.avoid else ""
+        lines.append(f"  {term.english} → {term.target}{avoid}")
     for word in guide.latin:
         lines.append(f"  keep as-is: {word}")
-    lines.append("Whole ids answered below are NOT built from the words above:")
-    for row in guide.entries:
-        lines.append(f"  {row.msgid} → {row.target}")
+    # Said as a requirement, because `scripts/locale/author.py` refuses anything else on these ids: a row
+    # here is the wording the product will print, not one candidate among several.
+    lines.append("Whole ids answered below are NOT built from the words above, and this is the wording: "
+                 "answer with it, not a synonym of it.")
+    for entry in guide.entries:
+        over = f"  (not {', '.join(entry.overrides)})" if entry.overrides else ""
+        lines.append(f"  {entry.msgid} → {entry.target}{over}")
+    if guide.never:
+        lines.append("Never write these in this locale:")
+        for word, why in guide.never:
+            lines.append(f"  {word} — {why}" if why else f"  {word}")
     lines.append("Phrase shapes to imitate, not strings to paste:")
-    for row in guide.shapes:
-        lines.append(f"  {row.english} → {row.target}")
+    for shape in guide.shapes:
+        lines.append(f"  {shape.english} → {shape.target}")
     return "\n".join(lines)
 
 

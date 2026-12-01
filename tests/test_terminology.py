@@ -20,7 +20,6 @@ message telling the reader to drop the marker.
 from __future__ import annotations
 
 import re
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -63,6 +62,22 @@ def _corpus_text() -> str:
 
 def _guides():
     return parse()
+
+
+def _brief_reading(guide):
+    """A brief that reads this guide, assembled from the guide itself.
+
+    Not a shipped brief — the `zh-Hans` one is what #533's author pass writes — but the guide has to be run
+    through the judge a brief would run it through, and a fixture built from `guide.latin` is the shortest
+    way to do that without maintaining a second vocabulary nobody reads.
+    """
+    return briefs.Brief(
+        locale=guide.locale,
+        language=guide.label,
+        voice=f"{guide.label}, the register of a console an operator reads under pressure.",
+        keep_terms=frozenset(guide.latin),
+        terminology_locale=guide.locale,
+    )
 
 
 def test_the_guide_exists_and_reads_in_both_directions() -> None:
@@ -226,6 +241,110 @@ def test_a_kept_latin_word_is_not_also_translated() -> None:
             f"how the author knows the line is an exception, so it has to name a real rule:\n  "
             + "\n  ".join(unexplained)
         )
+
+
+def test_the_guides_own_copy_passes_the_judge_it_is_fed_to() -> None:
+    """Every ruled answer has to survive the checks the same guide is embedded in — #533's collision.
+
+    The guide keeps `token` Latin, and the guide answers nine credential ids with 令牌. Both statements sit in
+    one document, and until `keeps_for` existed the author's keep-term rule read only the first: the *Ruled
+    entries* table's `Overrides` column was prose the judge never consulted, so the copy the guide itself
+    rules would have been refused the moment a Chinese run wrote it. A ruling the pipeline cannot follow is
+    worse than no ruling — it reads as done.
+
+    The other direction of the same artifact: a ruled id's answer is *required*, so a synonym is refused with
+    the ruled wording named. A guide whose rows are advice is a vocabulary list, and #538 exists to stop the
+    model choosing the product's words per batch.
+    """
+    for code, guide in _guides().items():
+        brief = _brief_reading(guide)
+        for row in guide.entries:
+            verdict = author.check_pair(row.msgid, row.target, brief, msgid=row.msgid)
+            assert not verdict.reasons, (
+                f"{code}: {row.msgid!r} → {row.target!r} is ruled by docs/terminology.md and refused by "
+                f"scripts/locale/author.py: {verdict.reasons}"
+            )
+            # Same id, the ruled wording plus a gloss: not the ruling, so not accepted.
+            variant = author.check_pair(row.msgid, f"{row.target}（示例）", brief, msgid=row.msgid)
+            assert any("rules this whole id" in one for one in variant.reasons), (
+                f"{code}: {row.msgid!r} accepted an answer that is not the ruled wording"
+            )
+
+
+def test_a_banned_word_and_a_wrong_word_are_refused_before_the_run_writes_them() -> None:
+    """`Never in the catalog` and a row's *Never write* are enforced by the author, not only by a guard.
+
+    Both lists were documentation: this file checked the shipped catalog for them, which notices after a
+    thousand answers are written, on a file nobody rereads. So the judge refuses them per entry, and the two
+    are refused with different reasons because the fixes differ — one is a word the locale may never use,
+    the other is the right word for a *different* English word on another line.
+
+    Neither may fire on the guide's own wording: 目录 is banned as a label for a model list, and 模型列表 —
+    the ruled answer for `catalog` — is not a translator who wrote 目录. Chinese has no word boundary to tell
+    the two apart, so :meth:`Guide._says` compares character offsets, and the last loop below asserts that no
+    wording the guide rules is refused by the guide.
+    """
+    for code, guide in _guides().items():
+        brief = _brief_reading(guide)
+        unruled = "Nothing here names the thing you are asking about."
+        for word, _why in guide.never:
+            verdict = author.check_pair(unruled, word, brief, msgid="unruled-prose-id")
+            assert any("bans" in one for one in verdict.reasons), (
+                f"{code}: {word!r} is on the locale's ban list and the author accepts it"
+            )
+        for row in guide.terms:
+            if not row.avoid:
+                continue
+            source = f"The {row.english.split('/')[0].strip()} is what this line names."
+            for word in row.avoid:
+                if word in {row.target} | {one.target for one in guide.terms}:
+                    continue  # licensed by another ruling: covered by the last loop
+                verdict = author.check_pair(source, word, brief, msgid="unruled-prose-id")
+                assert any("rules a different word" in one for one in verdict.reasons), (
+                    f"{code}: {word!r} is ruled wrong for {row.english!r} and the author accepts it"
+                )
+        for target in guide._ruled_wordings():
+            refused = guide.banned_in(target)
+            assert not refused, (
+                f"{code}: the guide's own answer {target!r} is refused for {refused}, so the ban matches "
+                "characters inside a ruling rather than the word the ruling was written against"
+            )
+
+
+def test_a_word_that_is_two_things_is_ruled_on_every_id_that_uses_it() -> None:
+    """A word the guide both keeps and translates cannot be left to the word rule.
+
+    `token` is the case #533 had to settle: `Total tokens` → 总计 Tokens keeps the Latin unit, `Tokens` → 令牌
+    does not, and a locale-wide keep list can only say one. So the split is carried per id, and this guard is
+    what makes that exhaustive rather than opportunistic: every corpus id that *is* a name (a header, a chip,
+    a button — not a sentence) and contains such a word has to have its own row, because the word rule
+    undecidably gets half of them wrong. A sentence is exempt: there the word is being said rather than
+    naming a column, which is the half the maintainer's ruling sends to 令牌.
+    """
+    ids = _corpus_ids()
+    missing: list[str] = []
+    for code, guide in _guides().items():
+        ruled = {row.msgid for row in guide.entries}
+        for row in guide.terms:
+            key = _bare(row.english)
+            if len(key) < 3:
+                continue
+            answers = [one.target for one in guide.entries if key.lower() in one.msgid.lower()]
+            answers += [row.target]
+            keeps = [one for one in answers if key.lower() in one.lower()]
+            translates = [one for one in answers if key.lower() not in one.lower()]
+            if not keeps or not translates:
+                continue  # one answer for the word everywhere: the word rule is enough
+            for one in ids:
+                if one in ruled or one.rstrip().endswith((".", "?", "!")) or len(one) >= 60:
+                    continue
+                if re.search(rf"\b{re.escape(key)}[a-z]*\b", one, re.I):
+                    missing.append(f"{code}: {one!r} uses {key!r}, which this guide both keeps and translates")
+    assert not missing, (
+        "a split word reached a name the guide does not rule — add the id to *Ruled entries* with its "
+        "answer, or the author will be held to a keep rule that is wrong for half of them:\n  "
+        + "\n  ".join(sorted(missing))
+    )
 
 
 def test_a_ruled_id_is_an_id_the_extractor_finds() -> None:

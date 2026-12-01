@@ -241,6 +241,24 @@ def test_numbers_are_not_traded_for_flavour():
     assert "numbers added: 3" in _refused("Errors", "3 kinds o' errors, arrr")
 
 
+def test_a_figure_glued_to_its_unit_is_the_same_figure():
+    """`24h` carries no numeric *token*, so an answer that split it was refused for inventing a number.
+
+    The docwriter's number rule looks for whole numeric tokens, which is how it catches a rewrite trading
+    `24 h` for `a day`. Applied to a translation it caught the guide's own ruling instead: the corpus writes
+    `Total tokens (24h)` — digits with no word boundary around them, because a unit letter is a word
+    character — and `docs/terminology.md` answers it as `24 小时总计 Tokens`, which is how Chinese writes a
+    duration. Under the token reading the English held no number and the answer held one, so the figure the
+    line was *handed* came back as an invention. A run of digits is the figure; putting a space between it
+    and what it counts is prose, not arithmetic. Rounding is still caught, and so is a figure that appears
+    where the line never had one.
+    """
+    assert author.figures("Total tokens (24h)") == {"24"}
+    assert not author.check_pair("Errors (24h)", "Yer 24 hour errors", PIRATE).reasons
+    assert "numbers added: 24" in _refused("Errors", "24h o' errors, arrr")
+    assert "numbers dropped: 1.5" in _refused("Errors (1.5x)", "Errors multiplied, arrr")
+
+
 def test_a_term_the_locale_must_not_translate_survives_or_the_answer_is_refused():
     """`Tok/s` is what a column says the column holds, and a locale that rewords it unlabels the figure."""
     assert any("terms to keep" in one for one in _refused("Tok/s avg", "The mean o' speed, arrr"))

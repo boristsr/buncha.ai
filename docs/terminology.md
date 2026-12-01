@@ -131,7 +131,7 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | median | 中位数 | | universal |
 | capability | 能力 | 能力缺失 | [bailian-regions] |
 | memory | 内存 | 显存 | 显存 is GPU memory specifically [baidu-deploy] |
-| token (the unit) | token | 词元 · 令牌 | #533 decision 3: kept Latin, with the English's own case; [bailian-stream] keeps it inside metric headers |
+| token | 令牌 | 词元 | #533 decision 3 **as ruled 2026-12-01**: the unit register only. 令牌 is the word in a sentence and for a credential; the ids that *name the metered figure* keep the Latin unit and are each ruled in *Ruled entries* below |
 | shadow | 影子 | 流量镜像 · 影子模式 | #533 decision 4b; 流量镜像 means mirrored traffic [istio-zh] |
 | pin / pinned | 固定 | 钉住 · 置顶 | #533 decision 4b; gloss with 会话保持 at first use |
 | slot | 空闲并发位 | 槽位 | #533 decision 4b |
@@ -145,11 +145,16 @@ A row's *Never write* is advice about **that** English word, not a locale-wide b
 ### Kept Latin
 
 Identifiers and units, not prose: the whole target is the English, in the English's own case. This table is
-what the author's keep-term rule reads, so a term listed here cannot also be translated.
+what the author's keep-term rule reads on **every** line that uses the word, so a term listed here cannot
+also be translated — which is why a word with two senses cannot live here. `token` is that word: it names a
+metered figure (`Total tokens`) and a credential (`Your tokens`), and a locale-wide list can only rule one of
+them. #533's ruling (2026-12-01) is the unit register — 令牌 in a sentence and for a credential, the Latin
+unit only where the line *is* the figure's name — so `token` is ruled per id, in *Ruled entries*, and the
+`Overrides` column is how the judge learns that a given id is exempt. A word joins this table only when no
+line in the corpus needs it translated.
 
 | Latin | Why |
 |---|---|
-| `token` | #533 decision 3; the author's check is case-insensitive, so it covers `tokens`, `Token`, `Tokens` |
 | `Tok/s` | [bailian-stream] keeps the unit Latin in headers |
 | `tok/s` | the corpus spells the unit both ways; each entry is held to the spelling it was given |
 | `TTFT` | [vllm-perf] keeps `TTFT` and glosses it once |
@@ -192,8 +197,16 @@ committed `zh-Hans` catalog against this list.
 
 Whole message ids whose answer is **not** built from the word rules. A row here also declares which word
 rules it overrides, and `scripts/locale/terminology.py` uses that to decide which keep terms a line is held
-to — the `token` split is the reason: the unit stays Latin, the credential becomes 令牌, and both words are
-spelled `token` in English.
+to (`Guide.keeps_for`) — the `token` split is the reason the column exists: the unit stays Latin, the
+credential becomes 令牌, and both are spelled `token` in English.
+
+These are rulings, not suggestions, and `scripts/locale/author.py` enforces all three kinds: the answer for a
+ruled id has to be the wording in this table, a *Never in the catalog* word is refused, and a *Never write*
+word is refused on a line that says the English word it is wrong for (a line that also says another word
+whose ruling *is* that word may use it — 请求 is correct for `request` even in a sentence that mentions a
+call). What the judge does not enforce is a *Ruled terms* row on an id this table does not name: a word rule
+reaches the model through the prompt, and only a whole-id row reaches the catalog. That is the boundary the
+keep list has to be settled against before a language pass, not during one.
 
 One row per message id, spelled byte for byte as the extractor writes it. The id column is never split, so
 the guard can look a ruling up in the catalog without fuzzy matching — and `Errors / Unsupported` is the
@@ -337,8 +350,20 @@ actually contains, which is what makes the mapping safe to log an issue from.
   `OpenAI /v1` and `平均 TTFT (ms)` pass, and the refusal names the surviving words because the other fix
   is declaring a term the brief never listed. Pirate's front-inserted flavour is #498's ruling and is not
   re-opened — the discriminator is the answer's script, per entry, so a Latin answer cannot trigger it.
-* **#533 decision 3 — `token`** stays Latin. 词元 is China's official term (国家数据局, 2026-04) and 百度 sells
-  it, but no engineering-facing product uses it: [bailian-stream] keeps `Token` inside metric table headers.
+* **#533 decision 3 — `token`: the unit register only** (answered by the maintainer 2026-12-01, #533 comment
+  15796). 词元 is China's official term (国家数据局, 2026-04) and 百度 sells it, but no engineering-facing
+  product uses it: [bailian-stream] keeps `Token` inside metric table headers. What the decision had not
+  settled was *how far* the keep reached, and the two readings differ on 94 ids: read as a blanket keep, the
+  guide's own 11 credential answers (令牌 for `Your tokens`, `Mint a token`, `Agent Tokens`, …) are refusals;
+  read as the unit register, the word stays Latin only where the line *is* a figure's name and everything
+  else says 令牌. The maintainer chose the second, on decision 3's own reasoning — the figures are read
+  against Latin-labelled numbers elsewhere, which is an argument about headers and not about a button.
+  词元 stays banned either way.
+* **#533 decision 6 — a keep term is ruled in this file, before the run.** With decision 2 in force, any
+  Latin word a non-Latin answer keeps counts as the English surviving unless the guide or the brief declares
+  it, so the keep list is load-bearing for the whole corpus rather than for the 94 `token` ids. It is ruled
+  here once and audited against all 1,144 ids before an author pass — not grown mid-run as refusals arrive,
+  which costs redraws and leaves the first pass half English.
 * **#533 decision 4a — status words** get translated: #537 turned the badge words into message ids
   (`status_label`, the new `model_state_label` and `pool_state_label` filters, `disable_label`, and the
   bare chips on the Keys page) and rewrote the tooltips that used to quote `routable` / `hidden` in
