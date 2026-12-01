@@ -701,6 +701,12 @@ The model is the docwriter's: `scripts/docwriter/gemma.py`, the same endpoint, t
 this:
 
 1. **Corpus** from `extract.py`, exactly as `sync` sees it, merged with the locale's existing catalog.
+   An id the guide's *Ruled entries* table already answers word for word is written from the table here,
+   before any ask: `check_pair` refuses every other wording for that id anyway, and asking is how
+   `ready` → 就绪 came back blank on four runs running while the row that settles it sat in the guide
+   (#558). The ruling still goes through the step-4 checks before it is written, and a ruling they refuse
+   falls back to asking — so a contradiction inside the table surfaces as a refusal somebody has to read,
+   rather than as a catalog quietly carrying a row no answer could pass.
 2. **Spans lifted** — every `%(name)s`, numeric format spec, HTML entity and tag, and each whole
    `<code>` element, replaced by `[[Pn]]` before the model sees the line (`scripts/docwriter/spans.py`'s
    discipline). `<em>` and `<strong>` keep only their tags, because the words between them *are* the copy.
@@ -710,7 +716,7 @@ this:
 4. **Deterministic check** of each answer, without a model: every span back byte-identical and in the
    same order, no span invented and none whose *contents* moved, and no span quoted twice — the corpus
    quotes a name with `&#8220;…&#8221;` entities whose *contents* are prose, so an answer may restate them,
-   but wrapping the span in 「」 as well prints 「“无此路由”」, and 18 of #558's accepted entries did that in
+   but wrapping the span in 「」 as well prints 「“无此路由”」, and 19 of #558's accepted entries did that in
    one nesting order or the other (`&#8220;「窗口」&#8221;`). A bracket around a name the English does not
    quote — 「错误 / 不支持」这一列 — is one pair of quotes, so the rule matches a bracket *touching* a
    quotation mark rather than bracket use, every figure kept, nothing identical to

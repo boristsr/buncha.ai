@@ -1528,6 +1528,10 @@ class Report:
     total: int
     settled: int
     from_cache: int = 0
+    # Answers that came from `docs/terminology.md` rather than from the endpoint: ids the guide rules
+    # word for word. Counted apart because a reader comparing two runs needs to know that a rising
+    # translated count is not always the model doing more work.
+    from_guide: int = 0
     translated: int = 0
     refused: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     # Completions the run actually asked for, retries included, not the number of batches: a batch that
@@ -1562,14 +1566,15 @@ class Report:
         return f"wall clock {clock}; {self.translated} authored at {self.translated * 60 / self.elapsed_s:.1f}/min of model time"
 
     def show(self) -> None:
-        # `total` counts every id; `settled`, `from_cache` and `translated` are what this run did *not*
-        # have to author. What is left over was neither: the model refused it and the entry kept the
-        # text it already had. Coverage cannot see that — a catalog carrying an older run's translation
+        # `total` counts every id; `settled`, `from_guide`, `from_cache` and `translated` are what this run
+        # did *not* have to author. What is left over was neither: the model refused it and the entry kept
+        # the text it already had. Coverage cannot see that — a catalog carrying an older run's translation
         # still reports 100 % — so the run's own summary says it, and a refused entry is never a
         # silent pass.
-        carried = self.total - self.settled - self.from_cache - self.translated
+        ruled = f", {self.from_guide} from docs/terminology.md" if self.from_guide else ""
+        carried = self.total - self.settled - self.from_guide - self.from_cache - self.translated
         print(
-            f"{self.locale}: {self.total} ids, {self.settled} settled and left alone, "
+            f"{self.locale}: {self.total} ids, {self.settled} settled and left alone{ruled}, "
             f"{self.from_cache} from the cache, {self.translated} translated in {self.calls} call(s)"
             + (f", {carried} refused and kept what they had" if carried else "")
         )
@@ -1578,6 +1583,34 @@ class Report:
             print(f"     {english[:48]!r} → {translated[:90]!r}")
         for key, reasons in self.refused:
             print(f"  refused  {key[:70]!r}: {'; '.join(reasons)}", file=sys.stderr)
+
+
+def _ruled_answer(
+    unit: Unit, brief: briefs.Brief, guide: terminology.Guide | None
+) -> list[str] | None:
+    """The answer `docs/terminology.md` already gives for this id, or ``None`` if it gives none.
+
+    A *Ruled entries* row is a person's ruling about one message id's whole wording, and `check_pair`
+    already refuses every other answer to that id. So for those ids the ask is a coin-toss against a
+    ruling the model is told about and still misses: `ready` → 就绪 was refused on every one of the first
+    four `zh-Hans` runs — the model answered 已就绪 or 可用 — and each refusal left the entry blank on a
+    page whose wording was settled months ago (#558). Writing the ruling is arithmetic over a decision a
+    human made, and it is what the guard over the guide's own rows (`tests/test_terminology.py`) already
+    checks pair by pair.
+
+    Two things keep this narrow. Only a single-form id is answered this way: a plural site has more than
+    one English side and one target, and which form a one-form locale answers is `sync`'s question, not a
+    row's. And the ruling is still put through `check_pair` before it is written — a ruling the judge
+    would refuse falls back to asking, so a contradiction in the table shows up as a refusal a person has
+    to read, rather than as a catalog that quietly carries a row no answer could pass.
+    """
+    if guide is None or not isinstance(unit.msgid, str):
+        return None
+    source = unit.msgid
+    row = guide.entry(source)
+    if row is None:
+        return None
+    return [row.target] if check_pair(source, row.target, brief, msgid=source).ok else None
 
 
 def author_catalog(
@@ -1609,8 +1642,27 @@ def author_catalog(
     total = len([message for message in catalog if message.id])
     if limit is not None:
         units = units[:limit]
+    # Ids the guide already answers are settled before the ask, so they never reach a batch.
+    guide = terminology.guide_for(brief.terminology_locale) if brief.terminology_locale else None
+    ruled: list[tuple[Unit, list[str]]] = []
+    asked: list[Unit] = []
+    for unit in units:
+        answer = _ruled_answer(unit, brief, guide)
+        if answer is None:
+            asked.append(unit)
+        else:
+            ruled.append((unit, answer))
+    units = asked
     started = time.monotonic()
-    report = Report(locale=locale, model=model, total=total, settled=total - len(units), refused=[])
+    report = Report(
+        locale=locale, model=model, total=total,
+        settled=total - len(units) - len(ruled), refused=[],
+    )
+    for unit, answer in ruled:
+        _apply(catalog, unit, answer)
+        report.from_guide += 1
+        if len(report.preview) < Report.PREVIEW_LINES:
+            report.preview.append((unit.forms[0], answer[0]))
 
     cache = load_cache(locale, model=model, brief=brief)
     todo: list[Unit] = []

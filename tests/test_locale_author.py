@@ -1030,7 +1030,33 @@ def locale_dir(tmp_path, monkeypatch):
 
 def _catalog(locale: str) -> Catalog:
     with (i18n.catalog_path(locale)).open("rb") as handle:
-        return read_po(handle, locale=locale)
+        # Babel's `locale=` argument takes a Babel tag, and `zh-Hans` is the product's BCP 47 tag: pass
+        # the translated one (#540) or `Locale()` rejects the script subtag.
+        return read_po(handle, locale=i18n.babel_tag(locale))
+
+
+def test_an_id_the_guide_already_answers_is_written_from_the_guide(locale_dir, monkeypatch):
+    """A *Ruled entries* row is the answer: those ids never reach a batch, and never come back blank.
+
+    `check_pair` refuses every wording but the guide's for such an id, so asking the model for it is a
+    coin-toss against a ruling the prompt shows it. `ready` → 就绪 was refused on all four `zh-Hans` runs —
+    the model answered 已就绪 or 可用 each time — and each refusal left the entry empty on a page whose
+    wording was settled when the row was written (#558).
+    """
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot("Servers", "ready"))
+    endpoint = _Endpoint(["1. 伺服器\n2. 已就绪"])  # both wrong for this locale, and neither is asked
+    report = author.author_catalog(
+        i18n.ZH_HANS_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert endpoint.requests == [], "a ruled id was sent to the model anyway"
+    assert (report.from_guide, report.translated, report.calls, report.refused) == (2, 0, 0, [])
+    strings = {msg.id: msg.string for msg in _catalog(i18n.ZH_HANS_LOCALE) if msg.id}
+    assert strings["Servers"] == "服务器"
+    assert strings["ready"] == "就绪"
+    # A ruled answer is derived from the table every run, so it does not take cache space an authored
+    # answer needs: the cache holds what a model said, and `_still_accepted` is its judge.
+    assert report.from_cache == 0
 
 
 def test_a_run_translates_the_blank_entries_and_writes_the_catalog(locale_dir):
