@@ -51,7 +51,7 @@ from sqlmodel import select
 from llm_router.db import get_session_factory
 from llm_router.models import ShareScope, User
 from llm_router.proxy.eligibility import clear_owner_gate_cache
-from sim_fleet import EngineSpec, KeySpec, ServerSpec, patched_settings, sim_fleet
+from sim_fleet import EngineSpec, KeySpec, ServerSpec, patched_settings, sim_fleet, wait_scheduler
 
 pytestmark = pytest.mark.slow
 
@@ -127,7 +127,17 @@ async def _no_room_left(fleet, key_label: str):
     which is exactly the answer whose wording must not name a host.
     """
     holders = [asyncio.create_task(fleet.chat(key_label, "m1", chain=f"hold{i}")) for i in (1, 2)]
-    await asyncio.sleep(0.25)  # both slots are held and generating
+    # The proof is about the *fleet-full* refusal, so its precondition is that no slot is free when the
+    # arrival arrives — and #226 rules that a sleep cannot establish that. Engine, router and client all
+    # run on this one event loop, so `sleep(0.25)` is a guess about how loaded the machine is; when the
+    # guess is short the arrival walks into an idle slot and every assertion below reads a different rung
+    # (#551, measured green run alone and red inside a full run). The corpus's own answer is to poll the
+    # live scheduler until the state is actually there, as `test_design_displacement.py` and
+    # `test_design_queue_shape.py` do.
+    await asyncio.gather(*(
+        wait_scheduler(fleet.server_ids[name], lambda s: s.active == 1, message=f"{name} holding its slot")
+        for name in fleet.server_ids
+    ))
     with patched_settings(queue_global_depth=0):
         refused = await fleet.chat(key_label, "m1", chain="arrival")
     await asyncio.gather(*holders)
