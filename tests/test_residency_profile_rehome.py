@@ -46,11 +46,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 
 import httpx
 import pytest
 from sqlmodel import col, select
-from structlog.testing import capture_logs
 
 from llm_router.db import get_session_factory
 from llm_router.models import RequestLog, ShareScope, User, VirtualProfile, VirtualStrategy
@@ -185,6 +185,41 @@ async def _in_flight(
         await asyncio.sleep(0.005)
 
 
+# The four lines the re-ask can write, read together so a rig that hopped instead of re-queued says so
+# rather than failing as "no events at all".
+_REHOME_EVENTS = {
+    "fleet_award_rehome",
+    "fleet_award_residency_requeue",
+    "fleet_award_residency_unasked",
+    "fleet_award_unhomed",
+}
+
+
+def _events(capfd, wanted: set[str]) -> list[dict]:
+    """Structured lines this process wrote, filtered by event, read from the captured descriptor.
+
+    Not `structlog.testing.capture_logs`, for the reason #247's own file spells out: the lifespan's
+    `configure_logging()` sets `cache_logger_on_first_use=True`, so a module-level logger binds its
+    processor chain on its **first use** — inside a full-suite run that is thousands of tests before
+    this one, and a `capture_logs()` window opened afterwards captures nothing while the lines keep
+    printing. `test_engine_key_failures.py` reads the descriptor for the same reason, and the JSON
+    lines are what an operator greps for anyway.
+
+    Flushed first because the JSON writer buffers; a `capfd` read also drains what it returns, which is
+    what lets a test start its window with an empty read.
+    """
+    sys.stdout.flush()
+    out: list[dict] = []
+    for line in capfd.readouterr().out.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("event") in wanted:
+            out.append(entry)
+    return out
+
+
 async def _profile_turn(fleet, *, profile_model: str, chain: str):
     """Send one turn through the pool while both boxes are busy, and return (response, row).
 
@@ -222,7 +257,7 @@ def _rig(servers_first: str = "gatey") -> dict:
     }
 
 
-async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there():
+async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there(capfd):
     """The report's shape, ruled: served by the residency box, and asked there.
 
     Read the assertions as the ledger reads them:
@@ -247,20 +282,12 @@ async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_th
         assert first.status_code == 200
         assert (await fleet.wait_rows(1))[0].server_id == fleet.server_ids["resid"]
 
-        with capture_logs() as events:
-            resp, row = await _profile_turn(fleet, profile_model=profile_model, chain="victim")
+        # Start the log window at this request: a `capfd` read returns everything since the last one,
+        # and the fleet's own startup lines are older than it.
+        capfd.readouterr()
+        resp, row = await _profile_turn(fleet, profile_model=profile_model, chain="victim")
 
         assert resp.status_code == 200, await resp.aread()
-        # The route the request took, in the router's own words: parked on the machine the pool put
-        # first, granted the slot the residency box freed, then sent back into that box's queue to pay
-        # the hold the box was owed.
-        rehomed = [e for e in events if e.get("event") == "fleet_award_rehome"]
-        assert len(rehomed) == 1, [e.get("event") for e in events]
-        assert rehomed[0]["admitted_to"] == fleet.server_ids["gatey"]
-        assert rehomed[0]["granted_server_id"] == fleet.server_ids["resid"]
-        requeued = [e for e in events if e.get("event") == "fleet_award_residency_requeue"]
-        assert len(requeued) == 1, [e.get("event") for e in events]
-        assert requeued[0]["granted_server_id"] == fleet.server_ids["resid"]
         assert row.server_id == fleet.server_ids["resid"], (
             "the fleet award did not move this request onto the residency box, so the rig does not "
             "reproduce the report's path"
@@ -306,6 +333,21 @@ async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_th
             f"the residency box began the moved turn while its resident conversation still held the "
             f"pair: resident ended {resident[-1]['end']}, arrival asked at {cold[0]['asked_at']}"
         )
+
+    # The route the request took, in the router's own words: parked on the machine the pool put first,
+    # granted the slot the residency box freed, then sent back into that box's queue to pay the hold the
+    # box was owed. Read after the rig closed, and all four events together, so a run that hopped (#314)
+    # or spent its one ask says which it did instead of reading as "the router logged nothing".
+    events = _events(capfd, _REHOME_EVENTS)
+    rehomed = [e for e in events if e["event"] == "fleet_award_rehome"]
+    assert len(rehomed) == 1, [e["event"] for e in events]
+    assert rehomed[0]["admitted_to"] == fleet.server_ids["gatey"]
+    assert rehomed[0]["granted_server_id"] == fleet.server_ids["resid"]
+    requeued = [e for e in events if e["event"] == "fleet_award_residency_requeue"]
+    assert len(requeued) == 1, [e["event"] for e in events]
+    assert requeued[0]["granted_server_id"] == fleet.server_ids["resid"]
+    given_up = [e for e in events if e["event"] in {"fleet_award_residency_unasked", "fleet_award_unhomed"}]
+    assert not given_up, f"the correction gave up on this request instead of standing it in the queue: {given_up}"
 
 
 async def test_the_same_ask_spelled_for_one_server_is_asked_and_held():
