@@ -262,6 +262,20 @@ Do write:     I filed #213 for this. #144 was a different change — it added th
               section to the Settings page — so the config export gap needed its own ticket.
 ```
 
+## Testing
+
+- **Never ask whether to add tests — add them.** When a change needs a test, or a fix lands without one,
+  write the test in the same commit and say what it covers. Do not put "should I add a test?" to a ticket
+  or to the maintainer. The only time to ask about a test is when it would need a decision the repo has
+  not made (a policy choice, not a check).
+- **Long-running tests go in the long set, never blocking the short one.** A test that takes more than
+  about a second, or that waits on a real clock — a residency hold, a queue timeout, a backoff window, a
+  soak — gets the `slow` marker (`pytest.mark.slow`) so `make test-quick` (`-m "not slow"`) stays the
+  inner loop and the long set (`-m slow`) still runs it. Never drop a slow check from the long set to make
+  the quick set faster, and never leave a slow test in the quick set.
+
+The "reproduce once, run the relevant test exactly once" rule is in **Fixing a bug** below.
+
 ## Tickets and commits
 
 - **At most 1 ticket per commit.** A commit implements or advances exactly one ticket and names

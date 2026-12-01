@@ -865,6 +865,24 @@ def test_every_test_file_named_in_the_docs_exists() -> None:
     assert missing == [], f"docs reference test files that do not exist: {missing}"
 
 
+def test_the_guidance_says_add_the_test_rather_than_ask_for_it() -> None:
+    """An agent that has to ask whether to write a proof spends the maintainer's time to learn what the
+    suite already says, and one that quietly skips it leaves a ruling unpinned. The maintainer ruled both
+    halves on 2026-12-01: write the proof in the same commit, and put a long-running one in the long set
+    rather than dropping it. The split's *mechanism* is guarded by
+    `test_the_quick_and_long_sets_the_docs_promise_are_the_configured_ones`; this guards the *rule*, which
+    lives only as prose an agent reads before working, so prose is what has to stay true.
+    """
+    for path in (AGENTS, DEVELOPMENT):
+        text = path.read_text(encoding="utf-8")
+        flat = _flat(text)
+        assert "never ask whether to add tests" in flat.lower(), f"{path.name} no longer rules asking out"
+        assert ("long-running tests go in the long set" in flat.lower()
+                or "joins the long set" in flat.lower()), (
+            f"{path.name} states the add-tests rule without the half about where a slow one goes"
+        )
+
+
 def test_the_quick_and_long_sets_the_docs_promise_are_the_configured_ones() -> None:
     """#354's split is a documented interface, so the config, the Makefile and the prose must agree.
 

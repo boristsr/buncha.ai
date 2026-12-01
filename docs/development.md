@@ -245,6 +245,14 @@ Match these when adding code; several are backed by DB constraints or shared hel
 
 The suite lives in `tests/` and runs with `asyncio_mode = "auto"` (async test functions just work).
 
+**Never ask whether to add tests — add them.** A change that needs a proof ships with its proof in the
+same commit, and a fix that lands without one is incomplete rather than reviewable-with-a-note. Asking
+"should I add a test?" — in a ticket comment or in a reply — is not a step here; the only question worth
+asking about a test is one the repo has not yet answered about *behaviour* (a policy choice, not a check).
+The other half of the same rule is where the test goes: a test whose cost is a real clock or more than
+about a second joins the long set below, so the quick set stays usable and the long set still runs it.
+Dropping a slow proof to speed up the inner loop is not what the split is for.
+
 ### Quick set and long set (#354)
 
 The whole suite is one undifferentiated run of 2 256 tests and costs about **9.5 minutes**. Its time
