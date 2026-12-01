@@ -309,9 +309,10 @@ actually contains, which is what makes the mapping safe to log an issue from.
 
 ### Rulings this section encodes
 
-* **#533 decision 1 — plurals.** `zh-Hans` declares `Plural-Forms: nplurals=1; plural=0;`; Chinese has one
-  form, so `1 hour` and `%(count)s models` are answered with one string and the tooling must stop demanding
-  two.
+* **#533 decision 1 — plurals.** `zh-Hans` declares `Plural-Forms: nplurals=1; plural=0;`: Chinese has one
+  form, so `1 hour` and `%(count)s models` are answered with one string. Built in #539 — `sync.py` accepts a
+  one-form header, `i18n.ngettext` selects by the forms the entry actually carries, and the author asks one
+  line per plural site. Three- and six-form languages are still refused (#353's scope).
 * **#533 decision 2 — sprinkled English.** An answer that leaves the English wording standing whole is
   refused **when the answer is written in a non-Latin script**. `错误率` appended to an English sentence is
   not translating; Pirate's front-inserted flavour is #498's ruling and is not re-opened.

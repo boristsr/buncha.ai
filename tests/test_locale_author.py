@@ -12,10 +12,11 @@ language will reuse unchanged.
 from __future__ import annotations
 
 import json
+from io import BytesIO
 
 import pytest
 from babel.messages.catalog import Catalog
-from babel.messages.pofile import read_po
+from babel.messages.pofile import read_po, write_po
 from scripts.locale import author, briefs
 
 from llm_router import i18n
@@ -819,6 +820,61 @@ def test_a_new_plural_is_on_the_todo_list_even_though_babel_fills_it():
     assert [unit.forms for unit in author.units_to_author(merged, reauthor=False, only=None)] == [
         ("last %(n)s hour", "last %(n)s hours")
     ]
+
+
+def test_a_locale_with_one_plural_form_is_asked_once_per_plural_site() -> None:
+    """#539: one form means one line asked, so the numbered answer cannot be asked to supply two.
+
+    Chinese has a single plural form (#533's decision 1). Asking a one-form locale both halves of
+    `%(count)s model` and `%(count)s models` invites two identical answers, and the check that refuses
+    identical forms — `plural_mismatch`, which is what stops Pirate printing `1 models` for a count of one
+    — is a two-form rule with nothing to compare in a one-form catalog. The count still reaches the page:
+    `%(count)s` lives inside the one string.
+    """
+    merged = Catalog(locale=i18n.babel_tag("zh-Hans"))
+    merged.update(_pot(("last %(n)s hour", "last %(n)s hours"), "Server"))
+    assert merged.num_plurals == 1
+
+    units = author.units_to_author(merged, reauthor=False, only=None)
+    assert [unit.forms for unit in units] == [("last %(n)s hour",), ("Server",)]
+    # One line per unit, so the batch's numbering is the answer's numbering.
+    assert len(author.pack(units, count=16, chars=6000)[0]) == 2
+
+    # Pirate is two-form and keeps both halves of the ask; this is a locale rule, not a shortcut.
+    pirate = Catalog(locale=i18n.PSEUDO_LOCALE)
+    pirate.update(_pot(("last %(n)s hour", "last %(n)s hours")))
+    assert [unit.forms for unit in author.units_to_author(pirate, reauthor=False, only=None)] == [
+        ("last %(n)s hour", "last %(n)s hours")
+    ]
+
+
+def test_a_one_form_entry_is_written_whole_and_not_as_its_first_character() -> None:
+    """A plural id always gets a tuple, even when there is only one form to put in it.
+
+    Babel's writer iterates `message.string` when the id is a plural pair, so a bare string becomes
+    `msgstr[0] "个"` — one character of the answer, on the page, in a catalog that reports itself complete.
+    That is a silent corruption in the direction nothing checks: the entry is non-empty, coverage says
+    100 %, and the copy is wrong. So the shape is asserted on the bytes a run writes and on what reading
+    them back yields.
+    """
+    catalog = Catalog(locale=i18n.babel_tag("zh-Hans"))
+    merged = _pot(("last %(n)s hour", "last %(n)s hours"))
+    catalog.update(merged)
+    unit = author.Unit(msgid=("last %(n)s hour", "last %(n)s hours"), forms=("最近 %(n)s 小时",))
+
+    author._apply(catalog, unit, unit.forms)
+    out = BytesIO()
+    write_po(out, catalog)
+    written = out.getvalue().decode("utf-8")
+
+    assert "msgstr[0] " in written, "a plural entry must be written as an indexed form"
+    assert "msgstr[1]" not in written, "a one-form catalog must not carry a phantom second form"
+    assert "%(n)s" in written, "the count placeholder survives the write"
+
+    again = read_po(BytesIO(out.getvalue()), locale=i18n.babel_tag("zh-Hans"))
+    entry = again.get(("last %(n)s hour", "last %(n)s hours"))
+    assert entry.string == ("最近 %(n)s 小时",), entry.string
+    assert i18n.is_translated(entry)
 
 
 def test_only_the_entries_asked_for_are_considered(locale_dir):

@@ -91,11 +91,15 @@ LOCALE_COOKIE = "lr_locale"
 # still be there tomorrow. It is also how an anonymous visitor's choice survives at all.
 LOCALE_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 
-# The plural rule every catalog in this build declares. Plural *forms* beyond two are not supported
-# yet: `ngettext` below selects by "one or not", and `scripts/locale/sync.py` refuses to write a
-# catalog whose `Plural-Forms` header says otherwise, so a language with three forms is a loud
-# pipeline failure rather than silently wrong copy.
+# The plural rules a catalog may declare, and the only two the render honours. English and Pirate are
+# two-form; Chinese and Japanese are one-form (#533's decision 1 for `zh-Hans`), and `ngettext` below
+# selects by counting the forms the entry actually has, so a one-form catalog is served its single string
+# for every count. Three and six forms — Russian, Arabic — are still refused at generation time
+# (`scripts/locale/sync.check_plural_forms`), which is what keeps a language the render cannot honour a
+# loud pipeline failure rather than copy that is subtly wrong.
 TWO_FORM_PLURAL_RULE = "n != 1"
+ONE_FORM_PLURAL_RULE = "nplurals=1; plural=0;"
+SUPPORTED_PLURAL_COUNTS = (1, 2)
 
 # Which locale the current render is answering. A context var because each ASGI request runs in its
 # own copied context: `render()` sets it and the template reads it through the gettext callables
@@ -108,15 +112,19 @@ current_locale: ContextVar[str] = ContextVar("llm_router_ui_locale", default=SOU
 class Strings:
     """One locale's catalog, in the shape the render path wants.
 
-    `singular` maps a message id to its translation; `plural` maps the singular id to the pair of
-    forms. `untranslated` is the ids this locale has not filled — the list behind `coverage`, and the
-    exact work list a human translator gets from `msgfmt --statistics`. An obsolete entry is not a
-    translation of anything that still renders, so it is dropped rather than kept as a stale string.
+    `singular` maps a message id to its translation; `plural` maps the singular id to **the forms that
+    locale has**, which is two for English and Pirate and one for a language whose `Plural-Forms` header
+    declares a single form (#539). Nothing here assumes the pair: `ngettext` picks a form by index and
+    clamps to the forms the entry carries, so a one-form locale answers every count with its one string
+    instead of reaching for a second one that was never written. `untranslated` is the ids this locale has
+    not filled — the list behind `coverage`, and the exact work list a human translator gets from
+    `msgfmt --statistics`. An obsolete entry is not a translation of anything that still renders, so it is
+    dropped rather than kept as a stale string.
     """
 
     locale: str
     singular: dict[str, str]
-    plural: dict[str, tuple[str, str]]
+    plural: dict[str, tuple[str, ...]]
     untranslated: tuple[str, ...]
     plural_rule: str
 
@@ -183,6 +191,31 @@ def catalog_path(locale: str) -> Path:
     return LOCALE_DIR / locale / CATALOG_FILENAME
 
 
+def babel_tag(locale: str) -> str:
+    """The tag Babel will parse for a tag the product exposes (#540).
+
+    `zh-Hans` is what a browser sends, what `?lang=` carries and what `<html lang>` has to state — a BCP 47
+    tag, subtags separated by hyphens. Babel's `Locale.parse` wants the POSIX form, `zh_Hans`, and rejects
+    the hyphen outright (`ValueError: expected only letters`), which is *not* the `UnknownLocaleError`
+    `Catalog._set_locale` catches: `pir` survives because it is well-formed but unknown, and a script subtag
+    after a hyphen is a malformed identifier. So the hyphen form crosses the network and the catalog
+    filename, and the underscore form exists only here, at the four call sites that hand a locale to Babel.
+
+    Script subtags are title-cased and regions upper-cased on the way, because `normalize_locale` lowercases
+    what a caller sent: `zh-hans` must arrive at Babel as `zh_Hans`, not `zh_hans`. A tag Babel has never
+    heard of is still fine — that is `pir`'s path, and Babel falls back to its default plural rule.
+    """
+    parts = locale.strip().replace("_", "-").split("-")
+    if not parts or not parts[0]:
+        return locale.strip()
+    tag = parts[0].lower()
+    for part in parts[1:]:
+        if not part:
+            continue
+        tag += "_" + (part.title() if len(part) == 4 else part.upper())
+    return tag
+
+
 def reset_catalog_cache() -> None:
     """Forget loaded catalogs. Catalogs are read once per process; a test that rewrites one calls this."""
     _catalogs.clear()
@@ -207,7 +240,7 @@ def load_catalog(locale: str) -> Strings:
     rule = TWO_FORM_PLURAL_RULE
     if path.exists():
         with path.open("rb") as handle:
-            catalog = read_po(handle, locale=locale)
+            catalog = read_po(handle, locale=babel_tag(locale))
         rule = catalog.plural_forms or TWO_FORM_PLURAL_RULE
         for message in catalog:
             if not message.id:
@@ -216,10 +249,12 @@ def load_catalog(locale: str) -> Strings:
                 untranslated.append(_msgid_text(message.id))
                 continue
             if isinstance(message.id, tuple):
-                if isinstance(message.string, tuple):
-                    plural[message.id[0]] = (str(message.string[0]), str(message.string[1]))
-                else:  # a translator who filled only the singular form: better than nothing
-                    singular[message.id[0]] = str(message.string)
+                # A plural site. Babel hands a one-form locale's entry a 1-tuple (`("个模型",)`), not a bare
+                # string, so the forms are read as whatever length the catalog has rather than assumed to be
+                # two (#539). The bare-string branch is a two-form entry someone filled in one form only:
+                # better than nothing, and `ngettext` clamps to it.
+                forms = message.string if isinstance(message.string, tuple) else (message.string,)
+                plural[message.id[0]] = tuple(str(form) for form in forms)
             else:
                 singular[str(message.id)] = str(message.string)
     cached = Strings(locale, singular, plural, tuple(untranslated), rule)
@@ -241,13 +276,17 @@ def gettext(message: str) -> str:
     return load_catalog(locale).singular.get(message) or message
 
 
-def _plural_index(count: int) -> int:
-    """Index into a catalog's two plural forms: 0 for one, 1 for anything else.
+def _plural_index(count: int, forms: int = 2) -> int:
+    """Which of a catalog's plural forms a count asks for.
 
-    English and Pirate share this rule, which is why it can be hard-coded; a catalog declaring more
-    forms is refused at generation time (`TWO_FORM_PLURAL_RULE`), so there is no third form to pick.
+    English and Pirate are two-form, so "one or not" is their rule and `forms` is 2. A one-form locale
+    (#539) has one string for every count, and the clamp is what returns it: the answer is not "pick the
+    second form and hope", it is that there is no second form. A catalog with three forms cannot reach this
+    line — `scripts/locale/sync.check_plural_forms` refuses it at generation — and if one were hand-written
+    anyway the clamp serves its first form rather than raising inside a page render.
     """
-    return 0 if count == 1 else 1
+    index = 0 if count == 1 else 1
+    return min(index, max(forms, 1) - 1)
 
 
 def ngettext(singular: str, plural: str, count: int) -> str:
@@ -260,7 +299,7 @@ def ngettext(singular: str, plural: str, count: int) -> str:
     if locale != SOURCE_LOCALE:
         entry = load_catalog(locale).plural.get(singular)
         if entry:
-            return entry[_plural_index(count)]
+            return entry[_plural_index(count, len(entry))]
     return singular if _plural_index(count) == 0 else plural
 
 
@@ -416,7 +455,7 @@ def coverage(locale: str) -> Coverage:
     if not path.exists():
         return Coverage(locale, 0, 0, ())
     with path.open("rb") as handle:
-        catalog = read_po(handle, locale=locale)
+        catalog = read_po(handle, locale=babel_tag(locale))
     total = 0
     translated = 0
     untranslated: list[str] = []

@@ -1003,10 +1003,19 @@ def units_to_author(
     """
     needles = tuple(one.lower() for one in ((only,) if isinstance(only, str) else only or ()))
     units: list[Unit] = []
+    # A one-form locale asks the singular English only (#533's decision 1). Asking both forms of
+    # `%(count)s model` / `%(count)s models` to a language with one plural form invites two answers that
+    # are the same sentence, and the check that refuses "both forms came back identical" (`plural_mismatch`)
+    # is a two-form rule: it exists to stop Pirate printing `1 models` for a count of one, and it has no
+    # meaning where there is only one form to print. The count still reaches the page — `%(count)s` is in
+    # the one string — it just does not change which string.
+    forms_of = catalog.num_plurals
     for message in catalog:
         if not message.id:
             continue
         forms = message.id if isinstance(message.id, tuple) else (message.id,)
+        if forms_of == 1:
+            forms = forms[:1]
         key = str(forms[0])
         if needles and not any(one in key.lower() for one in needles):
             continue
@@ -1194,7 +1203,11 @@ def _apply(catalog: Catalog, unit: Unit, forms: Sequence[str]) -> None:
     if message is None:
         raise AuthorError(f"{unit.msgid!r} vanished from the catalog mid-run")
     message.flags.discard("fuzzy")
-    message.string = tuple(forms) if len(forms) > 1 else forms[0]
+    # A plural site always gets a **tuple**, even when the locale has one form (#539). Babel's writer
+    # iterates `message.string` when the id is a plural pair, so handing it a bare string writes the first
+    # *character* as `msgstr[0]` — a one-form locale would ship `个` where the answer was 个模型. A
+    # singular id is the only place a plain string is right.
+    message.string = tuple(forms) if isinstance(unit.msgid, tuple) else forms[0]
 
 
 def _merged(locale: str, pot: Catalog, brief: briefs.Brief) -> Catalog:
@@ -1213,9 +1226,9 @@ def _merged(locale: str, pot: Catalog, brief: briefs.Brief) -> Catalog:
     path = i18n.catalog_path(locale)
     if path.exists():
         with path.open("rb") as handle:
-            catalog = read_po(handle, locale=locale)
+            catalog = read_po(handle, locale=i18n.babel_tag(locale))
     else:
-        catalog = Catalog(locale=locale, project=pot.project, version=pot.version,
+        catalog = Catalog(locale=i18n.babel_tag(locale), project=pot.project, version=pot.version,
                           msgid_bugs_address=pot.msgid_bugs_address)
     # Owned by the brief on every run, not only at creation: the header is where the file says who
     # authors it, and a header pointing at a generator that no longer exists is a licence to hand-edit

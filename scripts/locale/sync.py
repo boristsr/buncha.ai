@@ -97,10 +97,10 @@ def _load_or_create(locale: str, pot: Catalog) -> Catalog:
     template = _pot_copy(pot)
     if path.exists():
         with path.open("rb") as handle:
-            catalog = read_po(handle, locale=locale)
+            catalog = read_po(handle, locale=i18n.babel_tag(locale))
         catalog.update(template)
     else:
-        catalog = Catalog(locale=locale, project=pot.project, version=pot.version,
+        catalog = Catalog(locale=i18n.babel_tag(locale), project=pot.project, version=pot.version,
                           msgid_bugs_address=pot.msgid_bugs_address)
         catalog.update(template)
     brief = briefs.brief_for(locale)
@@ -125,17 +125,22 @@ def _load_or_create(locale: str, pot: Catalog) -> Catalog:
 def check_plural_forms(catalog: Catalog, path: Path) -> None:
     """Refuse a catalog whose plural rule the render cannot honour.
 
-    `i18n.ngettext` selects "one" or "other", which is English's rule and Pirate's. A language with
-    three forms — Russian, Arabic — needs the header's expression parsed, and that is a decision for
-    its own ticket (#353 names it as out of scope). Discovering it here, when the catalog is written,
-    is much better than discovering it as wrong copy on a page.
+    Two rules are honourable: **one form**, which is what a language like Chinese declares
+    (`nplurals=1; plural=0;` — #533's decision 1, and the reason a `zh-Hans` catalog is written at all),
+    and **two forms**, English's "one or not". `i18n.ngettext` picks a form by counting the forms the entry
+    carries, so both of those are answered correctly without a table of expressions.
+
+    Three and six forms — Russian, Arabic — stay refused, as #353 scoped them to their own ticket. The
+    count is read from the catalog's own `Plural-Forms` header rather than inferred from its locale tag,
+    because that header is what a hand edit would change and what `msgfmt` reads: a locale Babel has never
+    heard of (`pir`) reports Babel's default two forms, which is the rule its catalog actually follows.
     """
-    rule = (catalog.plural_forms or "").strip()
-    if rule and "nplurals=2" not in rule:
+    forms = catalog.num_plurals
+    if forms not in i18n.SUPPORTED_PLURAL_COUNTS:
         raise SystemExit(
-            f"{path}: declares `{rule}`, but the render supports only the two-form rule "
-            f"`{i18n.TWO_FORM_PLURAL_RULE}`. Give this locale its own plural-forms work before "
-            f"committing its catalog."
+            f"{path}: declares `{catalog.plural_forms}`, but the render supports one form "
+            f"(`{i18n.ONE_FORM_PLURAL_RULE}`) or two (`nplurals=2; plural={i18n.TWO_FORM_PLURAL_RULE};`). "
+            f"Give this locale its own plural-forms work before committing its catalog."
         )
 
 
@@ -233,7 +238,7 @@ def _known(locale: str) -> set[str]:
     if not path.exists():
         return set()
     with path.open("rb") as handle:
-        catalog = read_po(handle, locale=locale)
+        catalog = read_po(handle, locale=i18n.babel_tag(locale))
     return {_msgid(msg.id) for msg in catalog if msg.id}
 
 

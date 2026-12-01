@@ -555,6 +555,20 @@ as its translator works), and — if it is to be filled by a model rather than b
 leaves them blank, and names the command that would fill them. That is how Chinese arrives without this
 pipeline knowing anything about its language.
 
+Two things that locale decides for itself, neither of which needs a render change (#539):
+
+* **How many plural forms it has.** The catalog's own `Plural-Forms` header is the answer, read via
+  `Catalog.num_plurals`, and one form or two are what the render honours: `ngettext` picks a form by
+  counting the forms the entry carries, so a language with a single form — Chinese, Japanese — answers
+  every count with its one string, and the author asks one line per plural site instead of two. Three and
+  six forms (Russian, Arabic) are still refused at merge time, as #353 scoped them.
+* **The spelling Babel receives.** The product exposes BCP 47 (`zh-Hans`: what `Accept-Language` sends,
+  what `?lang=` carries, what `<html lang>` states). Babel's `Locale.parse` wants `zh_Hans` and raises
+  `ValueError` on a script subtag after a hyphen — which is *not* the `UnknownLocaleError` its catalog
+  setter catches, so `pir` has always worked and a Chinese tag would not. `i18n.babel_tag` is the single
+  crossing, applied only where a locale is handed to Babel; the catalog directory keeps the tag a reader
+  sees.
+
 Four rules that are the design, not details:
 
 * **English is the identity, not a catalog read.** `i18n.gettext` returns the message id for `en`, so

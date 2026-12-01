@@ -35,6 +35,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from babel.core import Locale
 from babel.messages.catalog import Catalog
 from babel.messages.pofile import read_po, write_po
 from fastapi.testclient import TestClient
@@ -781,6 +782,73 @@ def test_the_pipeline_refuses_a_locale_whose_plural_rule_it_cannot_honour(tmp_pa
     _write_catalog(english, {"One server": "One server"}, locale="en")
     with english.open("rb") as handle:
         assert check_plural_forms(read_po(handle, locale="en"), english) is None
+
+
+def test_a_language_with_one_plural_form_is_accepted_and_served_for_every_count(
+    monkeypatch, tmp_path
+) -> None:
+    """#539, from #533's decision 1: Chinese has one plural form, and the render must stop demanding two.
+
+    Eleven message ids in the corpus are plural sites, so this is the difference between a `zh-Hans` page
+    that reads correctly and one that cannot be built at all. The assertion is on **counts**, not on words:
+    a one-form locale answers 0, 1, 2 and 200 with the same string, and there is no second form for
+    `ngettext` to reach past. The catalog is written through Babel rather than typed out, because Babel's
+    own CLDR entry for `zh_Hans` is what declares the rule — a header someone pasted in by hand would be
+    testing the test, not the pipeline.
+    """
+    monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
+    locale = "zh-Hans"
+    catalog = Catalog(locale=i18n.babel_tag(locale))
+    assert catalog.num_plurals == 1, "Babel's CLDR entry for zh_Hans is no longer one form"
+    catalog.add(("last %(n)s hour", "last %(n)s hours"), ("最近 %(n)s 小时",))
+    catalog.add("Server", "服务器")
+    path = i18n.catalog_path(locale)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        write_po(handle, catalog)
+
+    with path.open("rb") as handle:
+        assert check_plural_forms(read_po(handle, locale=i18n.babel_tag(locale)), path) is None
+
+    i18n.reset_catalog_cache()
+    strings = i18n.load_catalog(locale)
+    assert len(strings.plural["last %(n)s hour"]) == 1, strings.plural
+    assert strings.untranslated == (), "a one-form catalog is complete on its own one form"
+    assert i18n.coverage(locale).percent == 100.0
+
+    token = i18n.current_locale.set(locale)
+    try:
+        for count in (0, 1, 2, 200):
+            assert i18n.ngettext("last %(n)s hour", "last %(n)s hours", count) == "最近 %(n)s 小时"
+        assert i18n.gettext("Server") == strings.singular["Server"]
+    finally:
+        i18n.current_locale.reset(token)
+        i18n.reset_catalog_cache()
+
+
+def test_a_tag_with_a_script_subtag_reaches_babel_in_the_spelling_babel_parses() -> None:
+    """#540: the tag a browser sends is not the tag Babel accepts, and only one of them is ours.
+
+    `zh-Hans` is BCP 47 — what `Accept-Language` carries, what `?lang=` holds, what `<html lang>` has to
+    state — and `Locale.parse` rejects it, because a script subtag after a hyphen is a malformed
+    identifier rather than an unknown one. `Catalog._set_locale` catches `UnknownLocaleError` but not
+    `ValueError`, which is why `pir` has always worked and a Chinese tag would not. `babel_tag` is the one
+    place that crossing happens, so the assertion is about the crossing and the exception it prevents: no
+    translated word appears here.
+    """
+    assert i18n.babel_tag("zh-Hans") == "zh_Hans"
+    assert i18n.babel_tag("zh-hans") == "zh_Hans", "normalize_locale lowercases before this is called"
+    assert i18n.babel_tag("zh-Hans-CN") == "zh_Hans_CN"
+    assert i18n.babel_tag("zh_Hans") == "zh_Hans"
+    assert i18n.babel_tag("pir") == "pir"
+    assert i18n.babel_tag("en") == "en"
+
+    with pytest.raises(ValueError):
+        Locale.parse("zh-Hans")
+    assert Locale.parse(i18n.babel_tag("zh-Hans")).script == "Hans"
+
+    # The catalog directory keeps the tag a reader sees; only Babel's argument is re-spelled.
+    assert i18n.catalog_path("zh-Hans").parts[-2] == "zh-Hans"
 
 
 # --- the committed catalogs ----------------------------------------------------------------------
