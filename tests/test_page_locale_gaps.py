@@ -83,7 +83,21 @@ PAGES = {
     "/users": "users.html",
     "/profile": "profile.html",
     "/model-params": "model_params.html",
+    "/digest": "digest.html",
 }
+
+# The pages that need the id of a row this module seeded, so the fixture fills them in after the world exists.
+# A detail page is where a template's own copy lives — `request_detail.html` is the whole story of one request
+# — and skipping them would let the guard certify a build by its index pages alone.
+ROW_PAGES = {
+    "/servers/{server_id}/edits": "server_edits.html",
+    "/keys/{key_id}/config": "keys_config.html",
+    "/requests/{log_id}": "request_detail.html",
+}
+
+# What a stranger sees. A page whose `user` is None renders different copy from the same path signed in
+# (`/` is the landing page, not the dashboard), and it is still copy the guard has to account for.
+ANON_PAGES = {"/login": "login.html", "/signup": "signup.html", "/": "landing.html"}
 
 # The names this module seeds, which are the only operator data on the pages and therefore the only names
 # the guard may exempt as `name the operator typed`. Written out so a failure names them, and checked
@@ -203,14 +217,22 @@ def han_pages(tmp_path_factory):
     i18n.SUPPORTED_LOCALES = (*original_locales, FIXTURE)
     i18n.reset_catalog_cache()
     try:
-        _seed_world()
+        ids = _seed_world()
         pages: dict[str, str] = {}
         name, value = _flash("Signed out.")
+        # Two clients: one that never signed in, so the anonymous pages render their anonymous copy, and one
+        # that did, which is who the admin pages exist for.
+        with TestClient(app) as stranger:
+            for path, template in ANON_PAGES.items():
+                stranger.cookies.set(name, value)
+                response = stranger.get(path, params={"lang": FIXTURE})
+                assert response.status_code == 200, f"{path} did not render for a stranger under {FIXTURE}"
+                pages[template] = response.text
         with TestClient(app) as client:
             _login(client)
-            for path, template in PAGES.items():
+            for path, template in {**PAGES, **ROW_PAGES}.items():
                 client.cookies.set(name, value)
-                response = client.get(path, params={"lang": FIXTURE})
+                response = client.get(path.format(**ids), params={"lang": FIXTURE})
                 assert response.status_code == 200, f"{path} did not render under {FIXTURE}"
                 pages[template] = response.text
         yield pages
@@ -238,13 +260,14 @@ def _login(client: TestClient) -> None:
     assert response.status_code == 303
 
 
-def _seed_world() -> None:
+def _seed_world() -> dict[str, int]:
     """One server, one priced model, one key, one admin token, one request row: every table has a row.
 
     A guard over pages that render no rows checks no headers, no cells and no per-row tooltips, and a check
-    over nothing passes by saying nothing (#219 learned this the same way).
+    over nothing passes by saying nothing (#219 learned this the same way). The ids come back because the
+    detail pages (`/servers/…/edits`, `/keys/…/config`, `/requests/…`) are addressed by them.
     """
-    async def _go() -> None:
+    async def _go() -> dict[str, int]:
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.run_sync(models.SQLModel.metadata.create_all)
@@ -264,18 +287,22 @@ def _seed_world() -> None:
             session.add(srv)
             await session.commit()
             await session.refresh(srv)
-            session.add(ServerModel(server_id=srv.id, model_id="gap-model", context_length=8192,
-                                    cost_in_per_mtok=1.25, cost_out_per_mtok=2.5))
-            session.add(RequestLog(
+            model = ServerModel(server_id=srv.id, model_id="gap-model", context_length=8192,
+                                cost_in_per_mtok=1.25, cost_out_per_mtok=2.5)
+            session.add(model)
+            row = RequestLog(
                 ts=utcnow(), model_requested="gap-model", model_resolved="gap-model",
                 user_id=admin.id, key_id=key.id, server_id=srv.id, status=200, latency_ms=120,
                 ttft_ms=40, queue_wait_ms=15, warm_gate_ms=8, prompt_tokens=500,
                 completion_tokens=70, cached_tokens=200, streamed=True, client_ip="203.0.113.7",
                 pin_state="created", model_status="ready",
-            ))
+            )
+            session.add(row)
             await session.commit()
+            await session.refresh(row)
+            return {"server_id": srv.id, "key_id": key.id, "log_id": row.id}
 
-    asyncio.run(_go())
+    return asyncio.run(_go())
 
 
 def _judge(markup: str, declared: tuple[locale_gaps.Gap, ...] = (),
@@ -309,6 +336,28 @@ def test_every_page_accounts_for_the_english_it_shows(han_pages):
             detail = "; ".join(report.problems)
             problems.append(f"{template}: {detail}\n  residue by region: {report.residue}")
     assert not problems, "\n".join(problems)
+
+
+def test_the_pages_the_router_renders_are_the_pages_the_guard_judges(han_pages):
+    """The guard's page list cannot quietly be a subset of the build.
+
+    A gap is declared page by page, so the cheapest way for this guard to stop meaning anything is a new
+    template nobody renders here: it would be judged by no one and declare nothing, which is the state #546
+    exists to end. So the pages the router can answer are read out of the route source — where a new page
+    appears first — and matched against what the fixture actually rendered.
+    """
+    source = (REPO / "packages/router/src/llm_router/admin/web.py").read_text(encoding="utf-8")
+    rendered = set(re.findall(r"render\(\s*request,\s*\"([^\"]+\.html)\"", source))
+    assert rendered, "no template is rendered in admin/web.py, so this test is reading the wrong file"
+    judged = set(han_pages)
+    # `base.html` is the shell every page extends and `_server_stats.html` a component one page includes:
+    # neither is a page a request answers with, and the copy they hold is judged on the pages that show it.
+    shells = {one for one in rendered if one == "base.html" or one.startswith("_")}
+    unjudged = sorted(rendered - shells - judged)
+    assert not unjudged, (f"the router renders pages the guard never looks at: {unjudged} — render them in "
+                          "PAGES, ROW_PAGES or ANON_PAGES and declare whatever English they hold")
+    stale = sorted(judged - rendered - shells)
+    assert not stale, f"the fixture judges templates no route answers with: {stale}"
 
 
 def test_a_ceiling_is_a_measurement_not_a_number_chosen_to_never_be_hit(han_pages):

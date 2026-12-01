@@ -42,6 +42,11 @@ notice (`page_gaps.NOTICE_CONTEXT`), so nobody hunts for Chinese wording that do
 page is where that matters most: its gap is thousands of words, and a reader who cannot find a word in the
 catalog has to be told why.
 
+The judged set is every page a request can answer: an index, a detail page addressed by a row's id, and the
+pages a stranger sees, because `/` renders different copy to someone who has not signed in than to an
+operator. `tests/test_page_locale_gaps.py` reads that list out of the route source, so a new template cannot
+join the build without being judged and declaring its own English.
+
 Why a fixture locale: Pirate answers in Latin, so it cannot show a gap — every word on a Pirate page is
 Latin and the question has no meaning. The discriminator is therefore the **answer script**, the same one
 #533's decision 2 uses for the sprinkled-English refusal: `uses_non_latin_answers()` says whether a
@@ -116,7 +121,12 @@ SHAPE_PATTERNS: dict[str, re.Pattern[str]] = {
     # alternative comes first: alternation is tried in order at each position, so `2026` in
     # `2026-12-01T07:46:02Z` would otherwise match as a bare figure and leave `T07` behind as a stray word.
     "figure or instant": re.compile(
-        r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}[0-9:.+\-Z]*"
+        # A timestamp and the `UTC` its rendering carries. The instant alternative above stops at the seconds,
+        # so a page printing `2026-12-01 07:46:02 UTC` would leave the suffix standing as a stray word; the
+        # suffix is part of the printed figure (#40, #112), while a sentence *about* the clock — "in UTC" —
+        # is the page's own prose and is not exempt. Longest first, so the suffixed form wins over the bare one.
+        r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?[0-9:.+\-]*\s+UTC\b"
+        r"|\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}[0-9:.+\-Z]*"
         r"|\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b"
         r"|\d+(?:[.,]\d+)*%?(?:/\d+)?(?:\s?[A-Za-z]{1,3}(?:/[A-Za-z]{1,3})?(?![A-Za-z]))?\b"
     ),

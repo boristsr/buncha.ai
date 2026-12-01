@@ -637,12 +637,18 @@ Eight rules that are the design, not details:
 * **A page may show English only where it has declared a gap** (#546). Coverage over the ids extraction
   found is not the state of a translated build: #543 measured the copy that never became an id — 115 setting
   labels and 9,285 words of help prose in `settings_catalog.py`, 91 flash strings in route handlers, 38 bare
-  `title="…"` tooltips. So `scripts/locale/page_gaps.py` reads every rendered page of a locale that answers in
-  another script and refuses the English no declaration permits. A gap is declared in
+  `title="…"` tooltips. So `scripts/locale/page_gaps.py` reads every page a request can answer — the signed-out
+  landing, login and signup pages, an index, and a detail page addressed by a row's id — under a locale that
+  answers in another script, and refuses the English no declaration permits;
+  `test_the_pages_the_router_renders_are_the_pages_the_guard_judges` reads the page list out of the route source,
+  so a new template cannot join the build unjudged. A gap is declared in
   `llm_router.locale_gaps.PAGE_GAPS` — the regions, a word **ceiling**, and a reason naming the ticket that
   ruled it — and the same table is what `base.html` renders the reader's notice from (`p.locale-gap-notice`),
   because a gap the reader cannot see is a page claiming it is translated, which is the claim #388 was filed
-  against. The guard refuses more English than was declared (new unwrapped copy is caught even inside a region
+  against. Reading the page rather than the catalog is what makes the half-translated line visible:
+  `signup.html`'s deletion warning is a wrapped message id the catalog *does* answer, with
+  `admin/web.py`'s `erase_consequence` interpolated into it, so coverage reports it translated while the reader
+  sees English. The guard refuses more English than was declared (new unwrapped copy is caught even inside a region
   someone has already given up on), refuses a declaration whose English is gone, and knows no exemptions of its
   own: what may stay Latin is the guide's *Kept shapes*, implemented in the guard and checked against the guide
   by `tests/test_terminology.py`, so an exemption cannot be invented in code.

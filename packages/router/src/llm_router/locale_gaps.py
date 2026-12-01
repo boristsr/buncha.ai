@@ -115,6 +115,17 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
         Gap("key table header tooltips", ("th",), 250,
             "bare `title=\"…\"` attributes on the key table (#543)"),
     ),
+    # The per-tool instructions are `admin/snippets.py`'s own strings, and the headings name the tool each
+    # snippet is for. Whether a third-party product name belongs in the guide's *Kept Latin* table — beside
+    # `LM Studio` and `vLLM`, which are ruled kept for the same reason — is #538's open question, so they are
+    # declared here rather than exempted by a word list nobody ruled.
+    "keys_config.html": (
+        Gap("client snippet help", ("p.muted",), 260,
+            "the instruction paragraph under each snippet is a `admin/snippets.py` string (#543)"),
+        Gap("client recipe headings", ("h3",), 16,
+            "the headings are the tools the snippets are for (`OpenCode v2`, `Codex CLI`, `Claude Code`, "
+            "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
+    ),
     "settings.html": (
         Gap("setting help prose", ("button.tip",), 20_300,
             "the 115 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
@@ -128,6 +139,16 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
     "users.html": (
         Gap("account form hints", ("input[title]", "small.hint"), 35,
             "`names.SLUG_HINT` and the username length rule, both Python strings (#543)"),
+    ),
+    # The deletion warning is *half* translated copy: the sentence around it is a message id, and the consequence
+    # inside it is `admin/web.py`'s constant passed as a template variable. A catalog can therefore report the id
+    # answered while the page still prints the English that was interpolated into it — the shape #388 was filed
+    # against, arriving through an argument rather than a missing entry.
+    "signup.html": (
+        Gap("account form hints", ("input[title]", "small.hint"), 40,
+            "`names.SLUG_HINT` and the username and password length rules, all Python strings (#543)"),
+        Gap("account deletion warning", ("p.muted",), 60,
+            "`admin/web.py`'s `erase_consequence`, interpolated into a message id the catalog does answer (#543)"),
     ),
     "model_params.html": (
         Gap("parameter field hints", ("button.tip",), 130,
