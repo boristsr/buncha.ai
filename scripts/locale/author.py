@@ -1082,10 +1082,11 @@ def _clean(text: str) -> str:
 
 # Brackets left empty when an echoed legend is dropped, so the tidy-up does not leave punctuation a page
 # would print. The typographic pairs are not decoration added here: the first `zh-Hans` run (#558) echoed
-# the legend as `（[[P0]] = %(reason)s）`, the exact-fragment removal took the legend out, and the answer
-# landed in the catalog ending `。 （）` — a sentence with an empty Chinese bracket on it. A model writes the
-# brackets of the language it is writing in, so the cleanup has to know them. Only an *empty* pair is
-# removed, which is why a legitimate `「就绪」` or `(<code>%(ratio)s</code>)` is untouched.
+# the legend inside fullwidth parentheses, the exact-fragment removal took the legend out, and the answer
+# landed in the catalog as a full stop followed by an empty pair — a sentence with an empty Chinese bracket
+# on it. A model writes the brackets of the language it is writing in, so the cleanup has to know them.
+# Only an *empty* pair is removed, which is why a legitimate `「就绪」` or `(<code>%(ratio)s</code>)` is
+# untouched.
 _EMPTY_BRACKETS = re.compile(
     r"[\({\[（【「『〈｛][ \t]*[\)}\]）】」』〉｝]"
 )

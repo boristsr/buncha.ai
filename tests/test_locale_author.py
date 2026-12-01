@@ -187,8 +187,9 @@ def test_an_answer_that_copies_the_marker_legend_back_loses_the_legend():
     )
     # …and the brackets the *answer* put around an echoed legend go too. The first `zh-Hans` run (#558)
     # wrote the annotation with the punctuation of the language it was writing in, so the fragment removal
-    # took the legend and left `。 （）` — an empty Chinese bracket at the end of a tooltip, which every
-    # check then waved through because it is punctuation, not a word.
+    # took the legend out and left a full stop followed by an empty fullwidth pair — an empty Chinese
+    # bracket at the end of a tooltip, which every check then waved through because it is punctuation, not
+    # a word.
     long = _line("the enable is refused%(reason)s")
     echoed_wide = "启用操作会被拒绝（[[P0]] = %(reason)s）"
     assert author._drop_legend(echoed_wide, long) == "启用操作会被拒绝"
