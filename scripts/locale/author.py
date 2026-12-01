@@ -672,6 +672,66 @@ def figures(text: str) -> set[str]:
     return set(_FIGURE_RE.findall(text))
 
 
+# Cardinals English spells out, and the value each one states.
+_UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+          "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+          "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
+         "ninety": 90}
+_MAGNITUDES = {"hundred": 100, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+_NUMBER_WORDS = {**_UNITS, **_TENS, **_MAGNITUDES}
+_NUMBER_RUN_RE = re.compile(
+    r"\b(?:%(words)s)(?:[ -]+(?:%(words)s))*\b" % {"words": "|".join(sorted(_NUMBER_WORDS))}, re.I)
+
+
+def _run_value(run: str) -> str | None:
+    """The figure one run of number words states, or None if it is not a readable one.
+
+    Longest-name-first is not needed here because the runs are split on whitespace, but the arithmetic is:
+    `two hundred` is 200 and `per thousand` is 1000, which is what the copy in this corpus actually says.
+    A magnitude with nothing before it is the bare unit — `a million tokens` states 1,000,000.
+    """
+    total = current = 0
+    for raw in re.split(r"[ -]+", run.casefold()):
+        word = raw.strip(",.;:")
+        if word in _UNITS or word in _TENS:
+            current += _NUMBER_WORDS[word]
+        elif word == "hundred":
+            current = (current or 1) * 100
+        elif word in _MAGNITUDES:
+            total += (current or 1) * _MAGNITUDES[word]
+            current = 0
+        elif not word:
+            continue
+        else:
+            return None
+    return str(total + current)
+
+
+def spelled_figures(text: str) -> set[str]:
+    """The figures a line states **in words**, as the digit each one is worth.
+
+    English spells small counts out, and every language this corpus is translated into writes them as
+    digits: `The same milliseconds mean different things at one waiter and at twenty` becomes 1 and 20,
+    `Each bar covers one hour` becomes 1 小时, `%(prefill)s ms per thousand characters` becomes 1000. 127
+    of the 1,145 message ids state a figure this way, and the added-figure rule read every one of those
+    digits as invented — `numbers added: 1, 20` on a line whose own English said 1 and 20 (#558's second
+    `zh-Hans` run, which lost entries this way).
+
+    This is the licence half of the number rule, and only that half. The `figures` reading stays what an
+    answer may not *lose*, because a spelled-out English number may come back as 三 or 三十五 and a
+    language is not wrong for writing its own numerals: requiring digits would be the check choosing a
+    register. A digit with no English counterpart at all — `a few requests` answering 3, an `Errors`
+    header answering 24 — is still refused, because no word in this table is in the line.
+    """
+    out: set[str] = set()
+    for match in _NUMBER_RUN_RE.finditer(_prose_only(text)):
+        value = _run_value(match.group(0))
+        if value is not None:
+            out.add(value)
+    return out
+
+
 def check_pair(
     source: str, translated: str, brief: briefs.Brief, *, msgid: str | None = None
 ) -> Verdict:
@@ -720,7 +780,10 @@ def check_pair(
                 hard.append(f"markup the line never had: {', '.join(sorted(added))}")
 
     lost_figures = figures(source) - figures(translated)
-    added_figures = figures(translated) - figures(source)
+    # The two directions are not symmetric, and the asymmetry is the language fact: a figure the English
+    # wrote in digits must survive, and a digit the English never stated — in digits or in words — may not
+    # appear. `spelled_figures` is the second half, which the digit reading could not see (#558).
+    added_figures = figures(translated) - figures(source) - spelled_figures(source)
     if lost_figures:
         hard.append(f"numbers dropped: {', '.join(sorted(lost_figures))}")
     if added_figures:
@@ -981,8 +1044,10 @@ def system_prompt(brief: briefs.Brief) -> str:
         "places with another, because the check reads the answer as bytes — and never invent one. Carry "
         "the **marker**, never the text behind it: writing `<strong>` or `%(count)s` yourself puts "
         "markup on the page that the program cannot place, and it is refused.\n"
-        "- Say exactly what the English says: add no facts, features, limits or claims, drop nothing, "
-        "keep every number.\n"
+        "- Say exactly what the English says: add no facts, features, limits or claims, drop nothing, keep "
+        "every number. A number the English spells out is still that number written as digits — a count is "
+        "written in digits in most of the languages here — and inventing one the English never stated, in "
+        "either form, is a claim the page does not make.\n"
         "- Answer with the numbered lines only: one per input line, the same numbering, no preamble, no "
         "quotes around a line, no markdown fence. **One answer per line** — a fragment given out of "
         "context may invite two candidate wordings, and picking between them is your job, not the "

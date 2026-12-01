@@ -296,6 +296,49 @@ def test_a_figure_glued_to_its_unit_is_the_same_figure():
     assert "numbers dropped: 1.5" in _refused("Errors (1.5x)", "Errors multiplied, arrr")
 
 
+def test_a_number_the_english_spelled_out_is_not_one_the_answer_invented():
+    """`at one waiter and at twenty` states 1 and 20, and an answer that prints them invented nothing.
+
+    The added-figure rule compares digits, and English states a small count in words while every language
+    this corpus is translated into writes it in digits: 1 小时 for `one hour`, 1000 for `per thousand
+    characters`. 127 of the 1,145 message ids state a figure that way, and the second `zh-Hans` run (#558)
+    refused entries for it — `numbers added: 1, 20` on the tooltip whose own English says 1 and 20, the same
+    class as `24 小时总计 Tokens` being refused for a figure the line was handed.
+
+    The licence is one-directional on purpose, and the asserts below hold both directions. A figure the
+    English wrote in digits may not be lost, and `spelled_figures` is *not* used there: an answer may write
+    三十五 for a spelled-out figure, which is that language's own numeral rather than a digit the check
+    should demand. What stays refused is a magnitude the English never stated in either form — 3 for
+    `a few requests`, 300 on a line that says 1 and 20, 24 on an `Errors` header.
+    """
+    zh = briefs.brief_for(i18n.ZH_HANS_LOCALE)
+
+    line = "The same milliseconds mean different things at one waiter and at twenty."
+    assert author.spelled_figures(line) == {"1", "20"}
+    assert not author.check_pair(line, "同一批毫秒数，在 1 个等待者和 20 个等待者处含义不同。",
+                                 zh, msgid="probe-id").reasons
+
+    assert author.spelled_figures("Each bar covers one hour") == {"1"}
+    assert not author.check_pair("Each bar covers one hour", "每个条形覆盖 1 小时", zh,
+                                 msgid="probe-id").reasons
+    assert author.spelled_figures("%(prefill)s ms per thousand characters") == {"1000"}
+    assert author.spelled_figures("two hundred servers") == {"200"}, "a magnitude with a count in front"
+
+    # The rule's own purpose, unchanged: a figure that is nowhere in the English.
+    assert author.spelled_figures("a few requests") == set()
+    assert "numbers added: 3" in author.check_pair("A few requests wait.", "3 个请求在等待。", zh,
+                                                   msgid="probe-id").reasons
+    assert "numbers added: 300" in author.check_pair(line, "1 个等待者与 300 个等待者。", zh,
+                                                     msgid="probe-id").reasons
+    assert "numbers dropped: 24" in author.check_pair("Errors (24 h)", "错误统计（按天）。", zh,
+                                                      msgid="probe-id").reasons
+
+    # The ask says what the check now enforces, so a run is not refused for a shape it was never told it
+    # may use — the pairing #560's fix pinned for the marker order.
+    ask = author.system_prompt(zh)
+    assert "spells out" in ask and "digits" in ask, "the check licences digits the ask never mentioned"
+
+
 def test_a_term_the_locale_must_not_translate_survives_or_the_answer_is_refused():
     """`Tok/s` is what a column says the column holds, and a locale that rewords it unlabels the figure."""
     assert any("terms to keep" in one for one in _refused("Tok/s avg", "The mean o' speed, arrr"))

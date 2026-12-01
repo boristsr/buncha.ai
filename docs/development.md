@@ -715,7 +715,14 @@ this:
    flourish rule below), a length bound that depends on whether the id reads as a label or a sentence, and
    the entry's keep terms neither lost nor introduced. A figure is a run of digits, not a numeric word:
    `24h` and `24 小时` are the same measurement, and a rule that saw a number appear where the English had
-   none refused the guide's own ruling (#538). The keep terms are the brief's `keep_terms` plus the guide's
+   none refused the guide's own ruling (#538). The two directions of that rule are **not symmetric**, and
+   merging them is the mistake that then refused `one waiter … and at twenty` for adding 1 and 20 (#564):
+   a figure the English wrote in digits may not be lost, while the digits an answer may add are the ones the
+   English stated — in digits *or in words*, because 127 of the 1,145 ids spell a count out (`one hour`,
+   `per thousand characters`) and every target language writes it as 1 小时. The word reading is not used on
+   the lost side: 三十五 is that language's own numeral, and demanding digits there would be the check
+   choosing a register instead of protecting a measurement. 3 for `a few requests` is still an invention, and
+   so is 24 on an `Errors` header. The keep terms are the brief's `keep_terms` plus the guide's
    *Kept Latin* list for the locale, minus what this id's *Ruled entries* row overrides — `token` names a
    figure in one id and a credential in another, and only a per-id list can hold both. Keeping is what a
    column says it holds: a `Tok/s` where the English said "tokens" prints a rate under a count.
