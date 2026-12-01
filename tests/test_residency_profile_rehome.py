@@ -61,7 +61,9 @@ from llm_router.db import get_session_factory
 from llm_router.models import RequestLog, ShareScope, User, VirtualProfile, VirtualStrategy
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
-# Every test here boots a simulated fleet and drives real HTTP through it (#354's long set).
+# Every test here boots a simulated fleet and drives real HTTP through it (#354's long set). Measured on
+# the 2026-12-01 run: 38 s for the file, 8.2–11.8 s per test — the cost is the two resident turns the rigs
+# wait out (`turn_ms=2400` on the parking box, `queue_wait_timeout_s` on the re-ask), not the asserts.
 pytestmark = pytest.mark.slow
 
 ADMIN = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
