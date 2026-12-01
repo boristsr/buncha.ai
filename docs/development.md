@@ -708,7 +708,12 @@ this:
    tooltip a call of its own), at `temperature 0.85`; the brief's voice is the system prompt and the
    protected spans are spelled out in a legend, so a marker is not a mystery glyph.
 4. **Deterministic check** of each answer, without a model: every span back byte-identical and in the
-   same order, no span invented and none whose *contents* moved, every figure kept, nothing identical to
+   same order, no span invented and none whose *contents* moved, and no span quoted twice — the corpus
+   quotes a name with `&#8220;…&#8221;` entities whose *contents* are prose, so an answer may restate them,
+   but wrapping the span in 「」 as well prints 「“无此路由”」, and 18 of #558's accepted entries did that in
+   one nesting order or the other (`&#8220;「窗口」&#8221;`). A bracket around a name the English does not
+   quote — 「错误 / 不支持」这一列 — is one pair of quotes, so the rule matches a bracket *touching* a
+   quotation mark rather than bracket use, every figure kept, nothing identical to
    the English and nothing that carries the English sentence *as well as* the translation (the shape a
    model hedges with on a long tooltip — two wordings on two lines, which the answer parser joins into
    one entry), nothing that is the English with a flavour word bolted on (`Error rate, matey` — see the

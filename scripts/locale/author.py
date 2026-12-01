@@ -655,6 +655,15 @@ def english_left_standing(
 
 _FIGURE_RE = re.compile(r"\d+(?:\.\d+)?")
 
+# A CJK corner bracket sitting on a quotation mark, on either side of it, in either nesting order. Quotes
+# are written both ways this code sees them: as the HTML entity the corpus and the catalog use, and as the
+# character a model may answer with.
+_QUOTE_MARK = r"(?:&#821[67];|&#822[01];|[‘’“”])"
+_CJK_BRACKET = r"[「『【〔」』】〕]"
+_NESTED_QUOTES = re.compile(
+    rf"{_CJK_BRACKET}\s*{_QUOTE_MARK}|{_QUOTE_MARK}\s*{_CJK_BRACKET}"
+)
+
 
 def figures(text: str) -> set[str]:
     """Digit runs in a line, whichever letter they are sitting on — the number rule a language pass needs.
@@ -778,6 +787,16 @@ def check_pair(
                 hard.append(f"protected spans lost: {', '.join(sorted(lost))}")
             if added:
                 hard.append(f"markup the line never had: {', '.join(sorted(added))}")
+
+    # A quote wrapped twice. The corpus quotes a name with HTML entities (`&#8220;no such route&#8221;`),
+    # and those entities are protected spans whose *contents* are prose — so a Chinese answer restates the
+    # words inside them, which is right, but it may also put a CJK bracket pair around the whole span. The
+    # page then prints 「“no such route”」: two quotation marks around one name, and no Chinese console does
+    # that. 6 of the second `zh-Hans` run's accepted entries were shaped this way (#558). A bracket quoting
+    # a name the English does *not* quote — 「错误 / 不支持」这一列, which `docs/terminology.md` rules as an
+    # answer — is one pair of quotes, and is not refused.
+    if _NESTED_QUOTES.search(translated):
+        hard.append("quotes nested: a CJK bracket wrapped a span the English already quotes — quote it once")
 
     lost_figures = figures(source) - figures(translated)
     # The two directions are not symmetric, and the asymmetry is the language fact: a figure the English
@@ -1048,6 +1067,10 @@ def system_prompt(brief: briefs.Brief) -> str:
         "every number. A number the English spells out is still that number written as digits — a count is "
         "written in digits in most of the languages here — and inventing one the English never stated, in "
         "either form, is a claim the page does not make.\n"
+        "- A marker may be a **quotation mark** (`&#8220;` or `&#8221;`): the English is quoting a name, and "
+        "the words between the two marks are yours to translate. **Quote it once** — do not put 「」 around "
+        "that pair, and do not put 「」 inside it, because the page then prints one name inside two sets of "
+        "quotes. A name the English does *not* quote may be bracketed in this language's own brackets.\n"
         "- Answer with the numbered lines only: one per input line, the same numbering, no preamble, no "
         "quotes around a line, no markdown fence. **One answer per line** — a fragment given out of "
         "context may invite two candidate wordings, and picking between them is your job, not the "

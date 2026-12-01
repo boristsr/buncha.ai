@@ -218,6 +218,25 @@ def test_the_ask_states_the_marker_order_the_check_enforces():
     ).reasons
 
 
+def test_the_ask_states_the_quoting_rule_the_check_enforces():
+    """A quote is a marker too, and the model is told what to do with one before it is refused for it.
+
+    `&#8220;` and `&#8221;` come back as `[[Pn]]` markers, and the model's instinct is to wrap the whole
+    thing in Chinese brackets — which is right when the English quotes nothing and wrong when it has already
+    quoted it. 3 of the re-asked entries nested a second pair of quotes *after* the check existed, because
+    the check refused a shape the ask had never mentioned (#558). The shared phrase is the pairing: the ask
+    says "Quote it once" and the refusal says "quote it once", so a change to one lands on the other.
+    """
+    for brief in (PIRATE, briefs.brief_for(i18n.ZH_HANS_LOCALE)):
+        prompt = author.system_prompt(brief)
+        assert "quotation mark" in prompt and "Quote it once" in prompt, \
+            f"{brief.locale} was refused for nested quotes it was never told about"
+    nested = "The engine answered &#8220;no such route&#8221; to this attempt."
+    reasons = author.check_pair(nested, "引擎回答 「&#8220;无此路由&#8221;」 的这次尝试。", ZH,
+                                msgid="probe-id").reasons
+    assert any("quote it once" in one for one in reasons), reasons
+
+
 # --- the checks, which are what makes a commit safe -------------------------------------------------
 
 def _line(text: str) -> author.Line:
@@ -337,6 +356,37 @@ def test_a_number_the_english_spelled_out_is_not_one_the_answer_invented():
     # may use — the pairing #560's fix pinned for the marker order.
     ask = author.system_prompt(zh)
     assert "spells out" in ask and "digits" in ask, "the check licences digits the ask never mentioned"
+
+
+def test_a_quoted_span_is_quoted_once():
+    """A bracket wrapped around a span the English already quotes prints the name inside two quote marks.
+
+    `&#8220;` and `&#8221;` are protected spans whose contents are prose, so an answer translating the
+    words between them is fine; putting 「」 around the whole span is not, and 6 accepted `zh-Hans` entries
+    came out as 「“无此路由”」 (#558). The positive controls are the two shapes that must stay accepted: a
+    bracket quoting a name the English does not quote, which `docs/terminology.md` rules as an answer
+    (「错误 / 不支持」这一列), and the entities with nothing wrapped around them.
+    """
+    zh = briefs.brief_for(i18n.ZH_HANS_LOCALE)
+    nested = "在该密钥行中，引擎返回 「&#8220;无此路由&#8221;」 的尝试。"
+    assert "quotes nested" in " ; ".join(
+        author.check_pair("Attempts on this key's rows that an engine answered &#8220;no such route&#8221; for.",
+                          nested, zh, msgid="probe-id").reasons)
+    # Same defect in the other nesting order, which is the shape the run actually produced 12 times, and
+    # the one spelled as characters rather than entities.
+    inside = "引擎回答了 &#8220;「无此路由」&#8221; 的尝试。"
+    assert "quotes nested" in " ; ".join(
+        author.check_pair("Attempts on this key's rows that an engine answered &#8220;no such route&#8221; for.",
+                          inside, zh, msgid="probe-id").reasons)
+    assert author._NESTED_QUOTES.search("引擎回答 「“无此路由”」 的尝试")
+    assert author._NESTED_QUOTES.search("引擎回答 “「无此路由」” 的尝试")
+
+    once = "在该密钥行中，引擎返回 &#8220;无此路由&#8221; 的尝试。"
+    assert not author.check_pair("Attempts on this key's rows that an engine answered &#8220;no such route&#8221; for.",
+                                 once, zh, msgid="probe-id").reasons
+    bracketed_name = "「错误 / 不支持」这一列把两个计数放在同一格里。"
+    assert not author.check_pair("The pair in the Errors / Unsupported column.", bracketed_name, zh,
+                                 msgid="probe-id").reasons
 
 
 def test_a_term_the_locale_must_not_translate_survives_or_the_answer_is_refused():
