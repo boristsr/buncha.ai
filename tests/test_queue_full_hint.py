@@ -36,7 +36,8 @@ from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.scheduler import acquire_slot, queue_full_retry_after, scheduler_registry
 
-# Long set (#354): 13.4 s measured — the tests wait on real router timers and stub-engine latency.
+# Long set (#354): 15.6 s measured — the tests wait on real router timers and stub-engine latency, and the
+# fleet-wide rig (#547) pays two extra engine turns to put a served-time sample on each candidate.
 pytestmark = pytest.mark.slow
 
 
