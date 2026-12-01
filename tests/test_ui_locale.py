@@ -979,8 +979,8 @@ def test_no_reader_facing_string_quotes_the_issue_tracker():
     )
 
 
-def _committed_pirate() -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
-    """The committed Pirate catalog as `(message id, english forms, translated forms)` triples.
+def _committed_catalog(locale: str) -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    """The committed catalog for ``locale``, as `(message id, english forms, translated forms)` triples.
 
     Read with `read_po` rather than through `i18n.load_catalog` because the guards below compare a
     plural entry's two halves, and `load_catalog` keys its plural map by the *English singular* — the
@@ -989,8 +989,8 @@ def _committed_pirate() -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
     measurement headers **by id** (#498): a guard that cannot name the entry it is checking cannot tell
     a permitted `TTFT (ms), blimey` from a refused `Error rate, matey`.
     """
-    with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
-        catalog = read_po(handle, locale=i18n.PSEUDO_LOCALE)
+    with i18n.catalog_path(locale).open("rb") as handle:
+        catalog = read_po(handle, locale=i18n.babel_tag(locale))
     triples: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
     for message in catalog:
         if not message.id:
@@ -1003,8 +1003,13 @@ def _committed_pirate() -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
     return triples
 
 
-def test_the_committed_pirate_catalog_passes_every_check_the_author_applies():
-    """The shipped file, asked the same questions as an answer still in flight.
+def _committed_pirate() -> list[tuple[str, tuple[str, ...], tuple[str, ...]]]:
+    return _committed_catalog(i18n.PSEUDO_LOCALE)
+
+
+@pytest.mark.slow
+def test_every_authored_catalog_passes_every_check_the_author_applies():
+    """Every shipped catalog, asked the same questions as an answer still in flight.
 
     `scripts/locale/author.py` refuses an entry for each of these reasons; this asks them of the catalog
     it wrote, so a change to the author's rules and a hand-edit into the file fail the same way. This file
@@ -1039,18 +1044,35 @@ def test_the_committed_pirate_catalog_passes_every_check_the_author_applies():
       that permission from quietly becoming a licence.
     * **A plural entry's two forms must really differ.** Two flourishes is not a plural, so the words
       the English adds only in its plural form may not appear in the translation of the singular.
+
+    Two shapes a real second locale has and Pirate does not, both read from the file rather than from a
+    locale name. An entry the locale has **not answered yet** is a blank `msgstr`: #558 measures a real
+    language's completeness instead of refusing it, so a blank is reported by `i18n.coverage` and is not a
+    failure here — what may not be blank-handed is an *answer that fails the judge*. And **one plural
+    form**: `nplurals=1; plural=0;` (#539), because Chinese says 最近 1 小时 and 最近 9 小时 with the same
+    words, so the catalog holds one form where the English has two. A plural mismatch needs two translation
+    forms to compare, so it is asked only where the file declares them; every form is still judged against
+    the English form it answers.
     """
-    brief = briefs.brief_for(i18n.PSEUDO_LOCALE)
-    assert brief is not None, "the locale has no brief, so there is no contract to check it against"
-    assert brief.keep_terms, "a locale with nothing to keep is a locale with no contract"
+    authored = [code for code in i18n.SUPPORTED_LOCALES if briefs.brief_for(code) is not None]
+    assert authored, "no shipped locale has a brief, so no catalog is authored against a contract"
     failures: list[str] = []
-    for key, sources, strings in _committed_pirate():
-        mismatch = author.plural_mismatch(sources, strings)
-        if mismatch:
-            failures.append(f"{sources[0][:60]!r}: {mismatch}")
-        for source, string in zip(sources, strings, strict=True):
-            for reason in author.check_pair(source, string, brief, msgid=key).reasons:
-                failures.append(f"{source[:60]!r}: {reason}")
+    for code in authored:
+        brief = briefs.brief_for(code)
+        assert brief.keep_terms or brief.terminology_locale, (
+            f"{code}: nothing on the keep list and no rulings in docs/terminology.md — a locale with "
+            "nothing to hold is a locale with no contract")
+        for key, sources, strings in _committed_catalog(code):
+            if len(sources) > 1 and len(strings) == len(sources):
+                mismatch = author.plural_mismatch(sources, strings)
+                if mismatch:
+                    failures.append(f"{code}: {sources[0][:60]!r}: {mismatch}")
+            for index, string in enumerate(strings):
+                if not string.strip():
+                    continue  # unanswered, which is measured — see the coverage guard on #558
+                source = sources[index] if index < len(sources) else sources[-1]
+                for reason in author.check_pair(source, string, brief, msgid=key).reasons:
+                    failures.append(f"{code}: {source[:60]!r}: {reason}")
     assert failures == [], f"{len(failures)} entries fail the checks the author applies: {failures[:8]}"
 
 
@@ -1115,7 +1137,7 @@ def test_the_pirate_unit_headers_are_measurements_and_nothing_else():
 def test_the_shipped_pirate_catalog_keeps_english_only_where_it_was_declared():
     """The permission read from the other end: what the catalog actually answers in English.
 
-    `test_the_committed_pirate_catalog_passes_every_check_the_author_applies` refuses an undeclared echo,
+    `test_every_authored_catalog_passes_every_check_the_author_applies` refuses an undeclared echo,
     which is the failure it has to catch. This is the readable version of the same fact — the full list of
     entries the shipped file hands back as English, grouped by which permission let them through — because
     the question a reviewer asks is not "does the check pass" but "how much of this page is still English,
@@ -1224,15 +1246,28 @@ def test_sync_does_not_refuse_the_names_the_brief_told_the_author_to_keep():
     )
 
 
-def test_the_pirate_catalog_says_who_authored_it():
+def test_every_authored_catalog_says_who_authored_it():
     """The header is the file's answer to "may I hand-edit this?", so it has to name the real author.
 
     An entry hand-tuned into a catalog the next run overwrites is work nobody sees twice, which is why
-    both `sync` and `author` write this text and this test checks it is the current one.
+    both `sync` and `author` write this text and this test checks it is the current one. The second half
+    is the `zh-Hans` shape specifically: part of that catalog is written from a ruling in
+    `docs/terminology.md` rather than from a completion, and a header that says only "the model wrote
+    this" mis-states the provenance of the entries the guide settles (#558).
     """
-    with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
-        header = read_po(handle, locale=i18n.PSEUDO_LOCALE).header_comment
-    assert "scripts/locale/author.py" in header, header
+    authored = [code for code in i18n.SUPPORTED_LOCALES if briefs.brief_for(code) is not None]
+    assert authored, "no shipped locale has a brief, so no catalog claims an author"
+    for code in authored:
+        with i18n.catalog_path(code).open("rb") as handle:
+            header = read_po(handle, locale=i18n.babel_tag(code)).header_comment
+        # `write_po` re-wraps a header comment at its own width, so the wording is what is being checked,
+        # not where the line breaks land.
+        said = " ".join(one for line in header.splitlines() for one in line.lstrip("# ").split())
+        assert "scripts/locale/author.py" in said, f"{code}: {header}"
+        if briefs.brief_for(code).terminology_locale:
+            assert "docs/terminology.md" in said and "word for word" in said, (
+                f"{code}: its header credits the model alone, and the guide answers some of its ids"
+            )
 
 
 def test_the_one_line_a_person_wrote_says_so_beside_itself():

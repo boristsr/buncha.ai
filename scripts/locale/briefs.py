@@ -358,12 +358,13 @@ ZH_HANS = Brief(
          "下方所有窗口列的数据范围均为最近 <strong>%(hours)s h</strong>。"),
     ),
     header_comment=(
-        "# Simplified Chinese (zh-Hans) — LLM-AUTHORED by scripts/locale/author.py (#558), from the English\n"
-        "# corpus, with every answer checked by code before it was written, against the rulings in\n"
-        "# docs/terminology.md (#538). Do not hand-edit: re-run the author and review the diff. An entry\n"
-        "# with a msgstr and no fuzzy flag is kept as it stands; anything else is translated again from the\n"
-        "# message id. One plural form (`nplurals=1; plural=0;`, #539): Chinese says 最近 1 小时 and 最近 9\n"
-        "# 小时 with the same words, so the count lives in the placeholder."
+        "# Simplified Chinese (zh-Hans) — authored by scripts/locale/author.py (#558) from the English\n"
+        "# corpus: the model writes the prose, an id docs/terminology.md rules word for word is written\n"
+        "# from that ruling, and every answer is checked by code before it is written (#538). Do not\n"
+        "# hand-edit: re-run the author and review the diff. An entry with a msgstr and no fuzzy flag is\n"
+        "# kept as it stands; anything else is translated again from the message id. One plural form\n"
+        "# (`nplurals=1; plural=0;`, #539): Chinese says 最近 1 小时 and 最近 9 小时 with the same words.\n"
+        "# What is not answered yet renders as English, and the page says so rather than hiding it."
     ),
 )
 
