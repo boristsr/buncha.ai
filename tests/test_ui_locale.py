@@ -219,6 +219,43 @@ def test_the_document_says_which_language_it_speaks():
         assert '<html lang="pir">' in client.get("/?lang=PIR-GB").text
 
 
+def test_a_chinese_tag_reaches_the_locale_and_a_traditional_one_does_not():
+    """#540's matcher rule asserted on a rendered document, not on `normalize_locale`.
+
+    The rule is only worth having if the tag a browser sends is the tag that finds the catalog. A Chinese
+    reader's `Accept-Language` is usually `zh-CN,zh;q=0.9`, a `?lang=` is what somebody pastes, and
+    `<html lang>` is what picks the font and the hyphenation — so the three spellings that have to land on
+    `zh-Hans` are the script-subtag ones, the bare `zh`, and `zh-CN`. The three that must *not* are the
+    Traditional tags: there is no `zh-Hant` catalog in this build, and handing a 繁體 reader a Simplified
+    page would be the product choosing their script for them, so they get English, which is what an
+    unknown tag has always done.
+
+    Nothing here asserts Han copy: the catalog this test runs against may be 0 % or 100 %, and a page whose
+    assertions quote last week's translations breaks when the author runs again (#391's lesson). What is
+    asserted is the two things that cannot change — which language the document declares, and that the
+    picker offers the locale by the name `i18n.LOCALE_LABELS` holds rather than by a catalog entry.
+    """
+    with TestClient(app) as client:
+        _login(client)
+        for tag in ("zh-Hans", "zh_Hans", "zh-Hans-CN", "ZH-HANS", "zh", "zh-CN", "zh-SG"):
+            page = client.get(f"/?lang={tag}")
+            assert page.status_code == 200, tag
+            assert '<html lang="zh-Hans">' in page.text, tag
+        # A `?lang=` that lands also stamps the browser's cookie, so the second group has to start without
+        # the first group's choice: `?lang=zh-Hant` is a tag the router cannot use, and what it answers with
+        # is whatever the rest of the chain says — which, one request earlier, was `zh-Hans`.
+        client.cookies.clear()
+        for tag in ("zh-Hant", "zh-TW", "zh-HK", "zh-Hant-TW"):
+            page = client.get(f"/?lang={tag}")
+            assert page.status_code == 200, tag
+            assert '<html lang="en">' in page.text, tag
+        # The picker names the locale from the constant, which is why it is legible in a page that is
+        # otherwise English: a language's own name is never a translation of another language's.
+        label = i18n.LOCALE_LABELS[i18n.ZH_HANS_LOCALE]
+        assert label in client.get("/profile").text
+        assert label in client.get("/settings").text
+
+
 # --- resolution order, and never a refusal -------------------------------------------------------
 
 def test_lang_query_wins_over_the_account_and_the_default():
