@@ -42,7 +42,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from scripts.locale import author, briefs
 from scripts.locale import extract as extract_mod
-from scripts.locale.sync import check_plural_forms
+from scripts.locale.sync import check_plural_forms, silently_english
 from sqlmodel import select
 
 from llm_router import i18n
@@ -1147,6 +1147,43 @@ def test_the_pirate_name_ids_are_names_and_are_answered_as_the_english():
     assert not_verbatim == [], (
         f"{len(not_verbatim)} name ids are not answered with the English, which is the only thing the "
         f"permission licenses: {[(one, entries[one][1]) for one in not_verbatim]}"
+    )
+
+
+def test_sync_does_not_refuse_the_names_the_brief_told_the_author_to_keep():
+    """#559: the merge's silently-English guard reads the same list the author's judge reads.
+
+    `sync` refuses a catalog whose translated entries are the English, because that is the shape a machine-
+    authored locale exists to make impossible (#388). Three ids in the corpus are answered as the English
+    **on purpose** — `OpenAI /v1`, `Anthropic Messages`, `%(seconds)ss` name an API shape or a printed format
+    the reader types back — and the brief says so through `Brief.name_ids`. Read without that list, `sync`
+    refused the catalog the author had just written correctly, and raised before writing the merge: the
+    `zh-Hans` catalog (#558) could not be created by the pipeline at all. The exemption is the brief's own
+    list rather than a hard-coded triple, so a brief naming nothing is exempt from nothing — which is what
+    the second half of this test holds.
+    """
+    for locale in i18n.SUPPORTED_LOCALES:
+        brief = briefs.brief_for(locale)
+        if brief is None:
+            # `en` has no brief and no author: its catalog *is* the English corpus, and the source
+            # language answering in English is not a translation that said nothing. `sync` reads the
+            # guard the same way — it applies it to the locales it has a filler for.
+            continue
+        with i18n.catalog_path(locale).open("rb") as handle:
+            catalog = read_po(handle, locale=i18n.babel_tag(locale))
+        found = silently_english(catalog, name_ids=brief.name_ids)
+        assert found == (), f"{locale}: {len(found)} entries render English under a name the brief did not give: {found[:3]}"
+
+    # Take the permission away and the rule bites on exactly the ids it was licensed for: the guard is not
+    # gone, it is informed.
+    brief = briefs.brief_for(i18n.PSEUDO_LOCALE)
+    assert brief is not None and brief.name_ids
+    with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
+        catalog = read_po(handle, locale=i18n.PSEUDO_LOCALE)
+    withheld = set(silently_english(catalog))
+    assert set(brief.name_ids) <= withheld, (
+        f"the merge stopped seeing {sorted(set(brief.name_ids) - withheld)} as English even without the "
+        "exemption, so this test is not measuring the rule it claims to"
     )
 
 

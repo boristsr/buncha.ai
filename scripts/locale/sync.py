@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 from babel.messages.catalog import Catalog
@@ -144,7 +145,7 @@ def check_plural_forms(catalog: Catalog, path: Path) -> None:
         )
 
 
-def silently_english(catalog: Catalog) -> tuple[str, ...]:
+def silently_english(catalog: Catalog, *, name_ids: Iterable[str] = ()) -> tuple[str, ...]:
     """The translated entries that read exactly like the English they were translated from.
 
     A complete catalog that renders English is the exact thing a machine-authored locale exists to make
@@ -152,15 +153,28 @@ def silently_english(catalog: Catalog) -> tuple[str, ...]:
     because the sentence had nothing to flavour, a copy-through on merge, a person settling an entry by
     pasting the id. So the list has to be empty for the run to write, and it is checked against the
     catalog as it will be committed rather than as the writer remembers it.
+
+    ``name_ids`` is the brief's permission for the opposite case, and it has to reach this check or the two
+    rules contradict each other (#559): `Brief.name_ids` says `OpenAI /v1`, `Anthropic Messages` and
+    `%(seconds)ss` are *names*, answered with the bare English because the page must print what a reader
+    types back; `author.py` writes them that way on purpose, and the author's own checks refuse anything
+    **added** to them. A check that only asks "is the string equal to the id" therefore refuses the shipped
+    Pirate catalog — the author's correct answer, three entries, and a `sync` that will not write the file
+    it is merging. The exemption is the brief's own list rather than a hard-coded triple, so a locale that
+    names no ids is exempt from nothing.
     """
+    named = set(name_ids)
     silent: list[str] = []
     for message in catalog:
         if not message.id or not i18n.is_translated(message):
             continue
+        head = message.id[0] if isinstance(message.id, tuple) else message.id
+        if head in named:
+            continue
         if isinstance(message.id, tuple):
             forms = message.string if isinstance(message.string, tuple) else (message.string,)
             if all(form == source for form, source in zip(forms, message.id, strict=False)):
-                silent.append(message.id[0])
+                silent.append(head)
         elif message.string == message.id:
             silent.append(str(message.id))
     return tuple(sorted(silent))
@@ -197,7 +211,7 @@ def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> 
             catalog.fuzzy = False
         brief = briefs.brief_for(locale)
         if brief is not None:
-            silent = silently_english(catalog)
+            silent = silently_english(catalog, name_ids=brief.name_ids)
             if silent:
                 raise SystemExit(
                     f"{i18n.catalog_path(locale)}: {len(silent)} entries would render English in a "
