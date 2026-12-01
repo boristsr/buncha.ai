@@ -20,8 +20,11 @@ file pins is the mechanism in both directions, plus the one table the product an
 
 The locale is a **fixture**: a catalog built over the real English corpus, answered in Han, held in a
 temporary directory. Pirate cannot stand in — it answers in Latin, so every word on a Pirate page is Latin
-and the question has no meaning. When `zh-Hans` lands (#533) it replaces the fixture with no change to the
-guard: the discriminator is the script of the answers (`i18n.answers_in_other_script`), not a locale name.
+and the question has no meaning. #546 wrote it at the tag `zh`, because that is where a Chinese catalog would
+land; #558 landed `zh-Hans`, so the fixture now sits **on that tag** — a fixture at `zh` would be normalised
+onto the real locale and the guard would measure the shipped catalog instead of the Han one. The guard is
+unchanged either way: the discriminator is the script of the answers (`i18n.answers_in_other_script`), not a
+locale name.
 """
 from __future__ import annotations
 
@@ -61,10 +64,13 @@ ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 REPO = Path(__file__).resolve().parents[1]
 EN_CATALOG = REPO / "packages/router/src/llm_router/locale/en/messages.po"
 
-# The fixture's tag. `zh` is what `normalize_locale` produces from a browser's `zh-CN` or `zh-Hans` (the
-# script subtag is dropped until a `zh-Hans` catalog exists), so the fixture sits exactly where the real
-# language will sit, and `Locale.parse("zh")` succeeds where a made-up tag would not.
-FIXTURE = "zh"
+# The fixture's tag: the real one. #546 wrote this file while no Chinese catalog existed, and `zh` was the
+# tag `normalize_locale` produced from a browser's `zh-CN` — the shape the real language would sit in. #558
+# shipped `zh-Hans` (#540's tag ruling), so `zh` now *resolves to* that locale: a fixture kept at `zh` would
+# render the shipped catalog instead of the Han one, and the guard would measure nothing. The fixture stays a
+# stand-in — Han answers over the real corpus, fixed rather than random — and sits on the real tag, which is
+# what `zh-Hans` landing was supposed to do "with no change to the guard".
+FIXTURE = i18n.ZH_HANS_LOCALE
 
 # URL → the template it renders, because a gap is declared against a template name: a URL can be reached by
 # more than one page (`/servers` renders `servers.html` or a 422 re-render of it), and a declaration has to
@@ -172,7 +178,9 @@ def _fixture_catalog(keeps: frozenset[str]) -> Catalog:
     catalog loads. Answering only the first form would leave the second empty, and an empty answer falls back
     to the English `msgid_plural` — which is how a catalog that looks complete prints English.
     """
-    catalog = Catalog(locale=FIXTURE)
+    # Babel's own spelling, the same boundary `sync` crosses when it writes a catalog (#540): the tag the
+    # product exposes is `zh-Hans`, the tag Babel parses is `zh_Hans`.
+    catalog = Catalog(locale=i18n.babel_tag(FIXTURE))
     for message in read_po(EN_CATALOG.open("rb")):
         if not message.id:
             continue
@@ -199,22 +207,25 @@ def han_pages(tmp_path_factory):
 
     The fixture locale is installed for the whole module rather than only while the pages are rendered,
     because the guard reads the product's own language list when it decides what a language tag is: a page
-    that prints `zh` in its locale picker is showing a tag the build knows, and that is true when the tests
-    run just as it was when the page was rendered. The two shipped catalogs are copied alongside the Han one so
-    `catalog_answers_in_other_script` can be asked about them while the fixture is in place.
+    that prints `zh-Hans` in its locale picker is showing a tag the build knows, and that is true when the
+    tests run just as it was when the page was rendered. The other shipped catalogs are copied alongside the
+    Han one — the fixture overwrites the real `zh-Hans` file in the copy, so the Han answers are what the
+    pages render — and `catalog_answers_in_other_script` can be asked about them while the fixture is in place.
     """
     keeps = _keeps()
     root = tmp_path_factory.mktemp("han-catalog")
     for shipped in i18n.SUPPORTED_LOCALES:
+        shipped_path = i18n.LOCALE_DIR / shipped / i18n.CATALOG_FILENAME
+        if not shipped_path.exists():
+            continue  # a locale whose catalog nobody has filled in yet has nothing to copy
         target = root.joinpath(shipped)
         target.mkdir()
-        target.joinpath(i18n.CATALOG_FILENAME).write_bytes(
-            (i18n.LOCALE_DIR / shipped / i18n.CATALOG_FILENAME).read_bytes())
-    root.joinpath(FIXTURE).mkdir()
+        target.joinpath(i18n.CATALOG_FILENAME).write_bytes(shipped_path.read_bytes())
+    root.joinpath(FIXTURE).mkdir(exist_ok=True)
     root.joinpath(FIXTURE, i18n.CATALOG_FILENAME).write_bytes(_po_bytes(_fixture_catalog(keeps)))
     original_dir, original_locales = i18n.LOCALE_DIR, i18n.SUPPORTED_LOCALES
     i18n.LOCALE_DIR = root
-    i18n.SUPPORTED_LOCALES = (*original_locales, FIXTURE)
+    i18n.SUPPORTED_LOCALES = original_locales if FIXTURE in original_locales else (*original_locales, FIXTURE)
     i18n.reset_catalog_cache()
     try:
         ids = _seed_world()

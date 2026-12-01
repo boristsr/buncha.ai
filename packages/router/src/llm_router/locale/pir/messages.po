@@ -12,7 +12,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-01 19:32+1100\n"
+"POT-Creation-Date: 2026-12-02 00:25+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -308,7 +308,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/dashboard.html:169
 #: packages/router/src/llm_router/templates/models.html:93
 #: packages/router/src/llm_router/templates/models.html:158
-#: packages/router/src/llm_router/templates/request_detail.html:77
+#: packages/router/src/llm_router/templates/request_detail.html:80
 #: packages/router/src/llm_router/templates/requests.html:79
 msgid "Server"
 msgstr "A hull"
@@ -340,7 +340,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/keys.html:78
 #: packages/router/src/llm_router/templates/keys.html:133
 #: packages/router/src/llm_router/templates/models.html:160
-#: packages/router/src/llm_router/templates/request_detail.html:27
+#: packages/router/src/llm_router/templates/request_detail.html:30
 #: packages/router/src/llm_router/templates/requests.html:80
 #: packages/router/src/llm_router/templates/servers.html:857
 #: packages/router/src/llm_router/templates/settings.html:290
@@ -1022,7 +1022,7 @@ msgstr ""
 "than named."
 
 #: packages/router/src/llm_router/templates/analytics.html:204
-#: packages/router/src/llm_router/templates/request_detail.html:65
+#: packages/router/src/llm_router/templates/request_detail.html:68
 #: packages/router/src/llm_router/templates/requests.html:77
 msgid "User"
 msgstr "The sailor"
@@ -1147,8 +1147,8 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/analytics.html:218
 #: packages/router/src/llm_router/templates/analytics.html:254
-#: packages/router/src/llm_router/templates/request_detail.html:58
-#: packages/router/src/llm_router/templates/request_detail.html:66
+#: packages/router/src/llm_router/templates/request_detail.html:61
+#: packages/router/src/llm_router/templates/request_detail.html:69
 #: packages/router/src/llm_router/templates/requests.html:108
 #: packages/router/src/llm_router/templates/requests.html:117
 msgid "anonymous"
@@ -1861,7 +1861,7 @@ msgstr ""
 " user's key' — ye keep the booty, not their name."
 
 #: packages/router/src/llm_router/templates/analytics.html:436
-#: packages/router/src/llm_router/templates/request_detail.html:53
+#: packages/router/src/llm_router/templates/request_detail.html:56
 #: packages/router/src/llm_router/templates/requests.html:76
 msgid "Key"
 msgstr "Yer key"
@@ -1883,7 +1883,7 @@ msgstr ""
 "elsewhere. Another mate's pinned hull reads 'another server'."
 
 #: packages/router/src/llm_router/templates/analytics.html:438
-#: packages/router/src/llm_router/templates/request_detail.html:236
+#: packages/router/src/llm_router/templates/request_detail.html:239
 msgid "Pinned server"
 msgstr "Pinned hull"
 
@@ -2329,7 +2329,7 @@ msgid "Keys"
 msgstr "Yer keys"
 
 #: packages/router/src/llm_router/templates/base.html:88
-#: packages/router/src/llm_router/templates/request_detail.html:114
+#: packages/router/src/llm_router/templates/request_detail.html:117
 msgid "Tokens"
 msgstr "Yer tokens"
 
@@ -2566,21 +2566,21 @@ msgid "Latency"
 msgstr "Lag"
 
 #: packages/router/src/llm_router/templates/dashboard.html:174
-#: packages/router/src/llm_router/templates/request_detail.html:83
+#: packages/router/src/llm_router/templates/request_detail.html:86
 msgid "Streamed"
 msgstr "Driftin'"
 
 #: packages/router/src/llm_router/templates/dashboard.html:193
-#: packages/router/src/llm_router/templates/request_detail.html:86
-#: packages/router/src/llm_router/templates/request_detail.html:274
+#: packages/router/src/llm_router/templates/request_detail.html:89
+#: packages/router/src/llm_router/templates/request_detail.html:277
 #: packages/router/src/llm_router/templates/users.html:137
 #: packages/router/src/llm_router/templates/users.html:228
 msgid "yes"
 msgstr "aye"
 
 #: packages/router/src/llm_router/templates/dashboard.html:193
-#: packages/router/src/llm_router/templates/request_detail.html:86
-#: packages/router/src/llm_router/templates/request_detail.html:274
+#: packages/router/src/llm_router/templates/request_detail.html:89
+#: packages/router/src/llm_router/templates/request_detail.html:277
 #: packages/router/src/llm_router/templates/users.html:137
 #: packages/router/src/llm_router/templates/users.html:228
 msgid "no"
@@ -2592,7 +2592,7 @@ msgstr "No requests logged in the logbook yet, arrr."
 
 #: packages/router/src/llm_router/templates/digest.html:2
 #: packages/router/src/llm_router/templates/digest.html:7
-#: packages/router/src/llm_router/templates/request_detail.html:327
+#: packages/router/src/llm_router/templates/request_detail.html:330
 msgid "Routing digest"
 msgstr "The routing digest"
 
@@ -4344,19 +4344,19 @@ msgstr "The outcome"
 msgid "When"
 msgstr "The hour"
 
-#: packages/router/src/llm_router/templates/request_detail.html:34
+#: packages/router/src/llm_router/templates/request_detail.html:37
 msgid "Route gap reason"
 msgstr "Reason for route gap"
 
-#: packages/router/src/llm_router/templates/request_detail.html:36
+#: packages/router/src/llm_router/templates/request_detail.html:39
 msgid "Why the router asked this host for a route it does not mount."
 msgstr "Why the router sought a route from this host dat it don't carry."
 
-#: packages/router/src/llm_router/templates/request_detail.html:42
+#: packages/router/src/llm_router/templates/request_detail.html:45
 msgid "Admission note"
 msgstr "Logbook entry"
 
-#: packages/router/src/llm_router/templates/request_detail.html:44
+#: packages/router/src/llm_router/templates/request_detail.html:47
 msgid ""
 "Which hosts admission ruled out on the way to this refusal, as "
 "<code>server_id:reason</code> pairs. This is the column that answers \"why "
@@ -4366,43 +4366,43 @@ msgstr ""
 "<code>server_id:reason</code> pairs. This be the column that answers \"why "
 "was nothing available\", and it be written on refusal rows only."
 
-#: packages/router/src/llm_router/templates/request_detail.html:49
+#: packages/router/src/llm_router/templates/request_detail.html:52
 #: packages/router/src/llm_router/templates/requests.html:75
 msgid "Client IP"
 msgstr "Client's mark"
 
-#: packages/router/src/llm_router/templates/request_detail.html:56
-#: packages/router/src/llm_router/templates/request_detail.html:66
+#: packages/router/src/llm_router/templates/request_detail.html:59
+#: packages/router/src/llm_router/templates/request_detail.html:69
 #: packages/router/src/llm_router/templates/requests.html:106
 #: packages/router/src/llm_router/templates/requests.html:117
 msgid "router work"
 msgstr "router labors"
 
-#: packages/router/src/llm_router/templates/request_detail.html:69
+#: packages/router/src/llm_router/templates/request_detail.html:72
 msgid "Model asked for"
 msgstr "The hull requested"
 
-#: packages/router/src/llm_router/templates/request_detail.html:73
+#: packages/router/src/llm_router/templates/request_detail.html:76
 msgid "Model served"
 msgstr "The hull served"
 
-#: packages/router/src/llm_router/templates/request_detail.html:79
+#: packages/router/src/llm_router/templates/request_detail.html:82
 msgid "No server: the router answered this attempt itself, before choosing one."
 msgstr "No hull: the router answered this attempt itself, before choosin' one."
 
-#: packages/router/src/llm_router/templates/request_detail.html:90
+#: packages/router/src/llm_router/templates/request_detail.html:93
 msgid "Timings"
 msgstr "The clock's tick"
 
-#: packages/router/src/llm_router/templates/request_detail.html:93
+#: packages/router/src/llm_router/templates/request_detail.html:96
 msgid "Queue wait"
 msgstr "Waitin' in the queue"
 
-#: packages/router/src/llm_router/templates/request_detail.html:97
+#: packages/router/src/llm_router/templates/request_detail.html:100
 msgid "Load window"
 msgstr "Loadin' the window"
 
-#: packages/router/src/llm_router/templates/request_detail.html:99
+#: packages/router/src/llm_router/templates/request_detail.html:102
 msgid ""
 "The warm gate on a single-model machine: slot acquired to dispatch, with "
 "the slot held the whole time. An em dash means no gate ran; 0 means the "
@@ -4412,15 +4412,15 @@ msgstr ""
 "slot held the whole time. An em dash means no gate ran; 0 means the model "
 "be already resident."
 
-#: packages/router/src/llm_router/templates/request_detail.html:103
+#: packages/router/src/llm_router/templates/request_detail.html:106
 msgid "Time to first token"
 msgstr "TTFT"
 
-#: packages/router/src/llm_router/templates/request_detail.html:107
+#: packages/router/src/llm_router/templates/request_detail.html:110
 msgid "Total"
 msgstr "The grand total"
 
-#: packages/router/src/llm_router/templates/request_detail.html:109
+#: packages/router/src/llm_router/templates/request_detail.html:112
 msgid ""
 "Wait, load and total are three consecutive windows, so they add up to what "
 "the client waited."
@@ -4428,75 +4428,75 @@ msgstr ""
 "Wait, load and total be three consecutive windows, so they add up to what "
 "the client waited."
 
-#: packages/router/src/llm_router/templates/request_detail.html:117
+#: packages/router/src/llm_router/templates/request_detail.html:120
 msgid "In"
 msgstr "Board the ship"
 
-#: packages/router/src/llm_router/templates/request_detail.html:119
+#: packages/router/src/llm_router/templates/request_detail.html:122
 msgid "cached"
 msgstr "kept in the hold"
 
-#: packages/router/src/llm_router/templates/request_detail.html:120
+#: packages/router/src/llm_router/templates/request_detail.html:123
 msgid "uncached"
 msgstr "fresh from the sea"
 
-#: packages/router/src/llm_router/templates/request_detail.html:121
+#: packages/router/src/llm_router/templates/request_detail.html:124
 msgid "An em dash means the engine reported nothing, which is never read as a zero."
 msgstr "An em dash means the engine reported naught, which be never read as a zero."
 
-#: packages/router/src/llm_router/templates/request_detail.html:124
+#: packages/router/src/llm_router/templates/request_detail.html:127
 msgid "Out"
 msgstr "Abandon ship"
 
-#: packages/router/src/llm_router/templates/request_detail.html:125
+#: packages/router/src/llm_router/templates/request_detail.html:128
 msgid "Prefill rate"
 msgstr "Prefill speed"
 
-#: packages/router/src/llm_router/templates/request_detail.html:126
+#: packages/router/src/llm_router/templates/request_detail.html:129
 msgid "Decode rate"
 msgstr "Decode speed"
 
-#: packages/router/src/llm_router/templates/request_detail.html:127
+#: packages/router/src/llm_router/templates/request_detail.html:130
 msgid "Output rate"
 msgstr "Output speed"
 
-#: packages/router/src/llm_router/templates/request_detail.html:130
+#: packages/router/src/llm_router/templates/request_detail.html:133
 msgid "Pin and warmth"
 msgstr "Anchors and warmth"
 
-#: packages/router/src/llm_router/templates/request_detail.html:132
+#: packages/router/src/llm_router/templates/request_detail.html:135
 msgid "Pin state"
 msgstr "Anchor state"
 
-#: packages/router/src/llm_router/templates/request_detail.html:133
+#: packages/router/src/llm_router/templates/request_detail.html:136
 #: packages/router/src/llm_router/templates/requests.html:92
 msgid "Model state"
 msgstr "Hull state"
 
-#: packages/router/src/llm_router/templates/request_detail.html:136
+#: packages/router/src/llm_router/templates/request_detail.html:139
 msgid "Shared-backlog shadow"
 msgstr "Shadow o' the shared-backlog"
 
-#: packages/router/src/llm_router/templates/request_detail.html:139
-#: packages/router/src/llm_router/templates/request_detail.html:172
-#: packages/router/src/llm_router/templates/request_detail.html:197
-#: packages/router/src/llm_router/templates/request_detail.html:234
+#: packages/router/src/llm_router/templates/request_detail.html:142
+#: packages/router/src/llm_router/templates/request_detail.html:175
+#: packages/router/src/llm_router/templates/request_detail.html:200
+#: packages/router/src/llm_router/templates/request_detail.html:237
 msgid "Verdict"
 msgstr "The verdict, aye"
 
-#: packages/router/src/llm_router/templates/request_detail.html:141
+#: packages/router/src/llm_router/templates/request_detail.html:144
 msgid "Preferred waiter"
 msgstr "Yer favored matey"
 
-#: packages/router/src/llm_router/templates/request_detail.html:149
+#: packages/router/src/llm_router/templates/request_detail.html:152
 msgid "Other candidates"
 msgstr "Other scallywags"
 
-#: packages/router/src/llm_router/templates/request_detail.html:153
+#: packages/router/src/llm_router/templates/request_detail.html:156
 msgid "Could it start there?"
 msgstr "Could she weigh anchor there?"
 
-#: packages/router/src/llm_router/templates/request_detail.html:155
+#: packages/router/src/llm_router/templates/request_detail.html:158
 msgid ""
 "What this machine could actually have done with the preferred model — "
 "<code>resident</code>, <code>loading</code>, <code>loadable</code>, "
@@ -4510,11 +4510,11 @@ msgstr ""
 "difference between a ship that were under-used and one that sat idle for a "
 "reason, and it be recorded, though never acted on, yarr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:159
+#: packages/router/src/llm_router/templates/request_detail.html:162
 msgid "This row waited"
 msgstr "This row sat idle"
 
-#: packages/router/src/llm_router/templates/request_detail.html:161
+#: packages/router/src/llm_router/templates/request_detail.html:164
 msgid ""
 "Read against the preferred waiter's wait above: the two are the waits of "
 "the two candidates for the same slot."
@@ -4522,7 +4522,7 @@ msgstr ""
 "Read against the preferred waiter's wait above: the two be the waits of the"
 " two candidates for the same slot, yarrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:166
+#: packages/router/src/llm_router/templates/request_detail.html:169
 msgid ""
 "Not evaluated for this attempt: the switch is off, nothing was waiting "
 "anywhere in the fleet when this slot freed, the request took a slot without"
@@ -4534,19 +4534,19 @@ msgstr ""
 " queueing, or the row was written before this be recorded. Absent be not "
 "\"the two queues agree\", matey."
 
-#: packages/router/src/llm_router/templates/request_detail.html:169
+#: packages/router/src/llm_router/templates/request_detail.html:172
 msgid "Eviction shadow"
 msgstr "Shadow o' th' eviction"
 
-#: packages/router/src/llm_router/templates/request_detail.html:174
+#: packages/router/src/llm_router/templates/request_detail.html:177
 msgid "Model it would evict"
 msgstr "The hull to be scuttled"
 
-#: packages/router/src/llm_router/templates/request_detail.html:178
+#: packages/router/src/llm_router/templates/request_detail.html:181
 msgid "Cost to evict"
 msgstr "Booty to evict"
 
-#: packages/router/src/llm_router/templates/request_detail.html:180
+#: packages/router/src/llm_router/templates/request_detail.html:183
 msgid ""
 "What the pushed-out conversation pays re-prefilling its prompt when it "
 "comes back."
@@ -4554,11 +4554,11 @@ msgstr ""
 "What the cast-off parley pays to re-fill its prompt when it returns to the "
 "fleet."
 
-#: packages/router/src/llm_router/templates/request_detail.html:184
+#: packages/router/src/llm_router/templates/request_detail.html:187
 msgid "Queueing it saves"
 msgstr "Savings from the queue"
 
-#: packages/router/src/llm_router/templates/request_detail.html:191
+#: packages/router/src/llm_router/templates/request_detail.html:194
 msgid ""
 "Not evaluated: the switch is off, this is not a single-model host, the "
 "wanted model was already resident, nothing else was resident, or the row "
@@ -4568,15 +4568,15 @@ msgstr ""
 "model be already aboard, naught else be aboard, or the log was inked before"
 " this was noted."
 
-#: packages/router/src/llm_router/templates/request_detail.html:194
+#: packages/router/src/llm_router/templates/request_detail.html:197
 msgid "Rotation-lease shadow"
 msgstr "Shadow o' th' rotation-lease"
 
-#: packages/router/src/llm_router/templates/request_detail.html:199
+#: packages/router/src/llm_router/templates/request_detail.html:202
 msgid "Model held or released"
 msgstr "If th' model be held or released"
 
-#: packages/router/src/llm_router/templates/request_detail.html:201
+#: packages/router/src/llm_router/templates/request_detail.html:204
 msgid ""
 "The model the grace rule keeps this machine on while its burst is still "
 "arriving, or the one it hands over to once the burst closes. Recorded, "
@@ -4588,11 +4588,11 @@ msgstr ""
 "but never acted on: the hull went where the swap guard and its quiet period"
 " sent it."
 
-#: packages/router/src/llm_router/templates/request_detail.html:205
+#: packages/router/src/llm_router/templates/request_detail.html:208
 msgid "Hold left for this caller"
 msgstr "Keep to the port side for this caller"
 
-#: packages/router/src/llm_router/templates/request_detail.html:208
+#: packages/router/src/llm_router/templates/request_detail.html:211
 msgid ""
 "How much of the quiet period was still running when this request asked for "
 "the other model. On a request the quiet period queued, read it against the "
@@ -4602,11 +4602,11 @@ msgstr ""
 " the other model. On a request the quiet period queued, read it against the"
 " queue wait: the second be the first actin'."
 
-#: packages/router/src/llm_router/templates/request_detail.html:212
+#: packages/router/src/llm_router/templates/request_detail.html:215
 msgid "Waiting it spends"
 msgstr "Waitin' it spends"
 
-#: packages/router/src/llm_router/templates/request_detail.html:216
+#: packages/router/src/llm_router/templates/request_detail.html:219
 msgid ""
 "The waiting on this machine belonging to the model the answer declines to "
 "serve — the one being asked for while the machine is held, the one being "
@@ -4618,11 +4618,11 @@ msgstr ""
 "pushed out on a hand-over. Same hull, not the whole fleet: shared backlog "
 "be what turns it into fleet-wide demand."
 
-#: packages/router/src/llm_router/templates/request_detail.html:220
+#: packages/router/src/llm_router/templates/request_detail.html:223
 msgid "Rotation clock"
 msgstr "The rotation clock, arrr"
 
-#: packages/router/src/llm_router/templates/request_detail.html:223
+#: packages/router/src/llm_router/templates/request_detail.html:226
 msgid ""
 "How long since this machine last changed hands. On a <code>rotation</code> "
 "row it is also the interval between the swap that let this request's model "
@@ -4634,7 +4634,7 @@ msgstr ""
 "and the swap being asked for now — the number a rotation ceiling must be "
 "picked from."
 
-#: packages/router/src/llm_router/templates/request_detail.html:228
+#: packages/router/src/llm_router/templates/request_detail.html:231
 msgid ""
 "Not evaluated: the switch is off, this is not a single-model host, the "
 "wanted model was already resident, nothing else was resident for the "
@@ -4646,15 +4646,15 @@ msgstr ""
 "or the log was inked before this was noted. Absent be not \"the rule would "
 "have let it go\"."
 
-#: packages/router/src/llm_router/templates/request_detail.html:231
+#: packages/router/src/llm_router/templates/request_detail.html:234
 msgid "Pin-displacement shadow"
 msgstr "Anchor-drift shadow"
 
-#: packages/router/src/llm_router/templates/request_detail.html:240
+#: packages/router/src/llm_router/templates/request_detail.html:243
 msgid "Cost of moving"
 msgstr "The cost o' movin'"
 
-#: packages/router/src/llm_router/templates/request_detail.html:242
+#: packages/router/src/llm_router/templates/request_detail.html:245
 msgid ""
 "What rebuilding this client's prompt elsewhere would spend, read against "
 "the queue wait the move would have removed — the wait is in the Timings "
@@ -4664,7 +4664,7 @@ msgstr ""
 "against the queue wait the move would've scuttled — the wait be in the "
 "Timings table above."
 
-#: packages/router/src/llm_router/templates/request_detail.html:247
+#: packages/router/src/llm_router/templates/request_detail.html:250
 msgid ""
 "Not evaluated: the switch is off, this attempt had no pin, the pinned "
 "server could start it at once, or the row was written before this was "
@@ -4674,15 +4674,15 @@ msgstr ""
 "hull could start it straight away, or the row was scrawled 'fore this was "
 "recorded."
 
-#: packages/router/src/llm_router/templates/request_detail.html:250
+#: packages/router/src/llm_router/templates/request_detail.html:253
 msgid "Conversation and residency"
 msgstr "Chat and residency"
 
-#: packages/router/src/llm_router/templates/request_detail.html:254
+#: packages/router/src/llm_router/templates/request_detail.html:257
 msgid "Conversation"
 msgstr "The chat"
 
-#: packages/router/src/llm_router/templates/request_detail.html:256
+#: packages/router/src/llm_router/templates/request_detail.html:259
 msgid ""
 "An identity the router derived from the request's shape, never from its "
 "content. No prompt, completion or turn text is stored anywhere in the "
@@ -4692,15 +4692,15 @@ msgstr ""
 "its content. No prompt, completion or turn text be stored anywhere in the "
 "router (§11)."
 
-#: packages/router/src/llm_router/templates/request_detail.html:259
+#: packages/router/src/llm_router/templates/request_detail.html:262
 msgid "Turn"
 msgstr "A turn"
 
-#: packages/router/src/llm_router/templates/request_detail.html:262
+#: packages/router/src/llm_router/templates/request_detail.html:265
 msgid "Named parent"
 msgstr "Th' named captain"
 
-#: packages/router/src/llm_router/templates/request_detail.html:264
+#: packages/router/src/llm_router/templates/request_detail.html:267
 msgid ""
 "What the previous_response_id the caller supplied said about this identity."
 " The parent is evidence about the conversation, never a claim on a machine:"
@@ -4710,31 +4710,31 @@ msgstr ""
 "identity. The parent be evidence o' the parley, never a claim on a vessel: "
 "no anchor, hold, or route was decided by it."
 
-#: packages/router/src/llm_router/templates/request_detail.html:268
+#: packages/router/src/llm_router/templates/request_detail.html:271
 msgid "Prefix blocks"
 msgstr "Yer foredeck blocks"
 
-#: packages/router/src/llm_router/templates/request_detail.html:269
+#: packages/router/src/llm_router/templates/request_detail.html:272
 msgid "Chain length"
 msgstr "Length o' th' chain"
 
-#: packages/router/src/llm_router/templates/request_detail.html:272
+#: packages/router/src/llm_router/templates/request_detail.html:275
 msgid "Hold would help?"
 msgstr "A hold be helpin', matey?"
 
-#: packages/router/src/llm_router/templates/request_detail.html:277
+#: packages/router/src/llm_router/templates/request_detail.html:280
 msgid "Hold"
 msgstr "The hold"
 
-#: packages/router/src/llm_router/templates/request_detail.html:281
+#: packages/router/src/llm_router/templates/request_detail.html:284
 msgid "Re-prefill saved"
 msgstr "Re-prefill booty saved"
 
-#: packages/router/src/llm_router/templates/request_detail.html:286
+#: packages/router/src/llm_router/templates/request_detail.html:289
 msgid "Conversation interrupted"
 msgstr "Chat interrupted"
 
-#: packages/router/src/llm_router/templates/request_detail.html:292
+#: packages/router/src/llm_router/templates/request_detail.html:295
 msgid ""
 "The residency shadow did not weigh this dispatch, so it has no hold and no "
 "saving to report."
@@ -4742,7 +4742,7 @@ msgstr ""
 "The residency shadow did not weigh this dispatch, so it has no hold and no "
 "savin' to report."
 
-#: packages/router/src/llm_router/templates/request_detail.html:300
+#: packages/router/src/llm_router/templates/request_detail.html:303
 msgid ""
 "What this request actually waited before a slot was taken. The router re-"
 "asks the planner while it waits, so a pair that frees early — the "
@@ -4754,16 +4754,16 @@ msgstr ""
 "resident's reply finished, or its grace ran out — releases the caller then,"
 " and the figure here be the time really spent, not the one first proposed."
 
-#: packages/router/src/llm_router/templates/request_detail.html:301
+#: packages/router/src/llm_router/templates/request_detail.html:304
 msgid "Held for residency"
 msgstr "Kept in the hold"
 
-#: packages/router/src/llm_router/templates/request_detail.html:302
+#: packages/router/src/llm_router/templates/request_detail.html:305
 #, python-format
 msgid "buying about %(saved)s s of warm prefix"
 msgstr "spendin' about %(saved)s s o' warm prefix"
 
-#: packages/router/src/llm_router/templates/request_detail.html:306
+#: packages/router/src/llm_router/templates/request_detail.html:309
 msgid ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "
@@ -4775,11 +4775,11 @@ msgstr ""
 "time; `window-elapsed` means it had already owned the machine for its whole"
 " run, arrr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:307
+#: packages/router/src/llm_router/templates/request_detail.html:310
 msgid "Hold declined by"
 msgstr "Hold scuttled by"
 
-#: packages/router/src/llm_router/templates/request_detail.html:316
+#: packages/router/src/llm_router/templates/request_detail.html:319
 msgid ""
 "Residency enforcement was never asked about this dispatch: the fleet-wide "
 "switch is off, or this request's server is not flagged to hold "
@@ -4789,7 +4789,7 @@ msgstr ""
 "switch be off, or this request's hull be not flagged to hold parleys here. "
 "This be \"not measured\", not \"nothin' to protect\", matey."
 
-#: packages/router/src/llm_router/templates/request_detail.html:321
+#: packages/router/src/llm_router/templates/request_detail.html:324
 msgid ""
 "No conversation identity on this row: the door does not carry one, the "
 "telemetry is off, or the request was the first turn of something the router"
@@ -4799,7 +4799,7 @@ msgstr ""
 "off, or the request was the first turn of somethin' the router could not "
 "identify, yarr."
 
-#: packages/router/src/llm_router/templates/request_detail.html:325
+#: packages/router/src/llm_router/templates/request_detail.html:328
 msgid "Back to the request log"
 msgstr "Back to the plunder log"
 

@@ -853,17 +853,38 @@ def test_a_tag_with_a_script_subtag_reaches_babel_in_the_spelling_babel_parses()
 
 # --- the committed catalogs ----------------------------------------------------------------------
 
-def test_both_shipped_catalogs_are_complete():
-    """`en` is complete by construction; `pir` is complete because its author has run.
+# The catalogs this build requires to be finished. `en` is complete by construction — `gettext` for the
+# source language is the identity, so every id is answered by the id. `pir` is complete because the suite
+# itself renders in it: a half-translated pseudo-locale would make every pirate-render assertion below pass
+# *vacuously*, since a blank entry falls back to the English it was meant to replace. A real language is
+# neither of those, and demanding 100 % of one demands that it not ship at all — which is how a translation
+# stays unavailable. `zh-Hans` (#558) is that third kind.
+COMPLETE_LOCALES = (i18n.SOURCE_LOCALE, i18n.PSEUDO_LOCALE)
 
-    A real language starts below 100 % and rises as its translator works — the same report names what
-    is left, which is what makes a partly translated locale shippable rather than embarrassing.
+
+def test_a_shipped_catalog_is_finished_or_says_where_it_stands():
+    """The two shipped complete catalogs are, and a language under construction is measured instead of refused.
+
+    What a partly translated locale is *not* allowed to do is look finished. Three things hold it honest, and
+    each is asserted here or in the test beside it: the catalog holds every id the corpus has, so its gap is
+    untranslated entries rather than missing ones (`test_the_catalogs_and_the_corpus_agree_in_both_directions`);
+    no entry answers with the English it was asked to translate (`silently_english`, below); and the report
+    names its own gap, so `scripts/locale.sync` and `i18n.coverage` can tell a maintainer how far the language
+    got rather than that it is not done. `report.total > 0` for every shipped locale is the one completeness
+    rule that never loosens: a locale in `SUPPORTED_LOCALES` without a catalog is a language that renders
+    nothing.
     """
     for locale in i18n.SUPPORTED_LOCALES:
         report = i18n.coverage(locale)
         assert report.total > 0, f"{locale} ships no catalog at all"
-        assert report.percent == 100.0, f"{locale} is {report.percent:.1f} %: {report.untranslated[:3]}"
-        assert report.untranslated == ()
+        if locale in COMPLETE_LOCALES:
+            assert report.percent == 100.0, f"{locale} is {report.percent:.1f} %: {report.untranslated[:3]}"
+            assert report.untranslated == ()
+        elif report.percent < 100.0:
+            # A gap that cannot be named is a gap nobody can close.
+            assert report.untranslated, f"{locale} reports {report.percent:.1f} % and names nothing untranslated"
+            missing = report.total - (report.translated + len(report.untranslated))
+            assert missing == 0, f"{locale}: {missing} entries are neither counted nor reported untranslated"
 
 
 def test_the_catalogs_and_the_corpus_agree_in_both_directions():
@@ -880,7 +901,7 @@ def test_the_catalogs_and_the_corpus_agree_in_both_directions():
     assert extracted, "extraction found nothing — the corpus mapping is broken"
     for locale in i18n.SUPPORTED_LOCALES:
         with i18n.catalog_path(locale).open("rb") as handle:
-            catalog = read_po(handle, locale=locale)
+            catalog = read_po(handle, locale=i18n.babel_tag(locale))
         held = {
             msgid[0] if isinstance(msgid, tuple) else msgid
             for msgid in (m.id for m in catalog) if msgid

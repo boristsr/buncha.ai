@@ -256,7 +256,120 @@ PIRATE = Brief(
     ),
 )
 
-BRIEFS: dict[str, Brief] = {PIRATE.locale: PIRATE}
+# The first *language* this author writes, and the reason the pipeline was built the way it was (#353's
+# "the same localisation workflow that something like chinese and other languages will eventually use").
+# #533 ruled its brief, #540 its tag, #550 its keep-term tables, #539 its one plural form; #558 ships it.
+#
+# What this brief does **not** hold is vocabulary. Every word ruling — 服务器, 失败率, 会话保持, the *Kept
+# Latin* list, the *Ruled entries* a whole id is answered with — lives in `docs/terminology.md` and reaches
+# the model and the judge through `terminology_locale` below (#538). A second copy here would be a second
+# answer to keep in step, which is the drift that file exists to prevent.
+ZH_HANS = Brief(
+    locale=i18n.ZH_HANS_LOCALE,
+    language="Simplified Chinese",
+    voice=(
+        "Simplified Chinese as Mainland China's software writes it: 服务器 not 伺服器, 密钥 not 金鑰, 队列 not "
+        "佇列, 登录 not 登入. The register of a Chinese-language cloud console — 阿里云百炼, Kimi 开放平台, 智谱, "
+        "DeepSeek, 火山引擎 — addressed to 你, not 您: this is the reader's own machine, not a customer-service "
+        "script.\n"
+        "Write in the pattern those consoles use, which is also this project's ruling: **translate the concept "
+        "noun, keep the identifier**. 限流、配额、会话保持、负载均衡、故障切换、预热、淘汰 are Sinicised even where "
+        "English has an obvious dictionary word, while API Key、Token、KV 缓存、P50 stay Latin.\n"
+        "Tight, because a header that wraps breaks the table it heads. No exclamation marks. Full-width "
+        "punctuation （），。：；？！ and 「」 for quotes; one space between Chinese and Latin text (API 密钥, 3 "
+        "个模型); Latin digits always. Never invent a Chinese name for a protocol, a product or a model id."
+    ),
+    register=(
+        "- Most lines are **labels**, not sentences: a nav item, a page title, a column header, a chip, a "
+        "field label, a button. Keep one to four characters where Chinese allows (概览, 服务器, 用量, 撤销). "
+        "Never write a sentence where the English wrote a label.\n"
+        "- A **button or link** is a command being given: 保存, 撤销, 退出登录 — the verb alone, never "
+        "请点击保存.\n"
+        "- A **chip or status pill** names a state, not a judgement: 排队中, 空闲, 不支持, 已降级.\n"
+        "- A **column header** names the quantity, translates the quantity word, and keeps the unit Latin: "
+        "平均 TTFT (ms), 24 小时总计 Tokens, 输出 Tokens.\n"
+        "- A **tooltip or sentence** is a full sentence: shorter than the English, every number and every "
+        "fact kept, and no fact added. Chinese says in eight characters what English says in twenty — take "
+        "the shorter shape rather than translating word for word.\n"
+        "- Match the English's **terminal punctuation**: a label gains no 。, a sentence keeps its own, and "
+        "a question ends in ？.\n"
+        "- **Plurals are not a thing to translate.** This catalog has one plural form: 最近 %(n)s 小时 is "
+        "correct for one hour and for nine. Carry the count in the placeholder, never in a 们 or a 个 bolted "
+        "onto a word the English left singular.\n"
+        "- **Two kinds of quoted word, and they go opposite ways.** When the English quotes what its own UI "
+        "prints — the chip reads “ready” — that quoted word has a translation, so write it in 「」 in "
+        "Chinese: 「就绪」. When the English writes a **backquoted** literal — `queue_full`, `sk-lr-…`, "
+        "`/v1/messages`, an environment variable — it is bytes the router prints or accepts, so it comes "
+        "back unchanged.\n"
+        "- Every line is **copy the page prints**, including the ones that read like a command to you. "
+        "`no text` and `cold` are what a cell shows instead of a figure; answer them like the labels they "
+        "are (无文本, 冷启动), and never leave a line blank or hand back the English you were given.\n"
+        "- **Never write a digit the English did not print.** A sentence that says \"a zero means\" says "
+        "零, not `0`: the number a page shows comes from a placeholder, and one you wrote yourself is a "
+        "figure the router never measured.\n"
+        "- `Tokens` / `Token` stay Latin **only** where the line names a metered figure a Latin column header "
+        "names — 输出 Tokens, 输入 Tokens, 总计 Tokens. Every other mention of a token is 令牌, including the "
+        "thresholds and counts a tooltip explains, and a credential is always 令牌.\n"
+        "- Some words are ruled **not to be used at all** here — 词元, 机群, 仪表盘 for the landing page, "
+        "会话粘滞, 能力缺失, 驱逐 for cache eviction, 容灾 for per-request failover, 端点, 速率限制 as a headline, "
+        "均值 where the English says average or avg. "
+        "The list is part of the rulings below, and a banned word is not a synonym a reviewer would accept."
+    ),
+    # No vocabulary here, on purpose: `keep_terms` is where a brief that is *not* ruled in the guide keeps
+    # its own words, and every word this locale keeps Latin is ruled in *Kept Latin* instead, which
+    # `terminology.Guide.keeps_for` hands to the judge on every line (#538, #550). An empty list here is the
+    # statement that this locale has no second list.
+    keep_terms=frozenset(),
+    # The kept units the author may *shorten*, because the English said the whole thing out: a tooltip that
+    # writes "tokens per second" may answer 每秒 Tokens or `Tok/s`, and both name the same figure. Only these
+    # three, and only where the English spells them out — `Brief.may_introduce` refuses an abbreviation the
+    # English never said, exactly as it refuses a product name appearing out of nowhere.
+    abbreviations={"Tok/s": "tokens per second", "tok/s": "tokens per second",
+                   "TTFT": "time to first token", "Mtok": "per million tokens"},
+    # **Empty for Chinese**, and that is a decision rather than an omission. Pirate takes the permission on
+    # 27 measurement headers because its flavour is a tail on the English (`Tok/s avg, arrr`); Chinese
+    # translates the quantity word and keeps only the unit — 平均 Tok/s — which needs no exemption from a
+    # rule against handing the English back. If a header ever has to stay whole, it joins this list by id.
+    unit_headers=frozenset(),
+    # The ids whose answer *is* the Latin name: the two API shapes the router speaks, and a duration format
+    # with no word in it. A Chinese page that renames `Anthropic Messages` names a protocol the router does
+    # not speak. Everything else — including `API key`, `Engine URL` and every header beside these — is
+    # translated, with the identifier kept inside it.
+    name_ids=frozenset({"OpenAI /v1", "Anthropic Messages", "%(seconds)ss"}),
+    # `docs/terminology.md` is this locale's vocabulary: the model is given it, and the judge enforces it.
+    terminology_locale=i18n.ZH_HANS_LOCALE,
+    examples=(
+        ("Dashboard", "概览"),
+        ("Servers", "服务器"),
+        ("Your keys", "你的密钥"),
+        ("Sign out", "退出登录"),
+        ("Error rate", "失败率"),
+        ("Avg TTFT (ms)", "平均 TTFT (ms)"),
+        ("Conversation residency", "会话保持"),
+        ("Revoke %(name)s?", "撤销 %(name)s？"),
+        ("No servers yet.", "这里还没有服务器。"),
+        ("no text", "无文本"),
+        ("Needs %(need)s served requests in %(bounds)s before an average is worth showing — this group has "
+         "%(have)s.",
+         "在 %(bounds)s 内先要有 %(need)s 个已服务的请求，平均值才值得显示 —— 此组当前有 %(have)s 个。"),
+        ("Each served request generated at least %(tokens)s tokens.",
+         "每个已服务的请求至少生成 %(tokens)s 令牌。"),
+        ("Every windowed column below covers the last <strong>%(hours)s h</strong>.",
+         "下方所有窗口列的数据范围均为最近 <strong>%(hours)s h</strong>。"),
+    ),
+    header_comment=(
+        "# Simplified Chinese (zh-Hans) — LLM-AUTHORED by scripts/locale/author.py (#558), from the English\n"
+        "# corpus, with every answer checked by code before it was written, against the rulings in\n"
+        "# docs/terminology.md (#538). Do not hand-edit: re-run the author and review the diff. An entry\n"
+        "# with a msgstr and no fuzzy flag is kept as it stands; anything else is translated again from the\n"
+        "# message id. One plural form (`nplurals=1; plural=0;`, #539): Chinese says 最近 1 小时 and 最近 9\n"
+        "# 小时 with the same words, so the count lives in the placeholder."
+    ),
+)
+
+# Pirate proves the pipeline; `zh-Hans` is the language it was built for. A locale with no entry here is a
+# person's catalog, and `sync` still merges new ids into it.
+BRIEFS: dict[str, Brief] = {PIRATE.locale: PIRATE, ZH_HANS.locale: ZH_HANS}
 
 
 def brief_for(locale: str) -> Brief | None:

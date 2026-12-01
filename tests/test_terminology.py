@@ -559,15 +559,19 @@ def test_the_glossary_the_author_reads_comes_from_the_same_table() -> None:
             )
 
 
-def test_a_brief_keeps_every_word_its_guide_keeps_latin() -> None:
-    """The keep-Latin list is a ruling; `Brief.keep_terms` is the enforcement — they must say the same thing.
+def test_a_brief_enforces_every_word_its_guide_keeps_latin() -> None:
+    """The guide's *Kept Latin* list is the ruling, and the judge has to be holding it on an ordinary line.
 
-    A guide that keeps `Tok/s` Latin while the brief's keep terms do not list it leaves the answer unchecked:
-    the author translates the unit and nothing refuses. This is the drift the `terminology_locale` field
-    exists to prevent, so it is asserted rather than left to the person writing the brief.
+    `Brief.keep_terms` used to be the enforcement point, and this test compared the two lists. #538 moved
+    the vocabulary into the guide — `Guide.keeps_for` hands *Kept Latin* to the judge on every line, plus
+    whatever the brief adds — so asserting that `keep_terms` repeats the guide would ask for the second
+    list the guide exists to remove. What still has to be asserted is the two things a duplicate list used
+    to guarantee: that the keep list the judge resolves actually contains the ruling, and that a brief
+    cannot contradict one.
     """
     guides = _guides()
     gaps = []
+    clashes = []
     for locale, brief in briefs.BRIEFS.items():
         if not brief.terminology_locale:
             continue
@@ -576,13 +580,23 @@ def test_a_brief_keeps_every_word_its_guide_keeps_latin() -> None:
             f"{locale}: terminology_locale {brief.terminology_locale!r} names no section of "
             "docs/terminology.md"
         )
-        missing = sorted(set(guide.latin) - set(brief.keep_terms))
+        # What an ordinary line is held to: the merged list `check_pair` passes to the keep rule.
+        held = guide.keeps_for(None, brief.keep_terms)
+        missing = sorted(set(guide.latin) - set(held))
         if missing:
-            gaps.append(f"{locale} → {brief.terminology_locale}: keep_terms is missing {missing}")
+            gaps.append(f"{locale} → {brief.terminology_locale}: the judge holds none of {missing}")
+        # A brief that keeps a word Latin while the guide rules a target for it is two answers for one
+        # word, and the pair is what `token`'s split exists to avoid: 令牌 in a sentence, Latin in a header.
+        ruled = {one.english.casefold() for one in guide.terms}
+        clash = sorted(one for one in brief.keep_terms if one.casefold() in ruled)
+        if clash:
+            clashes.append(f"{locale}: keep_terms {clash} contradicts a *Ruled terms* row")
     assert not gaps, (
-        "a brief does not enforce every word its guide keeps Latin — the guide's list is the ruling and "
-        "`keep_terms` is what refuses an answer that translated it:\n  " + "\n  ".join(gaps)
+        "a brief does not enforce every word its guide keeps Latin — the guide's list is the ruling, and "
+        "the keep list the judge reads is what refuses an answer that translated it:\n  "
+        + "\n  ".join(gaps)
     )
+    assert not clashes, "a brief and its guide rule the same word two different ways:\n  " + "\n  ".join(clashes)
 
 
 def test_the_guide_names_the_plural_ruling_it_describes() -> None:

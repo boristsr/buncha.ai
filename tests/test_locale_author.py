@@ -58,9 +58,9 @@ class _Endpoint:
 PIRATE = briefs.brief_for(i18n.PSEUDO_LOCALE)
 
 # A brief that names the guide and nothing else. #550's strict-keep rule is the *guide's*, so the tests that
-# exercise it need a brief that has one, and `zh-Hans` is not wired into `i18n` yet — so it is built here.
-# Nothing in the rule reads a locale name: it reads the script of the answer and the rows of the guide, which
-# is what lets a probe brief stand in for a locale that does not exist.
+# exercise it need a brief that carries one, and they must not depend on the shipped `zh-Hans` brief's wording
+# — the rule reads the script of the answer and the rows of the guide, never a brief's prose, and a probe brief
+# is what proves that.
 ZH = briefs.Brief(locale="zh-probe", language="Simplified Chinese", voice="", terminology_locale="zh-Hans")
 
 
@@ -185,6 +185,36 @@ def test_an_answer_that_copies_the_marker_legend_back_loses_the_legend():
     assert author._drop_legend("See [[P0]] (<code>%(ratio)s</code>)", line) == (
         "See [[P0]] (<code>%(ratio)s</code>)"
     )
+    # …and the brackets the *answer* put around an echoed legend go too. The first `zh-Hans` run (#558)
+    # wrote the annotation with the punctuation of the language it was writing in, so the fragment removal
+    # took the legend and left `。 （）` — an empty Chinese bracket at the end of a tooltip, which every
+    # check then waved through because it is punctuation, not a word.
+    long = _line("the enable is refused%(reason)s")
+    echoed_wide = "启用操作会被拒绝（[[P0]] = %(reason)s）"
+    assert author._drop_legend(echoed_wide, long) == "启用操作会被拒绝"
+
+
+def test_the_ask_states_the_marker_order_the_check_enforces():
+    """The system prompt told the model to put markers "wherever it reads best"; the check refused that.
+
+    The two halves of one contract were saying opposite things, and the failure landed on the real
+    language: `Needs %(need)s … in the last %(hours)s h` reads naturally in Chinese with the window first,
+    so the answer that *best* translates the sentence is the answer `check_pair` refuses. A model cannot
+    hit a rule it was never told, and the refusal wording ("protected spans moved out of order") is not
+    something a completion can act on when it was invited to place the marker freely. The recorded contract
+    stands — the spans come back in the order the English has them — so the ask is what had to change.
+    Whether a *named* placeholder like `%(hours)s` may be reordered at all is a policy question with more
+    than one answer, and it is a ticket of its own rather than a loosened check.
+    """
+    for brief in (PIRATE, briefs.brief_for(i18n.ZH_HANS_LOCALE)):
+        prompt = author.system_prompt(brief)
+        assert "same order" in prompt, f"{brief.locale} was asked for markers without the order rule"
+    # The rule the prompt now states is the one the check applies, in both directions.
+    window = "Needs %(need)s served in the last %(hours)s h."
+    assert not author.validate(_line(window), "先要 [[P0]] 个请求，最近 [[P1]] h。", ZH).reasons
+    assert "protected spans moved out of order" in author.validate(
+        _line(window), "最近 [[P1]] h 先要 [[P0]] 个请求。", ZH
+    ).reasons
 
 
 # --- the checks, which are what makes a commit safe -------------------------------------------------

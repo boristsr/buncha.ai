@@ -35,7 +35,11 @@ Four rules this module is built around:
   still shows `$1,234.56` and UTC timestamps.
 
 Locale tags: `en` is ISO 639-1 and ISO 639-3 alike; `pir` is the ISO 639-3 tag Babel assigns to
-Pirate English, so `<html lang="pir">` is a registered tag rather than an invented `en-pirate`.
+Pirate English, so `<html lang="pir">` is a registered tag rather than an invented `en-pirate`; and
+`zh-Hans` (#558, the language #533 ruled) is a BCP 47 tag carrying its script subtag, which is the
+spelling a browser sends and a reader types, while `babel_tag` is the one place it becomes the `zh_Hans`
+that Babel parses (#540). Tags are matched **including** the script, so a reader who asks for a script
+this build has no catalog for is not served the one it happens to have.
 """
 from __future__ import annotations
 
@@ -57,17 +61,26 @@ SOURCE_LOCALE = "en"
 # ISO 639-3 for Pirate English. It exists so the pseudo-locale can be a real catalog with a real
 # language tag instead of a made-up code (see the module docstring for why it is a catalog at all).
 PSEUDO_LOCALE = "pir"
+# Simplified Chinese: the first language rather than a pseudo-locale, and the reason the pipeline was
+# built the way it was (#353's "the same localisation workflow that something like chinese and other
+# languages will eventually use"). #533 ruled its brief, #540 ruled its tag, #558 ships it. The tag is
+# BCP 47 with its script subtag, because that is what a browser sends, what a reader pastes into
+# `?lang=`, and what `<html lang>` has to carry for font and hyphenation to be chosen correctly;
+# `babel_tag` is the only place the POSIX spelling `zh_Hans` exists.
+ZH_HANS_LOCALE = "zh-Hans"
 # The locales this build ships catalogs for. `ui_locale` validates against it, `resolve_locale`
 # accepts only it, and `scripts/locale/sync.py` reports coverage for exactly these — so adding a
-# language means one entry here and one directory under `locale/`, not a new mechanism.
-SUPPORTED_LOCALES: tuple[str, ...] = (SOURCE_LOCALE, PSEUDO_LOCALE)
+# language means one entry here and one directory under `locale/`, not a new mechanism. A language
+# listed here is not a claim that it is finished: coverage is the number that says how far it got.
+SUPPORTED_LOCALES: tuple[str, ...] = (SOURCE_LOCALE, PSEUDO_LOCALE, ZH_HANS_LOCALE)
 
 # Human names for the shipped locales, as the Profile page's selector prints them. Babel has no locale
 # data for `pir` (`Locale.parse("pir")` raises `UnknownLocaleError`), and asking a locale for its own
 # name prints it in that language — Chinese arrives as "中文", which an English page should not state as
 # if it were the only spelling. So the labels are authored here, keyed by tag; a locale with no entry
 # is labelled with its tag rather than guessed at.
-LOCALE_LABELS: dict[str, str] = {SOURCE_LOCALE: "English", PSEUDO_LOCALE: "Pirate English"}
+LOCALE_LABELS: dict[str, str] = {SOURCE_LOCALE: "English", PSEUDO_LOCALE: "Pirate English",
+                                  ZH_HANS_LOCALE: "简体中文"}
 
 
 def locale_label(locale: str) -> str:
@@ -193,6 +206,40 @@ def catalog_path(locale: str) -> Path:
     return LOCALE_DIR / locale / CATALOG_FILENAME
 
 
+# BCP 47 default subtags: the script a tag means when the reader named a language, or a region, but no
+# script (#540's matcher rule, which is what makes `zh-CN` Simplified and `zh-TW` not). These are the CLDR
+# default-script facts, written down rather than derived, and only for the languages this build splits by
+# script — today Chinese, and only Chinese. A language that gains a second catalog has to appear here too:
+# `normalize_locale` refuses to guess which of two catalogs a bare language tag means.
+LANGUAGE_DEFAULT_SCRIPT: dict[str, str] = {"zh": "Hans"}
+REGION_DEFAULT_SCRIPT: dict[str, str] = {"CN": "Hans", "SG": "Hans", "TW": "Hant", "HK": "Hant",
+                                          "MO": "Hant"}
+
+
+def _bcp47(tag: str) -> tuple[str, str, str, tuple[str, ...]]:
+    """One locale tag as its BCP 47 parts: `(primary, script, region, rest)`.
+
+    `zh-Hans-CN`, `zh_Hans_CN`, `ZH-hans-cn` and `zh-hans-CN` are the same tag spelled four ways, and the
+    two spellings are not interchangeable where the product uses them: the hyphen is what `Accept-Language`,
+    `?lang=`, the cookie and `<html lang>` carry, and the underscore is what Babel's `Locale.parse` accepts
+    (#540). So the parts are read by **length** — four letters is a script, two is a region — and returned in
+    canonical case, which is the only way `zh-hans`, `zh-HANS` and `zh_Hans` can be made to name the same
+    catalog. A tag with no primary subtag has nothing to match on and comes back empty.
+    """
+    primary = script = region = ""
+    rest: list[str] = []
+    for part in [one for one in tag.strip().replace("_", "-").split("-") if one]:
+        if not primary:
+            primary = part.lower()
+        elif len(part) == 4:
+            script = part.title()
+        elif len(part) == 2:
+            region = part.upper()
+        else:
+            rest.append(part.upper())
+    return primary, script, region, tuple(rest)
+
+
 def babel_tag(locale: str) -> str:
     """The tag Babel will parse for a tag the product exposes (#540).
 
@@ -203,19 +250,14 @@ def babel_tag(locale: str) -> str:
     after a hyphen is a malformed identifier. So the hyphen form crosses the network and the catalog
     filename, and the underscore form exists only here, at the four call sites that hand a locale to Babel.
 
-    Script subtags are title-cased and regions upper-cased on the way, because `normalize_locale` lowercases
-    what a caller sent: `zh-hans` must arrive at Babel as `zh_Hans`, not `zh_hans`. A tag Babel has never
-    heard of is still fine — that is `pir`'s path, and Babel falls back to its default plural rule.
+    The parts are canonicalised on the way — `normalize_locale` lowercases what a caller sent, so `zh-hans`
+    has to arrive at Babel as `zh_Hans` and not `zh_hans` — and a tag Babel has never heard of is still
+    fine: that is `pir`'s path, and Babel falls back to its default plural rule.
     """
-    parts = locale.strip().replace("_", "-").split("-")
-    if not parts or not parts[0]:
+    primary, script, region, rest = _bcp47(locale)
+    if not primary:
         return locale.strip()
-    tag = parts[0].lower()
-    for part in parts[1:]:
-        if not part:
-            continue
-        tag += "_" + (part.title() if len(part) == 4 else part.upper())
-    return tag
+    return "_".join([primary] + [one for one in (script, region, *rest) if one])
 
 
 def reset_catalog_cache() -> None:
@@ -312,17 +354,39 @@ def normalize_locale(value: Any) -> str | None:
     """A locale-ish value to a supported tag, or None when it names no catalog we have.
 
     Accepts the shapes a browser or a hand-written query string produces — `PIR`, `pir`, `pir-US`,
-    `pir_US` — because the interesting question about `?lang=de-DE` is "do we have `de`", not "is the
-    region well-formed". Anything else is None, which callers turn into the fallback rather than a
-    refusal.
+    `pir_US`, `zh-Hans`, `zh_Hans`, `ZH-HANS`, `zh-Hans-CN` — because the interesting question about
+    `?lang=de-DE` is "do we have `de`", not "is the tag well-formed". Anything else is None, which callers
+    turn into the fallback rather than a refusal.
+
+    The script subtag is **kept**, because dropping it is what made a `zh-Hans` catalog unreachable: the
+    old rule cut every tag down to its primary subtag, so a Chinese reader's `zh-Hans-CN` arrived asking for
+    `zh`, and a `SUPPORTED_LOCALES` entry of `zh-Hans` could never be named by anything (#540). The matching
+    rule #540 ruled, in the order it is applied:
+
+    * A script the reader named is honoured, and a catalog that names no script answers for its language
+      whatever script they named — `en` covers `en-Latn`, `pir` covers `pir-US`.
+    * A language or region with no script is completed from the default-subtag tables above: `zh-CN` and a
+      bare `zh` are Simplified, and `zh-TW`/`zh-HK` are Traditional, which today means **no catalog** — a
+      繁體 reader gets English rather than being handed the Simplified copy they did not ask for. The day a
+      `zh-Hant` catalog lands, the same rule resolves it with no change here.
+    * Nothing is guessed between two catalogs of the same language: a language that splits by script has to
+      say which one a bare tag means, in `LANGUAGE_DEFAULT_SCRIPT`.
     """
     if not isinstance(value, str):
         return None
-    tag = value.strip().lower().replace("_", "-")
-    if not tag:
+    primary, script, region, _ = _bcp47(value)
+    if not primary:
         return None
-    base = tag.split("-", 1)[0]
-    return base if base in SUPPORTED_LOCALES else None
+    matches = [one for one in SUPPORTED_LOCALES if _bcp47(one)[0] == primary]
+    if not matches:
+        return None
+    if not script and any(_bcp47(one)[1] for one in matches):
+        script = REGION_DEFAULT_SCRIPT.get(region) or LANGUAGE_DEFAULT_SCRIPT.get(primary) or ""
+    for one in matches:
+        candidate_script = _bcp47(one)[1]
+        if not candidate_script or candidate_script == script:
+            return one
+    return None
 
 
 def detect_locale(header: Any) -> str | None:

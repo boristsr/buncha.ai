@@ -885,7 +885,7 @@ def check_pair(
 def system_prompt(brief: briefs.Brief) -> str:
     """The brief as the model reads it: its voice, the register of the lines, and the contract."""
     kept = ""
-    if brief.keep_terms:
+    if brief.keep_terms or brief.abbreviations:
         shortened = "; ".join(
             f"`{term}` stands for “{gloss}”" for term, gloss in sorted(brief.abbreviations.items())
         )
@@ -894,9 +894,15 @@ def system_prompt(brief: briefs.Brief) -> str:
             if shortened
             else " "
         )
+        # A locale ruled in `docs/terminology.md` names its non-prose words there, not here (#538), so the
+        # ask points at the rulings instead of repeating them — while the abbreviation licence still has to
+        # be *said*, because a run that is refused for introducing `Tok/s` it was never allowed to write
+        # spends its retries on a permission it cannot see.
+        named = (", ".join(f"`{term}`" for term in sorted(brief.keep_terms)) if brief.keep_terms
+                 else "the words the rulings below keep in Latin")
         kept = (
             "- Some words are **not prose**: "
-            + ", ".join(f"`{term}`" for term in sorted(brief.keep_terms))
+            + named
             + ". Where the English uses one, put it back exactly as written,"
             + licence
             + "and never where the English said something else: these name a specific measurement or a "
@@ -970,9 +976,11 @@ def system_prompt(brief: briefs.Brief) -> str:
         f"{kept}{flourish}{names}{glossary}"
         "- A line may carry `[[Pn]]` markers. Each one stands for text that is not yours — a value the "
         "program fills in, a literal inside `<code>`, an HTML tag, an entity. Every marker in a line "
-        "must appear in your answer for that line exactly once, wherever it reads best, and never "
-        "invent one. Carry the **marker**, never the text behind it: writing `<strong>` or `%(count)s` "
-        "yourself puts markup on the page that the program cannot place, and it is refused.\n"
+        "must appear in your answer for that line exactly once, **in the same order the English line "
+        "has them** — the words you choose may sit anywhere around them, but one marker may not change "
+        "places with another, because the check reads the answer as bytes — and never invent one. Carry "
+        "the **marker**, never the text behind it: writing `<strong>` or `%(count)s` yourself puts "
+        "markup on the page that the program cannot place, and it is refused.\n"
         "- Say exactly what the English says: add no facts, features, limits or claims, drop nothing, "
         "keep every number.\n"
         "- Answer with the numbered lines only: one per input line, the same numbering, no preamble, no "
@@ -1073,8 +1081,14 @@ def _clean(text: str) -> str:
 
 
 # Brackets left empty when an echoed legend is dropped, so the tidy-up does not leave punctuation a page
-# would print.
-_EMPTY_BRACKETS = re.compile(r"[\({\[][ \t]*[)}\]]")
+# would print. The typographic pairs are not decoration added here: the first `zh-Hans` run (#558) echoed
+# the legend as `（[[P0]] = %(reason)s）`, the exact-fragment removal took the legend out, and the answer
+# landed in the catalog ending `。 （）` — a sentence with an empty Chinese bracket on it. A model writes the
+# brackets of the language it is writing in, so the cleanup has to know them. Only an *empty* pair is
+# removed, which is why a legitimate `「就绪」` or `(<code>%(ratio)s</code>)` is untouched.
+_EMPTY_BRACKETS = re.compile(
+    r"[\({\[（【「『〈｛][ \t]*[\)}\]）】」』〉｝]"
+)
 
 
 def _drop_legend(answer: str, line: Line) -> str:
