@@ -26,6 +26,7 @@ import os
 import re
 import uuid
 from html.parser import HTMLParser
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -57,6 +58,10 @@ PAGES = [
 # The pages whose content is a table — the columns #219 says nobody could read on touch.
 TABLE_PAGES = ["/", "/analytics", "/servers", "/models", "/requests", "/model-costs",
                "/keys", "/tokens", "/settings", "/users"]
+
+# The template source rather than the served page: a broken attribute is invisible in the served page
+# to exactly the checks that read it, so this one reads the files (#545).
+TEMPLATES = Path(__file__).resolve().parents[1] / "packages/router/src/llm_router/templates"
 
 
 def _seed_world(tag: str) -> None:
@@ -399,3 +404,56 @@ def test_the_no_js_path_keeps_the_native_title():
         titled = [label for label, has_title in _headers(head) if label and has_title]
         assert len(titled) >= 10, f"the request log lost its column explanations: {titled}"
         assert "tabindex" not in head, "focusability is added by ui.js, not served in markup"
+
+
+class _SwallowedAttributes(HTMLParser):
+    """Attribute values of a template file, as a browser reads them.
+
+    A missing closing `"` is not a parse error and not a Jinja error: the attribute's value runs past
+    the tag's `>` and swallows the rest of the element, so the header the tooltip was attached to
+    renders as *part of the tooltip* and the column loses its name. #489 shipped that on the
+    Dashboard's speed table (#545) — `<th class="num" title="… prints as a number.>Tok/s avg …</th>` —
+    and every page-level check passed: the label is still in the served body, inside the attribute, and
+    a substring assertion cannot tell it from a header.
+
+    `</` is the signature, not `<` or `>`: prose legitimately quotes a placeholder a reader substitutes
+    (`clients address name/<model>`), which reaches here unescaped from `&lt;model&gt;` and carries no
+    slash. A closing tag inside a value is only ever markup that got eaten.
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.name = name
+        self.offenders: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for key, value in attrs:
+            if value and "</" in value:
+                self.offenders.append(
+                    f"{self.name}:{self.getpos()[0]} — <{tag} {key}=…> holds a closing tag: {value[:70]!r}"
+                )
+
+
+def test_no_attribute_swallows_the_tag_it_labels():
+    """One unbalanced quote deletes a column header, and no served-page check can see it (#545).
+
+    Swept over every template on disk, including the partials no page serves, because the defect is a
+    character in a file rather than a behaviour of one route. The named case is the Dashboard's
+    per-server speed column: its header has to *render*, not merely exist somewhere in the body — which
+    is what the shipped line did, and what this assertion would have caught.
+    """
+    offenders: list[str] = []
+    for template in sorted(TEMPLATES.glob("*.html")):
+        scanner = _SwallowedAttributes(template.name)
+        scanner.feed(template.read_text(encoding="utf-8"))
+        offenders.extend(scanner.offenders)
+    assert not offenders, (
+        "a quoted attribute whose closing quote is missing ate the tag after it, so the element "
+        "prints inside the tooltip instead of on the page:\n  " + "\n  ".join(offenders)
+    )
+
+    with _seeded_client() as c:
+        headers = [label for label, _ in _headers(c.get("/").text)]
+        assert any("Tok/s avg" in label for label in headers), (
+            f"the Dashboard's speed column has no header, only a tooltip that ends in its name: {headers}"
+        )
