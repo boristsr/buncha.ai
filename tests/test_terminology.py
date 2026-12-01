@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from babel.messages.pofile import read_po
+from llm_router import i18n
 from scripts.locale import author, briefs, page_gaps
 from scripts.locale import extract as extract_mod
 from scripts.locale.terminology import TERMINOLOGY, _alts, _bare, glossary_block, parse
@@ -334,6 +335,46 @@ def test_a_banned_word_and_a_wrong_word_are_refused_before_the_run_writes_them()
                 f"{code}: the guide's own answer {target!r} is refused for {refused}, so the ban matches "
                 "characters inside a ruling rather than the word the ruling was written against"
             )
+
+
+def test_a_ruled_answer_reaches_the_corpus_lines_the_guide_rules_it_for() -> None:
+    """平均值 is licensed on every line that says *average*, not only on the one id the guide happens to name.
+
+    The *average* row rules 平均 and bans 均值. Chinese's ordinary noun for the figure is 平均值, and the guide
+    says so itself — its accepted answer for the windowed-average sentence ends 才值得给出平均值. But the guide
+    named that ruling against an id the extractor does not produce, and a whole-id row is the only thing that
+    reaches a line: every real corpus sentence saying *average* was left with 平均 as its only licence, and 均值
+    is two of the three characters in 平均值. The first `zh-Hans` author run (#558) refused 31 entries on that
+    wording, including lines the guide had told the translator to answer with 平均.
+
+    So the table now rules both forms, and the containment rule that already protects 目录 inside 模型列表 covers
+    均值 inside 平均值 with no change to the matcher. Two things are asserted refused beside it, because a licence
+    that refused nothing would be a removed rule rather than an informed one: 均值 written as itself, and
+    超时时间 — a longer form of a ruling that is genuinely wrong, which the *timeout* row names by name.
+    """
+    guide = _guides()[i18n.ZH_HANS_LOCALE]
+    brief = _brief_reading(guide)
+
+    source = "This line prints an average over the window."
+    glued = "这一行打印窗口平均值。"
+    assert guide.avoided_in(source, glued) == (), "平均值 refused as a use of 均值"
+    assert not any("rules a different word" in one for one in
+                   author.check_pair(source, glued, brief, msgid="unruled-prose-id").reasons)
+
+    wrong = "这一行打印窗口均值，不是平均值。"
+    assert guide.avoided_in(source, wrong) == (("均值", "平均 / 平均值"),), "the banned word, written as itself"
+    assert any("rules a different word" in one for one in
+               author.check_pair(source, wrong, brief, msgid="unruled-prose-id").reasons)
+
+    # A longer form the guide rules wrong by name stays wrong: 超时时间 contains the ruling 超时, and that is
+    # not a licence, because the *timeout* row says 超时 and nothing glued after it.
+    assert guide.avoided_in("The timeout is what this line names.", "超时时间太长。") == (("超时时间", "超时"),)
+
+    # The other half of the guide keeps its stricter match on purpose: a locale-wide ban is a string match
+    # because the guide says the word may never be used, so gluing does not license it.
+    assert any(word == "目录" for word, _why in guide.banned_in("这是模型目录。")), (
+        "a locale-wide ban stopped firing inside longer copy, which is the half the guide rules as never"
+    )
 
 
 def test_a_word_that_is_two_things_is_ruled_on_every_id_that_uses_it() -> None:

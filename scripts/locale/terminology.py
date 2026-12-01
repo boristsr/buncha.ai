@@ -169,8 +169,14 @@ class Guide:
         return frozenset(term for term in keeps if term.casefold() not in gone)
 
     def _ruled_wordings(self) -> tuple[str, ...]:
-        """Every wording this guide rules, longest first: the shapes a banned word can sit inside."""
-        written = {row.target for row in self.entries} | {row.target for row in self.terms}
+        """Every wording this guide rules, longest first: the shapes a banned word can sit inside.
+
+        A *Ruled terms* target cell may hold more than one wording (`平均 / 平均值`), and each of them is a
+        ruling: 平均值 is what licenses the 平均 inside it, which is the difference between the guide refusing
+        均值 and refusing its own accepted answer for the same English word.
+        """
+        written = {row.target for row in self.entries}
+        written |= {one for row in self.terms for one in _alts(row.target)}
         return tuple(sorted(written, key=len, reverse=True))
 
     def _says(self, text: str, word: str, licensed: Iterable[str] = ()) -> bool:
@@ -224,7 +230,7 @@ class Guide:
             keys = [re.escape(_bare(alt).casefold()) for alt in _alts(row.english)]
             return any(re.search(rf"\b{key}[a-z]*", said) for key in keys if len(key) > 1)
 
-        licensed = {row.target for row in self.terms if speaks(row)} | {
+        licensed = {one for row in self.terms if speaks(row) for one in _alts(row.target)} | {
             row.target for row in self.entries if row.msgid == source}
         out: list[tuple[str, str]] = []
         for row in self.terms:

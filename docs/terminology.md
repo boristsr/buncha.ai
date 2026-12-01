@@ -127,7 +127,7 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | priority | 优先级 | 优先权 | universal |
 | health | 健康状态 | 健康度 | universal |
 | window / windowed | 窗口 / 按窗口 | 时间窗 | the analytics window; [k8s-topology] writes 拓扑感知路由 for routing |
-| average / avg | 平均 | 均值 | universal |
+| average / avg | 平均 / 平均值 | 均值 | universal; 平均值 is the noun form of the same ruling, and the guide's own accepted answer for the windowed-average sentence writes it |
 | median | 中位数 | | universal |
 | capability | 能力 | 能力缺失 | [bailian-regions] |
 | memory | 内存 | 显存 | 显存 is GPU memory specifically [baidu-deploy] |
@@ -153,6 +153,14 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
+
+Neither half may fire on a wording this guide **itself rules**, and that is a question of what the table
+contains, not of how the matcher guesses. Chinese has no word boundary, so 均值 sits inside 平均值; 31 of the
+first `zh-Hans` author run's 121 refusals (#558) named 均值, on lines the guide had told the translator to
+answer with 平均, including the row below, whose own accepted answer writes 平均值. The fix is the table's, not
+the matcher's: the *average* row now rules both forms, so 平均值 is a ruling and the containment rule that
+already protects 目录 inside 模型列表 covers 均值 inside 平均值. A 均值 written as itself — 窗口均值 — is still
+refused, and 超时 stays a one-word ruling, so the *timeout* row's 超时时间 is still refused for being what it is.
 
 ### Kept Latin
 
