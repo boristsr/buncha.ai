@@ -63,6 +63,7 @@ from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded, numbers
 
 from . import briefs
 from . import extract as extract_mod
+from . import terminology
 
 REPO = Path(__file__).resolve().parents[2]
 # The translation cache. `.cache` is git-ignored, which is the right home for build state that is not a
@@ -556,13 +557,26 @@ def system_prompt(brief: briefs.Brief) -> str:
             " format: answer each of those with exactly the line it is, with nothing added, because the page"
             " has to print the name a reader types back. Everything else still has to be re-worded.\n"
         )
+    glossary = ""
+    if brief.terminology_locale:
+        # Read from `docs/terminology.md` on every call rather than copied into a brief: the guide is where
+        # a word is decided, so a brief that restated it would be a second answer to change. A model that
+        # has never seen the rulings re-invents them — which is how #533's pilot wrote 驻留地 — and a judge
+        # that only checks the brief would pass it.
+        block = terminology.glossary_block(brief.terminology_locale)
+        glossary = (
+            "\nThe words this project has already ruled for this language. Use them; do not invent an "
+            "alternative, and never a word listed as one not to write:\n"
+            + block
+            + "\n"
+        )
     return (
         f"You translate an admin interface's copy from English into {brief.language}.\n\n"
         "The style you are writing in:\n"
         f"{brief.voice}\n\n"
         "About the lines you are given:\n"
         f"{brief.register}\n"
-        f"{kept}{flourish}{names}"
+        f"{kept}{flourish}{names}{glossary}"
         "- A line may carry `[[Pn]]` markers. Each one stands for text that is not yours — a value the "
         "program fills in, a literal inside `<code>`, an HTML tag, an entity. Every marker in a line "
         "must appear in your answer for that line exactly once, wherever it reads best, and never "

@@ -68,6 +68,16 @@ development guide: [`docs/development.md`](docs/development.md).
    number), so a change that moves a documented fact and does not update the doc fails the suite. Update the
    docs in the same commit as the change; run the docwriter on interface prose you rewrote; read only the
    prose your change affected.
+12. **Terminology, ruled in both directions:** [`docs/terminology.md`](docs/terminology.md) — every
+   non-English word this project writes is decided there once, with the rejected alternatives and the
+   source for each ruling. `scripts/locale/terminology.py` parses it, so the guide and the tooling cannot
+   drift. Use it **English → target** when you write a catalog entry, UI copy, or a translated document; use
+   it **target → English** when you are given Chinese (or any ruled language) text — a user report, a forum
+   post, a screenshot — and must log it as English project text, so the issue title names the thing the
+   code and the UI already name (`会话保持命中率` → "pin hit rate", not "session keep rate"). Quote the
+   reporter's own wording verbatim beside your rendering, never translate a backquoted literal, a refusal
+   code, a model id or a credential, and never invent target-language wording for an English issue: English
+   is the source of truth (#353). `python -m scripts.locale.terminology --print zh-Hans` prints the table.
 
 ## Two different APIs — do not confuse them
 
@@ -158,6 +168,9 @@ Pick the mode by the question being asked, not by how hard you want to push:
   translations are secondary, additive, and never replace or diverge from the English original.
   #353 makes that true of the UI mechanically: templates hold English message ids, each language is a
   catalog of them, and an entry nobody has translated renders the English id rather than a blank.
+  **Which word to translate to is decided in [`docs/terminology.md`](docs/terminology.md), not per task** —
+  and when you are working from target-language text rather than writing it, the same table answers the
+  inverse question so the English you write names what the code names (item 12).
 - **Log first, investigate after.** When the user asks to *log* an investigation ticket,
   create it in Gitea and **stop** — no reproduction, analysis, or code changes yet.
   Investigate and work the ticket only when the user explicitly asks to **work on** it (#158).

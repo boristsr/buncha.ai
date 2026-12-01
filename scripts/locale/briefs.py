@@ -85,6 +85,12 @@ class Brief:
     # and protocol names in Latin script for exactly the same reason, and the author would otherwise
     # spend its whole retry budget trying to translate words that must not move.
     name_ids: frozenset[str] = frozenset()
+    # The locale whose ruled terminology guide (`docs/terminology.md`) this brief reads, so the model is
+    # given the words the project already decided instead of choosing them again per batch (#538). Empty
+    # means the locale is ruled *inside this file* instead, which is Pirate's case: its rulings are a
+    # flavour brief, not a natural language's vocabulary, and #498's flavour rules do not move into a
+    # terminology table on a locale ticket.
+    terminology_locale: str = ""
     # The comment that marks the catalog as generated, so nobody hand-edits a file the next run
     # rewrites. `write_po` wraps the block, so each line carries its own `#`.
     header_comment: str = ""

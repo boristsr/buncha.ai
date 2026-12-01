@@ -1,0 +1,416 @@
+"""#538: the ruled bilingual terminology guide is a document agents and guards both read.
+
+`docs/terminology.md` exists because #533's rulings (plurals, sprinkled English, `token`, status words, six
+product coinages, the name of the Analytics page) would otherwise live in ticket comments, where the next
+agent re-derives them. Two failures that are the same missing artifact: the `zh-Hans` pilot invented 驻留地
+for `residency` because no machine-readable ruling contradicted it, and an agent handed a Chinese bug report
+would render 会话保持 as "session persistence" while the templates, the admin API and the docs call it a
+**pin**. The guide is the ruling, and this file is what keeps it true.
+
+What is asserted here is **structure and consistency, never a quoted translation** — the same discipline the
+locale guards use, so a ruling can be revised without editing a test. The guard names the message id, the
+English word, or the property; it does not hard-code 服务器. That is what keeps a language the maintainer
+cannot read reviewable: the check is that the table parses, is unambiguous in both directions, is about words
+the product actually says, and matches the catalog that ships.
+
+Two guards are deliberately self-cleaning: a ruled word the corpus never says fails the suite (a guide cannot
+accrete rows nobody uses), and a ruling marked *pending #537* fails the suite **once #537 lands**, with a
+message telling the reader to drop the marker.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+
+import pytest
+from babel.messages.pofile import read_po
+from scripts.locale import author, briefs
+from scripts.locale import extract as extract_mod
+from scripts.locale.terminology import TERMINOLOGY, _alts, _bare, glossary_block, parse
+
+REPO = Path(__file__).resolve().parents[1]
+TEMPLATES = REPO / "packages" / "router" / "src" / "llm_router" / "templates"
+LOCALES_DIR = REPO / "packages" / "router" / "src" / "llm_router" / "locale"
+
+# Rulings written for ids #537 has to create first: today they are rendered from Python or from bare
+# template text, so there is no message id to answer. The last test in this file asserts they are *still*
+# missing, which is what turns each one into a to-do that removes itself.
+PENDING_537 = {"online", "offline", "unreachable", "degraded", "revoked", "ok", "unknown"}
+
+
+def _corpus_ids() -> list[str]:
+    out: list[str] = []
+    for msg in extract_mod.extract():
+        if not msg.id:
+            continue
+        out.extend(str(one) for one in (msg.id if isinstance(msg.id, tuple) else (msg.id,)))
+    return out
+
+
+def _corpus_text() -> str:
+    return "\n".join(_corpus_ids())
+
+
+def _guides():
+    return parse()
+
+
+def test_the_guide_exists_and_reads_in_both_directions() -> None:
+    """The file is the artifact; a locale section is only useful if a program can look a word up."""
+    assert TERMINOLOGY.exists(), "docs/terminology.md is gone: the rulings have nowhere to live"
+    guides = _guides()
+    assert guides, "docs/terminology.md rules no locale: every section is prose with no table"
+    for code, guide in guides.items():
+        assert guide.terms, f"{code}: a locale section with no ruled words answers no question"
+        assert guide.entries, f"{code}: no whole-id rulings, so a nav label is decided per batch"
+        assert guide.inverse, f"{code}: nothing ruled for reading {code} text, so the inverse direction is prose only"
+        assert guide.prose, f"{code}: no register note, so nothing tells an agent which Chinese this is"
+
+    zh = guides["zh-Hans"]
+    # The two directions, as an agent actually asks them. A word, a nav label ruled as an id, and the
+    # inverse of a phrase a Chinese vendor page would use.
+    assert zh.target_of("pin") == zh.target_of("pinned")
+    assert zh.target_of("Analytics") is not None
+    assert zh.english_for("会话保持") is not None
+    assert zh.english_for("限流") is not None
+
+
+def test_the_guide_is_where_an_agent_is_told_to_look() -> None:
+    """An undiscoverable guide is re-invented. Both entry points an agent reads name it."""
+    agents = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    dev = (REPO / "docs" / "development.md").read_text(encoding="utf-8")
+    assert "terminology.md" in agents, "AGENTS.md does not point at the terminology guide"
+    assert "terminology.md" in dev, "docs/development.md does not point at the terminology guide"
+
+
+def test_every_ruled_word_is_a_word_the_corpus_says() -> None:
+    """No row for a word this product never writes.
+
+    A glossary grows by accretion: someone adds the word they were arguing about, and the judge that reads
+    it starts holding the author to vocabulary the UI does not use. Requiring a corpus hit is the cheap
+    rule that keeps the guide about this product.
+    """
+    corpus = _corpus_text()
+    missing = []
+    for code, guide in _guides().items():
+        for row in guide.terms:
+            for alt in _alts(row.english):
+                bare = _bare(alt)
+                if not re.search(r"(?<![A-Za-z])" + re.escape(bare) + r"(?![A-Za-z])", corpus, re.I):
+                    missing.append(f"{code}: {row.english!r} (looked up as {bare!r})")
+    assert not missing, (
+        "ruled terms the corpus never says — delete the row or add the copy that says it:\n  "
+        + "\n  ".join(missing)
+    )
+
+
+def test_one_ruling_per_english_word() -> None:
+    """A word ruled twice is two answers, and the author takes whichever row it reads first."""
+    for code, guide in _guides().items():
+        seen: dict[str, str] = {}
+        dupes = []
+        for row in guide.terms:
+            for alt in _alts(row.english):
+                key = _bare(alt).lower()
+                if key in seen and seen[key] != row.target:
+                    dupes.append(f"{key}: {seen[key]!r} and {row.target!r}")
+                elif key in seen:
+                    dupes.append(f"{key}: ruled twice with the same target — merge the rows")
+                seen[key] = row.target
+        assert not dupes, f"{code}: an English word with more than one row:\n  " + "\n  ".join(dupes)
+
+
+def test_the_inverse_map_names_each_thing_once() -> None:
+    """中文 → English works only if no Chinese word stands for two of our terms.
+
+    This is the property the logging direction rests on. If 限流 mapped both to `limit` and to `priority`,
+    an agent logging a Chinese report would pick one and the title would name the wrong setting.
+    """
+    for code, guide in _guides().items():
+        claims: dict[str, set[str]] = {}
+        for row in guide.inverse:
+            for alt in _alts(row.source):
+                claims.setdefault(alt, set()).add(row.english)
+        ambiguous = {word: sorted(eng) for word, eng in claims.items() if len(eng) > 1}
+        assert not ambiguous, (
+            f"{code}: a {code} word this project calls two things, so the inverse direction cannot be used "
+            f"to log an issue:\n  " + "\n  ".join(f"{w} → {e}" for w, e in ambiguous.items())
+        )
+
+        # And the same word is not ruled as two different things in the writing direction either.
+        target_claims: dict[str, set[str]] = {}
+        for row in guide.terms:
+            for alt in _alts(row.target):
+                target_claims.setdefault(alt, set()).add(_bare(alt_english(row.english)).lower())
+        clash = {t: sorted(e) for t, e in target_claims.items() if len(e) > 1}
+        assert not clash, (
+            f"{code}: one target word ruling two different English words — a reader cannot tell which the "
+            f"catalog means:\n  " + "\n  ".join(f"{t} → {e}" for t, e in clash.items())
+        )
+
+
+def alt_english(english: str) -> str:
+    """The first spelling in a row's key: alternatives in one row are the same thing, not two rulings."""
+    return _alts(english)[0] if _alts(english) else english
+
+
+def test_a_banned_word_is_never_itself_a_ruling() -> None:
+    """The *Never in the catalog* list and the rulings cannot contradict each other."""
+    for code, guide in _guides().items():
+        banned = {word for word, _ in guide.never}
+        assert banned, f"{code}: no forbidden words, so the guide records no rejected option"
+        used = []
+        for row in guide.terms:
+            for alt in _alts(row.target):
+                if alt in banned:
+                    used.append(f"{row.english!r} → {alt!r}")
+        for row in guide.entries:
+            for alt in _alts(row.target):
+                if alt in banned:
+                    used.append(f"{row.msgid!r} → {alt!r}")
+        assert not used, (
+            f"{code}: a word the guide both forbids and rules, which no author can follow:\n  "
+            + "\n  ".join(used)
+        )
+
+
+def test_a_kept_latin_word_is_not_also_translated() -> None:
+    """`Kept Latin` and the word table must agree, or an author gets two instructions on one line.
+
+    `token` is the reason this guard exists: #533 decision 3 keeps the unit Latin, and the credential sense
+    becomes 令牌. Both are spelled `token` in English, so the split only survives if the *whole-id* rows say
+    which word rules they override — which is what `Overrides` is for and what the second half of this test
+    requires.
+    """
+    for code, guide in _guides().items():
+        latin = set(guide.latin)
+        assert latin, f"{code}: nothing kept Latin, so the guide claims no identifiers"
+
+        conflicts = []
+        for row in guide.terms:
+            key = _bare(alt_english(row.english)).lower()
+            if key in {w.lower() for w in latin} and row.target != _bare(alt_english(row.english)):
+                conflicts.append(f"term {row.english!r} → {row.target!r} translates a kept-Latin word")
+        # A row whose whole target *is* the kept word is the keep rule written twice, which is what the
+        # `token` row does; a row that uses a kept word as the answer to some *other* English word is the
+        # mistake — it tells the author to leave prose untranslated.
+        borrowed = {
+            row.target for row in guide.terms
+            if _bare(alt_english(row.english)).lower() not in {w.lower() for w in latin}
+        } & latin
+        if borrowed:
+            conflicts.append(f"used as the answer for another word: {sorted(borrowed)}")
+        assert not conflicts, f"{code}: {', '.join(conflicts)}"
+
+        ruled_words = {row.english.lower() for row in guide.terms} | {
+            alt.lower() for row in guide.terms for alt in _alts(row.english)
+        } | {w.lower() for w in latin}
+        unexplained = [
+            f"{row.msgid!r} overrides {name!r}, which is not a ruled term or a kept-Latin word"
+            for row in guide.entries
+            for name in row.overrides
+            if name.lower() not in ruled_words
+        ]
+        assert not unexplained, (
+            f"{code}: a whole-id row says it overrides a rule the guide does not state — the override is "
+            f"how the author knows the line is an exception, so it has to name a real rule:\n  "
+            + "\n  ".join(unexplained)
+        )
+
+
+def test_a_ruled_id_is_an_id_the_extractor_finds() -> None:
+    """A ruling that does not match a real message id protects nothing.
+
+    Ids are copy-pasted from what extraction finds, because the guard is only useful if the author's answer
+    is looked up by the same string. The pending rows are the one allowed exception, and the last test
+    checks they are still pending.
+    """
+    ids = set(_corpus_ids())
+    stale = []
+    for code, guide in _guides().items():
+        for row in guide.entries:
+            if row.msgid in ids or row.msgid in PENDING_537:
+                continue
+            near = sorted(i for i in ids if i.lower() == row.msgid.lower())[:3]
+            stale.append(f"{code}: {row.msgid!r} is not a message id"
+                         + (f" (near match: {near})" if near else ""))
+    assert not stale, "ruled ids that do not exist — the English changed and the guide did not:\n  " + "\n  ".join(stale)
+
+
+def test_a_ruled_entry_keeps_what_its_english_quotes_in_backquotes() -> None:
+    """A ruling cannot promise a translation that the catalog rules would then refuse.
+
+    Backquoted spans inside copy are protected byte for byte in every locale, and that is not a
+    translatable thing: it is the literal the code compares. So a *Ruled entries* row whose Chinese drops
+    such a span is a ruling nobody may follow — the author would be asked for 可路由 by the guide and refused
+    by `scripts/locale/author.py` for losing `` `routable` ``. The failure is written as the finding it
+    really is: the **English copy** has to stop quoting the word before the word can be translated. #537 is
+    that change, for the Routing column's tooltip.
+    """
+    ids = set(_corpus_ids())
+    blocked = []
+    for code, guide in _guides().items():
+        for row in guide.entries:
+            if row.msgid not in ids:
+                continue  # pending rows are covered by test_a_pending_ruling_is_still_pending
+            for span in re.findall(r"`([^`]+)`", row.msgid):
+                if span not in row.target:
+                    blocked.append(
+                        f"{code}: {row.msgid!r} protects {span!r}, but the ruling is {row.target!r}"
+                    )
+    assert not blocked, (
+        "ruled entries that drop a protected span — change the English wording first, then the ruling:\n  "
+        + "\n  ".join(blocked)
+    )
+
+
+def test_a_pending_ruling_is_still_pending() -> None:
+    """Self-cleaning: once #537 turns a badge word into a message id, this test fails until the marker goes.
+
+    A guide that quietly keeps saying "pending" is worse than no guide: the author sees an id listed, finds
+    no id in the corpus, and improvises. The failure message names the row to fix.
+    """
+    ids = set(_corpus_ids())
+    landed = sorted(i for i in PENDING_537 if i in ids)
+    assert not landed, (
+        "these ids exist now, so they are no longer pending — drop them from PENDING_537 in this test and "
+        f"the **pending #537** marker in docs/terminology.md: {landed}"
+    )
+
+
+def test_every_nav_label_the_ui_shows_has_a_ruling() -> None:
+    """The page names are the copy a reader sees on every page; none of them may be decided per batch."""
+    base = (TEMPLATES / "base.html").read_text(encoding="utf-8")
+    labels = re.findall(r"{% trans %}([^%{}]+?){% endtrans %}", base)
+    guides = _guides()
+    for code, guide in guides.items():
+        unruled = [label for label in labels if guide.target_of(label) is None]
+        assert not unruled, (
+            f"{code}: navigation labels with no ruling, so each author guesses:\n  "
+            + "\n  ".join(sorted(set(unruled)))
+        )
+
+
+def test_every_cited_source_is_defined_and_every_defined_source_is_cited() -> None:
+    """The evidence column is the point of the file: a ruling without a link is a preference.
+
+    Counted on either side of the `## Sources` heading, because the same tag string appears as a citation
+    and as a definition — reading the whole file at once cannot tell them apart, and a reference list that
+    quietly keeps a link nothing cites is how a guide turns into a bibliography.
+    """
+    text = TERMINOLOGY.read_text(encoding="utf-8")
+    head, _, tail = text.partition("## Sources")
+    defined = dict(re.findall(r"^\[([a-z0-9-]+)\]: (\S+)", tail, re.M))
+    assert defined, "docs/terminology.md defines no sources, so nothing here can be checked by a reviewer"
+    for key, url in defined.items():
+        assert url.startswith(("http://", "https://")), f"[{key}] is not a URL: {url}"
+
+    cited = set(re.findall(r"\[([a-z0-9-]+)\]", head))
+    assert not cited - set(defined), f"cited without a definition: {sorted(cited - set(defined))}"
+    assert not set(defined) - cited, f"defined but never cited — a dead reference: {sorted(set(defined) - cited)}"
+
+
+def test_the_shipped_catalog_uses_no_banned_word() -> None:
+    """Once a locale ships, its catalog is checked against the guide that ruled it.
+
+    The check names the banned word, never a good one, so it stays reviewable for a language the maintainer
+    cannot read: the failure says which row of the guide the catalog contradicted.
+    """
+    guides = _guides()
+    for code, guide in guides.items():
+        po = LOCALES_DIR / code / "messages.po"
+        if not po.exists():
+            pytest.skip(f"{code} has no committed catalog yet (#538's guide precedes its author pass)")
+        catalog = read_po(po.open("rb"))
+        banned = {word: why for word, why in guide.never}
+        hits = []
+        for msg in catalog:
+            if not msg.id or not msg.string:
+                continue
+            strings = msg.string if isinstance(msg.string, tuple) else (msg.string,)
+            for text in strings:
+                for word, why in banned.items():
+                    if word in str(text):
+                        hits.append(f"{msg.id!r}: {word!r} ({why})")
+        assert not hits, (
+            f"{code}'s catalog uses words the guide forbids:\n  " + "\n  ".join(hits)
+        )
+
+
+def test_the_glossary_the_author_reads_comes_from_the_same_table() -> None:
+    """`briefs.py` embeds `glossary_block`; if the block were written by hand it could drift from the doc.
+
+    Pirate is the deliberate exception: its rules are a flavour brief in `scripts/locale/briefs.py`, not a
+    natural-language ruling, and it has no section here. #498's flavour rulings are not movable into this
+    file by a locale ticket.
+    """
+    guides = _guides()
+    for code, guide in guides.items():
+        block = glossary_block(code)
+        assert block, f"{code}: no glossary block, so the author prompt has no rulings in it"
+        for row in guide.terms:
+            assert row.target in block, f"{code}: {row.english!r} is ruled but not in the prompt block"
+        for word in guide.latin:
+            assert f"keep as-is: {word}" in block, f"{code}: {word!r} is kept but the prompt does not say so"
+        for row in guide.entries:
+            assert row.target in block, f"{code}: {row.msgid!r} is ruled but not in the prompt block"
+    assert glossary_block("pir") == "", "Pirate is ruled in scripts/locale/briefs.py, not in the terminology guide"
+    assert glossary_block("no-such-locale") == ""
+
+    # The wiring, both ways: a brief that points at a guide gets it in the ask, and one that does not (Pirate)
+    # is not suddenly told a vocabulary its judge does not enforce.
+    with_guide = [locale for locale, brief in briefs.BRIEFS.items() if brief.terminology_locale]
+    for locale in with_guide:
+        brief = briefs.BRIEFS[locale]
+        prompt = author.system_prompt(brief)
+        assert "already ruled" in prompt, f"{locale}: declares a guide the prompt does not carry"
+        for row in guides[brief.terminology_locale].terms:
+            assert row.target in prompt, f"{locale}: the prompt omits the ruling for {row.english!r}"
+    for locale, brief in briefs.BRIEFS.items():
+        if not brief.terminology_locale:
+            assert "already ruled" not in author.system_prompt(brief), (
+                f"{locale}: no terminology_locale but the prompt speaks of ruled terminology, which means "
+                "the ask and the judge disagree about where this locale's words live"
+            )
+
+
+def test_a_brief_keeps_every_word_its_guide_keeps_latin() -> None:
+    """The keep-Latin list is a ruling; `Brief.keep_terms` is the enforcement — they must say the same thing.
+
+    A guide that keeps `Tok/s` Latin while the brief's keep terms do not list it leaves the answer unchecked:
+    the author translates the unit and nothing refuses. This is the drift the `terminology_locale` field
+    exists to prevent, so it is asserted rather than left to the person writing the brief.
+    """
+    guides = _guides()
+    gaps = []
+    for locale, brief in briefs.BRIEFS.items():
+        if not brief.terminology_locale:
+            continue
+        guide = guides.get(brief.terminology_locale)
+        assert guide is not None, (
+            f"{locale}: terminology_locale {brief.terminology_locale!r} names no section of "
+            "docs/terminology.md"
+        )
+        missing = sorted(set(guide.latin) - set(brief.keep_terms))
+        if missing:
+            gaps.append(f"{locale} → {brief.terminology_locale}: keep_terms is missing {missing}")
+    assert not gaps, (
+        "a brief does not enforce every word its guide keeps Latin — the guide's list is the ruling and "
+        "`keep_terms` is what refuses an answer that translated it:\n  " + "\n  ".join(gaps)
+    )
+
+
+def test_the_guide_names_the_plural_ruling_it_describes() -> None:
+    """#533 decision 1 is written down where the tooling will be changed by it.
+
+    The guide says `zh-Hans` declares `nplurals=1`; `scripts/locale/sync.py` and `llm_router.i18n` still
+    assume two forms. A reader who only ever reaches the guide must learn that a locale may rule one form,
+    or they will read the tooling's behaviour as the rule.
+    """
+    text = TERMINOLOGY.read_text(encoding="utf-8")
+    assert "nplurals=1" in text, "the one-form plural ruling is not stated where an agent will find it"
+    for code, guide in _guides().items():
+        if "nplurals=1" in guide.prose or "nplurals=1" in text:
+            continue
+        raise AssertionError(f"{code}: a locale section that does not say how many plural forms it uses")

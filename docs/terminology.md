@@ -1,0 +1,367 @@
+# Terminology: English ↔ target language, ruled
+
+Every non-English word this project writes is **ruled once, here**. A glossary scattered through ticket
+comments is a glossary that gets re-invented per batch: the catalog author works 16 lines at a time over
+1,126 ids, so an unfixed word becomes three words on one page (the `zh-Hans` pilot wrote 驻留地 — "residency
+*location*" — for an abstract noun), and an agent handed a Chinese bug report renders 会话保持 as "session
+persistence" while the UI, the code and the docs call it a **pin**. Both are the same missing artifact: one
+table, readable in either direction, with the ruling and its evidence attached to every row.
+
+This file is **data**, in the shape `docs/routing-spec.md` already is: `scripts/locale/terminology.py`
+parses the tables, and `tests/test_terminology.py` asserts what a reviewer would otherwise have to eyeball.
+
+## Reading this file in either direction
+
+**English → target** — writing a catalog entry, a docs page, a commit message about UI copy, or a translation
+of a screenshot. Use the locale's *Ruled terms* table for a word, *Ruled entries* for a whole message id
+whose answer is not built from the word rules, and *Phrase shapes* for a sentence whose shape the dictionary
+words cannot produce.
+
+**Target → English** — logging an issue, a forum post or a support message written in Chinese. English is the
+project's working language (AGENTS.md), so the agent's job is to produce English project text. Rules:
+
+1. **Quote the reporter verbatim** in the issue body, then give the English rendering beside it. Never
+   silently replace their words: their wording is the evidence, and it is what a later reader compares the
+   fix against.
+2. **Name the thing in the title with the English this codebase uses**, not with a literal back-translation.
+   会话保持命中率 → "pin hit rate", because `pin` is the word in the templates, the admin API and the docs.
+   The *Ruled entries* and *Reading Chinese that is not our wording* tables exist for exactly this step.
+3. **Never translate a protected span** — see *Never translated* below. A Chinese report quoting
+   `503 queue_full` has told you the refusal code; rewriting it as 队列已满 destroys the only machine-readable
+   fact in the report.
+4. **Use the ruled split**, because the English already distinguishes what Chinese cloud docs distinguish:
+   失败 is a failed request and 故障 is an outage; 请求 is a client request, 调用 a model call, 尝试 an
+   upstream attempt. Flattening either pair into one English word loses the distinction the ledger keeps.
+5. **Never invent target-language wording for an English issue.** #353 makes the English the source of truth:
+   a catalog entry is a translation *of* an English message id, and a translated doc is a derivative that
+   must not diverge. If the Chinese word you want is not in this file, add a ruled row (with its evidence)
+   before using it.
+
+## Never translated
+
+Both directions. These are literals the code compares, not prose to render:
+
+* **Backquoted spans inside copy** — the extractor marks them protected and every locale must reproduce
+  them byte for byte. That is why `tests/test_terminology.py` refuses a *Ruled entries* row whose target
+  drops a word the id quotes in backquotes. The live instance of the problem is the Routing column's header
+  tooltip on the Servers page: it says the model is `` `routable` `` or `` `hidden` ``, quoting the very
+  badge words #533 decision 4a ruled as 可路由 and 已隐藏. Translating the badges while that sentence stands
+  would leave the page explaining words it no longer prints, so the **English copy changes first** (#537).
+* **Refusal and reason codes**: `queue_full`, `queue_timeout`, `model_unavailable`, `model_warming`,
+  `owner_disabled`, `never_tried`, `route_answered`, `forgotten_version`. A Chinese page explains them in
+  Chinese prose and keeps the code Latin.
+* **HTTP statuses and status enum values** (`403`, `429`, `503`, `504`) and the stored `ServerStatus` values
+  — display-only labels are translated, stored values never are (the #115 rule).
+* **Credentials**: `sk-lr-…` key strings, `tunnel_token` values, admin tokens.
+* **Model ids, engine names and config keys**: `qwen3.6-35b-a3b`, `vllmserve`, `--max-num-seqs`, `ui_locale`.
+* **Placeholders and markup**: `%(count)s`, `{{ when }}`, `<strong>`, `<code>`, `{% trans %}` bodies' markup.
+* **Units that are identifiers of a figure**, when the locale's table rules them Latin (`Tok/s`, `TTFT`).
+
+## Locale: zh-Hans (简体中文)
+
+Simplified Chinese as Mainland software writes it: 服务器 not 伺服器, 密钥 not 金鑰, 队列 not 佇列. The register
+of a Chinese-language console, addressed to 你. Terms are matched to what a Chinese developer already reads
+on 阿里云百炼, Kimi 开放平台, 智谱, DeepSeek, vLLM's Chinese docs, SGLang's Chinese engineering writing, and
+Alibaba Cloud / Tencent / Huawei / Volcengine / Kubernetes / AWS / Azure / Nginx Chinese documentation — the
+pattern those sources agree on is **translate the concept noun, keep the identifier** (限流、配额、会话保持、
+负载均衡、故障切换、预热、集群、淘汰、模型列表 are Sinicised even where the English has an obvious dictionary
+word; RPM/TPM、P50/P95、KV 缓存、API Key、Token stay Latin). Research with URLs: #533 comment 15522.
+
+Deliberately **absent**: rulings for words the corpus never says (`rate limit`, `quota`, `cache hit`,
+`retry`, `GPU`, `moderation`, `embeddings`). A row for a word nobody writes is noise in the judge, and
+`tests/test_terminology.py` requires every ruled term to appear in the corpus, so the guide cannot accrete.
+
+### Ruled terms
+
+| English | 简体中文 | Never write | Why |
+|---|---|---|---|
+| server | 服务器 | 伺服器 | Mainland register, every vendor |
+| model | 模型 | | universal |
+| engine | 引擎 | 服务进程 | [bailian], [lmcache] |
+| inference | 推理 | | [bailian-what] |
+| machine | 机器 | 主机 | universal |
+| cluster / fleet | 集群 | 机群 | [gke-zh]; 机群 is HPC register and MT noise |
+| pool | 资源池 | | [huawei-dli] |
+| request | 请求 | | [oss-metrics] |
+| call (to a model) | 调用 | 请求 | [bailian-usage]: 总调用成功次数 |
+| attempt | 尝试 | 重试次数 | [aws-retry]: 一次初始请求 + 最多两次重试 |
+| failure / failed | 失败 | 故障 | [bailian-usage] names the rate 失败率 |
+| fault | 故障 | 失败 | [aliyun-fault]: 故障 is an outage, 失败 is a request outcome |
+| failover / failed over | 故障切换 | 容灾 | [tencent-failover]; 容灾 is the DR programme |
+| error rate | 失败率 | 错误率 | [bailian-usage]; the pilot wrote 错误率 |
+| queue | 队列 | | universal |
+| queued | 排队中 | 已排队 | [volc-queue]: 排队超时 |
+| limit / cap | 上限 | 速率限制 | [bailian-limit] heads the same page 限流 |
+| concurrency / concurrent | 并发数 | 并行数 | [deepseek-limit], [bailian-limit] |
+| usage | 用量 | 使用情况 | [bailian-usage] |
+| cost / costs | 费用 | 成本 | [aliyun-billing]; 成本 is cost analysis only |
+| price / priced | 单价 | 成本 | [aliyun-billing] |
+| cache | 缓存 | | [bailian-usage] |
+| evict / eviction | 淘汰 | 驱逐 · 逐出 | [sglang-evict]; 驱逐 is Kubernetes Pod eviction [k8s-evict] |
+| displacement | 抢占 | 置换 | [vllm-args] uses 抢占 for preemption |
+| resident / residency | 常驻 | 驻留地 | [baidu-deploy]: 常驻模型, 加载 / 卸载 / 显存 |
+| load | 加载 | | [baidu-deploy] |
+| unload | 卸载 | | [baidu-deploy] |
+| warm / warming | 预热 | 暖机 | [aliyun-warm]; opposite 冷启动 |
+| cold | 冷启动 | | [aliyun-warm] |
+| prompt | 提示词 | 提示 | [qwen-prompt], [vllm-opt] |
+| context window | 上下文窗口 | 上下文长度 | [baidu-perf] |
+| prefill | 预填充 | | [vllm-opt]: "Prefill（预填充）和Decode（解码）" |
+| decode | 解码 | | [vllm-opt] |
+| streaming | 流式输出 | 流式传输 | [bailian-stream] |
+| audio | 音频 | | universal |
+| image | 图片 | 图像 | [huawei-maas] writes 图片分析 |
+| latency | 延迟 | 延时 | [aliyun-perf] |
+| throughput | 吞吐量 | 吞吐率 | [aliyun-perf] |
+| session | 会话 | | [aliyun-slb] |
+| conversation residency / sticky | 会话保持 | 会话粘滞 · 亲和性 | [aliyun-slb], [nginx-zh] |
+| catalog | 模型列表 | 模型目录 · 目录 | [bailian-list]; 目录 is a filesystem directory |
+| unsupported | 不支持 | 能力缺失 | [bailian-regions] |
+| endpoint | 接入点 | 端点 | [volc-usage]; Aliyun keeps `Endpoint` [aliyun-endpoint] |
+| key | 密钥 | 金鑰 | [kimi-key] in prose, `API Key` as a field label |
+| revoke | 撤销 | 吊销 · 禁用 | [kimi-faq]: "密钥已过期或被撤销"; 吊销 is certificate-only |
+| owner | 所有者 | 拥有者 | universal |
+| share / shared | 共享 | | universal |
+| public / private | 公开 / 私有 | | universal |
+| timeout | 超时 | 超时时间 | [volc-queue] |
+| priority | 优先级 | 优先权 | universal |
+| health | 健康状态 | 健康度 | universal |
+| window / windowed | 窗口 / 按窗口 | 时间窗 | the analytics window; [k8s-topology] writes 拓扑感知路由 for routing |
+| average / avg | 平均 | 均值 | universal |
+| median | 中位数 | | universal |
+| capability | 能力 | 能力缺失 | [bailian-regions] |
+| memory | 内存 | 显存 | 显存 is GPU memory specifically [baidu-deploy] |
+| token (the unit) | token | 词元 · 令牌 | #533 decision 3: kept Latin, with the English's own case; [bailian-stream] keeps it inside metric headers |
+| shadow | 影子 | 流量镜像 · 影子模式 | #533 decision 4b; 流量镜像 means mirrored traffic [istio-zh] |
+| pin / pinned | 固定 | 钉住 · 置顶 | #533 decision 4b; gloss with 会话保持 at first use |
+| slot | 空闲并发位 | 槽位 | #533 decision 4b |
+| drain | 排空 | 清空 | #533 decision 4b; [k8s-drain] writes 清空 for draining a *node*, another concept |
+| would-flip | 预计翻转 | | #533 decision 4b, one entry |
+| virtual profile | 虚拟档案 | 虚拟配置 | #533 decision 4b; 配置 collides with 设置 |
+
+A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
+`request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
+
+### Kept Latin
+
+Identifiers and units, not prose: the whole target is the English, in the English's own case. This table is
+what the author's keep-term rule reads, so a term listed here cannot also be translated.
+
+| Latin | Why |
+|---|---|
+| `token` | #533 decision 3; the author's check is case-insensitive, so it covers `tokens`, `Token`, `Tokens` |
+| `Tok/s` | [bailian-stream] keeps the unit Latin in headers |
+| `tok/s` | the corpus spells the unit both ways; each entry is held to the spelling it was given |
+| `TTFT` | [vllm-perf] keeps `TTFT` and glosses it once |
+| `EWMA` | our own word for the live estimate; no Chinese equivalent anyone uses |
+| `LLM Router` | the product's name |
+| `API` | [bailian] writes `API 接口`; the abbreviation is the word |
+| `URL` | universal |
+| `HTTP` | protocol name |
+| `HTTPS` | protocol name |
+| `TLS` | protocol name |
+| `JSON` | a format name |
+| `IP` | universal |
+| `Bearer` | a scheme name in `Authorization: Bearer` |
+| `OpenAI` | vendor name; the sentence around it is translated |
+| `Anthropic` | vendor name; the sentence around it is translated |
+| `Gotify` | a vendor name |
+| `LM Studio` | an engine name |
+| `llama.cpp` | an engine name |
+| `vLLM` | an engine name |
+| `MLX` | an engine name |
+
+### Never in the catalog
+
+Words the locale must not use at all, whatever the English says. `tests/test_terminology.py` checks the
+committed `zh-Hans` catalog against this list.
+
+* **词元** — #533 decision 3. China's official word for `token`, not ours to use in a console the reader
+  compares against an SDK.
+* **机群** for a cluster or a fleet — HPC register and machine-translation noise; say 集群.
+* **目录** for a model list — 目录 is a filesystem directory; say 模型列表.
+* **仪表盘** for the landing page — it means a monitoring chart page; 控制台 means the whole admin UI.
+* **会话粘滞** — blogs only; every vendor doc and our own ruling is 会话保持.
+* **能力缺失** — no vendor writes it; say 不支持.
+* **驱逐** for cache eviction — that is Kubernetes Pod eviction; say 淘汰.
+* **容灾** for per-request failover — that is the disaster-recovery programme; say 故障切换.
+* **端点** for an API base URL — k8s/network register; say 接入点 or keep `Endpoint`.
+* **速率限制** as the headline for 429 behaviour — the ecosystem word is 限流.
+
+### Ruled entries
+
+Whole message ids whose answer is **not** built from the word rules. A row here also declares which word
+rules it overrides, and `scripts/locale/terminology.py` uses that to decide which keep terms a line is held
+to — the `token` split is the reason: the unit stays Latin, the credential becomes 令牌, and both words are
+spelled `token` in English.
+
+One row per message id, spelled byte for byte as the extractor writes it. The id column is never split, so
+the guard can look a ruling up in the catalog without fuzzy matching — and `Errors / Unsupported` is the
+row that shows why a slash there has to mean a slash.
+
+| Message id | 简体中文 | Overrides | Why |
+|---|---|---|---|
+| `Agent Tokens` | 代理令牌 | `token` | the page's own name: admin-API credentials [entra-token] |
+| `Agent tokens` | 代理令牌 | `token` | the same name in a sentence rather than a heading |
+| `agent token` | 代理令牌 | `token` | the same name in lower case, e.g. "your agent token" |
+| `Your tokens` | 你的令牌 | `token` | credential sense |
+| `Tokens` | 令牌 | `token` | the nav item for that page, not the unit |
+| `Mint a token` | 签发令牌 | `token` | 签发 is what Chinese docs write for issuing a credential |
+| `Mint token` | 签发令牌 | `token` | the button form of the same action |
+| `Regenerate token` | 重新生成令牌 | `token` | credential sense |
+| `Expired tokens` | 已过期令牌 | `token` | credential sense |
+| `Total tokens` | 总计 Tokens | | [bailian-stream] heads the same column 总计 Tokens |
+| `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
+| `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |
+| `Completion tokens` | 输出 Tokens | | [bailian-stream] writes 输出 Tokens |
+| `Time to first token` | 首个 Token 时间 | | [vllm-perf] glosses TTFT as 首 token 生成的时间 |
+| `Every windowed column below covers the last <strong>%(hours)s h</strong>.` | 下方所有窗口列的数据范围均为最近 <strong>%(hours)s h</strong>。 | | pilot-accepted shape; the `<strong>` span is markup, so it survives byte for byte |
+| `No servers yet.` | 这里还没有服务器。 | | pilot-accepted shape |
+| `Errors / Unsupported` | 「错误 / 不支持」 | `unsupported` | one cell holding two counts; the column name is quoted, not read |
+| `Dashboard` | 概览 | | [aliyun-overview]; 仪表盘 is a chart page, 控制台 the whole admin UI |
+| `Analytics` | 统计 | | #533 decision 5 |
+| `Requests` | 请求 | | #533 decision 5; the page is not 请求数 |
+| `Settings` | 设置 | | universal |
+| `Servers` | 服务器 | | universal |
+| `Keys` | 密钥 | | [kimi-key] |
+| `Models` | 模型列表 | | [bailian-list] |
+| `Costs` | 费用 | | [aliyun-billing] |
+| `Params` | 参数 | | universal |
+| `Users` | 用户 | | universal |
+| `Digest` | 摘要 | | the email digest |
+| `Virtual` | 虚拟档案 | `virtual profile` | the nav item for the virtual-profiles page; the ruled coinage, not shortened to something that collides with 设置 |
+| `Home` | 首页 | | the landing link in the collapsed menu; 概览 names the page itself, 首页 the way back to it |
+| `Language` | 语言 | | the top bar's language control |
+| `Automatic` | 自动 | | that control's default: follow the browser, which is not the same as choosing 英语 |
+| `Save language` | 保存语言 | | the control's button |
+| `Sign in` | 登录 | | Mainland register, not 登入 |
+| `Sign up` | 注册 | | Mainland register, not 註冊 |
+| `Sign out` | 退出登录 | | Mainland register, not 登出 |
+| `active` | 有效 | | a credential that still authenticates; not 活跃, which reads as "busy" |
+| `expired` | 已过期 | | [entra-token] |
+| `revoked` | 已撤销 | | [kimi-faq]; 已吊销 is certificate language |
+| `retired` | 已停用 | | the state after "log in again"; not 已退休 |
+| `deleted` | 已删除 | | universal |
+| `blocked` | 已屏蔽 | | a model blocked by its own availability control |
+| `may be available later` | 稍后可能可用 | | the chip for a model the engine stopped advertising |
+| `owner deactivated` | 所有者已停用 | | the chip for a deactivated account |
+| `run incomplete` | 本次测量未完成 | | a benchmark row that did not finish: amber, not red, so it must not read as 离线 |
+| `online` | 在线 | | **pending #537**: `status_label` renders the word today, so no id exists to answer |
+| `offline` | 离线 | | **pending #537**, same |
+| `unreachable` | 无法访问 | | #115's operator word for `degraded`; **pending #537** |
+| `degraded` | 已降级 | | #533 decision 4a. The tooltip ids begin with it; the badge itself is **pending #537** |
+| `ok` | 正常 | | the virtual-profile pool chip; **pending #537** (virtual.html renders `{{ st }}` raw) |
+| `unknown` | 未知 | | the same chip's third state; **pending #537** |
+| `routable` | 可路由 | | #533 decision 4a |
+| `hidden` | 已隐藏 | | #533 decision 4a |
+
+Two things this table cannot rule yet, both found while writing it and both logged on #537:
+
+* **`Revoked` is one id with two senses.** On the Keys page it is a filter chip meaning *a key in the
+  revoked state* and, two lines away, a **column header** meaning *the moment it was revoked*. One Chinese
+  answer cannot serve both: 已撤销 reads correctly on the chip and wrongly as a timestamp, and 撤销时间 reads
+  correctly as the header and wrongly as a state. The header id has to be split before either is translated.
+* **A tooltip that quotes a badge word blocks translating it.** The Routing column's header tooltip says
+  "…reaches the engine: `routable`, or `hidden` by the server's own model availability control", and
+  backquoted spans are protected byte for byte in every locale. Translating the two badges while that
+  sentence stands would leave the page explaining words it no longer prints, so the **English copy changes
+  first** and the ruling then applies to both.
+
+### Phrase shapes
+
+The noun tables are not enough: several of these nouns cannot sit inside our sentences as their dictionary
+word. These are shapes to imitate, not strings to paste.
+
+| English shape | 简体中文 shape | Why |
+|---|---|---|
+| served requests | 成功完成的请求 | [oss-metrics] counts 成功请求数; 已服务 does not read as a Chinese noun |
+| tokens served in the window | 该窗口内生成的 Token 数 | the verb attaches to the token, not to the request |
+| requests running now / waiting for a slot | 当前正在运行 / 等待空闲并发位 | our own wording, ruled in #533 decision 4b |
+| queue until it drains | 排队，直到当前模型跑完 | single-model mode's sentence; 排空 is the verb, this is the clause |
+| other models queue | 其余模型进入排队 | [volc-queue] |
+| the pair in the Errors / Unsupported column | 「错误 / 不支持」这一列 | a column name is quoted with 「」, not translated inline |
+| needs N served requests before an average is worth showing | 至少需要 %(need)s 条成功完成的请求才值得给出平均值 | the English's hedge is the point of the sentence; it must survive |
+
+### Reading Chinese that is not our wording
+
+For the **inverse** direction only: words a Chinese reader or reporter uses that our English copy does not
+use, and what this project calls the thing behind them. Every row's English side is a word the corpus
+actually contains, which is what makes the mapping safe to log an issue from.
+
+| 中文 | This project calls it | Note |
+|---|---|---|
+| 限流 / 限流值 / 提额 | limit / cap | our copy says "limit", "cap" and "concurrency cap"; 限流值 is a vendor page, not a setting we have |
+| 配额 / 模型限额 | cap | we have no quota object; say which cap |
+| 会话保持 / 会话亲和性 | pin / conversation residency | [aliyun-slb]'s concept is our `pin` |
+| 缓存淘汰 / KV 缓存淘汰 | eviction | our `evict`, and #309's residency rules |
+| 常驻模型 | resident model | what `single_model_mode` and the warm gate hold |
+| 冷启动 | cold start / load | we say "load wait" for the measured half |
+| 预热中 | warming | `model_warming` is the refusal code |
+| 排队超时 | queue timeout | `queue_timeout` is the refusal code |
+| 调用量 / 调用次数 | requests | our ledger counts requests, not calls |
+| 失败率 / 失败次数 | error rate / faults | keep the split: a rate is not an outage |
+| 首 Token 延迟 / TTFT | TTFT | [vllm-perf]'s gloss |
+| 词元 / Token 数 | token | #533 decision 3 ruled `Token` for our copy; a reader may write either |
+| 令牌 / 访问令牌 | token (credential) | the Agent Tokens page, not the unit |
+| 集群 / 机群 | cluster / fleet | we say "fleet" for all machines; 机群 is not a word to mirror |
+| 流量镜像 | *not* our `shadow` | different concept; never map it to our shadow estimator |
+| 控制台 | the admin UI | what 控制台 means: this whole panel, not the Dashboard page |
+
+### Rulings this section encodes
+
+* **#533 decision 1 — plurals.** `zh-Hans` declares `Plural-Forms: nplurals=1; plural=0;`; Chinese has one
+  form, so `1 hour` and `%(count)s models` are answered with one string and the tooling must stop demanding
+  two.
+* **#533 decision 2 — sprinkled English.** An answer that leaves the English wording standing whole is
+  refused **when the answer is written in a non-Latin script**. `错误率` appended to an English sentence is
+  not translating; Pirate's front-inserted flavour is #498's ruling and is not re-opened.
+* **#533 decision 3 — `token`** stays Latin. 词元 is China's official term (国家数据局, 2026-04) and 百度 sells
+  it, but no engineering-facing product uses it: [bailian-stream] keeps `Token` inside metric table headers.
+* **#533 decision 4a — status words** get translated, and #537 first makes every badge a message id.
+* **#533 decision 4b — the coinages**: 影子 · 固定 · 空闲并发位 · 排空 · 预计翻转 · 虚拟档案.
+* **#533 decision 5 — Analytics** is 统计; Dashboard 概览; Requests 请求.
+
+## Sources
+
+The tag each *Why* column cites. Full research write-up with the terms the corpus does not use:
+`#533` comment 15522.
+
+[bailian]: https://help.aliyun.com/zh/model-studio/what-is-model-studio
+[bailian-what]: https://help.aliyun.com/zh/model-studio/what-is-model-studio
+[bailian-usage]: https://www.alibabacloud.com/help/zh/model-studio/model-usage-statistics
+[bailian-limit]: https://help.aliyun.com/zh/model-studio/rate-limit
+[bailian-stream]: https://www.alibabacloud.com/help/zh/model-studio/stream
+[bailian-list]: https://help.aliyun.com/zh/model-studio/model-studio-model-list/
+[bailian-regions]: https://help.aliyun.com/zh/model-studio/regions
+[kimi-key]: https://platform.kimi.com/docs/get-api-key
+[kimi-faq]: https://www.kimi.com/code/docs/kimi-code/faq.html
+[deepseek-limit]: https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/
+[vllm-opt]: https://vllm.hyper.ai/docs/performance/optimization/
+[vllm-args]: https://vllm.hyper.ai/docs/inference-and-serving/engine_args/
+[vllm-perf]: https://vllm.hyper.ai/docs/0.8.x/models/performance-and-tuning/
+[sglang-evict]: https://www.csdn.net/detail/weixin_31528001/178052
+[baidu-deploy]: https://cloud.baidu.com/article/10074944
+[baidu-perf]: https://cloud.baidu.com/article/9543648
+[aliyun-overview]: https://help.aliyun.com/zh/cms/cloudmonitor-1-0/user-guide/cloud-monitoring-overview/
+[aliyun-warm]: https://help.aliyun.com/zh/pai/warm-up-model-services
+[aliyun-billing]: https://help.aliyun.com/zh/user-center/product-overview/
+[aliyun-perf]: https://help.aliyun.com/zh/well-architected/performance-monitoring-indicators
+[aliyun-endpoint]: https://help.aliyun.com/zh/oss/user-guide/regions-and-endpoints
+[aliyun-fault]: https://help.aliyun.com/zh/redis/support/impact-of-data-shard-failure-on-request-success-rate
+[aliyun-slb]: https://help.aliyun.com/zh/slb/application-load-balancer/configure-session-persistence-1
+[tencent-failover]: https://cloud.tencent.com/document/product/236/101880
+[huawei-dli]: https://support.huaweicloud.com/usermanual-dli/dli_01_0506.html
+[huawei-maas]: https://support.huaweicloud.com/model-call-maas/model-call-014.html
+[volc-usage]: https://docs.volcengine.com/docs/ark/usage-statistics?lang=zh
+[volc-queue]: https://docs.volcengine.com/docs/ark/traffic-burst-handling-best-practices?lang=zh
+[k8s-evict]: https://kubernetes.io/zh-cn/docs/concepts/scheduling-eviction/node-pressure-eviction/
+[k8s-drain]: https://kubernetes.io/zh-cn/docs/tasks/administer-cluster/safely-drain-node/
+[k8s-topology]: https://kubernetes.io/zh-cn/docs/concepts/services-networking/topology-aware-routing/
+[gke-zh]: https://docs.cloud.google.com/kubernetes-engine/docs/how-to/multi-cluster-ingress-setup?hl=zh-cn
+[oss-metrics]: https://help.aliyun.com/zh/oss/user-guide/metrics
+[aws-retry]: https://docs.aws.amazon.com/zh_cn/sdkref/latest/guide/feature-retry-behavior.html
+[entra-token]: https://learn.microsoft.com/zh-cn/azure/active-directory/develop/access-tokens
+[istio-zh]: https://istio.io/latest/zh/docs/tasks/traffic-management/mirroring/
+[nginx-zh]: https://www.bookstack.cn/read/nginx-official-doc/24.md
+[lmcache]: https://jimmysong.io/zh/book/ai-handbook/playbook/sglang-engineering/
+[qwen-prompt]: https://www.promptea.me/zh/guides/qwen-prompt-guide
