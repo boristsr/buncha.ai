@@ -24,10 +24,11 @@ from pathlib import Path
 
 import pytest
 from babel.messages.pofile import read_po
-from llm_router import i18n
 from scripts.locale import author, briefs, page_gaps
 from scripts.locale import extract as extract_mod
 from scripts.locale.terminology import TERMINOLOGY, _alts, _bare, glossary_block, parse
+
+from llm_router import i18n
 
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATES = REPO / "packages" / "router" / "src" / "llm_router" / "templates"
