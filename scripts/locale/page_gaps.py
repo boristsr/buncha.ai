@@ -129,6 +129,14 @@ SHAPE_PATTERNS: dict[str, re.Pattern[str]] = {
         r"|\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}[0-9:.+\-Z]*"
         r"|\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b"
         r"|\d+(?:[.,]\d+)*%?(?:/\d+)?(?:\s?[A-Za-z]{1,3}(?:/[A-Za-z]{1,3})?(?![A-Za-z]))?\b"
+        # A figure the page prints **through** a placeholder — `in the last %(hours)s h` renders as
+        # `in the last 24 h`, which the alternative above licenses — is the same printed figure, so its unit
+        # is Latin by the same rule (#558: the strict-keep check refused `h` on 17 ids whose English carries a
+        # window length, while the guide's own accepted answer for the sentence of this shape keeps it). Both
+        # spellings are matched: the catalog's `%(...)s`, and the single mark `author._prose_only` leaves where
+        # a span was lifted. The unit stays limited to the one-to-three letters a *symbol* is, so a placeholder
+        # followed by an ordinary word licenses nothing — `at least %(tokens)s tokens` still has to say 令牌.
+        r"|(?:\x00|%\([A-Za-z_0-9]+\)s|\{\{[^{}]*\}\})\s?[A-Za-z]{1,3}(?![A-Za-z])"
     ),
 }
 # Implemented structurally rather than on text: see `LITERAL_TAGS`.

@@ -671,6 +671,31 @@ def test_a_latin_unit_is_licensed_for_the_line_that_names_the_figure_a_ruled_hea
     assert any("`token`" in one for one in reasons), reasons
 
 
+def test_a_figure_the_page_prints_through_a_placeholder_carries_its_unit_too():
+    """`in the last %(hours)s h` renders as `in the last 24 h`: the copy has no digit, the page does.
+
+    The first `zh-Hans` author run (#558) hit this on 17 ids. *figure or instant* rules a figure's unit Latin
+    glued or spaced (`512MB`, `24 h`, `120 ms`), and the guide's own accepted answer for the window sentence
+    keeps `h` — but the pattern behind that ruling matched digits, and catalog copy holds a placeholder where
+    the page will hold a number. So one id was accepted by name and its siblings were refused for the same
+    printed figure: the strict rule read `h` as an English word left standing. Matching the placeholder form is
+    what makes the ruling say one thing. The licence stays the one-to-three letters a **symbol** is, so it
+    cannot swallow the prose that follows a placeholder — the tokens a placeholder counts still say 令牌.
+    """
+    guide = terminology.guide_for("zh-Hans")
+    window = "Needs %(need)s served requests in the last %(hours)s h before it is worth showing."
+    answer = "要先有 %(need)s 个已服务的请求，最近 %(hours)s h 的数据才值得显示。"
+    assert author.latin_not_declared(window, answer, guide, guide.keeps_for(None)) == ()
+    assert not author.check_pair(window, answer, ZH, msgid=window).reasons
+    # The digit form the pattern has always matched, and the spaced unit beside a Jinja expression.
+    assert author.latin_not_declared("covers the last 24 h", "最近 24 h", guide, guide.keeps_for(None)) == ()
+    assert author.latin_not_declared("covers the last {{ hours }} h", "最近 {{ hours }} h", guide,
+                                     guide.keeps_for(None)) == ()
+    # A *word* after a placeholder is the page speaking, not a unit: the licence stops at three letters.
+    assert author.latin_not_declared("at least %(tokens)s tokens", "至少 %(tokens)s tokens", guide,
+                                     guide.keeps_for(None)) == ("tokens",)
+
+
 def test_a_declared_name_covers_the_string_the_reader_pastes_not_the_halves_of_it():
     """`slug-id` and `zh-Hans` are one string each, and a word extractor sees two.
 
