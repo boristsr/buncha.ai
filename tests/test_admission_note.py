@@ -40,6 +40,8 @@ import pytest
 from sqlmodel import select
 
 import test_refusal_log as rl
+from sim_fleet import wait_scheduler
+
 from llm_router.auth.keys import KeyPrincipal
 from llm_router.db import get_session_factory
 from llm_router.main import app as router_app
@@ -374,14 +376,22 @@ async def test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt():
                                              {"role": "assistant", "content": "echo " + secret}]}
         with rl._settings(queue_global_depth=0):
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
-                async def _second() -> httpx.Response:
-                    await asyncio.sleep(0.15)  # arrive while the first request holds the slot
+                # The prompt-shaped body is sent by the arriving request on purpose: the assertion below is
+                # that no part of it lands in the new column, and that is only true of a request that had it.
+                async def _arrive() -> httpx.Response:
                     return await client.post("/v1/chat/completions",
                                              headers={"Authorization": f"Bearer {key}"}, json=body)
 
-                r1, r2 = await asyncio.gather(
-                    rl._chat(client, key, model), _second()
-                )
+                first = asyncio.create_task(rl._chat(client, key, model))
+                # The precondition is a **slot that is actually held**: `queue_full` is the answer a request
+                # gets when it arrives with no free slot and no queue room, so a second arrival sent on a
+                # timer measures how fast this machine was, not what the router decides (#226's rule, and
+                # #547's measurement of what the timer costs). Poll the live scheduler until the one slot is
+                # occupied, then arrive.
+                await wait_scheduler(server_id, lambda s: s.active == 1,
+                                     message=f"server {server_id} holding its one slot")
+                second = asyncio.create_task(_arrive())
+                r1, r2 = await asyncio.gather(first, second)
         assert (r1.status_code, r2.status_code) == (200, 503), (r1.text, r2.text)
         assert r2.json()["error"]["code"] == "queue_full"
 
@@ -421,12 +431,14 @@ async def test_a_queue_timeout_note_names_the_machine_the_wait_ran_out_on():
                                             max_concurrent=1)
         with rl._settings(queue_wait_timeout_s=0.4):
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
-                async def _second() -> httpx.Response:
-                    await asyncio.sleep(0.15)  # arrive while the first request holds the only slot
-                    return await rl._chat(client, key, model)
-
                 first = asyncio.create_task(rl._chat(client, key, model))
-                refused = await _second()
+                # 0.4 s of queue patience is shorter than the 1.2 s the engine is holding the slot for, so
+                # the wait is guaranteed to run out — but only once the slot **is** held. The 0.15 s the rig
+                # used to sleep is a guess about machine speed (#226, #547): when it is short the second
+                # request walks into a free slot, gets served, and the 504 below is measuring nothing.
+                await wait_scheduler(server_id, lambda s: s.active == 1,
+                                     message=f"server {server_id} holding its only slot")
+                refused = await rl._chat(client, key, model)
                 assert refused.status_code == 504, refused.text
                 assert refused.json()["error"]["code"] == "queue_timeout"
                 served = await first
@@ -464,9 +476,15 @@ async def test_a_machine_that_died_mid_wait_is_named_as_server_offline():
                                             max_concurrent=1)
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
             first = asyncio.create_task(rl._chat(client, key, model))
-            await asyncio.sleep(0.15)
+            # "Dies mid-queue" is two states, and the test needs both before it can break the engine: the
+            # slot taken, and a waiter standing in the queue behind it. Sleeps were the rig's guess at that
+            # pair (#226, #547); the scheduler's own counters are the fact, so the failure is applied when
+            # the queue actually has someone in it.
+            await wait_scheduler(server_id, lambda s: s.active == 1,
+                                 message=f"server {server_id} holding its one slot")
             waiter = asyncio.create_task(rl._chat(client, key, model))
-            await asyncio.sleep(0.2)
+            await wait_scheduler(server_id, lambda s: s.queued == 1,
+                                 message=f"a waiter queued behind the slot on server {server_id}")
             scheduler_registry.fail_server(server_id, ConnectionError())  # dies mid-queue
             served, refused = await first, await waiter
         assert (served.status_code, refused.status_code) == (200, 503), (served.text, refused.text)
