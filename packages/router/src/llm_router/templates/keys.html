@@ -95,11 +95,12 @@
                message ids like every other badge. They are **lowercase ids**, distinct from the
                `Active` and `Revoked` filter chips above, which ask for a set rather than name a
                state — message ids are case-sensitive, so the two senses are two entries a
-               translator can answer with two different words. What still collides is `Revoked`
-               itself: the chip asks for revoked keys (line 61) while the column header of the same
-               id stamps the moment a key died (line 126). One id, two senses, and a message
-               context (`msgctxt`) is the mechanism that separates them — `pgettext` is not
-               installed (#353), so that half waits on a ruling rather than being guessed at. #}
+               translator can answer with two different words. The third collision this page had,
+               `Revoked` naming both the filter chip and the timestamp column of the revoked
+               table, is gone: the header reads `Revoked on` now (#537's ruling), which says in
+               English what the column holds — a moment, not a state — instead of leaning on a
+               message context (`msgctxt`) that is not installed (#353) and would silently pick
+               the other string when the context is wrong. #}
             <td><span class="status status-online">{% trans %}active{% endtrans %}</span></td>
             <td>
               <a href="/keys/{{ k.id }}/config">{% trans %}Config{% endtrans %}</a>
@@ -128,7 +129,7 @@
           <th title="The queue priority this key carried while it was live (§6). Kept for attribution only — a revoked key authenticates nothing.">{% trans %}Priority{% endtrans %}</th>
           <th title="Whether this key had been restricted to its owner's own servers (§6). Kept for attribution only.">{% trans %}Private{% endtrans %}</th>
           <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">{% trans %}Created{% endtrans %}</th>
-          <th title="When it was revoked. Its request history survives, so a row in the log still names the key that made it (#80).">{% trans %}Revoked{% endtrans %}</th>
+          <th title="When it was revoked. Its request history survives, so a row in the log still names the key that made it (#80).">{% trans %}Revoked on{% endtrans %}</th>
           <th title="Revoked: the token no longer authenticates anything. Requests already logged are untouched.">{% trans %}Status{% endtrans %}</th>
         </tr>
       </thead>

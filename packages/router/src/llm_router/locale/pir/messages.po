@@ -12,7 +12,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-01 12:13+1100\n"
+"POT-Creation-Date: 2026-12-01 13:09+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -338,7 +338,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/_server_stats.html:153
 #: packages/router/src/llm_router/templates/dashboard.html:170
 #: packages/router/src/llm_router/templates/keys.html:78
-#: packages/router/src/llm_router/templates/keys.html:132
+#: packages/router/src/llm_router/templates/keys.html:133
 #: packages/router/src/llm_router/templates/models.html:160
 #: packages/router/src/llm_router/templates/request_detail.html:27
 #: packages/router/src/llm_router/templates/requests.html:80
@@ -2690,7 +2690,7 @@ msgstr "Forge a key"
 
 #: packages/router/src/llm_router/templates/keys.html:36
 #: packages/router/src/llm_router/templates/keys.html:72
-#: packages/router/src/llm_router/templates/keys.html:126
+#: packages/router/src/llm_router/templates/keys.html:127
 #: packages/router/src/llm_router/templates/servers.html:56
 #: packages/router/src/llm_router/templates/servers.html:343
 #: packages/router/src/llm_router/templates/tokens.html:46
@@ -2703,7 +2703,7 @@ msgstr "Ship's Name"
 
 #: packages/router/src/llm_router/templates/keys.html:41
 #: packages/router/src/llm_router/templates/keys.html:74
-#: packages/router/src/llm_router/templates/keys.html:128
+#: packages/router/src/llm_router/templates/keys.html:129
 msgid "Priority"
 msgstr "Rank o' importance"
 
@@ -2752,22 +2752,21 @@ msgid "Active"
 msgstr "Sailin'"
 
 #: packages/router/src/llm_router/templates/keys.html:61
-#: packages/router/src/llm_router/templates/keys.html:131
 msgid "Revoked"
 msgstr "Scuttled"
 
 #: packages/router/src/llm_router/templates/keys.html:73
-#: packages/router/src/llm_router/templates/keys.html:127
+#: packages/router/src/llm_router/templates/keys.html:128
 msgid "Prefix"
 msgstr "Foreword"
 
 #: packages/router/src/llm_router/templates/keys.html:75
-#: packages/router/src/llm_router/templates/keys.html:129
+#: packages/router/src/llm_router/templates/keys.html:130
 msgid "Private"
 msgstr "Secret booty"
 
 #: packages/router/src/llm_router/templates/keys.html:76
-#: packages/router/src/llm_router/templates/keys.html:130
+#: packages/router/src/llm_router/templates/keys.html:131
 #: packages/router/src/llm_router/templates/tokens.html:79
 #: packages/router/src/llm_router/templates/tokens.html:137
 msgid "Created"
@@ -2780,12 +2779,12 @@ msgid "Last used"
 msgstr "Last time used, arrr"
 
 #: packages/router/src/llm_router/templates/keys.html:88
-#: packages/router/src/llm_router/templates/keys.html:141
+#: packages/router/src/llm_router/templates/keys.html:142
 msgid "own only"
 msgstr "fer yer eyes only"
 
 #: packages/router/src/llm_router/templates/keys.html:88
-#: packages/router/src/llm_router/templates/keys.html:141
+#: packages/router/src/llm_router/templates/keys.html:142
 msgid "shared ok"
 msgstr "shared fine"
 
@@ -2796,7 +2795,7 @@ msgstr "shared fine"
 msgid "never"
 msgstr "ne'er"
 
-#: packages/router/src/llm_router/templates/keys.html:103
+#: packages/router/src/llm_router/templates/keys.html:104
 #: packages/router/src/llm_router/templates/settings.html:303
 #: packages/router/src/llm_router/templates/tokens.html:107
 #: packages/router/src/llm_router/templates/users.html:139
@@ -2804,30 +2803,30 @@ msgstr "ne'er"
 msgid "active"
 msgstr "afloat"
 
-#: packages/router/src/llm_router/templates/keys.html:105
+#: packages/router/src/llm_router/templates/keys.html:106
 msgid "Config"
 msgstr "Ship's Log"
 
-#: packages/router/src/llm_router/templates/keys.html:107
+#: packages/router/src/llm_router/templates/keys.html:108
 #, python-format
 msgid "Revoke %(name)s?"
 msgstr "Scuttle %(name)s, matey?"
 
-#: packages/router/src/llm_router/templates/keys.html:109
+#: packages/router/src/llm_router/templates/keys.html:110
 #: packages/router/src/llm_router/templates/tokens.html:115
 #: packages/router/src/llm_router/templates/tokens.html:161
 msgid "Revoke"
 msgstr "Scuttle"
 
-#: packages/router/src/llm_router/templates/keys.html:117
+#: packages/router/src/llm_router/templates/keys.html:118
 msgid "No active keys."
 msgstr "Nay active keys to be found."
 
-#: packages/router/src/llm_router/templates/keys.html:121
+#: packages/router/src/llm_router/templates/keys.html:122
 msgid "Revoked keys"
 msgstr "Scuttled keys"
 
-#: packages/router/src/llm_router/templates/keys.html:122
+#: packages/router/src/llm_router/templates/keys.html:123
 msgid ""
 "Revoked keys no longer authenticate requests; they are kept so request "
 "history stays attributed."
@@ -2835,7 +2834,11 @@ msgstr ""
 "Scuttled keys no longer grant passage; they be kept so the plunder history "
 "stays known."
 
-#: packages/router/src/llm_router/templates/keys.html:144
+#: packages/router/src/llm_router/templates/keys.html:132
+msgid "Revoked on"
+msgstr "Scuttled on"
+
+#: packages/router/src/llm_router/templates/keys.html:145
 msgid "revoked"
 msgstr "scuttled"
 

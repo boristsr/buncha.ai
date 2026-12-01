@@ -240,6 +240,8 @@ row that shows why a slash there has to mean a slash.
 | `active` | 有效 | | a credential that still authenticates; not 活跃, which reads as "busy" |
 | `expired` | 已过期 | | [entra-token] |
 | `revoked` | 已撤销 | | [kimi-faq]; 已吊销 is certificate language |
+| `Revoked` | 已撤销 | | the Keys filter chip, which asks for a *set* of keys in that state; distinct from the lowercase row state above, and from the header below |
+| `Revoked on` | 撤销时间 | | the Keys column header, which names the **moment**, not the state. One id used to cover both: 已撤销 reads correctly as a state and wrongly as a timestamp, 撤销时间 the reverse, so #537 split the ids by renaming the English header rather than by adding a message context |
 | `retired` | 已停用 | | the state after "log in again"; not 已退休 |
 | `deleted` | 已删除 | | universal |
 | `blocked` | 已屏蔽 | | a model blocked by its own availability control |
@@ -263,12 +265,15 @@ row that shows why a slash there has to mean a slash.
 | `routable` | 可路由 | | #533 decision 4a |
 | `hidden` | 已隐藏 | | #533 decision 4a |
 
-Two things this table cannot rule yet, both found while writing it and both logged on #537:
+Two obstacles found while writing this table, both settled on #537 so the pass has one answer per id:
 
-* **`Revoked` is one id with two senses.** On the Keys page it is a filter chip meaning *a key in the
-  revoked state* and, two lines away, a **column header** meaning *the moment it was revoked*. One Chinese
-  answer cannot serve both: 已撤销 reads correctly on the chip and wrongly as a timestamp, and 撤销时间 reads
-  correctly as the header and wrongly as a state. The header id has to be split before either is translated.
+* **`Revoked` was one id with two senses** — the Keys filter chip naming a state and, two lines away, a
+  column header naming a moment. #537 split it by **renaming the English header** to `Revoked on`, and the
+  ruling above carries both. The alternative was `pgettext`, which the product does not use anywhere: a
+  message context would have meant `msgctxt` in the catalog, a shim in `i18n.py`, extractor and author
+  support, and a wrong context selecting the other string silently — a mechanism built for one header. The
+  rename also fixes the English, which is the source of truth: a header called *Revoked* over a column of
+  timestamps was imprecise for every reader, not only for a Chinese one.
 * **A tooltip that quotes a badge word blocks translating it.** The Routing column's header tooltip used to
   say "…reaches the engine: `routable`, or `hidden` by the server's own model availability control", and
   backquoted spans are protected byte for byte in every locale, so translating the badges while that
