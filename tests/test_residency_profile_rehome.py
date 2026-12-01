@@ -30,8 +30,8 @@ asked of the machine that serves. The ruling this file holds the two spellings a
 maintainer's: *whether you are using a virtual pool or a full machine name and model, it shouldn't
 matter. The residency hold should work as expected on both.*
 
-Four tests, same contention, same landing machine — only the spelling, the pool's order, and which boxes
-have residency enabled change:
+Six tests, same contention, same landing machine — only the spelling, the pool's order, which models each
+box serves, and which boxes have residency enabled change:
 
 * `test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there` — the report's path, now
   ruled: asked of the box that serves, held for its pair, and the box never begins the moved turn while
@@ -44,6 +44,13 @@ have residency enabled change:
   #531's fix does **not** remove: with residency on both boxes the walk's ask was correctly made about the
   wrong one, the caller paid a hold priced against the box it parked at, and the fleet award then handed it
   a slot elsewhere. The row now names both machines, so that wasted half is countable instead of invisible.
+* `test_the_reask_names_the_pair_the_award_landed_on_not_the_one_it_parked_at` — the residency question is
+  about a **(machine, model)** pair, and on a pool whose entries live on different boxes the walk's pair
+  and the served pair are not the same thing. Asked about the wrong one, the re-ask answers "nothing
+  resident" and the row reads as a legitimate zero.
+* `test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_the_awards_hold` — the one shape
+  where the two asks disagree: the parking box is residency-enabled but cold on the model being asked
+  about, so it writes the row's first `0`, and the warm box's real hold has to be **added** to it.
 """
 
 from __future__ import annotations
@@ -62,7 +69,7 @@ from llm_router.models import RequestLog, ShareScope, User, VirtualProfile, Virt
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 # Every test here boots a simulated fleet and drives real HTTP through it (#354's long set). Measured on
-# the 2026-12-01 run: 38 s for the file, 8.2–11.8 s per test — the cost is the two resident turns the rigs
+# the 2026-12-01 run: 53 s for six tests, 8.2-11.5 s each — the cost is the two resident turns the rigs
 # wait out (`turn_ms=2400` on the parking box, `queue_wait_timeout_s` on the re-ask), not the asserts.
 pytestmark = pytest.mark.slow
 
@@ -77,6 +84,11 @@ ADMIN = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 # the walk never asked. `cold_chain_ms` is the conversation-cache miss the ruling exists to prevent.
 _ENGINE_GATEY = EngineSpec(name="gatey", models=("shared",), turn_ms=2400, cold_chain_ms=900)
 _ENGINE_RESID = EngineSpec(name="resid", models=("shared",), turn_ms=400, cold_chain_ms=900)
+# The two rigs that ask *which pair* was asked about, not only which machine:
+# `holdy` serves a model `resid` does not, so a request can park on one pair and be served on another;
+# `gatey` serves both, so it can be busy on one pair while the pair it is asked about is cold.
+_ENGINE_HOLDY = EngineSpec(name="holdy", models=("other",), turn_ms=2400, cold_chain_ms=900)
+_ENGINE_GATEY_BOTH = EngineSpec(name="gatey", models=("shared", "other"), turn_ms=2400, cold_chain_ms=900)
 
 KNOBS = {
     "conv_residency_enabled": True,
@@ -264,6 +276,43 @@ def _rig(servers_first: str = "gatey", gatey_residency: bool = False) -> dict:
     }
 
 
+def _pair_rig() -> dict:
+    """Two boxes that serve **different models**, so a parked candidate and a served pair differ.
+
+    `holdy` is the only box with `other`, `resid` the only one with `shared`. A pool listing both models
+    therefore queues the caller against one pair (`holdy`/`other`) and, once the fleet award moves it,
+    dispatches it on the other (`resid`/`shared`) — which is the pair the residency question has to be
+    about. Residency is on `resid` only, so the parking box gives no answer at all.
+    """
+    return {
+        "engines": [_ENGINE_HOLDY, _ENGINE_RESID],
+        "servers": [
+            ServerSpec(name="holdy", engine="holdy", max_concurrent=1),
+            ServerSpec(name="resid", engine="resid", max_concurrent=1, residency_enabled=True),
+        ],
+        "keys": [KeySpec(label="agent")],
+        "settings": KNOBS,
+    }
+
+
+def _cold_pair_rig() -> dict:
+    """Two residency boxes, where the parking box has nothing resident **on the model being asked about**.
+
+    `gatey` serves both models but is busy on `other`, so its pair for `shared` has never dispatched:
+    the acting gate is asked there and answers "nothing resident, nothing to protect", which the ledger
+    writes as `0`, not NULL (#66). `resid` is the box whose `shared` pair is warm.
+    """
+    return {
+        "engines": [_ENGINE_GATEY_BOTH, _ENGINE_RESID],
+        "servers": [
+            ServerSpec(name="gatey", engine="gatey", max_concurrent=1, residency_enabled=True),
+            ServerSpec(name="resid", engine="resid", max_concurrent=1, residency_enabled=True),
+        ],
+        "keys": [KeySpec(label="agent")],
+        "settings": KNOBS,
+    }
+
+
 async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there(capfd):
     """The report's shape, ruled: served by the residency box, and asked there.
 
@@ -415,6 +464,144 @@ async def test_the_same_ask_spelled_for_one_server_is_asked_and_held():
         )
         assert row.residency_reask_server_id is None, (
             "a request the fleet award never moved reports a second residency machine it was never asked about"
+        )
+
+
+async def test_the_reask_names_the_pair_the_award_landed_on_not_the_one_it_parked_at(capfd):
+    """The second ask is about **(machine, model)**, not just the machine: a pool can park the caller on
+    one pair and serve it on another.
+
+    The first three tests move a request between two boxes that both serve `shared`, so the residency
+    question's model half is the same on both ends and never gets tested. Here the pool lists two models
+    on two different boxes — `other` lives only on `holdy`, `shared` only on `resid` — so the walk queues
+    the caller against `holdy/other` while the pair the award hands it is `resid/shared`, the one whose
+    resident conversation is live. If the re-ask reused the walk's candidate instead of `ch` after the
+    re-home, it would ask `resid` about `other` — a pair `resid` has never dispatched — answer "nothing
+    resident", and let the caller walk straight onto a warm prefix it was supposed to defend, with
+    `residency_wait_ms` reading `0` rather than NULL. That reading is the reason this shape needs its own
+    witness: a wrong model here looks exactly like a legitimate "nothing owed" answer.
+    """
+    async with sim_fleet(**_pair_rig()) as fleet:
+        profile = f"pool-{fleet.uid}"
+        # Insertion order is the pool's own ranking, so the walk steps up to `holdy`/`other` first.
+        await _seed_profile(ADMIN, profile, [fleet.model("other"), fleet.model("shared")])
+        profile_model = f"{ADMIN}/{profile}"
+
+        first = await _ask(fleet, "agent", fleet.direct_model("resid", "shared"), chain="owner", turn=1, history=True)
+        assert first.status_code == 200
+        assert (await fleet.wait_rows(1))[0].server_id == fleet.server_ids["resid"]
+
+        capfd.readouterr()
+
+        owner_turn = asyncio.create_task(
+            _ask(fleet, "agent", fleet.direct_model("resid", "shared"), chain="owner", turn=2, history=True)
+        )
+        await _in_flight(fleet, "resid", "owner")
+        # The parking box is busy on *its* model, which is not the model the caller will be served on.
+        guest_turn = asyncio.create_task(
+            _ask(fleet, "agent", fleet.direct_model("holdy", "other"), chain="guest", turn=1, history=True)
+        )
+        await _in_flight(fleet, "holdy", "guest")
+
+        asked_before = sum(1 for r in await _fleet_rows(fleet) if r.model_requested == profile_model)
+        resp = await _ask(fleet, "agent", profile_model, chain="victim", turn=1, history=True)
+        row = await _wait_row(fleet, wanted=asked_before + 1, where=lambda r: r.model_requested == profile_model)
+        await asyncio.gather(owner_turn, guest_turn)
+
+        assert resp.status_code == 200, await resp.aread()
+        assert row.server_id == fleet.server_ids["resid"], (
+            "the award did not move this request onto the box that holds the warm pair, so the rig is "
+            "not the shape under test"
+        )
+        assert (row.queue_wait_ms or 0) > 0, "the request reached `resid` through the walk, not the fleet award"
+        assert row.residency_asked_server_id is None, (
+            f"the walk's candidate `holdy`/`other` reported a residency answer ({row.residency_asked_server_id}) "
+            "on a box with residency switched off"
+        )
+        assert row.residency_reask_server_id == fleet.server_ids["resid"], (
+            "the re-ask is missing, so nothing on this row says which pair its hold was priced against "
+            f"(asked={row.residency_asked_server_id}, reask={row.residency_reask_server_id})"
+        )
+        assert row.residency_wait_ms is not None and row.residency_wait_ms > 0, (
+            "the re-ask owed nothing on a pair that had a live resident: it was asked about the walk's "
+            f"candidate (`other`) rather than the model actually served (wait={row.residency_wait_ms}, "
+            f"declined_by={row.residency_declined_by})"
+        )
+        assert row.residency_wait_bound == "grace", (
+            f"the hold was bounded by {row.residency_wait_bound!r}; the resident `shared` turn had just "
+            "completed, so its think-gap is what the re-ask should have found running"
+        )
+
+        events = _events(capfd, _REHOME_EVENTS)
+        rehomed = [e for e in events if e["event"] == "fleet_award_rehome"]
+        assert len(rehomed) == 1, [e["event"] for e in events]
+        assert rehomed[0]["admitted_to"] == fleet.server_ids["holdy"]
+        assert rehomed[0]["granted_server_id"] == fleet.server_ids["resid"]
+        assert rehomed[0]["model"] == fleet.model("shared"), (
+            f"the re-home logged {rehomed[0]['model']!r}, not the model the granted machine serves"
+        )
+        requeued = [e for e in events if e["event"] == "fleet_award_residency_requeue"]
+        assert len(requeued) == 1, [e["event"] for e in events]
+        assert requeued[0]["model"] == fleet.model("shared")
+
+
+async def test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_the_awards_hold():
+    """#531's summation rule, on the one shape where the two asks give opposite answers.
+
+    Both boxes have residency switched on, but `gatey` is busy on `other` — so the pair the walk asks
+    about, `gatey/shared`, has never dispatched and the gate answers honestly "nothing resident, nothing
+    to protect". That is a `0` on the row, not a NULL (#66), and it is also the value that #531's
+    second-ask guard is most at risk of writing over: the re-ask on `resid`, where the same model *is*
+    warm and does owe a hold, has to **add** to it rather than have the earlier zero stand as the whole
+    verdict. Read against `test_the_same_pool_lists_the_residency_box_first_and_the_hold_is_asked`, which
+    has one ask and one machine, this is the row where `residency_wait_ms` is the sum of a zero and a
+    real hold, and the only way to tell that apart is the two ids.
+    """
+    async with sim_fleet(**_cold_pair_rig()) as fleet:
+        profile = f"pool-{fleet.uid}"
+        await _seed_profile(ADMIN, profile, [fleet.model("shared")])
+        profile_model = f"{ADMIN}/{profile}"
+
+        first = await _ask(fleet, "agent", fleet.direct_model("resid", "shared"), chain="owner", turn=1, history=True)
+        assert first.status_code == 200
+
+        # Occupy `gatey` on its other model: it cannot start the caller's turn, and its `shared` pair stays
+        # cold, which is the whole point.
+        guest_turn = asyncio.create_task(
+            _ask(fleet, "agent", fleet.direct_model("gatey", "other"), chain="guest", turn=1, history=True)
+        )
+        await _in_flight(fleet, "gatey", "guest")
+        owner_turn = asyncio.create_task(
+            _ask(fleet, "agent", fleet.direct_model("resid", "shared"), chain="owner", turn=2, history=True)
+        )
+        await _in_flight(fleet, "resid", "owner")
+
+        asked_before = sum(1 for r in await _fleet_rows(fleet) if r.model_requested == profile_model)
+        resp = await _ask(fleet, "agent", profile_model, chain="victim", turn=1, history=True)
+        row = await _wait_row(fleet, wanted=asked_before + 1, where=lambda r: r.model_requested == profile_model)
+        await asyncio.gather(owner_turn, guest_turn)
+
+        assert resp.status_code == 200, await resp.aread()
+        assert row.server_id == fleet.server_ids["resid"]
+        assert (row.queue_wait_ms or 0) > 0, "the request was not moved by the fleet award"
+        # The parking box *was* consulted about the model under discussion, and said nothing was owed.
+        assert row.residency_asked_server_id == fleet.server_ids["gatey"], (
+            "the cold `shared` pair on `gatey` did not record its answer, so a reader cannot tell it was "
+            f"asked and waved the caller through (asked={row.residency_asked_server_id})"
+        )
+        assert row.residency_reask_server_id == fleet.server_ids["resid"], (
+            "the warm box's ask is missing, so the row still cannot say which machine its wait was owed by"
+        )
+        assert row.residency_wait_ms is not None and row.residency_wait_ms > 0, (
+            "the zero the cold box wrote was left as the row's whole verdict — the warm box's hold was "
+            f"never added (wait={row.residency_wait_ms}, declined_by={row.residency_declined_by})"
+        )
+        assert row.residency_wait_bound == "grace", (
+            f"the bound reads {row.residency_wait_bound!r}, which does not describe `resid`'s resident "
+            "conversation — the bound must come from the last answer that imposed a wait"
+        )
+        assert row.residency_declined_by is None, (
+            f"a hold was imposed and then declined on the same row ({row.residency_declined_by})"
         )
 
 
