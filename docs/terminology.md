@@ -150,6 +150,8 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | ledger | 台账 | 账本 | 2 ids — #550 approved 2026-12-01 |
 | badge | 状态标签 | 徽章 | 3 ids; 徽章 is the literal gloss and not what the column holds — #550 approved 2026-12-01 |
 | tooltip | 工具提示 | 悬浮提示 | 1 id; 工具提示 is what Microsoft's zh-Hans UI docs print — #550 approved 2026-12-01 |
+| client / clients | 客户端 | | 89 ids say `client` or `clients`. Added by the first `zh-Hans` author run (#558): the shipped catalog already writes 客户端 51 times, and the *agent* row below bans that word as a rendering of **agent**, so the two cannot coexist without this row |
+| enable / disable | 启用 / 禁用 | | 29 ids say `enable` or `disable`. Added by #558 for the same reason: *Ruled entries* already answers the chip `disabled` as 已禁用, and the *revoke* row's 禁用 ban is a ruling about `revoke`, not about this verb |
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
@@ -161,6 +163,16 @@ answer with 平均, including the row below, whose own accepted answer writes �
 the matcher's: the *average* row now rules both forms, so 平均值 is a ruling and the containment rule that
 already protects 目录 inside 模型列表 covers 均值 inside 平均值. A 均值 written as itself — 窗口均值 — is still
 refused, and 超时 stays a one-word ruling, so the *timeout* row's 超时时间 is still refused for being what it is.
+
+The same table has to be complete in the other direction too: a *Never write* word is wrong for **one**
+English word, so the English word it is right for needs a row of its own. 客户端 is the ordinary word for
+`client`, and the *agent* row lists it as never-write — correct for `agent`, which this guide rules 代理
+because 客户端 would make a tunnel agent read as the caller. 14 ids name both words, and the second
+`zh-Hans` run (#558) refused 11 of them: the answer wrote 客户端 for `client` on a line that also said
+`agent`, and the licence is read per row the source names, so a word the table never ruled was unlicensed
+even though the catalog already used that wording 51 times. `client` and `enable / disable` are now rows,
+which is what makes the *agent* and *revoke* rulings followable on a line that names both their words and
+the neighbour's.
 
 ### Kept Latin
 

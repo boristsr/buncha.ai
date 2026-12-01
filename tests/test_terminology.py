@@ -378,6 +378,44 @@ def test_a_ruled_answer_reaches_the_corpus_lines_the_guide_rules_it_for() -> Non
     )
 
 
+def test_a_banned_word_stays_available_for_the_word_it_is_right_for() -> None:
+    """A line that names `agent` and `client` has to be able to write 代理 and 客户端.
+
+    The *agent* row rules 代理 and lists 客户端 as never-write — 客户端 for a tunnel agent would read as the
+    caller — and that ruling is only followable while 客户端 is *also* the ruled answer for `client`. Without
+    the row, 11 of the second `zh-Hans` run's entries (#558) were refused for writing the normal word for
+    `client` on a line that happened also to say `agent`: the licence is read per row the source names, so an
+    unruled word is unlicensed, while the same catalog happily writes 客户端 51 times on lines that name only
+    `client`. Same shape one row down: the *revoke* row bans 禁用, which is the ordinary verb for `disable`,
+    and *Ruled entries* already answers the chip `disabled` as 已禁用.
+
+    The fix is in the table, and so is everything that must stay refused, which is what the second half of
+    each pair below is for: a row's never-write word still fires on a line that names only its own English
+    word, or the two rulings collapse into one instruction and 代理 stops meaning agent.
+    """
+    guide = _guides()[i18n.ZH_HANS_LOCALE]
+    brief = _brief_reading(guide)
+
+    assert guide.target_of("client") == "客户端", "the guide does not rule the word the agent row competes with"
+    assert guide.target_of("clients") == "客户端"
+
+    both = "Sign every browser session out: client keys and tunnel agent connections keep working."
+    answer = "退出所有浏览器会话：客户端密钥和隧道代理连接仍然继续工作。"
+    assert guide.avoided_in(both, answer) == (), guide.avoided_in(both, answer)
+    assert not any("rules a different word" in one for one in
+                   author.check_pair(both, answer, brief, msgid="unruled-prose-id").reasons)
+
+    alone = "The tunnel agent dials out, so this machine does not have to open a port."
+    wrong = "隧道客户端主动外呼，所以这台机器不需要开放端口。"
+    assert guide.avoided_in(alone, wrong) == (("客户端", "代理"),), "agent stopped ruling 代理"
+
+    revoke = "Revoke this credential: the router stops accepting it at once."
+    assert guide.avoided_in(revoke, "撤销并禁用该凭据：路由器会立即停止接受它。") == (("禁用", "撤销"),), \
+        "revoke stopped ruling 撤销"
+    assert guide.avoided_in("Hide or disable this server without deleting it.",
+                            "隐藏或禁用这台服务器，而不删除它。") == ()
+
+
 def test_a_word_that_is_two_things_is_ruled_on_every_id_that_uses_it() -> None:
     """A word the guide both keeps and translates cannot be left to the word rule.
 
