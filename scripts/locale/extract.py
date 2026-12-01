@@ -39,6 +39,17 @@ POT_NAME = "messages.pot"
 TEMPLATE_GLOB = "packages/router/src/llm_router/templates/**.html"
 TEMPLATE_DIR = TEMPLATE_GLOB.split("**", 1)[0].rstrip("/")
 TEMPLATE_ABS = REPO / TEMPLATE_DIR
+# #537: two Python modules, named one file at a time for the same reason `babel.cfg` names them. A
+# directory pattern here would pull every admin error detail and flash string into the catalog before
+# anything renders it — which is #543's scope, not this one.
+PYTHON_GLOBS = (
+    "packages/router/src/llm_router/admin/web.py",
+    "packages/router/src/llm_router/admin/engine_policy.py",
+)
+# The roots the walk must descend into: the template directory and the directories holding each named
+# module. `extract_from_dir` prunes a directory it is told to skip, so an ancestor of a corpus file has
+# to be kept as well as the file's own directory.
+CORPUS_ROOTS: tuple[Path, ...] = (TEMPLATE_ABS, *(REPO / glob for glob in PYTHON_GLOBS))
 
 PROJECT = "llm-router"
 # Read from the package rather than typed here: `tests/test_docs_currency.py` requires the version to
@@ -52,11 +63,16 @@ def directory_filter(path: str) -> bool:
     Babel calls this with the **absolute** path of each subdirectory it is about to descend into, and
     `extract_from_dir` starts where the mapping file's patterns are relative to — the repository root,
     which contains `.venv`, whose installed packages ship their own templates that would be extracted
-    as if they were ours. So keep the template directory itself, anything beneath it, and the ancestors
-    the walk has to cross to reach it.
+    as if they were ours. So keep each corpus root, anything beneath it, and the ancestors the walk has
+    to cross to reach it (#537 added the two named Python modules to that set).
     """
     entry = Path(path)
-    return entry.is_relative_to(TEMPLATE_ABS) or TEMPLATE_ABS.is_relative_to(entry)
+    return any(entry.is_relative_to(root) or root.is_relative_to(entry) for root in CORPUS_ROOTS)
+
+
+def sources_label() -> str:
+    """What `sync` prints as the corpus, in the spelling `babel.cfg` uses."""
+    return ", ".join((TEMPLATE_GLOB, *PYTHON_GLOBS))
 
 
 def parse_error(source: str) -> str | None:

@@ -48,6 +48,13 @@ from ..genparams import (
     build_params,
     stored_params,
 )
+
+# #537: badge words are produced in Python, so the page cannot wrap them in `{% trans %}`. Calling this
+# by its own name is what makes Babel's Python extractor see them — `i18n.gettext(…)` is a dotted call
+# the extractor does not recognise, and the alias has to be the keyword itself (`babel.cfg`). It is
+# called from inside the functions below, at render, never at import: a module-level call would resolve
+# the locale before any request exists and freeze English into every language.
+from ..i18n import gettext
 from ..models import (
     EDIT_SOURCE_WEB,
     AdminApiToken,
@@ -58,6 +65,7 @@ from ..models import (
     InviteUse,
     KeyPriority,
     ModelAccessMode,
+    ModelStatus,
     NodeType,
     PendingSignup,
     ProfileUser,
@@ -309,14 +317,67 @@ def _status_label(raw) -> str:
     admin API keep the internal ``degraded``, so diagnostics stay precise (the badge title
     repeats the technical term). ``online``/``offline`` pass through. This axis is separate from
     ``enabled`` — an unreachable server may still be deliberately enabled and simply fail over.
+
+    #537: the three words it can return are message ids, resolved here at render. The badge is the
+    first thing a reader looks at, so a locale that cannot say ``online`` shows English exactly where
+    the page is asking whether the fleet is healthy. The enum value is never the id — ``degraded``
+    maps to ``unreachable`` above, and that mapping is the part that stays Python.
     """
     if raw is None:
         return ""
     value = raw.value if isinstance(raw, ServerStatus) else str(raw)
-    return "unreachable" if value == ServerStatus.degraded.value else value
+    if value == ServerStatus.degraded.value:
+        return gettext("unreachable")
+    if value == ServerStatus.online.value:
+        return gettext("online")
+    if value == ServerStatus.offline.value:
+        return gettext("offline")
+    return value
 
 
 templates.env.filters["status_label"] = _status_label
+
+
+def _model_state_label(raw) -> str:
+    """The warmth badge on a model row: what the engine reported this model's state as (#537).
+
+    Three words, and they are prose rather than wire values — the page explains them in its own tooltip
+    as *warmth, not availability*. They arrive here from ``ModelStatus``, out of a template's reach, so
+    this filter is what turns them into ids. An unexpected value is returned as it came: a state this
+    build has no word for must print the value rather than a guess.
+    """
+    value = raw.value if isinstance(raw, ModelStatus) else str(raw)
+    if value == ModelStatus.ready.value:
+        return gettext("ready")
+    if value == ModelStatus.loading.value:
+        return gettext("loading")
+    if value == ModelStatus.unloaded.value:
+        return gettext("unloaded")
+    return value
+
+
+templates.env.filters["model_state_label"] = _model_state_label
+
+
+def _pool_state_label(value: str) -> str:
+    """The badge on a virtual profile's pool entry: ``ok``, ``offline`` or ``unknown`` (#537).
+
+    ``virtual.html`` builds the string in Python and prints it, and its header comment had recorded that
+    leaving it English was deliberate because ``babel.cfg`` could not reach it. That reasoning was about
+    the extraction surface, not about the word, and #533's decision 4a rules status words translated —
+    so the word is an id now and the comment says what is *actually* kept Latin: the strategy values
+    beside it, which are wire words a client sends.
+    """
+    if value == "ok":
+        return gettext("ok")
+    if value == "offline":
+        return gettext("offline")
+    if value == "unknown":
+        return gettext("unknown")
+    return value
+
+
+templates.env.filters["pool_state_label"] = _pool_state_label
 
 # #348: the badge that says an engine is out of rotation. The two sentences are the same ones the
 # live poll receives in its payload (`monitor/analytics.server_status`), and they are functions

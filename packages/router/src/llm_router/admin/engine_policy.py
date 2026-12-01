@@ -56,6 +56,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..config import get_settings
 from ..db import get_session_factory
+
+# #537: the disable badge's words are message ids. The bare name is what Babel's Python extractor
+# matches (`i18n.gettext(…)` is a dotted call it does not see), and every call below happens at render,
+# where the request's locale exists — never at import, which would freeze one language into the module.
+from ..i18n import gettext
 from ..logging_config import get_logger
 from ..models import GUARD_ENGINE_ADDRESS, GUARD_PRIVATE_ENGINE_URLS, ConnectMode, Server
 from ..notify import EngineAddressBlocked, EngineGuardReleased, EngineGuardStopped, emit
@@ -429,11 +434,10 @@ def cleared_on_enable(server: Server) -> None:
 # live poll (#120) cannot each keep their own copy of a sentence about #124's or #277's behaviour.
 # They are plain strings, not markup: each caller renders them inside its own `<span>`, and the
 # payload hands them to `dashboard.js`, which sets them as text and an attribute rather than
-# parsing HTML.
-DISABLE_LABELS: dict[str | None, str] = {
-    GUARD_PRIVATE_ENGINE_URLS: "guard off",
-    GUARD_ENGINE_ADDRESS: "address off",
-}
+# parsing HTML. #537 made them message ids, resolved at render: they are a badge's wording, and a
+# locale that cannot say them shows English on the one chip that answers "is this machine out of
+# rotation, and why". Each sentence interpolates its reason as `%(reason)s` rather than pasting it
+# in, so a language that puts the parenthetical elsewhere can do so.
 
 
 def disable_label(disabled_by_guard: str | None) -> str:
@@ -445,7 +449,11 @@ def disable_label(disabled_by_guard: str | None) -> str:
     off is the whole of the difference, so it is the badge's label rather than a clause inside a
     single `disabled` one.
     """
-    return DISABLE_LABELS.get(disabled_by_guard, "disabled")
+    if disabled_by_guard == GUARD_PRIVATE_ENGINE_URLS:
+        return gettext("guard off")
+    if disabled_by_guard == GUARD_ENGINE_ADDRESS:
+        return gettext("address off")
+    return gettext("disabled")
 
 
 def disable_note(disabled_by_guard: str | None, guard_reason: str | None,
@@ -460,28 +468,29 @@ def disable_note(disabled_by_guard: str | None, guard_reason: str | None,
     rule is that a render pays no DNS.
     """
     if disabled_by_guard == GUARD_ENGINE_ADDRESS:
-        reason = f" — {guard_reason}" if guard_reason else ""
-        return (
-            "turned off by the engine-address guard (#289): the host in this server's engine URL now"
-            f" resolves somewhere the router's own policy forbids{reason}, so nothing new is routed"
+        return gettext(
+            "turned off by the engine-address guard: the host in this server's engine URL now"
+            " resolves somewhere the router's own policy forbids%(reason)s, so nothing new is routed"
             " here. Nothing puts this server back by itself: re-point the engine URL at the engine's"
             " real address, then enable it — while the address is still forbidden, the enable is"
             " refused."
-        )
+        ) % {"reason": f" — {guard_reason}" if guard_reason else ""}
     if disabled_by_guard:
-        reason = f" ({guard_reason})" if guard_reason else ""
-        return (
-            "turned off by the private-engine URL guard (#277): this server's engine URL aims at a"
-            f" private or loopback address{reason} and the switch that permits that is off, so"
+        return gettext(
+            "turned off by the private-engine URL guard: this server's engine URL aims at a"
+            " private or loopback address%(reason)s and the switch that permits that is off, so"
             " nothing new is routed here. Turning that switch back on puts this server back by"
             " itself; while it is off, this server cannot be enabled by hand."
-        )
-    owner_note = "" if viewer_is_owner else (
-        " Only its owner can put it back in rotation: an admin may take a server off the cluster,"
-        " never enable it (#194)."
+        ) % {"reason": f" ({guard_reason})" if guard_reason else ""}
+    # The separator is Python's, not the clause's: an id that began with a space invited a translation
+    # whose first character was that space, and a model can drop it — which would print
+    # `…cutting it offOnly its owner…` on the page. What the locale supplies is its own sentence.
+    owner_note = "" if viewer_is_owner else " " + gettext(
+        "Only its owner can put it back in rotation: an admin may take a server off the cluster,"
+        " never enable it."
     )
-    return (
+    return gettext(
         "disabled by its owner: nothing new is routed here, while requests already running or"
         " already waiting in this server's queue finish on their own — disabling drains it rather"
-        f" than cutting it off (#114, #124){owner_note}"
-    )
+        " than cutting it off%(owner)s"
+    ) % {"owner": owner_note}

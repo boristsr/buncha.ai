@@ -85,17 +85,22 @@
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
             <td><code>{{ k.key_prefix }}…</code></td>
             <td>{{ k.priority.value }}</td>
-            <td>{{ 'own only' if k.privacy_mode else 'shared ok' }}</td>
+            <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
             <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
               {% if lu.get(k.id) %}<time class="ts" datetime="{{ lu[k.id] | iso_utc }}">{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}</time>
               {% else %}<span class="muted">{% trans %}never{% endtrans %}</span>{% endif %}
             </td>
-            {# The two badges are deliberately not wrapped: `active` and `revoked` here mean a state,
-               while `Active` and `Revoked` above are filter labels asking for that state, and the two
-               are not the same word in every language. Separating them is a message context
-               (`msgctxt`), which needs the `pgettext` callable #353 has not installed yet. #}
-            <td><span class="status status-online">active</span></td>
+            {# #537 wrapped these two: `active` and `revoked` here are a row's state, and they are
+               message ids like every other badge. They are **lowercase ids**, distinct from the
+               `Active` and `Revoked` filter chips above, which ask for a set rather than name a
+               state — message ids are case-sensitive, so the two senses are two entries a
+               translator can answer with two different words. What still collides is `Revoked`
+               itself: the chip asks for revoked keys (line 61) while the column header of the same
+               id stamps the moment a key died (line 126). One id, two senses, and a message
+               context (`msgctxt`) is the mechanism that separates them — `pgettext` is not
+               installed (#353), so that half waits on a ruling rather than being guessed at. #}
+            <td><span class="status status-online">{% trans %}active{% endtrans %}</span></td>
             <td>
               <a href="/keys/{{ k.id }}/config">{% trans %}Config{% endtrans %}</a>
               <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
@@ -133,10 +138,10 @@
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
             <td><code>{{ k.key_prefix }}…</code></td>
             <td>{{ k.priority.value }}</td>
-            <td>{{ 'own only' if k.privacy_mode else 'shared ok' }}</td>
+            <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
             <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td><time class="ts" datetime="{{ k.revoked_at | iso_utc }}">{{ k.revoked_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
-            <td><span class="status status-offline">revoked</span></td>
+            <td><span class="status status-offline">{% trans %}revoked{% endtrans %}</span></td>
           </tr>
         {% endfor %}
       </tbody>

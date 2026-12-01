@@ -181,7 +181,7 @@ def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> 
             write_po(handle, pot, width=78)
     if not quiet:
         print(f"extract  {len(list(pot)) - 1} message ids "
-              f"from {extract_mod.TEMPLATE_GLOB} → {i18n.LOCALE_DIR / extract_mod.POT_NAME}")
+              f"from {extract_mod.sources_label()} → {i18n.LOCALE_DIR / extract_mod.POT_NAME}")
 
     coverages: dict[str, i18n.Coverage] = {}
     for locale in i18n.SUPPORTED_LOCALES:

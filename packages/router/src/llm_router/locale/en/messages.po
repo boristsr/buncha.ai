@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-29 09:41+1100\n"
+"POT-Creation-Date: 2026-12-01 11:49+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -17,6 +17,101 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Generated-By: Babel 2.19.0\n"
+
+#: packages/router/src/llm_router/admin/engine_policy.py:453
+msgid "guard off"
+msgstr "guard off"
+
+#: packages/router/src/llm_router/admin/engine_policy.py:455
+msgid "address off"
+msgstr "address off"
+
+#: packages/router/src/llm_router/admin/engine_policy.py:456
+#: packages/router/src/llm_router/templates/users.html:140
+msgid "disabled"
+msgstr "disabled"
+
+#: packages/router/src/llm_router/admin/engine_policy.py:472
+#, python-format
+msgid ""
+"turned off by the engine-address guard: the host in this server's engine "
+"URL now resolves somewhere the router's own policy forbids%(reason)s, so "
+"nothing new is routed here. Nothing puts this server back by itself: re-"
+"point the engine URL at the engine's real address, then enable it — while "
+"the address is still forbidden, the enable is refused."
+msgstr ""
+"turned off by the engine-address guard: the host in this server's engine "
+"URL now resolves somewhere the router's own policy forbids%(reason)s, so "
+"nothing new is routed here. Nothing puts this server back by itself: re-"
+"point the engine URL at the engine's real address, then enable it — while "
+"the address is still forbidden, the enable is refused."
+
+#: packages/router/src/llm_router/admin/engine_policy.py:480
+#, python-format
+msgid ""
+"turned off by the private-engine URL guard: this server's engine URL aims "
+"at a private or loopback address%(reason)s and the switch that permits that"
+" is off, so nothing new is routed here. Turning that switch back on puts "
+"this server back by itself; while it is off, this server cannot be enabled "
+"by hand."
+msgstr ""
+"turned off by the private-engine URL guard: this server's engine URL aims "
+"at a private or loopback address%(reason)s and the switch that permits that"
+" is off, so nothing new is routed here. Turning that switch back on puts "
+"this server back by itself; while it is off, this server cannot be enabled "
+"by hand."
+
+#: packages/router/src/llm_router/admin/engine_policy.py:489
+msgid ""
+"Only its owner can put it back in rotation: an admin may take a server off "
+"the cluster, never enable it."
+msgstr ""
+"Only its owner can put it back in rotation: an admin may take a server off "
+"the cluster, never enable it."
+
+#: packages/router/src/llm_router/admin/engine_policy.py:493
+#, python-format
+msgid ""
+"disabled by its owner: nothing new is routed here, while requests already "
+"running or already waiting in this server's queue finish on their own — "
+"disabling drains it rather than cutting it off%(owner)s"
+msgstr ""
+"disabled by its owner: nothing new is routed here, while requests already "
+"running or already waiting in this server's queue finish on their own — "
+"disabling drains it rather than cutting it off%(owner)s"
+
+#: packages/router/src/llm_router/admin/web.py:330
+msgid "unreachable"
+msgstr "unreachable"
+
+#: packages/router/src/llm_router/admin/web.py:332
+msgid "online"
+msgstr "online"
+
+#: packages/router/src/llm_router/admin/web.py:334
+#: packages/router/src/llm_router/admin/web.py:374
+msgid "offline"
+msgstr "offline"
+
+#: packages/router/src/llm_router/admin/web.py:351
+msgid "ready"
+msgstr "ready"
+
+#: packages/router/src/llm_router/admin/web.py:353
+msgid "loading"
+msgstr "loading"
+
+#: packages/router/src/llm_router/admin/web.py:355
+msgid "unloaded"
+msgstr "unloaded"
+
+#: packages/router/src/llm_router/admin/web.py:372
+msgid "ok"
+msgstr "ok"
+
+#: packages/router/src/llm_router/admin/web.py:376
+msgid "unknown"
+msgstr "unknown"
 
 #: packages/router/src/llm_router/templates/_server_stats.html:52
 #, python-format
@@ -230,7 +325,7 @@ msgstr ""
 #: packages/router/src/llm_router/templates/_server_stats.html:144
 #: packages/router/src/llm_router/templates/dashboard.html:170
 #: packages/router/src/llm_router/templates/keys.html:78
-#: packages/router/src/llm_router/templates/keys.html:127
+#: packages/router/src/llm_router/templates/keys.html:132
 #: packages/router/src/llm_router/templates/models.html:160
 #: packages/router/src/llm_router/templates/request_detail.html:27
 #: packages/router/src/llm_router/templates/requests.html:80
@@ -2591,20 +2686,20 @@ msgstr "Create a key"
 
 #: packages/router/src/llm_router/templates/keys.html:36
 #: packages/router/src/llm_router/templates/keys.html:72
-#: packages/router/src/llm_router/templates/keys.html:121
+#: packages/router/src/llm_router/templates/keys.html:126
 #: packages/router/src/llm_router/templates/servers.html:56
 #: packages/router/src/llm_router/templates/servers.html:343
 #: packages/router/src/llm_router/templates/tokens.html:46
 #: packages/router/src/llm_router/templates/tokens.html:78
 #: packages/router/src/llm_router/templates/tokens.html:136
 #: packages/router/src/llm_router/templates/users.html:163
-#: packages/router/src/llm_router/templates/virtual.html:50
+#: packages/router/src/llm_router/templates/virtual.html:54
 msgid "Name"
 msgstr "Name"
 
 #: packages/router/src/llm_router/templates/keys.html:41
 #: packages/router/src/llm_router/templates/keys.html:74
-#: packages/router/src/llm_router/templates/keys.html:123
+#: packages/router/src/llm_router/templates/keys.html:128
 msgid "Priority"
 msgstr "Priority"
 
@@ -2653,22 +2748,22 @@ msgid "Active"
 msgstr "Active"
 
 #: packages/router/src/llm_router/templates/keys.html:61
-#: packages/router/src/llm_router/templates/keys.html:126
+#: packages/router/src/llm_router/templates/keys.html:131
 msgid "Revoked"
 msgstr "Revoked"
 
 #: packages/router/src/llm_router/templates/keys.html:73
-#: packages/router/src/llm_router/templates/keys.html:122
+#: packages/router/src/llm_router/templates/keys.html:127
 msgid "Prefix"
 msgstr "Prefix"
 
 #: packages/router/src/llm_router/templates/keys.html:75
-#: packages/router/src/llm_router/templates/keys.html:124
+#: packages/router/src/llm_router/templates/keys.html:129
 msgid "Private"
 msgstr "Private"
 
 #: packages/router/src/llm_router/templates/keys.html:76
-#: packages/router/src/llm_router/templates/keys.html:125
+#: packages/router/src/llm_router/templates/keys.html:130
 #: packages/router/src/llm_router/templates/tokens.html:79
 #: packages/router/src/llm_router/templates/tokens.html:137
 msgid "Created"
@@ -2680,6 +2775,16 @@ msgstr "Created"
 msgid "Last used"
 msgstr "Last used"
 
+#: packages/router/src/llm_router/templates/keys.html:88
+#: packages/router/src/llm_router/templates/keys.html:141
+msgid "own only"
+msgstr "own only"
+
+#: packages/router/src/llm_router/templates/keys.html:88
+#: packages/router/src/llm_router/templates/keys.html:141
+msgid "shared ok"
+msgstr "shared ok"
+
 #: packages/router/src/llm_router/templates/keys.html:92
 #: packages/router/src/llm_router/templates/tokens.html:94
 #: packages/router/src/llm_router/templates/tokens.html:98
@@ -2687,36 +2792,48 @@ msgstr "Last used"
 msgid "never"
 msgstr "never"
 
-#: packages/router/src/llm_router/templates/keys.html:100
+#: packages/router/src/llm_router/templates/keys.html:103
+#: packages/router/src/llm_router/templates/settings.html:303
+#: packages/router/src/llm_router/templates/tokens.html:107
+#: packages/router/src/llm_router/templates/users.html:139
+#: packages/router/src/llm_router/templates/users.html:367
+msgid "active"
+msgstr "active"
+
+#: packages/router/src/llm_router/templates/keys.html:105
 msgid "Config"
 msgstr "Config"
 
-#: packages/router/src/llm_router/templates/keys.html:102
+#: packages/router/src/llm_router/templates/keys.html:107
 #, python-format
 msgid "Revoke %(name)s?"
 msgstr "Revoke %(name)s?"
 
-#: packages/router/src/llm_router/templates/keys.html:104
+#: packages/router/src/llm_router/templates/keys.html:109
 #: packages/router/src/llm_router/templates/tokens.html:115
 #: packages/router/src/llm_router/templates/tokens.html:161
 msgid "Revoke"
 msgstr "Revoke"
 
-#: packages/router/src/llm_router/templates/keys.html:112
+#: packages/router/src/llm_router/templates/keys.html:117
 msgid "No active keys."
 msgstr "No active keys."
 
-#: packages/router/src/llm_router/templates/keys.html:116
+#: packages/router/src/llm_router/templates/keys.html:121
 msgid "Revoked keys"
 msgstr "Revoked keys"
 
-#: packages/router/src/llm_router/templates/keys.html:117
+#: packages/router/src/llm_router/templates/keys.html:122
 msgid ""
 "Revoked keys no longer authenticate requests; they are kept so request "
 "history stays attributed."
 msgstr ""
 "Revoked keys no longer authenticate requests; they are kept so request "
 "history stays attributed."
+
+#: packages/router/src/llm_router/templates/keys.html:144
+msgid "revoked"
+msgstr "revoked"
 
 #: packages/router/src/llm_router/templates/keys_config.html:2
 msgid "Client Config"
@@ -3159,7 +3276,7 @@ msgstr "Search model or server"
 
 #: packages/router/src/llm_router/templates/model_costs.html:56
 #: packages/router/src/llm_router/templates/servers.html:148
-#: packages/router/src/llm_router/templates/virtual.html:35
+#: packages/router/src/llm_router/templates/virtual.html:39
 msgid "Search"
 msgstr "Search"
 
@@ -3289,7 +3406,7 @@ msgstr "unset"
 
 #: packages/router/src/llm_router/templates/model_costs.html:146
 #: packages/router/src/llm_router/templates/model_params.html:58
-#: packages/router/src/llm_router/templates/virtual.html:243
+#: packages/router/src/llm_router/templates/virtual.html:247
 msgid "Save"
 msgstr "Save"
 
@@ -3907,8 +4024,8 @@ msgstr ""
 "the ranking (§8)."
 
 #: packages/router/src/llm_router/templates/models.html:246
-#: packages/router/src/llm_router/templates/virtual.html:55
-#: packages/router/src/llm_router/templates/virtual.html:148
+#: packages/router/src/llm_router/templates/virtual.html:59
+#: packages/router/src/llm_router/templates/virtual.html:152
 msgid "Strategy"
 msgstr "Strategy"
 
@@ -5515,25 +5632,25 @@ msgstr "(%(count)s shown)"
 
 #: packages/router/src/llm_router/templates/servers.html:145
 #: packages/router/src/llm_router/templates/servers.html:589
-#: packages/router/src/llm_router/templates/virtual.html:32
-#: packages/router/src/llm_router/templates/virtual.html:100
-#: packages/router/src/llm_router/templates/virtual.html:211
+#: packages/router/src/llm_router/templates/virtual.html:36
+#: packages/router/src/llm_router/templates/virtual.html:104
+#: packages/router/src/llm_router/templates/virtual.html:215
 msgid "Search users to share with"
 msgstr "Search users to share with"
 
 #: packages/router/src/llm_router/templates/servers.html:146
-#: packages/router/src/llm_router/templates/virtual.html:33
+#: packages/router/src/llm_router/templates/virtual.html:37
 msgid "Search users…"
 msgstr "Search users…"
 
 #: packages/router/src/llm_router/templates/servers.html:153
-#: packages/router/src/llm_router/templates/virtual.html:40
+#: packages/router/src/llm_router/templates/virtual.html:44
 #, python-format
 msgid "A search needs at least %(n)s characters."
 msgstr "A search needs at least %(n)s characters."
 
 #: packages/router/src/llm_router/templates/servers.html:155
-#: packages/router/src/llm_router/templates/virtual.html:42
+#: packages/router/src/llm_router/templates/virtual.html:46
 msgid "clear user search"
 msgstr "clear user search"
 
@@ -6186,14 +6303,14 @@ msgstr ""
 " (tighten the scope, drop grantees), never widen it."
 
 #: packages/router/src/llm_router/templates/servers.html:561
-#: packages/router/src/llm_router/templates/virtual.html:82
-#: packages/router/src/llm_router/templates/virtual.html:188
+#: packages/router/src/llm_router/templates/virtual.html:86
+#: packages/router/src/llm_router/templates/virtual.html:192
 msgid "Share scope"
 msgstr "Share scope"
 
 #: packages/router/src/llm_router/templates/servers.html:571
-#: packages/router/src/llm_router/templates/virtual.html:92
-#: packages/router/src/llm_router/templates/virtual.html:198
+#: packages/router/src/llm_router/templates/virtual.html:96
+#: packages/router/src/llm_router/templates/virtual.html:202
 msgid ""
 "Share with <span class=\"muted\">(used when scope = "
 "<code>specific</code>)</span>"
@@ -6202,34 +6319,34 @@ msgstr ""
 "<code>specific</code>)</span>"
 
 #: packages/router/src/llm_router/templates/servers.html:589
-#: packages/router/src/llm_router/templates/virtual.html:100
-#: packages/router/src/llm_router/templates/virtual.html:211
+#: packages/router/src/llm_router/templates/virtual.html:104
+#: packages/router/src/llm_router/templates/virtual.html:215
 msgid "Search users to share with…"
 msgstr "Search users to share with…"
 
 #: packages/router/src/llm_router/templates/servers.html:590
-#: packages/router/src/llm_router/templates/virtual.html:101
-#: packages/router/src/llm_router/templates/virtual.html:212
+#: packages/router/src/llm_router/templates/virtual.html:105
+#: packages/router/src/llm_router/templates/virtual.html:216
 msgid "Currently shared with"
 msgstr "Currently shared with"
 
 #: packages/router/src/llm_router/templates/servers.html:591
-#: packages/router/src/llm_router/templates/virtual.html:102
-#: packages/router/src/llm_router/templates/virtual.html:213
+#: packages/router/src/llm_router/templates/virtual.html:106
+#: packages/router/src/llm_router/templates/virtual.html:217
 msgid "Users you can add"
 msgstr "Users you can add"
 
 #: packages/router/src/llm_router/templates/servers.html:599
 #: packages/router/src/llm_router/templates/servers.html:606
-#: packages/router/src/llm_router/templates/virtual.html:109
-#: packages/router/src/llm_router/templates/virtual.html:221
-#: packages/router/src/llm_router/templates/virtual.html:228
+#: packages/router/src/llm_router/templates/virtual.html:113
+#: packages/router/src/llm_router/templates/virtual.html:225
+#: packages/router/src/llm_router/templates/virtual.html:232
 msgid "· admin"
 msgstr "· admin"
 
 #: packages/router/src/llm_router/templates/servers.html:610
-#: packages/router/src/llm_router/templates/virtual.html:116
-#: packages/router/src/llm_router/templates/virtual.html:232
+#: packages/router/src/llm_router/templates/virtual.html:120
+#: packages/router/src/llm_router/templates/virtual.html:236
 #, python-format
 msgid "+%(count)s more user — search to list them"
 msgid_plural "+%(count)s more users — search to list them"
@@ -6237,8 +6354,8 @@ msgstr[0] "+%(count)s more user — search to list them"
 msgstr[1] "+%(count)s more users — search to list them"
 
 #: packages/router/src/llm_router/templates/servers.html:610
-#: packages/router/src/llm_router/templates/virtual.html:116
-#: packages/router/src/llm_router/templates/virtual.html:232
+#: packages/router/src/llm_router/templates/virtual.html:120
+#: packages/router/src/llm_router/templates/virtual.html:236
 #, python-format
 msgid "%(count)s other user available — search to list them"
 msgid_plural "%(count)s other users available — search to list them"
@@ -6246,20 +6363,20 @@ msgstr[0] "%(count)s other user available — search to list them"
 msgstr[1] "%(count)s other users available — search to list them"
 
 #: packages/router/src/llm_router/templates/servers.html:614
-#: packages/router/src/llm_router/templates/virtual.html:120
-#: packages/router/src/llm_router/templates/virtual.html:236
+#: packages/router/src/llm_router/templates/virtual.html:124
+#: packages/router/src/llm_router/templates/virtual.html:240
 msgid "More matching users — keep typing to narrow"
 msgstr "More matching users — keep typing to narrow"
 
 #: packages/router/src/llm_router/templates/servers.html:614
-#: packages/router/src/llm_router/templates/virtual.html:120
-#: packages/router/src/llm_router/templates/virtual.html:236
+#: packages/router/src/llm_router/templates/virtual.html:124
+#: packages/router/src/llm_router/templates/virtual.html:240
 msgid "Other users available — type a username to search"
 msgstr "Other users available — type a username to search"
 
 #: packages/router/src/llm_router/templates/servers.html:618
-#: packages/router/src/llm_router/templates/virtual.html:124
-#: packages/router/src/llm_router/templates/virtual.html:240
+#: packages/router/src/llm_router/templates/virtual.html:128
+#: packages/router/src/llm_router/templates/virtual.html:244
 msgid "No other users to share with."
 msgstr "No other users to share with."
 
@@ -6699,7 +6816,7 @@ msgstr "Deleted servers (%(count)s)"
 
 #: packages/router/src/llm_router/templates/servers.html:890
 #: packages/router/src/llm_router/templates/users.html:229
-#: packages/router/src/llm_router/templates/virtual.html:284
+#: packages/router/src/llm_router/templates/virtual.html:288
 msgid "deleted"
 msgstr "deleted"
 
@@ -7077,13 +7194,6 @@ msgid ""
 msgstr ""
 "re-enter that server's engine key, or restore this key in "
 "<code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>"
-
-#: packages/router/src/llm_router/templates/settings.html:303
-#: packages/router/src/llm_router/templates/tokens.html:107
-#: packages/router/src/llm_router/templates/users.html:139
-#: packages/router/src/llm_router/templates/users.html:367
-msgid "active"
-msgstr "active"
 
 #: packages/router/src/llm_router/templates/settings.html:303
 msgid "the key new servers are encrypted under"
@@ -7942,10 +8052,6 @@ msgstr "yes"
 msgid "no"
 msgstr "no"
 
-#: packages/router/src/llm_router/templates/users.html:140
-msgid "disabled"
-msgstr "disabled"
-
 #: packages/router/src/llm_router/templates/users.html:145
 msgid "revoke admin"
 msgstr "revoke admin"
@@ -8403,12 +8509,12 @@ msgstr "expire now"
 msgid "No invite codes yet."
 msgstr "No invite codes yet."
 
-#: packages/router/src/llm_router/templates/virtual.html:19
-#: packages/router/src/llm_router/templates/virtual.html:21
+#: packages/router/src/llm_router/templates/virtual.html:23
+#: packages/router/src/llm_router/templates/virtual.html:25
 msgid "Virtual Models"
 msgstr "Virtual Models"
 
-#: packages/router/src/llm_router/templates/virtual.html:23
+#: packages/router/src/llm_router/templates/virtual.html:27
 #, python-format
 msgid ""
 "A virtual model is a pool of concrete model ids plus a strategy that picks "
@@ -8423,27 +8529,27 @@ msgstr ""
 "<code>specific</code> for named users) lets other users request it — over "
 "the pool entries hosted on servers they are allowed to use."
 
-#: packages/router/src/llm_router/templates/virtual.html:47
+#: packages/router/src/llm_router/templates/virtual.html:51
 msgid "Create a profile"
 msgstr "Create a profile"
 
-#: packages/router/src/llm_router/templates/virtual.html:57
+#: packages/router/src/llm_router/templates/virtual.html:61
 msgid "any (least loaded)"
 msgstr "any (least loaded)"
 
-#: packages/router/src/llm_router/templates/virtual.html:58
+#: packages/router/src/llm_router/templates/virtual.html:62
 msgid "best (pool order)"
 msgstr "best (pool order)"
 
-#: packages/router/src/llm_router/templates/virtual.html:59
+#: packages/router/src/llm_router/templates/virtual.html:63
 msgid "fastest (EWMA tok/s)"
 msgstr "fastest (EWMA tok/s)"
 
-#: packages/router/src/llm_router/templates/virtual.html:60
+#: packages/router/src/llm_router/templates/virtual.html:64
 msgid "custom (pool order)"
 msgstr "custom (pool order)"
 
-#: packages/router/src/llm_router/templates/virtual.html:66
+#: packages/router/src/llm_router/templates/virtual.html:70
 msgid ""
 "Add models below, then drag to reorder — that order is the routing ranking "
 "only for the best and custom strategies."
@@ -8451,84 +8557,84 @@ msgstr ""
 "Add models below, then drag to reorder — that order is the routing ranking "
 "only for the best and custom strategies."
 
-#: packages/router/src/llm_router/templates/virtual.html:68
-#: packages/router/src/llm_router/templates/virtual.html:177
+#: packages/router/src/llm_router/templates/virtual.html:72
+#: packages/router/src/llm_router/templates/virtual.html:181
 msgid "Add a known model to the pool"
 msgstr "Add a known model to the pool"
 
-#: packages/router/src/llm_router/templates/virtual.html:69
-#: packages/router/src/llm_router/templates/virtual.html:178
+#: packages/router/src/llm_router/templates/virtual.html:73
+#: packages/router/src/llm_router/templates/virtual.html:182
 msgid "Add a known model…"
 msgstr "Add a known model…"
 
-#: packages/router/src/llm_router/templates/virtual.html:74
-#: packages/router/src/llm_router/templates/virtual.html:183
+#: packages/router/src/llm_router/templates/virtual.html:78
+#: packages/router/src/llm_router/templates/virtual.html:187
 msgid "or type a model id"
 msgstr "or type a model id"
 
-#: packages/router/src/llm_router/templates/virtual.html:75
-#: packages/router/src/llm_router/templates/virtual.html:184
+#: packages/router/src/llm_router/templates/virtual.html:79
+#: packages/router/src/llm_router/templates/virtual.html:188
 msgid "Type a model id to add"
 msgstr "Type a model id to add"
 
-#: packages/router/src/llm_router/templates/virtual.html:76
-#: packages/router/src/llm_router/templates/virtual.html:185
+#: packages/router/src/llm_router/templates/virtual.html:80
+#: packages/router/src/llm_router/templates/virtual.html:189
 msgid "Add to pool"
 msgstr "Add to pool"
 
-#: packages/router/src/llm_router/templates/virtual.html:79
+#: packages/router/src/llm_router/templates/virtual.html:83
 msgid "No models discovered on your servers yet — type an id above."
 msgstr "No models discovered on your servers yet — type an id above."
 
-#: packages/router/src/llm_router/templates/virtual.html:84
+#: packages/router/src/llm_router/templates/virtual.html:88
 msgid "owner (only you)"
 msgstr "owner (only you)"
 
-#: packages/router/src/llm_router/templates/virtual.html:85
+#: packages/router/src/llm_router/templates/virtual.html:89
 msgid "all (every user)"
 msgstr "all (every user)"
 
-#: packages/router/src/llm_router/templates/virtual.html:86
+#: packages/router/src/llm_router/templates/virtual.html:90
 msgid "specific users"
 msgstr "specific users"
 
-#: packages/router/src/llm_router/templates/virtual.html:127
+#: packages/router/src/llm_router/templates/virtual.html:131
 msgid "Create profile"
 msgstr "Create profile"
 
-#: packages/router/src/llm_router/templates/virtual.html:130
+#: packages/router/src/llm_router/templates/virtual.html:134
 msgid "Profiles"
 msgstr "Profiles"
 
-#: packages/router/src/llm_router/templates/virtual.html:142
+#: packages/router/src/llm_router/templates/virtual.html:146
 #, python-format
 msgid "· shared by %(name)s"
 msgstr "· shared by %(name)s"
 
-#: packages/router/src/llm_router/templates/virtual.html:142
+#: packages/router/src/llm_router/templates/virtual.html:146
 msgid "· shared by another user"
 msgstr "· shared by another user"
 
-#: packages/router/src/llm_router/templates/virtual.html:161
+#: packages/router/src/llm_router/templates/virtual.html:165
 msgid "Drag to reorder"
 msgstr "Drag to reorder"
 
-#: packages/router/src/llm_router/templates/virtual.html:167
+#: packages/router/src/llm_router/templates/virtual.html:171
 #, python-format
 msgid "Move %(model)s up"
 msgstr "Move %(model)s up"
 
-#: packages/router/src/llm_router/templates/virtual.html:168
+#: packages/router/src/llm_router/templates/virtual.html:172
 #, python-format
 msgid "Move %(model)s down"
 msgstr "Move %(model)s down"
 
-#: packages/router/src/llm_router/templates/virtual.html:170
+#: packages/router/src/llm_router/templates/virtual.html:174
 #, python-format
 msgid "Remove %(model)s"
 msgstr "Remove %(model)s"
 
-#: packages/router/src/llm_router/templates/virtual.html:175
+#: packages/router/src/llm_router/templates/virtual.html:179
 msgid ""
 "Pool order decides the first choice only for the best and custom "
 "strategies. any and fastest re-rank the pool: both prefer a warm model, "
@@ -8540,35 +8646,35 @@ msgstr ""
 "then free slots for any and live tokens per second for fastest. Drag to "
 "reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model."
 
-#: packages/router/src/llm_router/templates/virtual.html:246
+#: packages/router/src/llm_router/templates/virtual.html:250
 #, python-format
 msgid "Delete profile %(name)s?"
 msgstr "Delete profile %(name)s?"
 
-#: packages/router/src/llm_router/templates/virtual.html:248
+#: packages/router/src/llm_router/templates/virtual.html:252
 msgid "Delete"
 msgstr "Delete"
 
-#: packages/router/src/llm_router/templates/virtual.html:263
-#: packages/router/src/llm_router/templates/virtual.html:294
+#: packages/router/src/llm_router/templates/virtual.html:267
+#: packages/router/src/llm_router/templates/virtual.html:298
 msgid "Empty pool."
 msgstr "Empty pool."
 
-#: packages/router/src/llm_router/templates/virtual.html:268
+#: packages/router/src/llm_router/templates/virtual.html:272
 msgid "No virtual profiles yet. Create one above."
 msgstr "No virtual profiles yet. Create one above."
 
-#: packages/router/src/llm_router/templates/virtual.html:275
+#: packages/router/src/llm_router/templates/virtual.html:279
 #, python-format
 msgid "Deleted profiles (%(count)s)"
 msgstr "Deleted profiles (%(count)s)"
 
-#: packages/router/src/llm_router/templates/virtual.html:287
+#: packages/router/src/llm_router/templates/virtual.html:291
 #, python-format
 msgid "· owner %(name)s"
 msgstr "· owner %(name)s"
 
-#: packages/router/src/llm_router/templates/virtual.html:287
+#: packages/router/src/llm_router/templates/virtual.html:291
 msgid "· owner deleted user"
 msgstr "· owner deleted user"
 

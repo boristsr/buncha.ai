@@ -746,7 +746,7 @@
                         {% if m.deleted_at %}
                           <span class="status status-offline" title="{% trans trimmed %}The engine stopped advertising this model; it may come back.{% endtrans %}">{% trans %}may be available later{% endtrans %}</span>
                         {% else %}
-                          <span class="status status-{{ m.status.value }}">{{ m.status.value }}</span>
+                          <span class="status status-{{ m.status.value }}">{{ m.status.value | model_state_label }}</span>
                         {% endif %}
                       </td>
                       <td>

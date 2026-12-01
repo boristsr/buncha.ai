@@ -2,7 +2,7 @@
 
 Every non-English word this project writes is **ruled once, here**. A glossary scattered through ticket
 comments is a glossary that gets re-invented per batch: the catalog author works 16 lines at a time over
-1,126 ids, so an unfixed word becomes three words on one page (the `zh-Hans` pilot wrote 驻留地 — "residency
+a corpus of a thousand-odd ids, so an unfixed word becomes three words on one page (the `zh-Hans` pilot wrote 驻留地 — "residency
 *location*" — for an abstract noun), and an agent handed a Chinese bug report renders 会话保持 as "session
 persistence" while the UI, the code and the docs call it a **pin**. Both are the same missing artifact: one
 table, readable in either direction, with the ruling and its evidence attached to every row.
@@ -246,12 +246,20 @@ row that shows why a slash there has to mean a slash.
 | `may be available later` | 稍后可能可用 | | the chip for a model the engine stopped advertising |
 | `owner deactivated` | 所有者已停用 | | the chip for a deactivated account |
 | `run incomplete` | 本次测量未完成 | | a benchmark row that did not finish: amber, not red, so it must not read as 离线 |
-| `online` | 在线 | | **pending #537**: `status_label` renders the word today, so no id exists to answer |
-| `offline` | 离线 | | **pending #537**, same |
-| `unreachable` | 无法访问 | | #115's operator word for `degraded`; **pending #537** |
-| `degraded` | 已降级 | | #533 decision 4a. The tooltip ids begin with it; the badge itself is **pending #537** |
-| `ok` | 正常 | | the virtual-profile pool chip; **pending #537** (virtual.html renders `{{ st }}` raw) |
-| `unknown` | 未知 | | the same chip's third state; **pending #537** |
+| `online` | 在线 | | `status_label` writes the id now (#537); the CSS class keeps `online` untouched |
+| `offline` | 离线 | | same; also the pool chip's state, one id for both badges |
+| `unreachable` | 无法访问 | | #115's operator word for `degraded`, and the chip a degraded engine prints; 不可达 is a network error, not a fleet state |
+| `degraded` | 已降级 | | #533 decision 4a. The badge prints `unreachable`; `degraded` survives inside the tooltip sentence, which is **pending #537**'s rewording, so this row has no id of its own yet |
+| `ok` | 正常 | | the virtual-profile pool chip, an id through `pool_state_label` (#537) |
+| `unknown` | 未知 | | the same chip's third state: nobody asked the engine, so it is not 离线 |
+| `ready` | 就绪 | | the engine's word for a model resident in memory; warmth, not availability — 可用 would collide with the Routing column |
+| `loading` | 加载中 | | `load` is ruled 加载 above; 载入 would give one page two verbs for it |
+| `unloaded` | 已卸载 | | [baidu-deploy]: 加载 / 卸载; the model is not in memory, which is not the same claim as 离线 |
+| `disabled` | 已禁用 | | the out-of-rotation chip: an owner's switch, not a fault. 已停用 is this table's `retired`, and two chips must not read the same |
+| `guard off` | 开关停用 | | #277's private-engine URL switch stopped the row; the fix is that switch, so the chip names a switch, not an error |
+| `address off` | 地址受限 | | #289's engine-address guard stopped the row; the fix is re-pointing the engine URL, so 不可达 would name the wrong thing |
+| `own only` | 仅本人 | | the Keys column: a grant nobody else can authenticate with |
+| `shared ok` | 可共享 | | the same column's other state; 已共享 would say it has been shared, which the flag does not know |
 | `routable` | 可路由 | | #533 decision 4a |
 | `hidden` | 已隐藏 | | #533 decision 4a |
 
@@ -318,7 +326,10 @@ actually contains, which is what makes the mapping safe to log an issue from.
   not translating; Pirate's front-inserted flavour is #498's ruling and is not re-opened.
 * **#533 decision 3 — `token`** stays Latin. 词元 is China's official term (国家数据局, 2026-04) and 百度 sells
   it, but no engineering-facing product uses it: [bailian-stream] keeps `Token` inside metric table headers.
-* **#533 decision 4a — status words** get translated, and #537 first makes every badge a message id.
+* **#533 decision 4a — status words** get translated: #537 turned the badge words into message ids
+  (`status_label`, the new `model_state_label` and `pool_state_label` filters, `disable_label`, and the
+  bare chips on the Keys page), and the tooltips that quote `routable` / `hidden` in code formatting are
+  the half still owed — those sentences are why the words above cannot be translated yet.
 * **#533 decision 4b — the coinages**: 影子 · 固定 · 空闲并发位 · 排空 · 预计翻转 · 虚拟档案.
 * **#533 decision 5 — Analytics** is 统计; Dashboard 概览; Requests 请求.
 

@@ -727,7 +727,7 @@ def test_the_card_says_which_guard_left_the_row_off():
 
         first = _card(page, guard)
         assert "guard off" in first
-        assert "turned off by the private-engine URL guard (#277)" in first
+        assert "turned off by the private-engine URL guard" in first
         assert "cannot be enabled by hand" in first
         assert "Enable is refused while the private-engine URL switch is off" in first
         assert "disabled by its owner" not in first

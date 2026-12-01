@@ -6,9 +6,13 @@
      the page's gloss beside it, and the wire word itself is printed **untranslated** by the
      enum everywhere else on the card (`{{ p.strategy.value }}`, `{{ sc }}`). So a label that
      renamed `any` would make one page name one strategy two ways, and the option labels keep
-     their word and take the measurement decoration. The same reasoning already covers
-     `{{ st }}` (`ok` / `offline` / `unknown`) and the tombstone badge `deleted`: they come
-     from Python, out of `babel.cfg`'s reach, exactly like `DISABLE_LABELS`.
+     their word and take the measurement decoration. `{{ st }}` (`ok` / `offline` / `unknown`) is
+     **not** one of those: it names a pool entry's health, and #533 decision 4a rules status words
+     translated, so it goes through `pool_state_label`, which turns the Python string into an id
+     (#537). What this comment used to claim — that such words stay English because `babel.cfg`
+     cannot reach anything produced in Python — was about the extraction surface, not about the
+     word, and #537 gave those words a mapping. The tombstone badge `deleted` is already an id, and
+     the strategy and scope values beside it stay wire words because a client sends them.
    - The `<label>`s above the selects are field labels, and `Name` and `Strategy` already
      share their ids with table headers on other pages — so they arrive with that
      decoration. `Share scope` is named to match its two siblings **on this form** rather
@@ -161,7 +165,7 @@
                     <span class="pool-handle" aria-hidden="true" title="{% trans %}Drag to reorder{% endtrans %}">⠿</span>
                     <code class="pool-model copyable">{{ m }}</code>
                     {% if st != 'ok' %}
-                      <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st }}</span>
+                      <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st | pool_state_label }}</span>
                     {% endif %}
                     <span class="pool-move-group">
                       <button type="button" class="pool-move pool-move-up" title="{% trans model=m %}Move {{ model }} up{% endtrans %}" aria-label="{% trans model=m %}Move {{ model }} up{% endtrans %}">↑</button>
@@ -255,7 +259,7 @@
                   data-model="{{ m }}">
                 <code class="pool-model copyable">{{ m }}</code>
                 {% if st != 'ok' %}
-                  <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st }}</span>
+                  <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st | pool_state_label }}</span>
                 {% endif %}
               </li>
             {% endfor %}

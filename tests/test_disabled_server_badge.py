@@ -241,7 +241,7 @@ def test_a_disabled_engine_carries_both_badges_on_the_dashboard():
     # The tooltip is the Servers page's sentence, not a new one: what out-of-rotation does (drains,
     # #114/#124) and who can end it (#194).
     assert "disabled by its owner" in badge["title"]
-    assert "drains it rather than cutting it off (#114, #124)" in badge["title"]
+    assert "drains it rather than cutting it off" in badge["title"]
     # An enabled server says nothing: the hook exists so the poll can speak, and the reader sees no
     # badge. An empty label is not a second badge reading as a state.
     assert _status_cell(body, running) == "online"
@@ -296,9 +296,9 @@ def test_the_badge_names_which_stop_left_the_row_off():
     labels = {sid: _badge(body, sid) for sid in (hand, guard, moved)}
     assert [labels[s]["label"] for s in (hand, guard, moved)] == ["disabled", "guard off",
                                                                   "address off"]
-    assert "private-engine URL guard (#277)" in labels[guard]["title"]
+    assert "private-engine URL guard" in labels[guard]["title"]
     assert "cannot be enabled by hand" in labels[guard]["title"]
-    assert "engine-address guard (#289)" in labels[moved]["title"]
+    assert "engine-address guard" in labels[moved]["title"]
     assert "Nothing puts this server back by itself" in labels[moved]["title"]
     # #289's reason is the address the guard saw, read off the row rather than re-resolved (#284).
     assert "resolves to a blocked address (169.254.169.254)" in labels[moved]["title"]

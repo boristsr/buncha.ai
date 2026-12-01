@@ -35,8 +35,11 @@ LOCALES_DIR = REPO / "packages" / "router" / "src" / "llm_router" / "locale"
 
 # Rulings written for ids #537 has to create first: today they are rendered from Python or from bare
 # template text, so there is no message id to answer. The last test in this file asserts they are *still*
-# missing, which is what turns each one into a to-do that removes itself.
-PENDING_537 = {"online", "offline", "unreachable", "degraded", "revoked", "ok", "unknown"}
+# missing, which is what turns each one into a to-do that removes itself. #537's first pass landed the
+# badge words (`online`, `offline`, `unreachable`, `revoked`, `ok`, `unknown`, and the model-state and
+# disable words), so only `degraded` waits: it survives solely inside the tooltip sentence #537 still has
+# to reword, and a row whose English is part of a longer id is not a row the author can answer.
+PENDING_537 = {"degraded"}
 
 
 def _corpus_ids() -> list[str]:
