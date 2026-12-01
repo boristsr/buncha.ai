@@ -82,6 +82,9 @@ CACHE_DIR = REPO / ".cache" / "locale-author"
 # the ~120 echoed entries and keeps the ~995 answers already reviewed and shipped. Bumping would have
 # thrown away approved copy to achieve the same result. Bump this number for a change the pair alone
 # cannot see — a different prompt, a different model, a rule that depends on more than one string.
+# #533's sprinkled-English rule is another stricter check that did not bump it for the same reason: it
+# reads only `source` and `translated`, and answers written in a Latin script cannot trigger it, so the
+# shipped Pirate catalog is untouched by it either way.
 RULES_VERSION = "498.4"
 
 DEFAULT_BATCH = 16
@@ -385,6 +388,88 @@ def english_head(source: str, translated: str) -> str:
     return ""
 
 
+# The letters Unicode assigns to the Latin script: ASCII, Latin-1, and the Latin Extended blocks.
+# Asking `ord(c) < 128` instead would call a French answer non-Latin on its first accented letter, and
+# #533's decision 2 rules on the *script*, not on the ASCII range.
+_LATIN_BLOCKS: tuple[tuple[int, int], ...] = (
+    (0x0041, 0x005A),
+    (0x0061, 0x007A),
+    (0x00C0, 0x024F),
+    (0x1E00, 0x1EFF),
+    (0x2C60, 0x2C7F),
+    (0xA720, 0xA7FF),
+)
+
+
+def in_other_script(text: str) -> bool:
+    """Whether ``text`` is written in letters outside the Latin script.
+
+    This is the discriminator #533's decision 2 chose, and it is derived from the answer rather than
+    declared on a brief on purpose. `错误` and `yer` are both ordinary content words, so no vocabulary
+    list can tell "the model appended one word to the English" from "the flavour locale clothed the
+    English", which #498 rules Pirate may do. The scripts *can* be told apart, and a rule that keys on
+    the script covers `zh-Hans` now and `zh-Hant`, Japanese, Korean, Cyrillic or Arabic later without a
+    list anyone has to remember to extend — and cannot be loosened by editing a brief.
+    """
+    return any(
+        one.isalpha() and not any(low <= ord(one) <= high for low, high in _LATIN_BLOCKS)
+        for one in text
+    )
+
+
+def _unkept(text: str, terms: frozenset[str]) -> str:
+    """``text`` with the brief's declared keep-terms removed, each on whole words only.
+
+    A bare `str.replace` would also cut a term out of the middle of an ordinary word — a declared `ms`
+    turning `items` into `ite` and leaving a fragment no answer contains. That only silences the rule
+    beside this one, so the removal is bounded where the term itself begins and ends on a word
+    character. A term that does not (`(ms)`, `tok/s`) is matched as written.
+    """
+    if not terms:
+        return text
+    bounded = []
+    for term in sorted(terms, key=len, reverse=True):
+        head = r"\b" if term[:1].isalnum() else ""
+        tail = r"\b" if term[-1:].isalnum() else ""
+        bounded.append(f"{head}{re.escape(term)}{tail}")
+    return re.sub("|".join(bounded), " ", text)
+
+
+def english_left_standing(source: str, translated: str, brief: briefs.Brief) -> tuple[str, ...]:
+    """Every English word of ``source`` an answer in another script left standing, in the English's order.
+
+    `()` when the answer rewrote the line — which is what makes this a rule about the failure rather
+    than a demand to translate a term the locale legitimately keeps.
+
+    #533's decision 2. `Error rate` answered as `错误 Error rate` passes every other check in this file:
+    :func:`flourish_tail` and :func:`english_head` walk ASCII words, so a Chinese word is invisible to
+    both and the answer's bare wording compares equal to the English's. For Pirate that shape was 85
+    shipped entries and is the style — a flavour locale clothes the English rather than rewriting it —
+    so scoping is what keeps #498's ruling intact while refusing the same shape in a language that is
+    expected to say the line in its own words.
+
+    Declared wording is not surviving English: protected spans (a placeholder, a `<code>` literal, an
+    entity) and the brief's `keep_terms` come out of both sides first, so an id made only of terms —
+    `OpenAI /v1` — has nothing left to survive and passes. **Every** remaining word must still be
+    present, in order: one English word inside a genuine translation is a term the brief should declare,
+    not a reason to refuse the translation. An answer equal to the English is the identical rule's
+    business, and `name_ids` is that rule's permission, so neither is reported twice.
+    """
+    if not in_other_script(translated) or len(translated) <= len(source):
+        return ()
+    said = _words(_unkept(_prose_only(source), brief.keep_terms))
+    if not said:
+        return ()
+    written = _words(_unkept(_prose_only(translated), brief.keep_terms))
+    cursor = 0
+    for one in said:
+        try:
+            cursor = written.index(one, cursor) + 1
+        except ValueError:
+            return ()
+    return tuple(_WORD_RE.findall(_unkept(_prose_only(source), brief.keep_terms)))
+
+
 def check_pair(
     source: str, translated: str, brief: briefs.Brief, *, msgid: str | None = None
 ) -> Verdict:
@@ -478,6 +563,22 @@ def check_pair(
             f"`{source}` plus `{tail}`, and a tail is not a translation. Name what the line names in your "
             "own style — every word of it, from its first word — rather than handing the English back with "
             "something on the end"
+        )
+    # A non-Latin answer that leaves the English standing, which both flourish rules are blind to
+    # (#533's decision 2). Same class as the identical answer beside it — it makes the *locale* wrong
+    # rather than the page, so it is `soft`, and `soft` still blocks the entry: nothing here is a
+    # licence to ship English onto a Chinese page. `name_ids` is the permission for an id whose correct
+    # answer *is* English text.
+    standing = () if msgid in brief.name_ids else english_left_standing(source, translated, brief)
+    if standing:
+        named = ", ".join(f"`{one}`" for one in standing[:8])
+        rest = f" and {len(standing) - 8} more" if len(standing) > 8 else ""
+        soft.append(
+            f"the answer hands the English back and appends its own words to it: `{translated}` still "
+            f"says {named}{rest} in English, so the page reads English with decoration around it. Rewrite "
+            "the line from its first word. If a surviving word is something the reader types back rather "
+            "than prose — a unit, a product name, a protocol — declare it in the brief's `keep_terms` "
+            "(or this id in `name_ids`), which is one edit to the brief and not another draw"
         )
     # A longer echo, and the one the identical rule cannot see: on a tooltip the model often writes the
     # wording it was given *and* the wording it prefers, on two lines, and the answer parser joins them

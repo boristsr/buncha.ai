@@ -569,7 +569,7 @@ Two things that locale decides for itself, neither of which needs a render chang
   crossing, applied only where a locale is handed to Babel; the catalog directory keeps the tag a reader
   sees.
 
-Five rules that are the design, not details:
+Six rules that are the design, not details:
 
 * **English is the identity, not a catalog read.** `i18n.gettext` returns the message id for `en`, so
   `locale/en/messages.po` is the record of the corpus at 100 % and cannot change what an English page
@@ -605,6 +605,16 @@ Five rules that are the design, not details:
   untranslatable and leaves the page explaining a word it no longer prints; #537 removed those quotations,
   and `tests/test_terminology.py` refuses any new one, allowing only the two tooltips that must spell an
   admission reason code exactly as the ledger row does.
+* **An answer in another script must say the line, not carry it.** `Error rate 错误率` is the English
+  sentence with one Chinese word bolted on, and it looks translated to a rule that walks ASCII words —
+  which is both flourish rules, so the entry passed and the page rendered English. `#533`'s decision 2
+  refuses it in `check_pair`, on the **answer's own script** rather than on a locale flag: a Latin answer
+  cannot trigger it, so Pirate's front-inserted flavour (#498's ruling, 85 shipped entries) stands.
+  Protected spans and the brief's `keep_terms` are lifted from both sides before the comparison, so
+  `OpenAI /v1` and `平均 TTFT (ms)` are accepted; the refusal names the words still standing in English,
+  because the alternative fix is declaring a term in the brief rather than drawing the answer again. What
+  this makes load-bearing: any Latin word a non-Latin answer keeps must be on `keep_terms`, or it counts
+  as the English surviving.
 * **The chain is `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` →
   `en`, and it never refuses.** An unknown language is an English page, not a 400, because a browser
   extension appending `?lang=fr` must not break the admin UI. The two middle rungs came from #353's

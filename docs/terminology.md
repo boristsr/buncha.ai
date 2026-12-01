@@ -330,14 +330,19 @@ actually contains, which is what makes the mapping safe to log an issue from.
   one-form header, `i18n.ngettext` selects by the forms the entry actually carries, and the author asks one
   line per plural site. Three- and six-form languages are still refused (#353's scope).
 * **#533 decision 2 — sprinkled English.** An answer that leaves the English wording standing whole is
-  refused **when the answer is written in a non-Latin script**. `错误率` appended to an English sentence is
-  not translating; Pirate's front-inserted flavour is #498's ruling and is not re-opened.
+  refused **when the answer is written in a non-Latin script**. `Error rate 错误率` — the sentence intact
+  with one Chinese word appended — is not translating, and both flourish rules missed it because they walk
+  ASCII words and Chinese characters are invisible to them. Built in `scripts/locale/author.py`
+  (`english_left_standing`): protected spans and the brief's `keep_terms` come out of both sides first, so
+  `OpenAI /v1` and `平均 TTFT (ms)` pass, and the refusal names the surviving words because the other fix
+  is declaring a term the brief never listed. Pirate's front-inserted flavour is #498's ruling and is not
+  re-opened — the discriminator is the answer's script, per entry, so a Latin answer cannot trigger it.
 * **#533 decision 3 — `token`** stays Latin. 词元 is China's official term (国家数据局, 2026-04) and 百度 sells
   it, but no engineering-facing product uses it: [bailian-stream] keeps `Token` inside metric table headers.
 * **#533 decision 4a — status words** get translated: #537 turned the badge words into message ids
   (`status_label`, the new `model_state_label` and `pool_state_label` filters, `disable_label`, and the
-  bare chips on the Keys page), and the tooltips that quote `routable` / `hidden` in code formatting are
-  the half still owed — those sentences are why the words above cannot be translated yet.
+  bare chips on the Keys page) and rewrote the tooltips that used to quote `routable` / `hidden` in
+  backquotes, which was the thing holding the words below untranslatable.
 * **#533 decision 4b — the coinages**: 影子 · 固定 · 空闲并发位 · 排空 · 预计翻转 · 虚拟档案.
 * **#533 decision 5 — Analytics** is 统计; Dashboard 概览; Requests 请求.
 

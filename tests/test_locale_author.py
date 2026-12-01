@@ -437,6 +437,94 @@ def test_a_line_that_moves_or_adds_words_is_not_a_flourish():
     assert not author.flourish_tail("Apply", "Aye")
 
 
+def test_an_answer_in_another_script_may_not_hand_the_english_back_with_words_added():
+    """#533's decision 2: `Error rate` → `错误 Error rate` translated nothing, and passed every check.
+
+    Both flourish rules walk ASCII words, so a Chinese word is *invisible* to them: the answer's bare
+    wording compares equal to the English's and the entry looked translated while the page rendered
+    English. A non-Latin model's cheapest way to look translated is exactly that shape, so the missing
+    rule is here — and the refusal has to name the surviving words, because the alternative fix is
+    declaring a term the brief never listed, which is one edit rather than another draw.
+    """
+    for source, written in (
+        ("Error rate", "错误 Error rate"),                 # the pilot's failure, appended
+        ("Conversation residency", "Conversation residency 会话保持"),
+        ("Revoked on", "撤销时间 Revoked on"),
+        ("Servers", "服务器 Servers"),
+    ):
+        reasons = author.check_pair(source, written, PIRATE).reasons
+        assert any("hands the English back" in one for one in reasons), f"{written!r} passed as {source!r}"
+        assert any("keep_terms" in one for one in reasons), (
+            f"the refusal for {written!r} does not name the fix a brief edit would be"
+        )
+    # The words it names are the English ones it is still saying, so a reviewer can find them.
+    refusal = author.check_pair("Error rate", "错误 Error rate", PIRATE).reasons[0]
+    assert "`Error`" in refusal and "`rate`" in refusal, refusal
+
+
+def test_a_line_rewritten_in_another_script_is_accepted_however_much_it_keeps():
+    """The rule is about the line still standing, not about a locale keeping Latin words.
+
+    A translated quantity word, a kept unit, a kept product name and a full sentence that carries its
+    placeholders are all the work this pipeline exists to do. Each keeps *some* English and none of them
+    keeps the English's wording, which is the distinction the rule has to hold: refusing these would
+    push a locale to invent Chinese names for protocols, which #533 rules is worse than English.
+    """
+    for source, written, msgid in (
+        ("Error rate", "错误率", None),
+        ("Avg TTFT (ms)", "平均 TTFT (ms)", "Avg TTFT (ms)"),
+        ("Tok/s avg", "Tok/s 平均", "Tok/s avg"),
+        ("No servers yet.", "这里还没有服务器。", None),
+        ("Revoke %(name)s?", "撤销 %(name)s？", None),
+        ("Every windowed column below covers the last <strong>%(hours)s h</strong>.",
+         "下方所有窗口列的数据范围均为最近 <strong>%(hours)s h</strong>。", None),
+        # An id made only of terms has no wording left to survive once spans and keep-terms are lifted.
+        ("OpenAI /v1", "OpenAI /v1", "OpenAI /v1"),
+    ):
+        assert not author.check_pair(source, written, PIRATE, msgid=msgid).reasons, (
+            f"{written!r} was refused as {source!r}"
+        )
+    # `name_ids` is the permission the other half of this rule needs: a protocol name answered as
+    # itself, plus a gloss, is correct copy — and refusing it would ask the model to invent a name.
+    assert not author.check_pair("OpenAI /v1", "OpenAI /v1 （协议）", PIRATE,
+                                 msgid="OpenAI /v1").reasons
+    assert any("hands the English back" in one
+               for one in author.check_pair("OpenAI /v1", "OpenAI /v1 （协议）", PIRATE).reasons)
+
+
+def test_the_rule_reads_the_answers_script_and_not_the_brief():
+    """One brief, two answers, opposite verdicts — which is what keeps #498's ruling intact.
+
+    `Yer status` is the English clothed, and 85 shipped Pirate entries are that shape: #498 rules a
+    flavour locale clothes the English rather than rewriting it, and a new rule must not re-open a
+    locale the maintainer signed off. `状态 Yer`-style answers are the same *idea* in a language that is
+    expected to say the line in its own words. No word list can tell 错误 from yer, so the discriminator
+    is the answer's own script, per entry, and no brief can loosen it.
+
+    The shipped catalogs are part of the assertion: if a future locale's answers ever carry non-Latin
+    letters, or this rule ever widens, Pirate's 100 % catalog stops passing here rather than silently
+    rendering English under Chinese-looking decoration.
+    """
+    assert not author.check_pair("Status", "Yer status", PIRATE).reasons
+    assert any("hands the English back" in one
+               for one in author.check_pair("Error rate", "错误 Error rate", PIRATE).reasons)
+    assert not author.in_other_script("Yer status, arrr")
+    assert author.in_other_script("错误率")
+    # Accented Latin is still Latin: the discriminator is the script, not the ASCII range.
+    assert not author.in_other_script("Taux d'erreur")
+
+    for locale in (i18n.PSEUDO_LOCALE, i18n.SOURCE_LOCALE):
+        for message in _catalog(locale):
+            if not message.id or not message.string or message.fuzzy:
+                continue
+            answer = str(message.string)
+            assert not author.in_other_script(answer), (
+                f"{locale} carries a non-Latin answer ({message.id!r} → {answer!r}), so #533's "
+                "sprinkled-English rule applies to it and the shipped file has to be re-authored"
+            )
+            assert not author.english_left_standing(message.id, answer, PIRATE), message.id
+
+
 def test_the_unit_header_permission_is_granted_by_id_and_by_nothing_else():
     """The ruling's exemption, applied by id — and absent when the caller cannot name one.
 
