@@ -169,6 +169,17 @@ HOLD_DECLINED_HOLD_CAP = "hold-cap-reached"    # this caller's own hold ran out 
 # floor a run keeps the pair whatever the queue does, and `pair_waiters` on the row still shows that it
 # was queuing for a claim the ruling says it had not yet earned.
 HOLD_DECLINED_CONTENDED = "pair-contended"
+# #572 (SPEC-H4's acting residual, measured on `router.example` 2026-12-04): this caller was held by a machine the
+# fleet award then moved it off, so its wait stopped the instant another box granted it a slot. SPEC-H2 is
+# satisfied by that: the fact is about *this* request — the award moved this one — and not about a resident
+# someone else was waiting behind. It is also the only way a row can distinguish a hold that bought a warm
+# turn from one that bought nothing: 4,562 s of the fleet's 8,909 hold seconds were paid against
+# `box-anon` by 76 requests served on `box-anon` or the 3090, and until this value existed the
+# ledger reported those as ordinary waits.
+# Written only where the release is the row's last residency answer: #531's re-ask of the granting box
+# overwrites the column with its own verdict, so a row that was asked twice keeps describing the box that
+# answered last, as §11 says it should.
+HOLD_DECLINED_AWARD_ELSEWHERE = "award-elsewhere"
 # #465: SPEC-H2 rules that a column answering "why was this caller not held?" must be about *this*
 # caller, and `below-floor` broke that — the floor compares `conv_residency_floor_chars` with the chain
 # of the conversation **holding** the pair, so a long-chained arrival was refused a hold by a verdict
@@ -183,7 +194,7 @@ HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # retired name for the verdict ab
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
-    HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_CONTENDED,
+    HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_CONTENDED, HOLD_DECLINED_AWARD_ELSEWHERE,
 )
 # What a reader may find in the column, written by this build or by one older than #465. Kept apart
 # from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one

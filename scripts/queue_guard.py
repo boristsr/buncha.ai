@@ -153,6 +153,15 @@ class Row:
     # that a reader may find missing on both paths: a row that consulted residency and refused a hold
     # names the rule, and #465 is about what that name means.
     residency_declined_by: str | None = None
+    # #532's two residency machines. #572 needs both: SPEC-Q1's fleet award can grant a slot on a box
+    # the walk never asked, and "did this hold defend the machine that actually served?" is not a
+    # question the wait figure can answer — 3,482 s of `router.example`'s 6,910 hold seconds on 2026-12-05 were
+    # paid against one box by requests another box served, and the rows read as ordinary waits. Read with
+    # a default like the column above, and read `_defended_by` for what a NULL in one of them means: on
+    # a current build it is usually "this hop was never asked, because that box has residency off", not
+    # "nothing was recorded", and treating it as the latter under-reads the waste by a factor of four.
+    residency_asked_server_id: int | None = None
+    residency_reask_server_id: int | None = None
     # The model the shared backlog preferred (#315). #470 needs it: an `idle_fill` row does not name
     # the machine whose slot went unused — the verdict rides the passed-over waiter's row — so the
     # startability projection can only be paired by model, and this is the model to pair it with.
@@ -305,6 +314,8 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 error_class=log.error_class, queue_wait_ms=log.queue_wait_ms,
                 residency_wait_ms=log.residency_wait_ms, residency_saved_ms=log.residency_saved_ms,
                 residency_declined_by=log.residency_declined_by,
+                residency_asked_server_id=log.residency_asked_server_id,
+                residency_reask_server_id=log.residency_reask_server_id,
                 # #446: the bound that produced a hold's wait, and who else was standing for the pair.
                 residency_wait_bound=log.residency_wait_bound,
                 residency_pair_waiters=log.residency_pair_waiters,
@@ -393,6 +404,10 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     residency_wait_ms=item.get("residency_wait_ms"),
                     residency_saved_ms=item.get("residency_saved_ms"),
                     residency_declined_by=item.get("residency_declined_by"),
+                    # #532's ids, read with `.get` like the optional columns around them: a router older
+                    # than them answers None, and that is "recorded nothing", not "defended nothing".
+                    residency_asked_server_id=item.get("residency_asked_server_id"),
+                    residency_reask_server_id=item.get("residency_reask_server_id"),
                     # #446: read with `.get` like the optional columns around it — a router older than
                     # #446 answers without them, and "this build recorded nothing" is the reading the
                     # missing key must give, not "the hold was bounded by nothing".
@@ -1636,6 +1651,22 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
 
 
 # --------------------------------------------------------------------------- SPEC-H1 / H2 / H3
+def _defended_by(r: Row) -> set[int]:
+    """Which machines this row's residency wait could have defended, from the two ids #532 writes.
+
+    `residency_asked_server_id` is the box the candidate walk queued against, `residency_reask_server_id`
+    (#531) the box SPEC-Q1's fleet award handed the slot from; `residency_wait_ms` is the sum of what the
+    asks of those two machines imposed. A NULL is not a hole in the evidence the way it is for most
+    columns here: a first hop onto a box with `residency_enabled` off is never asked at all —
+    `_residency_hold_for` returns before the planner is consulted — so every second of such a row belongs
+    to its re-ask box. Reading `asked = NULL` as "unrecorded, exclude me" is what made `router.example`'s
+    2026-12-05 window report 13 holds / 13 % of its hold time instead of the 68 holds / 50 % the ledger
+    shows. Only a row with **both** ids NULL carries no defended machine at all: a privacy mode masking
+    them as `analytics` does, or a row older than #532.
+    """
+    return {i for i in (r.residency_asked_server_id, r.residency_reask_server_id) if i is not None}
+
+
 def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]:
     """The residency rule's three measured defects (#446, #465, #466), as monitors.
 
@@ -1670,7 +1701,43 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
 
     # -- H1: a hold ends when the pair stops being worth defending, and the bound says what held it ---
     ends = {k: declined.get(k, 0) for k in
-            ("grace-elapsed", "window-elapsed", "cap-spent", "hold-cap-reached", "pair-contended")}
+            ("grace-elapsed", "window-elapsed", "cap-spent", "hold-cap-reached", "pair-contended",
+             "award-elsewhere")}
+    # #572: how much of this window's hold time was paid against a machine that **did not serve** the
+    # request. SPEC-Q1's fleet award can grant a slot on a box the walk never asked, and until #572 the
+    # caller finished the hold it was paying on the box it had asked and then walked away from it. A hold
+    # counts here when none of the machines named by `_defended_by` is the one that served — which, on
+    # `router.example`'s 2026-12-05 window, is half of all hold time, not the 13 % an earlier version of this
+    # read reported by treating a NULL `asked` id as unread (see that helper). A row whose wait belongs to
+    # no recorded machine at all is counted apart, never as waste.
+    elsewhere = [r for r in holds
+                 if r.server_id is not None and _defended_by(r)
+                 and r.server_id not in _defended_by(r)]
+    unattributed = [r for r in holds if not _defended_by(r)]
+    elsewhere_ms = sum(r.residency_wait_ms or 0 for r in elsewhere)
+    # Named on the row by #572's `award-elsewhere`: the request was **still in the hold** when a fleet
+    # award handed it a slot on another box. This is the number that makes the count above readable
+    # rather than alarming, and it only exists on a build with #572. Waste with no name beside it is not
+    # the release failing to fire — it is a wait that had already run its own length (bound `turn`,
+    # `window` or `grace`) before the award went elsewhere, and #439's rule that the slot is given back
+    # for the duration of a hold means the caller's claim on the residency box ends with the wait, not
+    # with the request. On `router.example`'s pre-#572 window the two are visible apart only by shape: 11 holds /
+    # 747 s waited against the box the walk itself had asked, and 57 holds / 2,735 s won apoc through the
+    # award, paid its hold, gave the slot back, and lost the award afterwards. Once #572 is deployed the
+    # named count separates them directly.
+    elsewhere_named = len([r for r in elsewhere
+                           if r.residency_declined_by == "award-elsewhere"])
+    elsewhere_note = (
+        f"{elsewhere_named} of them carry #572's `award-elsewhere` verdict — the request was still in its "
+        f"hold when another box's slot reached it, which is the half the release ends. The "
+        f"{len(elsewhere) - elsewhere_named} that do not had already run their hold's own length before "
+        f"the award went elsewhere, and no release shortens a wait that is already over."
+        if elsewhere_named
+        else "none of them carries #572's `award-elsewhere` verdict, which is exactly what a build "
+             "without #572 writes: there, every request moved by an award finished the hold it was "
+             "paying, so the figure above is the whole waste and cannot yet be split into moves made "
+             "during a hold and moves made after one ended"
+    )
     # #446: the distribution of *what bounded* each wait. This is not the same question as "did a hold
     # reach the cap" — `hold-cap` on a row that waited 40 s means nothing the router measured stood in
     # front of it and only the ceiling did, which #438's per-machine re-prefill is the fix for, whereas a
@@ -1705,6 +1772,14 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         "holds_at_cap_with_nobody_waiting": behind["alone"],
         "holds_at_cap_waiter_count_unrecorded": behind["unknown"],
         "total_hold_wait_ms": total_hold_wait,
+        # #572: how much of that total bought nothing for the request that paid it, because none of the
+        # machines its wait was against is the machine that served, and how many of those rows carry
+        # #572's own name for it. `holds_with_no_residency_machine_recorded` is neither: a privacy mode
+        # or a pre-#532 row, excluded from the waste figures rather than counted into them.
+        "holds_served_a_different_machine": len(elsewhere),
+        "hold_wait_ms_on_a_machine_that_did_not_serve": elsewhere_ms,
+        "holds_served_a_different_machine_named": elsewhere_named,
+        "holds_with_no_residency_machine_recorded": len(unattributed),
     }
     if not holds and not any(ends.values()):
         h1 = Check(
@@ -1761,8 +1836,9 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                    "those can fire (#446).",
             how="holds whose wait ended at `conv_residency_hold_cap_s` — the `hold-cap-reached` verdict "
                 "where a row carries it, the timing read otherwise — split by `residency_pair_waiters`, "
-                "against the `grace-elapsed` / `window-elapsed` / `pair-contended` / `cap-spent` endings "
-                "recorded in the window and the `residency_wait_bound` each held row carries",
+                "against the `grace-elapsed` / `window-elapsed` / `pair-contended` / `cap-spent` / "
+                "`award-elsewhere` endings recorded in the window, the `residency_wait_bound` each held "
+                "row carries, and #532's two residency machine ids against the machine that served",
             verdict=GAP if at_cap else INFO,
             summary=(f"{len(holds)} hold(s) waited {_fmt_ms(h1_metrics['hold_wait_ms']['p50'])} median; "
                      f"{len(at_cap)} of them ran to the {cap_s:.0f} s cap, for "
@@ -1771,7 +1847,9 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                      + "; endings recorded: "
                      + ", ".join(f"{k} {v}" for k, v in ends.items())
                      + "; bounds: " + (", ".join(f"{k} {v}" for k, v in bounds.items())
-                                       or "none (no wait was imposed in this window)")),
+                                       or "none (no wait was imposed in this window)")
+                     + (f"; {len(elsewhere)} of them ({elsewhere_ms / 1000.0:.1f} s) paid their hold "
+                        f"against a machine that did not serve the request" if elsewhere else "")),
             metrics=h1_metrics,
             hints=([f"{len(at_cap)} hold(s) reached the cap ({cap_meaning}). {fault}"]
                    if at_cap else
@@ -1789,7 +1867,15 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                 if bounds.get("hold-cap") else []) + (
                 [f"{unrecorded} hold(s) waited to the cap without recording `hold-cap-reached`: rows "
                  f"from before #473 item 2 landed, or an ending this vocabulary still does not write"]
-                if at_cap and cap_verdicts and unrecorded else []),
+                if at_cap and cap_verdicts and unrecorded else []) + (
+                [f"{len(elsewhere)} hold(s) ({elsewhere_ms / 1000.0:.1f} s, "
+                 f"{elsewhere_ms / max(total_hold_wait, 1) * 100.0:.0f} % of this window's hold time) "
+                 f"waited against a machine the fleet award then moved the request off. {elsewhere_note}"]
+                if elsewhere else []) + (
+                [f"{len(unattributed)} hold(s) carry neither of #532's residency machine ids, so their "
+                 f"wait cannot be attributed to any box and they are excluded from the figures above: a "
+                 f"privacy mode masking them as `analytics` does, or rows older than the columns"]
+                if unattributed else []),
         )
 
     # -- H2: a decline reason has to say whose conversation it measured -------------------------------

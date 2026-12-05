@@ -119,6 +119,17 @@ class ResidencyStand:
     resident to wait for. `until` is the hold's outer bound from the latest evaluation — the same figure
     #441 says is an outer bound on one evaluation, which is why it is re-read every re-ask and why the
     dispatcher treats it as a wake-up, never as a promise.
+
+    A stand also ends when the award moves this waiter off the machine it binds (#572, SPEC-H4's acting
+    residual): a hold belongs to the box that will dispatch, so a slot granted elsewhere means the pair
+    this caller is waiting for will not serve it, and the seconds it is paying defend nothing. Measured on
+    the live fleet that was 4,562 s of one day's 8,909 hold seconds: 76 requests held behind a claim on
+    `box-anon` and served on `box-anon` or the 3090, 37 of which no machine ever re-asked,
+    because the granting box runs no residency. `granted_elsewhere_at` is the instant this caller was
+    allowed to leave, and `wake` is how it learns that at the instant rather than at its next poll.
+    Neither shortens a hold that is still defending something: the award only moves a request the fleet
+    queue was entitled to move, and the machine the stand bound forgets its reservation as soon as the
+    waiter is unparked.
     """
 
     server_id: int
@@ -133,6 +144,13 @@ class ResidencyStand:
     # long any machine may hold a slot for this waiter, and the reason a rank reservation cannot become a
     # stall: the wait it is holding for has a deadline the router already enforces.
     cap_at: float = 0.0
+    # Set by the granting machine when it hands this waiter a slot that its stand is not about (#572): the
+    # instant the caller may leave, so its hold-await can report seconds actually spent defending the box it
+    # waited at rather than a bound that no longer describes anything. `wake` is the same fact as a signal,
+    # created by the caller that owns the stand and set here, so a held caller stops at the grant instead of
+    # at the next 250 ms poll. Both stay None on every stand the award never moves.
+    granted_elsewhere_at: float | None = None
+    wake: asyncio.Event | None = None
     open: bool = False
     opened_at: float | None = None
 
@@ -1130,6 +1148,14 @@ class ServerScheduler:
             # `Slot` and the walk's forward hop can both find the granting machine. Written here rather
             # than inferred afterwards: this is the only instant that knows which dispatch handed the slot.
             entry.granted_by = self.server_id
+            # #572 (SPEC-H4): this machine is not the one the waiter's hold is about, and a hold belongs to
+            # the box that dispatches. Name the instant it may leave and wake it, so the caller stops paying
+            # for a pair that will not serve it instead of finishing the wait and then walking away from it.
+            held_stand = entry.stand
+            if held_stand is not None and not held_stand.open and held_stand.server_id != self.server_id:
+                held_stand.granted_elsewhere_at = time.monotonic()
+                if held_stand.wake is not None:
+                    held_stand.wake.set()
             self._unpark(entry)
             if not entry.future.done():
                 entry.future.set_result(True)
@@ -1774,7 +1800,9 @@ async def acquire_slot(
     is the defect #439 moved the hold in front of the queue to avoid — and `_stand_head` is what keeps that
     place worth having while it is owed. `hold_wait` is injected rather than known here for the same reason
     `disconnect_check` is: the residency planner is routing's other module's business, and this function's
-    job is the queue.
+    job is the queue. A stand ends early when this machine's dispatch grants the waiter a slot its stand is
+    not about (#572): the grant names the instant the caller may leave and wakes its hold-await, so a request
+    the fleet award moved stops paying for a pair it will not serve instead of finishing the wait first.
 
     `key_id` and `waiting_bound` (#342) are the caller's credential and the exception named on its row.
     Together they decide how much of the shared line this one caller may occupy: `key_waiting_bound()`

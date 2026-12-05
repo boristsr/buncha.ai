@@ -30,7 +30,7 @@ asked of the machine that serves. The ruling this file holds the two spellings a
 maintainer's: *whether you are using a virtual pool or a full machine name and model, it shouldn't
 matter. The residency hold should work as expected on both.*
 
-Six tests, same contention, same landing machine — only the spelling, the pool's order, which models each
+Seven tests, same contention, same landing machine — only the spelling, the pool's order, which models each
 box serves, and which boxes have residency enabled change:
 
 * `test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there` — the report's path, now
@@ -51,6 +51,11 @@ box serves, and which boxes have residency enabled change:
 * `test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_the_awards_hold` — the one shape
   where the two asks disagree: the parking box is residency-enabled but cold on the model being asked
   about, so it writes the row's first `0`, and the warm box's real hold has to be **added** to it.
+* `test_a_hold_the_award_moves_off_its_box_ends_at_the_grant` — #572. The shape those columns made
+  countable, with its cost now removed: residency on the parking box, **off** on the box that serves, so
+  the caller is held where it parked, granted elsewhere, and never re-asked at all. The wait stops at the
+  grant instead of running out, and the row names the reason (`residency_declined_by: award-elsewhere`).
+  That is the population the 2026-12-04 read found on `router.example` — 37 rows, no second ask anywhere on them.
 """
 
 from __future__ import annotations
@@ -71,6 +76,8 @@ from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 # Every test here boots a simulated fleet and drives real HTTP through it (#354's long set). Measured on
 # the 2026-12-01 run: 53 s for six tests, 8.2-11.5 s each — the cost is the two resident turns the rigs
 # wait out (`turn_ms=2400` on the parking box, `queue_wait_timeout_s` on the re-ask), not the asserts.
+# The seventh (#572's witness) costs the same again: it holds the same 2.4 s resident turn, because the
+# point of it is a caller that leaves that turn early.
 pytestmark = pytest.mark.slow
 
 ADMIN = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -707,3 +714,109 @@ async def test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box():
             "the answer's contention count is missing, so the row cannot say whether anybody was waiting "
             "behind the pair this caller was made to defend"
         )
+
+
+def _moved_off_box_rig() -> dict:
+    """Residency on the box the caller parks at, **off** on the box that serves it: `router.example`'s shape.
+
+    Every other rig in this file lands the request on the residency box, which is the case #531 was written
+    for. On the live fleet the ratio runs the other way: `box-anon` is the only residency-enabled
+    box, and the requests it holds are served by `box-anon` and the 3090, which run no residency at all.
+    Over the 24 h of the new build (2026-12-04) that was 76 of 163 held rows and 4,562 s of 8,909 s of hold,
+    37 rows of them never re-asked because there was no residency on the box that granted them. A row in
+    this rig has to carry the whole story with one ask behind it.
+    """
+    return {
+        "engines": [_ENGINE_GATEY, _ENGINE_RESID],
+        "servers": [
+            ServerSpec(name="gatey", engine="gatey", max_concurrent=1, residency_enabled=True),
+            ServerSpec(name="resid", engine="resid", max_concurrent=1),
+        ],
+        "keys": [KeySpec(label="agent")],
+        "settings": KNOBS,
+    }
+
+
+async def test_a_hold_the_award_moves_off_its_box_ends_at_the_grant(capfd):
+    """#572 (SPEC-H4): a hold the award moves off its box ends at the grant, and the row says why.
+
+    The shape, in the order it happens: the caller's pair is resident on `gatey`; `gatey` is busy with that
+    resident's own 2.4 s turn; `resid` is busy with a 0.4 s turn that is about to free; the pool turn parks at
+    `gatey`, is asked there, and is owed a hold bounded by the resident's turn; `resid`'s slot frees and
+    SPEC-Q1's award hands it to this caller, mid-hold; the serving box runs no residency, so there is no
+    second ask to be had.
+
+    Before #572 the row read as a patient request: it paid the rest of `gatey`'s hold and then walked over to
+    `resid`, whose slot had been occupied and idle while it did. Now `resid`'s dispatch names the instant the
+    caller may leave, the hold-await returns there, and the row carries `residency_declined_by:
+    award-elsewhere` beside the seconds actually spent. Nothing about the hold's *strength* moved — `gatey`'s
+    claim still binds `gatey`, and the reservation disappears only because this waiter left the line.
+
+    The wait bound the first ask named is the resident's turn, 2.4 s, so a wait well under half of it is the
+    release rather than a shorter bound: the caller left while the pair it was defending was still generating.
+    """
+    async with sim_fleet(**_moved_off_box_rig()) as fleet:
+        profile = f"pool-{fleet.uid}"
+        await _seed_profile(ADMIN, profile, [fleet.model("shared")])
+        profile_model = f"{ADMIN}/{profile}"
+
+        first = await _ask(fleet, "agent", fleet.direct_model("gatey", "shared"),
+                           chain="owner", turn=1, history=True)
+        assert first.status_code == 200
+        assert (await fleet.wait_rows(1))[0].server_id == fleet.server_ids["gatey"], (
+            "the resident conversation did not land on the residency box, so no pair is resident there")
+
+        owner = asyncio.create_task(
+            _ask(fleet, "agent", fleet.direct_model("gatey", "shared"), chain="owner", turn=2, history=True))
+        await _in_flight(fleet, "gatey", "owner")
+        drifter = asyncio.create_task(
+            _ask(fleet, "agent", fleet.direct_model("resid", "shared"), chain="drifter", turn=1, history=True))
+        await _in_flight(fleet, "resid", "drifter")
+
+        asked_before = sum(1 for r in await _fleet_rows(fleet) if r.model_requested == profile_model)
+        resp = await _ask(fleet, "agent", profile_model, chain="victim", turn=1, history=True)
+        row = await _wait_row(fleet, wanted=asked_before + 1, where=lambda r: r.model_requested == profile_model)
+        await asyncio.gather(owner, drifter)
+
+        assert resp.status_code == 200, await resp.aread()
+        assert row.server_id == fleet.server_ids["resid"], (
+            "the fleet award did not move this request, so this row is not the shape under test")
+        assert row.residency_asked_server_id == fleet.server_ids["gatey"], (
+            "the hold was not attributed to the box this caller parked at, so there is no moved hold here")
+        assert row.residency_reask_server_id is None, (
+            "the serving box runs no residency: this row must read 'never re-asked', which is the 37-row "
+            "population the live measurement found")
+        assert row.residency_wait_ms and row.residency_wait_ms > 0, (
+            f"no hold was owed at the parking box (wait={row.residency_wait_ms}, "
+            f"declined_by={row.residency_declined_by}), so there was nothing here to release")
+        assert row.residency_declined_by == "award-elsewhere", (
+            f"#572: a caller held by one box and served by another reads {row.residency_declined_by!r}, so "
+            "the ledger still cannot tell a hold that bought a warm turn from one that bought nothing")
+        # The bound the first ask named is the window (5 s in `KNOBS`) and the caller's own cap is the same
+        # 5 s, so a wait near either is the caller paying the hold out. The grant is what cut it, and the
+        # grant has a cost the rig states: `resid`'s turn is 400 ms plus the 900 ms cold-chain charged for a
+        # new conversation, so the release lands near 1.3 s and the alternative is 5 s.
+        paid_out_ms = int(KNOBS["conv_residency_window_s"] * 1000)
+        granted_at_ms = _ENGINE_RESID.turn_ms + _ENGINE_RESID.cold_chain_ms
+        assert row.residency_wait_ms < granted_at_ms + 400, (
+            f"the caller waited {row.residency_wait_ms} ms against a {row.residency_wait_bound!r} bound, which "
+            f"is not the {granted_at_ms} ms it took the other box to free the slot that granted it: the award "
+            f"moved this request and it paid the {paid_out_ms} ms wait out anyway")
+        # `queue_wait_ms` is measured from the instant the stand opened, and #572 sets that to the grant. The
+        # bound is the caller's own poll slice (`_HOLD_POLL_MS`, 250 ms): a wait under it means the caller was
+        # woken by the grant rather than discovered by the next slice.
+        assert row.queue_wait_ms is not None and row.queue_wait_ms < 250, (
+            f"the slot wait reads {row.queue_wait_ms}, which is not the instant the other box granted it")
+
+        events = _events(capfd, {"residency_hold_released_for_award"})
+        assert events, (
+            "the release wrote no log line, so an operator watching a live fleet cannot see a hold ending "
+            "for an award while it happens")
+        released = events[-1]
+        assert released["held_server_id"] == fleet.server_ids["gatey"], (
+            f"the release line names server {released.get('held_server_id')}, not the residency box the caller "
+            "was defending")
+        assert released["model"] == fleet.model("shared"), (
+            f"the release line names {released.get('model')!r}, not the pair that was being defended")
+        assert released["residency_wait_ms"] == row.residency_wait_ms, (
+            "the log and the row disagree about what the released hold cost")

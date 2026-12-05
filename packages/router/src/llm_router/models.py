@@ -770,7 +770,14 @@ class RequestLog(SQLModel, table=True):
     # item 2): `hold-cap-reached`, when this caller waited the whole of `conv_residency_hold_cap_s`
     # and was admitted because it had paid it — measured at 22 such holds in 24 h on the live fleet
     # with no reason written on any of them, which left `scripts/queue_guard.py` inferring the ending
-    # from the wait figure. Since #465 each reason says which conversation it measured: the reasons
+    # from the wait figure. And since #572 one more ending of the same kind, `award-elsewhere`: this
+    # caller was held by a machine the fleet award then moved it off, so the wait stopped at the instant
+    # another box granted it a slot rather than running to the bound its ask named. Without that value a
+    # short cross-machine hold and a hold that defended its box look alike except in the two ids below;
+    # with it, 4,562 s of one day's 8,909 hold seconds name themselves as waits that bought nothing. It
+    # is written only where the release is the row's last residency answer — #531's re-ask of the
+    # granting box overwrites the column with its own verdict, so a request asked twice still describes
+    # the box that answered last. Since #465 each reason says which conversation it measured: the reasons
     # that speak for the pair name it (`resident-below-floor`, `cap-spent`), and the one this caller
     # can read as being about itself is `hold-cap-reached`. A build older than #465 wrote the first as
     # `below-floor`, which read as a verdict on the arrival's own size; rows carrying that spelling

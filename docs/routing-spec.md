@@ -505,8 +505,10 @@ prefix saved, under a gate configured never to refuse anything.
 ### SPEC-H4 — the machine that serves is the machine that is asked
 
 **Rule.** [SPEC-H4](routing-principles.md).
-**Status:** implemented (#531, 2026-12-01; its record half built by #532 the same day). Was contradicted by #497's fleet award: the acting gate was asked
-of the candidate the walk stepped up to, and a slot granted by another machine never re-asked it.
+**Status:** implemented (#531, 2026-12-01; its record half built by #532 the same day; the acting residual —
+the moved caller finishing the hold of the box it left — closed by #572 on 2026-12-05). Was contradicted by
+#497's fleet award: the acting gate was asked of the candidate the walk stepped up to, and a slot granted by
+another machine never re-asked it.
 **Today.** `proxy/router.py`'s `_residency_hold_for(asked, …)` takes the machine as an argument, and the acting
 path asks it twice: once of the candidate it queued against, and — downstream of `fleet_award_rehome` — of the
 machine that actually granted the slot. When the second ask owes a hold, `slot.release()` returns the capacity
@@ -521,9 +523,16 @@ candidate walk queued against and priced its wait against, `residency_reask_serv
 from, both NULL exactly where that question was never asked (#66), both bare ids withheld from another account's
 row like the pin's and the chain re-home's (#206). `residency_reask_server_id` being non-NULL is also the ledger's
 only record that a dispatch was moved by the fleet award at all — until now that fact existed only as the
-`fleet_award_rehome` log line, which is how #531 was found by reading a ledger by hand. What the pair does **not**
-do is split the summed wait: the pre-queue hold at box A is not removed by #531's correction, and whether
-`residency_wait_ms` should become its two terms is the half of #532 still open.
+`fleet_award_rehome` log line, which is how #531 was found by reading a ledger by hand. What the pair does **not** do is split the summed wait: the pre-queue hold at box A is not removed by #531's correction, and whether
+`residency_wait_ms` should become its two terms is the half of #532 still open. **What #572 changed is the length
+of that pre-queue hold.** A stand binds box A, so box B has always been free to grant this waiter mid-hold under
+SPEC-Q1 — but the caller could not *take* the grant: it was inside `hold_wait()`, and it paid the rest of A's hold
+before serving on B, while B's slot sat occupied and idle. Now `_dispatch_next` stamps a foreign stand with
+`granted_elsewhere_at` and sets its `wake`, so the hold-await returns at the instant of the grant with
+`residency_declined_by: award-elsewhere` and the seconds actually spent, `queue_wait_ms` is measured from the
+grant rather than from whenever the 250 ms poll woke, and the router logs `residency_hold_released_for_award`.
+A's claim and A's rank reservation are untouched — the reservation disappears only because the waiter has left
+the line — so nothing here weakens a hold that is still defending the box that will serve.
 The residency switches are the only switches this obeys — #532 ruled against a new knob and against Shape 2
 (the award refusing to move a residency-eligible request), which stays open on #499.
 **Proves it.** **Witness:** `tests/test_residency_profile_rehome.py::test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there`
@@ -538,10 +547,20 @@ boxes and records the shape #532 exists to count: the caller is held at the box 
 a slot elsewhere, and the row names both boxes so the wasted half is countable instead of invisible. All four are
 witnesses, not design reads: they prove the moved dispatch is asked and recorded, not what a hold moved twice is
 worth under real traffic.
-`scripts/queue_guard.py` carries no SPEC-H4 check yet (#541). The live signal for the never-asked half is
-`residency_wait_ms` being NULL on rows whose `server_id` is a residency-enabled machine; the signal for the half
-#531's correction cannot remove — a hold paid for a box the request never served — is
-`residency_asked_server_id` differing from `server_id`, which is the column #532 was built to make countable.
+`scripts/queue_guard.py` carries no standalone SPEC-H4 check (#541), but SPEC-H1's metrics now do the counting:
+`holds_served_a_different_machine`, `hold_wait_ms_on_a_machine_that_did_not_serve` and
+`holds_served_a_different_machine_named` hold a row when **neither** of its residency ids is the machine that
+served — and a NULL first id is not a missing fact, because a hop onto a residency-off box is never asked at
+all, so such a row's whole wait belongs to its re-ask box. The live signal for the never-asked half stays
+`residency_wait_ms` being NULL on rows whose `server_id` is a residency-enabled machine. The measured cost of
+the half #531's correction cannot remove — a hold paid for a box the request never served — was 63 of 136 held
+rows and 3,209 s of 6,490 s of hold, 49 % of the window, on `router.example`'s 24 h read of 2026-12-05. Since #572 the
+movable part of that names itself on the row rather than by a join: `residency_declined_by` `award-elsewhere`
+counts the holds another box's grant ended and the seconds they cost, and the difference between the two counts
+is the part no release can reach — a hold that had already run its own length before the award went elsewhere,
+because #439 gives the slot back for the duration of a hold, `stand.open` ends the machine's reservation with
+the wait (`scheduler.py:_stand_owed`), and the caller's claim on the residency box therefore dies with the wait
+rather than with the request.
 
 ## Fairness over one warm machine
 
@@ -1080,6 +1099,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2, SPEC-P3
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
+- `tests/test_design_residency_award_release.py` — SPEC-H4, SPEC-F2
 - `tests/test_design_load_failure.py` — SPEC-R2
 - `tests/test_design_departure.py` — SPEC-R3
 - `tests/test_design_refusal_opacity.py` — SPEC-R4

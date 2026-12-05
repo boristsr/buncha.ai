@@ -2225,7 +2225,11 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `grace-elapsed`, `window-elapsed`, `cap-spent`, `price`, plus `hold-cap-reached`, which is not a
   refusal at the door but an ending: this caller was held for the whole of `conv_residency_hold_cap_s`
   and admitted because it had paid it (#473 item 2, which is also what lets
-  `scripts/queue_guard.py` read that ending instead of inferring it from the wait figure). The root
+  `scripts/queue_guard.py` read that ending instead of inferring it from the wait figure); and since
+  #572 `award-elsewhere`, the other ending the column now names — this caller was held by a machine the
+  fleet award moved it off, so its wait stopped at the instant another box granted it a slot. Both land
+  in `declines` because the bucket is read off the column rather than enumerated, and both still count in
+  `holds` and `wait_ms`: the waiting happened, and what these two names add is *why it stopped*. The root
   adds `servers`, the names of the
   machines
   consulted at all, because #438 measured the economics per box and a blended fleet figure would hide

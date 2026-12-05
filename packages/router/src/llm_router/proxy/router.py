@@ -85,6 +85,7 @@ from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import (
     EvictionDecision,
+    HOLD_DECLINED_AWARD_ELSEWHERE,
     HOLD_DECLINED_HOLD_CAP,
     ResidencyHold,
     residency_planner,
@@ -398,14 +399,14 @@ class HoldWait(NamedTuple):
     that abandoned a 300 s hold after 4 s spent 4 s, and the fleet's residency cost is the sum of
     those, not the sum of the ceilings.
 
-    `ended_by` names the reason the waiting stopped **when the waiting is what stopped it**, and that is
-    `hold-cap-reached` alone: this caller's own ceiling. A pair that freed — whatever reason the planner
-    gave for letting the caller through — and a caller that left are not declines of anything, and both
-    are legible in `waited_ms`. The ceiling is the one ending a reader cannot recover from
-    `residency_wait_ms` without guessing: on the live fleet 22 holds in 24 h ran to it with nothing
-    written on the row, so `scripts/queue_guard.py` SPEC-H1 inferred it from "wait >= 98 % of the cap" —
-    a threshold on the wrong clock, since the wait is measured from the first ask and the cap is what the
-    caller spent, so a slow event loop and a genuine ceiling read the same.
+    `ended_by` names the reason the waiting stopped **when the waiting is what stopped it**. Two endings
+    qualify, both ones a reader cannot recover from `residency_wait_ms` alone: `hold-cap-reached`, this
+    caller's own ceiling — on the live fleet 22 holds in 24 h ran to it with nothing written on the row, so
+    `scripts/queue_guard.py` SPEC-H1 inferred it from "wait >= 98 % of the cap", a threshold on the wrong
+    clock, since the wait is measured from the first ask and the cap is what the caller spent, so a slow
+    event loop and a genuine ceiling read the same — and since #572 `award-elsewhere`, where the fleet award
+    granted this caller a slot on a machine its hold was not about and the wait stopped there. A pair that
+    freed, and a caller that hung up, are not declines of anything, and both are legible in `waited_ms`.
 
     #446 considered writing the planner's release reason here, and does not: `residency_declined_by`
     answers "why was this caller not held", and a row that waited 5 s and then read `grace-elapsed` would
@@ -476,11 +477,29 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
     re-ask. A machine holding its next slot for this waiter has no other way to know when the release it
     is waiting for is due, and #400's rule is that a deadline — not a coincidence — is what re-runs a
     held dispatcher.
+
+    #572 adds the one release the re-ask can never find: `stand.granted_elsewhere_at`, set by a machine
+    that handed this waiter a slot while its stand binds a different box. SPEC-H4 says a hold belongs to the
+    machine that dispatches, so that grant is not a reason to keep paying — the pair being waited for will
+    not serve this request, and the seconds spent on it buy nothing. Measured on `router.example` 2026-12-04 that was
+    4,562 s of the day's 8,909 hold seconds, on 76 rows served on a box other than the one they waited for,
+    37 of which were never re-asked at all because the granting box runs no residency. `stand.wake` is the
+    same fact as a signal, so the caller leaves at the grant rather than at the next poll slice, and the slot
+    it was granted is not held idle while it finishes paying a wait it cannot use.
     """
     started = time.monotonic()
     bound_by: str | None = None
     waiters: int | None = None
     while True:
+        if stand is not None and stand.granted_elsewhere_at is not None:
+            # #572 (SPEC-H4): the fleet award handed this caller a slot on a box its hold was not about, so
+            # the pair it was waiting for will never serve it. Every other release here is the pair coming
+            # round; this one is the caller leaving, which is why it gets its own `ended_by` rather than
+            # reading as a short wait: the seconds below defended a machine this request then walked away
+            # from, and the row has to be able to say that. `residency_wait_ms` stays what was spent, so the
+            # figure is honest and the reason is on the row beside it.
+            return HoldWait(int((time.monotonic() - started) * 1000),
+                            HOLD_DECLINED_AWARD_ELSEWHERE, bound_by, waiters)
         hold = ask()
         if hold is None or not hold.wait_ms:
             # Only the ceiling is an ending this column reports. A release carries its own reason
@@ -501,7 +520,17 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
         pause_ms = min(_HOLD_POLL_MS, cap_ms - elapsed_ms)
         if stand is not None:
             stand.reask_at = time.monotonic() + pause_ms / 1000.0
-        await asyncio.sleep(pause_ms / 1000.0)
+        if stand is not None and stand.wake is not None:
+            # #572: sleep *or* wake. A grant on another box is a fact the scheduler knows the instant it
+            # happens, and the 250 ms slice exists (#441, #169) to make a caller responsive to releases it
+            # cannot otherwise see — a release it has been told about should not have to wait for the slice
+            # that was meant to discover it.
+            try:
+                await asyncio.wait_for(stand.wake.wait(), timeout=pause_ms / 1000.0)
+            except TimeoutError:
+                pass
+        else:
+            await asyncio.sleep(pause_ms / 1000.0)
 
 
 _HOLD_POLL_MS = 250  # disconnect granularity while held: responsive, and cheap next to a 300 s ceiling
@@ -3063,6 +3092,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # `residency_wait_ms`, the same spent-not-planned discipline the queue's wait follows.
                 ctx.residency_declined_by = hold.declined_by
                 ctx.residency_saved_ms = hold.saved_ms
+                # #572: this assignment is also what keeps a released hold from being mis-read on a row asked
+                # twice. If the first hold ended because the award moved the caller elsewhere, that reason is
+                # on the row until an ask of the granting box answers — and then that answer is the row's
+                # decline, because §11 says the descriptive columns describe the machine that answered last.
+                # Rows the award moved onto a box with residency off are never re-asked, so on those the
+                # release reason is the row's final verdict, which is exactly the population #572 measured.
                 # #532: the answer is written beside the machine it was given about. A request the fleet
                 # award moved is asked twice, `residency_wait_ms` adds the two waits together, and without
                 # these ids a row cannot say whether its seconds defended the box that served it or one it
@@ -3099,6 +3134,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # machine may reserve its next slot for this waiter, and since #531 it is the part
                         # of that ceiling this request has left, not the whole of it.
                         cap_at=time.monotonic() + cap_ms / 1000.0,
+                        # #572: the caller's own wake-up for the one release its re-ask can never see — a
+                        # slot granted on another machine. Created here because the caller owns the hold loop
+                        # that waits on it, and the scheduler only sets it.
+                        wake=asyncio.Event(),
                     )
 
                     def _reask() -> ResidencyHold | None:
@@ -3167,7 +3206,22 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # been freed, no probe has ended, nobody has arrived, and the waiter is the ladder's
                         # best candidate for a free slot.
                         stand.open = True
-                        stand.opened_at = time.monotonic()
+                        # #572: when the release was a grant on another machine, the slot existed from the
+                        # instant of that grant, so `queue_wait_ms` — measured from `opened_at` below — counts
+                        # the wait for the slot from then and not from whenever this loop woke. Otherwise the
+                        # two windows double-charge the tail of a hold the award had already ended.
+                        stand.opened_at = stand.granted_elsewhere_at or time.monotonic()
+                        if held.ended_by == HOLD_DECLINED_AWARD_ELSEWHERE:
+                            # The operator's side of the same fact: which box this caller was defending, and
+                            # what the released wait cost. The row carries the machine it left for (`server_id`)
+                            # and the machine it waited for (`residency_asked_server_id`); this line is what
+                            # makes the release greppable while it happens, which is how #572's population was
+                            # found in a ledger that could name both boxes but not the release.
+                            log.info("residency_hold_released_for_award",
+                                     held_server_id=asked.server.id, server=asked.server.name,
+                                     model=asked.model, residency_wait_ms=held.waited_ms,
+                                     residency_wait_bound=held.bound_by,
+                                     residency_pair_waiters=held.pair_waiters)
                         held_by = scheduler_registry.peek(asked.server.id)
                         if held_by is not None:
                             held_by.redispatch()
