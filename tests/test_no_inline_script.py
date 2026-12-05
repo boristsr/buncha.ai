@@ -64,8 +64,8 @@ from llm_router.settings_runtime import clear_runtime_setting, set_runtime_setti
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 # What the seeded accounts in this file get as a password: any value above the minimum works, and one
 # constant keeps `_seed` and the test that signs in as a seeded account honest about the same account.
 USER_PASS = "passw0rd123"

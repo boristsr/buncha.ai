@@ -2,7 +2,7 @@
 
 The router signs three cookies — `lr_session` (`auth/sessions.py`), `lr_csrf` (`auth/csrf.py`) and
 `lr_flash` (`auth/flash.py`). The flash one used to omit the `secure=` argument its two siblings
-pass, so a deployment with `LLM_ROUTER_COOKIE_SECURE=true` got a cookie sent over the wire that the
+pass, so a deployment with `BUNCHA_AI_COOKIE_SECURE=true` got a cookie sent over the wire that the
 other two would not have been. The flash payload is signed with the session secret and its text can
 quote what the router was just told (`admin/web.py` echoes an unsafe engine URL into it), so the flag
 is not decoration.

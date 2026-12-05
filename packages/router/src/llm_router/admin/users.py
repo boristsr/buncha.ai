@@ -360,7 +360,7 @@ async def pii_vault_status(
     row was written under, which is what an operator needs to answer "can I still find out who this
     was, and who has already looked" without decrypting anything — the reason this route is not the
     sensitive one. A 404 means no row: the vault was off when the account was deleted
-    (`LLM_ROUTER_PII_SECRET` unset or `deleted_account_pii_retention_days=0`), or the window has closed
+    (`BUNCHA_AI_PII_SECRET` unset or `deleted_account_pii_retention_days=0`), or the window has closed
     and the purge removed it. Those are different histories and the retention log tells them apart.
     """
     await _vault_user(db, user_id)
@@ -390,7 +390,7 @@ async def pii_vault_identity(
     because an attempt is a fact worth seeing).
 
     Refused: 404 for no row, and 409 when the row cannot be decrypted with this process's
-    `LLM_ROUTER_PII_SECRET` — a database restored from a backup taken under another secret (#287) is
+    `BUNCHA_AI_PII_SECRET` — a database restored from a backup taken under another secret (#287) is
     the realistic case. That refusal names the key id the row wants and the remedy, and returns nothing
     else: failing closed is the whole point, so a mismatched secret must not read as "no identity was
     kept" and must not become a 500.

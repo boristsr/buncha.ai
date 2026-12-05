@@ -94,11 +94,11 @@ restart.
 
 | Variable | Value |
 | --- | --- |
-| `LLM_ROUTER_SESSION_SECRET` | required, its own value |
-| `LLM_ROUTER_ENGINE_SECRET` | required, **a different value** |
-| `LLM_ROUTER_PUBLIC_URL` | `https://router.example.com` — scheme included, **no port** |
-| `LLM_ROUTER_COOKIE_SECURE` | `true` (the compose file already defaults it) |
-| `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | optional; blank is fine |
+| `BUNCHA_AI_SESSION_SECRET` | required, its own value |
+| `BUNCHA_AI_ENGINE_SECRET` | required, **a different value** |
+| `BUNCHA_AI_PUBLIC_URL` | `https://router.example.com` — scheme included, **no port** |
+| `BUNCHA_AI_COOKIE_SECURE` | `true` (the compose file already defaults it) |
+| `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | optional; blank is fine |
 
 Generate the two secrets and keep them somewhere that survives the host:
 
@@ -109,7 +109,7 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"   # twice
 They are **not** in the volume. A database restored without the `engine_secret` that wrote it reports its stored
 upstream keys as unreadable, and rotating `session_secret` signs every browser out.
 
-`LLM_ROUTER_PUBLIC_URL` is not decoration. It is what the router derives the tunnel URL from, so it is baked
+`BUNCHA_AI_PUBLIC_URL` is not decoration. It is what the router derives the tunnel URL from, so it is baked
 into the agent command on the Servers page and into the client snippets. A bare hostname, or a value still
 carrying `:8000`, produces commands that cannot connect while the panel itself looks healthy. Coolify's
 `${SERVICE_URL_ROUTER}` can supply it from the wildcard domain, and the Settings page edits it live — effective
@@ -124,7 +124,7 @@ generates a password and prints it **once**, in a block set off by rules so it i
     password: <the printed value>
   Log in now and change it. It is printed once here and is NOT
   written to the structured logs. To avoid this, set
-  LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.
+  BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.
 ```
 
 Sign in with `admin` and that password and change it. Coolify's *Logs* panel shows the current run only, so if
@@ -237,7 +237,7 @@ The short version, with the reasoning and the failure modes in [`deployment.md`]
    ```
 
    Write down three other things while you are there: `GET /admin/api/v1/config`, the two signing secrets
-   (`LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET`) from the service's Environment Variables — they
+   (`BUNCHA_AI_SESSION_SECRET`, `BUNCHA_AI_ENGINE_SECRET`) from the service's Environment Variables — they
    are **not in the volume** — and the revision the file carries:
 
    ```bash

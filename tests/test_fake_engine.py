@@ -53,8 +53,8 @@ from llm_router.proxy.discovery import discover_server
 from llm_router.routing.log_writer import flush_logs
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 # --------------------------------------------------------------------------- fixture helpers

@@ -26,8 +26,8 @@ uv sync                      # creates .venv and installs the workspace + dev gr
 Run the pieces you need from the repo root:
 
 ```bash
-cp .env.example .env                                          # set LLM_ROUTER_SESSION_SECRET and
-                                                              # LLM_ROUTER_ENGINE_SECRET (#247)
+cp .env.example .env                                          # set BUNCHA_AI_SESSION_SECRET and
+                                                              # BUNCHA_AI_ENGINE_SECRET (#247)
 uv run alembic -c packages/router/alembic.ini upgrade head    # create/upgrade the schema
 uv run llm-router                                             # dev router → http://:8000, IPv4 + IPv6
 uv run pytest                                                 # the whole suite (~9.5 min) — the gate
@@ -294,11 +294,11 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
 
 - **`conftest.py` sets the environment before the app is imported**: an isolated temp data dir
   (`/tmp/opencode/llm_router_tests/<checkout-slug>-<8-hex>`, one per checkout — override with
-  `LLM_ROUTER_TEST_DATA_DIR`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
+  `BUNCHA_AI_TEST_DATA_DIR`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
   a fixed secret key, disabled email deliverability, a short keep-alive, and `env_file` disabled so a
   developer's real `.env` cannot leak in. It also tombstones leftover active servers after each test
   so reused fixed names never collide. Tests read the bootstrap creds from
-  `os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_*"]`.
+  `os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_*"]`.
 - **One pytest session per data directory (#148).** conftest takes an exclusive `flock` on
   `.pytest.lock` inside that data dir and holds it for the process lifetime; a second concurrent run
   **on the same directory** exits immediately with `another pytest session is using …`. The directory
@@ -413,7 +413,7 @@ tables come from `settings_catalog.py`, and editing the generated half of them i
 own test catches.
 
 The checks are what make a template safe to hand to a model: a `{{ … }}` or `<code>` span must come
-back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain numbers must survive, a
+back exactly once, ticket numbers / route paths / `BUNCHA_AI_*` names / plain numbers must survive, a
 `title="…"` rewrite may not add markup the original did not have, and CJK is refused because translations
 are produced *from* the English source, never in place of it. A document adds layout: every fenced example
 comes back byte-for-byte in the same place and the heading spine keeps its count and levels, so a rewrite

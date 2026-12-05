@@ -40,8 +40,8 @@ from llm_router.models import User
 from llm_router.security import hash_password
 from llm_router.settings_runtime import reset_runtime_settings
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 TOGGLES = ("notify_enabled", "notify_status_enabled", "notify_spike_enabled", "notify_signup_enabled")
 # #251 split the card's old nested collapse in two: the tuning numbers joined the page-level Advanced

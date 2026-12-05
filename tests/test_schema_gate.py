@@ -361,7 +361,7 @@ def test_the_entrypoint_describes_the_gate_and_not_the_removed_create_all():
     assert "refuses to boot" in entrypoint, "the reason the migration step is still required"
     assert "docs/deployment.md" in entrypoint, "§6 is where the refusal and its fix are written up"
     assert "§9" not in entrypoint, "§9 is bare metal; migrations are §6"
-    assert "LLM_ROUTER_RUN_MIGRATIONS" in entrypoint
+    assert "BUNCHA_AI_RUN_MIGRATIONS" in entrypoint
     assert "upgrade head" in entrypoint
     assert entrypoint.startswith("#!/bin/sh")
     assert "\nset -e\n" in entrypoint

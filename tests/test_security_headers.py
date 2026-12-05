@@ -67,8 +67,8 @@ if str(REPO) not in sys.path:
 # asserted against the app too.
 from scripts.loadtest.secprobe import classify, headers_missing  # noqa: E402
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # One row per shape of response, so a surface that forgot the headers is named rather than averaged.
 # `store` is whether `cache-control: no-store` is required here.

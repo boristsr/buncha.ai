@@ -55,9 +55,9 @@ replacement and revoke the old row.
   no cookie at all and now counts against the failed-sign-in guard (#244), which slows further
   attempts against that username and caps attempts from that address — see `docs/security.md` §4.
   Logout deletes the cookie locally.
-- With `LLM_ROUTER_SESSION_SECRET` unset the router generates an ephemeral key per process
+- With `BUNCHA_AI_SESSION_SECRET` unset the router generates an ephemeral key per process
   (`config.py`, logged as `ephemeral_session_secret`). Every restart is then a rotation: no session
-  survives it. With no `LLM_ROUTER_ENGINE_SECRET` either, upstream keys are encrypted under a key
+  survives it. With no `BUNCHA_AI_ENGINE_SECRET` either, upstream keys are encrypted under a key
   derived from that ephemeral value, so they become unreadable at the next restart too
   (`engine_secret_unset`). Set both in production.
 
@@ -219,7 +219,7 @@ replacement and revoke the old row.
 | Tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token` — **its owner's only** (#243 A) — then restart the agent with the newly shown `docker_command`. An administrator cannot recover a lost tunnel token for someone else's server; the owner rotates it, or an admin revokes it so the agent stops connecting. |
 | Engine API key | Never shown again after it is set. Re-enter it on the server's settings form — **its owner's only** (#243 A): an administrator sees `stored` or `none set`, and can neither read, replace nor clear it. |
 | `session_secret` (#247) | Rotation procedure in `docs/security.md` §2. Changing it signs every browser out and kills CSRF tokens, and nothing else: stored engine keys are unaffected, because they are encrypted under `engine_secret`. To sign everyone out without changing the secret, raise the session epoch. |
-| `engine_secret` (#247) | Rotation needs the old value kept in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` until the re-encrypt counts show zero rows on the old key id. A key whose id is no longer accepted cannot be recovered — re-enter that server's engine API key. |
+| `engine_secret` (#247) | Rotation needs the old value kept in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS` until the re-encrypt counts show zero rows on the old key id. A key whose id is no longer accepted cannot be recovered — re-enter that server's engine API key. |
 | Session epoch | Not a secret, and not recoverable by design: `GET /admin/api/v1/session-epoch` reads it, `POST` raises it and signs every browser out. Client keys, admin tokens and tunnel agents are unaffected. |
 
 Two guards keep this from becoming a lockout: first-boot bootstrap always creates an admin

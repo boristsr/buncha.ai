@@ -1,6 +1,6 @@
 """Read-only restore preflight: what a backup file is, and whether this instance can take it (#287).
 
-A full database restore is one file operation — replace `$LLM_ROUTER_DATA_DIR/llm_router.db` — and
+A full database restore is one file operation — replace `$BUNCHA_AI_DATA_DIR/llm_router.db` — and
 `docs/deployment.md` §8 documents the steps around that copy: stop the router, swap the file, delete the
 stale `-wal`/`-shm` pair, align the engine secret, bring the schema forward before booting, then raise the
 session epoch. Three of those are *checkable*, and an operator can only check them after the swap if
@@ -56,7 +56,7 @@ SIDECAR_SUFFIXES = ("-wal", "-shm")
 
 # The variable a key id this box cannot read has to be added to (#247). Spelled out in the report because
 # it is the one action that makes a restored fleet readable without re-entering every engine key by hand.
-SECRET_VARIABLE = "LLM_ROUTER_ENGINE_SECRET_PREVIOUS"
+SECRET_VARIABLE = "BUNCHA_AI_ENGINE_SECRET_PREVIOUS"
 
 # What an operator needs to recognise *this* file: the row groups a restore takes back with it, and the
 # timestamp that says how far back it goes. Each entry is (reader's label, table, clause that means "still
@@ -388,7 +388,7 @@ def lines(report: PreflightReport) -> list[str]:
         out.extend(f"    ! {problem}" for problem in report.problems)
     else:
         out.append(f"  verdict: restorable as it stands - stop the router, replace {DB_NAME}, delete any "
-                   "-wal/-shm beside it, align LLM_ROUTER_ENGINE_SECRET if the ids above name another key, "
+                   "-wal/-shm beside it, align BUNCHA_AI_ENGINE_SECRET if the ids above name another key, "
                    "then start the router and raise the session epoch (§8)")
     out.append("  what a file restore rolls back: accounts, passwords, client keys, admin tokens, tunnel "
                "tokens, request history, pins, route-gap memory, and every row of a server's edit trail - "

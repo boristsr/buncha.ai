@@ -56,7 +56,7 @@
                     {% else %}
                       Set, but this router cannot read it: it sits on an encryption key that is no
                       longer in the environment. Type the value again, or put that key back
-                      in <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>.
+                      in <code>BUNCHA_AI_ENGINE_SECRET_PREVIOUS</code>.
                     {% endif %}
                   </div>
                 {% else %}
@@ -90,7 +90,7 @@
     restart, and is stored so it survives the next start. Each field shows its value from the environment
     file as the default; an edited field is an override and can be reset to that default individually, or
     all at once below. The <strong>?</strong> beside every setting names its settings key and the
-    <code>LLM_ROUTER_*</code> variable that seeds it. Secrets and boot-only options (secret key, data dir,
+    <code>BUNCHA_AI_*</code> variable that seeds it. Secrets and boot-only options (secret key, data dir,
     host and port, bootstrap credentials) are not editable here.
   {% endtrans %}</p>
 
@@ -274,8 +274,8 @@
       <p class="muted">{% trans trimmed %}
         Each server's engine API key is stored encrypted, and the table below says which key encrypted it.
         The two secrets are environment-only and are never shown or edited on this page:
-        <code>LLM_ROUTER_SESSION_SECRET</code> signs browser sessions, <code>LLM_ROUTER_ENGINE_SECRET</code>
-        encrypts those stored keys, and <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code> lists retired engine
+        <code>BUNCHA_AI_SESSION_SECRET</code> signs browser sessions, <code>BUNCHA_AI_ENGINE_SECRET</code>
+        encrypts those stored keys, and <code>BUNCHA_AI_ENGINE_SECRET_PREVIOUS</code> lists retired engine
         keys that are still accepted for decryption. Rotating the engine secret is therefore a procedure:
         put the new value in the environment, keep the old one in that list, restart, then re-encrypt below.
         Drop a retired key only once its row count reaches zero — a row on a dropped key cannot be read, and
@@ -287,7 +287,7 @@
             <tr>
               <th title="{% trans trimmed %}The fingerprint of an engine-key version — not a secret. It identifies which key a server's stored engine credential was encrypted under.{% endtrans %}">{% trans %}Key id{% endtrans %}</th>
               <th title="{% trans trimmed %}How many server engine credentials are still encrypted under that version. A version can leave the environment only once this reaches zero: a row left on a dropped key cannot be decrypted, and its server answers `server_misconfigured` until the engine key is re-entered.{% endtrans %}">{% trans %}Stored keys{% endtrans %}</th>
-              <th title="{% trans trimmed %}Whether this version can still decrypt, and whether it is the one new credentials are written under. &#8220;unreadable&#8221; means its secret is no longer in the environment — re-enter those servers' engine keys, or put the retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+              <th title="{% trans trimmed %}Whether this version can still decrypt, and whether it is the one new credentials are written under. &#8220;unreadable&#8221; means its secret is no longer in the environment — re-enter those servers' engine keys, or put the retired version back in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS`.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
             </tr>
           </thead>
           <tbody>
@@ -298,7 +298,7 @@
                 <td>
                   {% if not k.accepted %}
                     <span class="tag tag-danger">{% trans %}unreadable{% endtrans %}</span> {% trans trimmed %}re-enter that server's engine key, or restore
-                    this key in <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>{% endtrans %}
+                    this key in <code>BUNCHA_AI_ENGINE_SECRET_PREVIOUS</code>{% endtrans %}
                   {% elif k.active %}
                     <span class="tag">{% trans %}active{% endtrans %}</span> {% trans %}the key new servers are encrypted under{% endtrans %}
                   {% else %}
@@ -336,8 +336,8 @@
         <strong>session epoch</strong> — currently
         <code>{{ epoch }}</code>. Signing everyone out raises that number, which refuses every
         cookie browsers hold, including ones signed by a secret this router still accepts. Use it after
-        rotating <code>LLM_ROUTER_SESSION_SECRET</code>, after a leaked admin password, or after
-        restoring an old database. <code>LLM_ROUTER_SESSION_EPOCH</code> does the same thing at startup:
+        rotating <code>BUNCHA_AI_SESSION_SECRET</code>, after a leaked admin password, or after
+        restoring an old database. <code>BUNCHA_AI_SESSION_EPOCH</code> does the same thing at startup:
         put a new value there and restart, and the boot applies it once.{% endtrans %}
       </p>
       <p class="muted">{% trans trimmed %}

@@ -118,8 +118,8 @@ curl -s -b jar -X POST "$BASE/admin/api/v1/tokens" \
 #     "expires_at":"...","expired":false,"token":"<shown ONCE>"}
 ```
 
-The bootstrap admin is created on first boot from `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME`
-/ `LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD`, or an `admin:` block in `data/config.yaml`. If
+The bootstrap admin is created on first boot from `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME`
+/ `BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD`, or an `admin:` block in `data/config.yaml`. If
 neither is set, a password is generated and printed once to the console.
 
 `POST /tokens` fields: `name` (label), optional `expires_in_days` (1–3650; omit for a
@@ -1321,7 +1321,7 @@ answers `restore_skipped` — see §6a)
 - `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode (both its `provider` shape
   and OpenCode 2's `providers`/`package`/`settings` shape), Codex, Claude Code, Open WebUI and a
   generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
-  snippets reference the key only as `$LLM_ROUTER_API_KEY`, never the secret. `?include_params=1`
+  snippets reference the key only as `$BUNCHA_AI_API_KEY`, never the secret. `?include_params=1`
   (#151) also embeds the baked model's pinned generation params (#150 store) where the tool
   carries per-model options — OpenCode `models.<id>.options`, Codex `model_max_output_tokens` /
   `model_reasoning_effort` (other params as a comment, since unknown config.toml keys break
@@ -1693,12 +1693,12 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   what explains a vanished shared server to the people left routing against nothing.
 - **`GET /users/{id}/pii-vault` — whether a deleted account's identity is still held (#293).**
   `404` when there is no row — the vault was off when the account was deleted
-  (`LLM_ROUTER_PII_SECRET` unset or `deleted_account_pii_retention_days=0`), or the retention window
+  (`BUNCHA_AI_PII_SECRET` unset or `deleted_account_pii_retention_days=0`), or the retention window
   closed and the purge removed it. Otherwise `{created_at, expires_at, retention_days, ceiling_days,
   held, hold_reason, hold_by, held_at, read_count, last_read_at, key_ref, readable}`. **No identity in
   the answer**: this is what an operator reads to decide whether to decrypt at all. `expires_at` is
   `null` while the row is held, because a date the purge will ignore would be a lie about when the
-  data goes away, and `readable` says whether *this* process's `LLM_ROUTER_PII_SECRET` can read it —
+  data goes away, and `readable` says whether *this* process's `BUNCHA_AI_PII_SECRET` can read it —
   the fact a database restore under another secret changes (§8's runbook). `key_ref` is a key *id*,
   not a secret: it is what to look for in the environment.
 - **`GET /users/{id}/pii-vault/identity?reason=…` — the decrypted identity, and the router's only
@@ -1710,7 +1710,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   row says who an account was, not what it asked for. `addresses` is capped at the 20 most recent
   source addresses. `404` for no row; `409` when the row cannot be decrypted with the secret in force
   here, naming the key id it wants and the remedy rather than reading a key mismatch as "nothing was
-  kept" — a restore from a backup taken under another `LLM_ROUTER_PII_SECRET` is the realistic case,
+  kept" — a restore from a backup taken under another `BUNCHA_AI_PII_SECRET` is the realistic case,
   and it fails closed.
 - **`POST /users/{id}/pii-vault/hold` `{reason}` / `DELETE …/hold` — keeping one subject past the
   window (#293).** A hold exists so an open incident does not have to raise
@@ -1823,7 +1823,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
   `notify_servers` allow-list — empty = every server) and `notify_gotify_priority` (0 quiet .. 10 loud).
   Gotify's endpoint pair (#111) is runtime-editable here too, which is what #325 added: `notify_gotify_url`
-  and `notify_gotify_token`, each defaulting to `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN`, so an
+  and `notify_gotify_token`, each defaulting to `BUNCHA_AI_NOTIFY_GOTIFY_URL` / `_TOKEN`, so an
   environment-configured deployment behaves as before while pointing alerts at another server no longer
   needs a restart. The provider is always on the bus and skips an event with one named line while either
   half is empty. The token is the credential described above — encrypted in, masked out, never exported,
@@ -1880,7 +1880,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   returned, and no secret is ever accepted on this surface.
   - `active` — already on the key new servers are written under.
   - `accepted` — this router can still decrypt those rows (current secret, or one still listed in
-    `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`, or the pre-#247 session-secret derivation).
+    `BUNCHA_AI_ENGINE_SECRET_PREVIOUS`, or the pre-#247 session-secret derivation).
   - `pending` — readable rows sitting on another accepted key, i.e. what the drain can move.
   - `unreadable_rows` — rows naming a key that is gone. These are **not** pending: there is no
     plaintext left to re-encrypt, so the fix is re-entering that server's engine API key or restoring
@@ -1890,7 +1890,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 - `POST /engine-keys/re-encrypt` → `{active_key_id, rewritten, remaining, unreadable_rows,
   unreadable_key_ids}`. Rewrites stored credentials onto the active key, in bounded batches
   (`rewritten` is the total across passes). Rows on an unreadable key are left byte-for-byte alone.
-  The same drain also runs at startup and every `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S`, so the
+  The same drain also runs at startup and every `BUNCHA_AI_ENGINE_KEY_MIGRATE_INTERVAL_S`, so the
   upgrade itself decouples pre-split rows from the session secret.
 - A server whose stored key cannot be read answers `/v1` requests with `500 server_misconfigured`
   naming that server and the remedy, logs `decrypt_failed` with the server and key fingerprint, and is
@@ -1907,7 +1907,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   old secret kept accepted). **Browsers only**: client keys, admin API tokens and tunnel agent
   connections are separate credentials and keep working — including the bearer token that made this
   call, so a script can confirm its own effect.
-- Startup honours `LLM_ROUTER_SESSION_EPOCH`: a value different from the one last applied bumps the
+- Startup honours `BUNCHA_AI_SESSION_EPOCH`: a value different from the one last applied bumps the
   epoch, so a one-step rotation signs everyone out. An unchanged environment is a no-op.
 - Use it after a leaked admin password or a restored database, where rotating a secret is either
   unnecessary or already done. The Settings page exposes the same action, and the epoch lives in its
@@ -2732,7 +2732,7 @@ needs telling to nobody.
 
 This is the **differential** restore, and it is not a backup: it writes configuration and touches no
 history, no user, no key. When the database itself is the thing to recover, that is a file restore —
-replacing `$LLM_ROUTER_DATA_DIR/llm_router.db` — and `docs/deployment.md` §8 is the runbook for it,
+replacing `$BUNCHA_AI_DATA_DIR/llm_router.db` — and `docs/deployment.md` §8 is the runbook for it,
 including `llm-router restore-preflight <backup.db>` (#287), the read-only check that says beforehand
 whether the backup's schema is behind this build and whether this environment can read the engine keys
 inside it.

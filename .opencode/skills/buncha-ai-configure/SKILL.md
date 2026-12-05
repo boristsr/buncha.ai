@@ -187,7 +187,7 @@ test call) are identical.
 ## MCP alternative (agent-native)
 
 If your harness has the router's MCP tools registered (`uv run llm-router-mcp`, configured with
-`LLM_ROUTER_BASE_URL` + `LLM_ROUTER_ADMIN_TOKEN`), the same flow is a few tool calls — no curl:
+`BUNCHA_AI_BASE_URL` + `BUNCHA_AI_ADMIN_TOKEN`), the same flow is a few tool calls — no curl:
 
 1. `create_server(name="gpu1", connect_mode="tunnel", max_concurrent=4)` → capture the shown-once
    `tunnel_token` + `docker_command`.

@@ -40,24 +40,24 @@ one more to guard itself:
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `LLM_ROUTER_BASE_URL` | Router instance to talk to | `http://localhost:8000` |
-| `LLM_ROUTER_ADMIN_TOKEN` | An admin API token (see [admin-api.md](admin-api.md#2-authentication)) | — (required) |
-| `LLM_ROUTER_MCP_AUTH_TOKEN` | **Inbound** credential: the bearer token every HTTP client must present (#272) | — (required for `streamable-http` / `sse`, unused for stdio) |
-| `LLM_ROUTER_MCP_ALLOWED_HOSTS` | Host/Origin allow-list — comma-separated, e.g. `router.example:8081`. Required when `--host` is `0.0.0.0`, `::` **or empty**, because a wildcard bind cannot be Host-checked without knowing which names serve the port. An empty `--host` is a wildcard, not a shortcut for the loopback default: uvicorn binds it to `0.0.0.0` (#383) | loopback names, or the bound address |
+| `BUNCHA_AI_BASE_URL` | Router instance to talk to | `http://localhost:8000` |
+| `BUNCHA_AI_ADMIN_TOKEN` | An admin API token (see [admin-api.md](admin-api.md#2-authentication)) | — (required) |
+| `BUNCHA_AI_MCP_AUTH_TOKEN` | **Inbound** credential: the bearer token every HTTP client must present (#272) | — (required for `streamable-http` / `sse`, unused for stdio) |
+| `BUNCHA_AI_MCP_ALLOWED_HOSTS` | Host/Origin allow-list — comma-separated, e.g. `router.example:8081`. Required when `--host` is `0.0.0.0`, `::` **or empty**, because a wildcard bind cannot be Host-checked without knowing which names serve the port. An empty `--host` is a wildcard, not a shortcut for the loopback default: uvicorn binds it to `0.0.0.0` (#383) | loopback names, or the bound address |
 
 **The trust model in one sentence: stdio trusts the local harness that spawned the process (it can
 already read the environment, so the admin token is in the same place); the HTTP transports
-authenticate their caller and refuse to start without `LLM_ROUTER_MCP_AUTH_TOKEN` (#272).** This
+authenticate their caller and refuse to start without `BUNCHA_AI_MCP_AUTH_TOKEN` (#272).** This
 matters because every tool is an admin-API call and two of them — `create_server` and
 `regenerate_token` — return shown-once tunnel tokens: an unauthenticated MCP port used to hand any
 local process, and anyone who could reach a `0.0.0.0` bind, the operator's powers.
 
 ```bash
-export LLM_ROUTER_ADMIN_TOKEN=lr-admin-…      # mint one per admin-api.md
+export BUNCHA_AI_ADMIN_TOKEN=lr-admin-…      # mint one per admin-api.md
 uv run llm-router-mcp                          # stdio (default) — no inbound credential
-export LLM_ROUTER_MCP_AUTH_TOKEN=$(openssl rand -hex 24)   # what clients send back
+export BUNCHA_AI_MCP_AUTH_TOKEN=$(openssl rand -hex 24)   # what clients send back
 uv run llm-router-mcp --transport streamable-http --port 8081      # HTTP; endpoint /mcp
-LLM_ROUTER_MCP_ALLOWED_HOSTS=router.example:8081 \
+BUNCHA_AI_MCP_ALLOWED_HOSTS=router.example:8081 \
   uv run llm-router-mcp --transport sse --host 0.0.0.0 --port 8081  # SSE, reachable from the network
 ```
 
@@ -70,7 +70,7 @@ bind string is literally `127.0.0.1`, `localhost` or `::1` — every other bind,
 used to answer any `Host` and any `Origin`. `http_guard.py` therefore passes `transport_security`
 explicitly, so a foreign `Host` is 421 whatever was bound, and wraps the app in the bearer check.
 A remote bind prints one line naming that the endpoint is reachable from the network and which hosts
-are accepted. `:*` in `LLM_ROUTER_MCP_ALLOWED_HOSTS` is not the way to operate one: the SDK matches a
+are accepted. `:*` in `BUNCHA_AI_MCP_ALLOWED_HOSTS` is not the way to operate one: the SDK matches a
 wildcard-port pattern by *prefix* (`transport_security.py:60-67`), so `:*` accepts only a `Host` whose
 value starts with a colon and answers 421 to every real name a client sends — useless, rather than the
 permissive opt-out this page used to call it (#383 measured it against the installed SDK). Write the
@@ -90,8 +90,8 @@ names.
       "command": "uv",
       "args": ["--directory", "/path/to/llm_router_next", "run", "llm-router-mcp"],
       "env": {
-        "LLM_ROUTER_BASE_URL": "http://localhost:8000",
-        "LLM_ROUTER_ADMIN_TOKEN": "lr-admin-…"
+        "BUNCHA_AI_BASE_URL": "http://localhost:8000",
+        "BUNCHA_AI_ADMIN_TOKEN": "lr-admin-…"
       }
     }
   }
@@ -101,10 +101,10 @@ names.
 ### Streamable HTTP (remote agent harness)
 
 ```bash
-LLM_ROUTER_ADMIN_TOKEN=lr-admin-… LLM_ROUTER_MCP_AUTH_TOKEN=…random… \
+BUNCHA_AI_ADMIN_TOKEN=lr-admin-… BUNCHA_AI_MCP_AUTH_TOKEN=…random… \
   uv run llm-router-mcp --transport streamable-http --port 8081
 # MCP endpoint: http://127.0.0.1:8081/mcp
-# Clients must send: Authorization: Bearer $LLM_ROUTER_MCP_AUTH_TOKEN
+# Clients must send: Authorization: Bearer $BUNCHA_AI_MCP_AUTH_TOKEN
 ```
 
 Mint the inbound token yourself (e.g. `openssl rand -hex 24`) and keep it separate from the admin
@@ -125,8 +125,8 @@ Local (stdio) — OpenCode spawns the MCP server itself:
       "type": "local",
       "command": ["uv", "run", "--directory", "/path/to/llm_router_next", "llm-router-mcp"],
       "environment": {
-        "LLM_ROUTER_BASE_URL": "http://localhost:8000",
-        "LLM_ROUTER_ADMIN_TOKEN": "lr-admin-…"
+        "BUNCHA_AI_BASE_URL": "http://localhost:8000",
+        "BUNCHA_AI_ADMIN_TOKEN": "lr-admin-…"
       }
     }
   }
@@ -142,7 +142,7 @@ bearer token the server demands (#272) goes in `headers`:
     "buncha-ai": {
       "type": "remote",
       "url": "http://127.0.0.1:8081/mcp",
-      "headers": { "Authorization": "Bearer {env:LLM_ROUTER_MCP_AUTH_TOKEN}" }
+      "headers": { "Authorization": "Bearer {env:BUNCHA_AI_MCP_AUTH_TOKEN}" }
     }
   }
 }
@@ -182,7 +182,7 @@ runbook for the full flow lives at
 | `apply_model_params_to_server(server_id, model)` | Write one row's defaults into **every other model row on that server** — one call, whole machine, and the widest thing this group does. Only tombstoned rows are skipped, so a model the server's availability mode currently blocks is overwritten too, and because the text is written as it stands, applying from a row that stores nothing **clears the defaults of the entire machine**. Check the source first, then read the answer rather than trusting the call: `{model, server_id, updated}`, where `updated: 0` means this was the server's only row. On a server you do not own this overwrites somebody else's whole fleet of models at once, which is recorded as one line naming the models that moved, and announced (#243 D). |
 | `list_client_keys(deleted="active")` | The client keys (`sk-lr-…`) this account owns — **all** of them for an admin — and **no secret**: `key_prefix` is the only fragment the API ever exposes, enough to recognise a key a client holds, never enough to use one. Rows carry `id`, `name`, `key_prefix`, `priority`, `privacy_mode`, `created_at`, `revoked_at` and `last_used_at`, where `last_used_at: null` means the key has *never* authenticated a `/v1` request (derived from the newest request-log row, no column on the hot path) — the orphaned credential's own tell. Revoked keys stay listed with `revoked_at` rather than vanishing, because the point of the list is auditing what is live. `deleted` is `active` \| `deleted` \| `all`; the tool defaults to `active` while the REST route defaults to `all`, so `curl` on the same URL answers a superset. |
 | `create_client_key(name, priority="medium", privacy_mode=false)` | Mint a client key for the OpenAI-compatible `/v1` proxy — **`key` is shown once, ever**. Stored as SHA-256, so it cannot be re-read: `list_client_keys` gives a prefix, `client_key_snippets` references the key without printing it, and a lost key is revoked and replaced. The key belongs to the account holding this credential (an admin's mint lands on the admin, not on somebody else) and reaches what that account owns or has been shared, per request (#206). `priority` (`low` \| `medium` \| `high`) is a **queue tier**: a request's `x-priority` orders it *inside* its credential's tier and can never lift it above that tier (#402) — nine dispatch levels from the two halves — and a higher tier never preempts a running request. `anonymous`, the fourth enum member, is refused `422`: it is the tier a *credentialless* request queues on (#208), so minting it buys the keyless queue position the credential exists to avoid. `privacy_mode=true` confines the key to servers its own owner runs. Neither is updatable later, so a mistake is a new key. A deactivated account gets `403` (#292) — its keys already refuse inference, so minting would only produce a credential that cannot work. **Revoke what you mint:** #338's 140,742 ledger rows in one hour were minted by a throwaway key and left alive. |
-| `client_key_snippets(key_id, base_url=None, model=None, include_params=false, include_models=false)` | Ready-to-paste client configs for one key (#123): OpenCode v1 and v2, Codex CLI, Claude Code, Open WebUI and a generic OpenAI-compatible block — `{key_id, key_name, key_prefix, revoked, base_url, tools}`, `tools` being `[{id, label, note, snippet}]`. Read-only and safe long after the reveal, because every snippet names the key only through `LLM_ROUTER_API_KEY`; a **revoked** key still renders them, flagged `revoked: true`, and they will not authenticate. `base_url` replaces the base clients call `/v1` on — without it the router falls back to its `public_url` setting, then this request's host, then localhost, which on a remote deployment is a snippet pointing at the wrong machine; a non-absolute or non-http(s) value is `422`, not used as typed. `model` bakes a concrete `<server>/<model>` id in instead of the `MODEL_ID` placeholder, and `include_params` embeds that model's pinned generation defaults (#150) in the three renderings with per-model options. `include_models` writes **every id this key can address** into OpenCode's `models` block (#350) — the one that saves an agent hand-writing a provider block, since OpenCode discovers nothing for a custom OpenAI-compatible provider and that block is all its picker can offer, with the router's own capability verdict (#64) as its flags. Catalog and pins resolve from the **key's** row, not the caller's, so an admin browsing another account's key sees what *that key* routes to. A bare model id or a profile id renders plain snippets **with no note that nothing was injected** — check the output. Another account's key is `404` to a normal account. |
+| `client_key_snippets(key_id, base_url=None, model=None, include_params=false, include_models=false)` | Ready-to-paste client configs for one key (#123): OpenCode v1 and v2, Codex CLI, Claude Code, Open WebUI and a generic OpenAI-compatible block — `{key_id, key_name, key_prefix, revoked, base_url, tools}`, `tools` being `[{id, label, note, snippet}]`. Read-only and safe long after the reveal, because every snippet names the key only through `BUNCHA_AI_API_KEY`; a **revoked** key still renders them, flagged `revoked: true`, and they will not authenticate. `base_url` replaces the base clients call `/v1` on — without it the router falls back to its `public_url` setting, then this request's host, then localhost, which on a remote deployment is a snippet pointing at the wrong machine; a non-absolute or non-http(s) value is `422`, not used as typed. `model` bakes a concrete `<server>/<model>` id in instead of the `MODEL_ID` placeholder, and `include_params` embeds that model's pinned generation defaults (#150) in the three renderings with per-model options. `include_models` writes **every id this key can address** into OpenCode's `models` block (#350) — the one that saves an agent hand-writing a provider block, since OpenCode discovers nothing for a custom OpenAI-compatible provider and that block is all its picker can offer, with the router's own capability verdict (#64) as its flags. Catalog and pins resolve from the **key's** row, not the caller's, so an admin browsing another account's key sees what *that key* routes to. A bare model id or a profile id renders plain snippets **with no note that nothing was injected** — check the output. Another account's key is `404` to a normal account. |
 | `revoke_client_key(key_id)` | Stop a client key authenticating against `/v1` — the only way to retire one, and the reason `create_client_key` is safe to offer. Takes effect on the **next call**: the route flushes the router's key cache, so this is not "ages out of the lookup cache shortly". A revocation rather than a deletion — the row survives with `revoked_at`, request history keeps its attribution, the key stays visible in `list_client_keys`, and re-running it is a `204` no-op. Owner-**or**-admin, which is deliberately wider than pricing (#243): cutting off a runaway client spends nobody's money (#338). Someone else's key answers `404` to a normal account, exactly as an unknown id does, because this API hides objects that are not theirs rather than confirming they exist. |
 | `list_virtual_profiles()` | The pools this account may use — its own first, then those shared to it — each row `{id, name, public_id, strategy, entries, owner, share_scope}`. A pool is an **ordered list of concrete model ids plus a strategy**, and clients address it as `<owner>/<name>`: `public_id` is what someone's client config sends to `/v1`, `id` is what the three write tools take, and the two are not interchangeable, so read the row with both. Routing reads these rows on every request, so an edit is live on the next call — which also means a bad edit is. **This read has no admin branch**: an administrator is answered its own pools and those shared to it, exactly like any other account, so another account's unshared pool is absent here and `404`s on `get_virtual_profile` — yet `update_virtual_profile` / `delete_virtual_profile` on that same id are legitimate administrator acts. Tombstoned pools are listed to nobody. |
 | `get_virtual_profile(profile_id)` | One pool, for a caller who may **use** it: owner, named grantee, or anyone when `share_scope: all`. The check is the same accessibility test routing applies, so this read covers precisely the accounts that could send `<owner>/<name>` to `/v1`. Unknown id, no claim, or a tombstone all answer `404` — and that 404 means *"you may not use this"*, not "this does not exist": an administrator who cannot read a pool may still edit or delete it by id, where the write routes answer `403` rather than `404`. |
@@ -294,7 +294,7 @@ what the page renders, `copy` across two servers and its self-copy `400`, `apply
 up side by side: the same admin, the same foreign row, the same address, where a **default** is written
 (#150) and a **price** is refused `403` (#243). The key tools (#430) are checked end to end on the
 credential's whole life: the mint returns a secret that **no later call repeats** (the listing has no
-`key`, the snippets reference it only as `LLM_ROUTER_API_KEY`), and the same secret authenticates
+`key`, the snippets reference it only as `BUNCHA_AI_API_KEY`), and the same secret authenticates
 `GET /v1/models` before `revoke_client_key` and is answered `401` after it — which is the cache flush,
 not a claim. Also pinned: the queue tiers, `anonymous` refused `422` with **nothing minted**,
 `privacy_mode` and `last_used_at` as reported, a normal account answering only its own keys and met with

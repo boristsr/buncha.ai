@@ -2,7 +2,7 @@
 
 Adds ``sessionepoch``: one row holding the epoch that rides inside every session cookie. Bumping it
 invalidates every browser session at once — including cookies still signed by a secret this process
-accepts, which is the half of a ``LLM_ROUTER_SESSION_SECRET`` rotation that a kept-accepted old
+accepts, which is the half of a ``BUNCHA_AI_SESSION_SECRET`` rotation that a kept-accepted old
 secret would otherwise leave alive.
 
 It is a table rather than a ``Setting`` row because ``reset_runtime_settings()`` deletes every

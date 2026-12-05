@@ -21,8 +21,8 @@ from llm_router.main import app
 from llm_router.models import ConnectMode, Server
 from llm_router.proxy.transport import build_client
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 # An unused port: discovery probes it and fails fast, with no cross-talk to a real engine.
 DEAD_ENGINE = "http://127.0.0.1:59999"
 

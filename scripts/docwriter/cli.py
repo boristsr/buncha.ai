@@ -32,7 +32,7 @@ and the string reopens as ``drift`` (#460).
 
 Auth and connection settings follow the same convention as ``scripts.loadtest``: ``--base-url``,
 ``--api-key``, ``--key-file``, or ``DOCWRITER_BASE_URL`` / ``DOCWRITER_API_KEY`` / ``DOCWRITER_MODEL``
-(``LLM_ROUTER_*`` equivalents are read too). The default endpoint is the maintainer's Gemma 4 router, not
+(``BUNCHA_AI_*`` equivalents are read too). The default endpoint is the maintainer's Gemma 4 router, not
 this checkout's: the copy pass runs while the instance under test is being restarted.
 """
 from __future__ import annotations
@@ -89,10 +89,10 @@ Completer = Callable[..., str]
 
 
 def _setting(*names: str) -> str | None:
-    """The first of these environment variables that is set — ``DOCWRITER_*`` ahead of ``LLM_ROUTER_*``.
+    """The first of these environment variables that is set — ``DOCWRITER_*`` ahead of ``BUNCHA_AI_*``.
 
     The tool talks to whatever router the caller names, which is usually not the instance this checkout
-    builds, so ``DOCWRITER_*`` is the name that describes the tool and comes first; ``LLM_ROUTER_*`` is
+    builds, so ``DOCWRITER_*`` is the name that describes the tool and comes first; ``BUNCHA_AI_*`` is
     still read so an existing shell setup keeps working unchanged.
     """
     for name in names:
@@ -964,13 +964,13 @@ def build_parser() -> argparse.ArgumentParser:
                          help="print only the rewritten text on stdout; the report goes to stderr, and "
                               "nothing is written to the file the text came from")
     rewrite.add_argument("--model",
-                         default=_setting("DOCWRITER_MODEL", "LLM_ROUTER_DOCWRITER_MODEL") or DEFAULT_MODEL,
+                         default=_setting("DOCWRITER_MODEL", "BUNCHA_AI_DOCWRITER_MODEL") or DEFAULT_MODEL,
                          help=f"model id, or {DEFAULT_MODEL} to take the endpoint's first Gemma")
-    rewrite.add_argument("--base-url", default=_setting("DOCWRITER_BASE_URL", "LLM_ROUTER_BASE_URL")
+    rewrite.add_argument("--base-url", default=_setting("DOCWRITER_BASE_URL", "BUNCHA_AI_BASE_URL")
                          or DEFAULT_BASE_URL,
                          help=f"the OpenAI-compatible endpoint to call (default: {DEFAULT_BASE_URL}; "
                               "the /v1 suffix is optional)")
-    rewrite.add_argument("--api-key", default=_setting("DOCWRITER_API_KEY", "LLM_ROUTER_API_KEY"),
+    rewrite.add_argument("--api-key", default=_setting("DOCWRITER_API_KEY", "BUNCHA_AI_API_KEY"),
                          help="client key for that endpoint")
     rewrite.add_argument("--key-file", help="read the client key from this file (avoids shell history); "
                                            "also read from DOCWRITER_KEY_FILE")

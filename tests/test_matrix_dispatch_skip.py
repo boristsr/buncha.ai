@@ -98,7 +98,7 @@ from llm_router.routing.log_writer import flush_logs
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 # The route under test, and the two others these tests send. `completions` is #103's warm-gate path with
 # no capability door in front of it; embeddings deliberately stays unmounted here so the #64 door probe
 # cannot answer before the walk (#64 has no door for `completions`).

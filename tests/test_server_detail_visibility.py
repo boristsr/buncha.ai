@@ -61,8 +61,8 @@ from llm_router.routing.scheduler import scheduler_registry
 from llm_router.routing.startability import START_LOADABLE, START_RESIDENT
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 OWNER_ONLY = (
     # #489 took `owner` off this list: a grantee reads the username of the account that shares a

@@ -18,8 +18,8 @@ from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import ConnectMode, NodeType, Server, ServerUser, ShareScope, User
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:59999"
 
 

@@ -12,7 +12,7 @@ remainder pending — readable while the old key is still accepted.
 
 The same pass reports the fleet's key distribution (`key_usage`), which is what makes "can I drop
 the old secret yet?" a question with an answer: an accepted key may be removed from
-`LLM_ROUTER_ENGINE_SECRET_PREVIOUS` only when the rows on its id reach zero. Rows naming a key
+`BUNCHA_AI_ENGINE_SECRET_PREVIOUS` only when the rows on its id reach zero. Rows naming a key
 this process cannot read are counted separately and never rewritten — there is no plaintext left
 to re-encrypt, so the only fixes are re-entering the key or restoring the old secret.
 

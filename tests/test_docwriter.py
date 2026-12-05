@@ -47,7 +47,7 @@ Headings are not prose.
 code fence content
 ```
 
-The router reads its configuration from environment variables prefixed ``LLM_ROUTER_``, and every
+The router reads its configuration from environment variables prefixed ``BUNCHA_AI_``, and every
 value has a default so a bare ``llm-router`` start works. ``queue_wait_timeout_s`` bounds how long a
 request waits for a free slot before the router answers 504.
 
@@ -142,9 +142,9 @@ def test_the_length_limit_is_enforced_before_a_rewrite_is_shown():
 
 
 def test_markup_characters_and_cjk_are_both_refused():
-    original = "The router reads LLM_ROUTER_PORT."
-    assert any("markup characters" in f for f in check(original, 'The router reads LLM_ROUTER_PORT as <b>text</b>.'))
-    assert any("non-English" in f for f in check(original, "路由器读取 LLM_ROUTER_PORT."))
+    original = "The router reads BUNCHA_AI_PORT."
+    assert any("markup characters" in f for f in check(original, 'The router reads BUNCHA_AI_PORT as <b>text</b>.'))
+    assert any("non-English" in f for f in check(original, "路由器读取 BUNCHA_AI_PORT."))
 
 
 def test_markup_the_source_already_had_is_not_reported_as_added():
@@ -300,7 +300,7 @@ def test_markdown_paragraphs_carry_their_heading(tmp_path):
     _write(tmp_path, "deployment.md", DOC)
     found = nodes.extract(tmp_path / "deployment.md", tmp_path)
     texts = [n.text for n in found]
-    assert any("LLM_ROUTER_" in t for t in texts)
+    assert any("BUNCHA_AI_" in t for t in texts)
     assert any("queue_wait_timeout_s" in t for t in texts)
     assert all(n.note == "Deployment" for n in found)
     assert all("code fence content" not in n.text for n in found), "fenced code is not prose"
@@ -312,7 +312,7 @@ def test_replace_touches_only_the_node_and_rewraps_markdown(tmp_path):
     path = _write(tmp_path, "deployment.md", DOC)
     source = path.read_text(encoding="utf-8")
     node = next(n for n in nodes.extract(path, tmp_path) if "queue_wait_timeout_s" in n.text)
-    updated = node.replace(source, "Set ``LLM_ROUTER_*`` variables to configure the router. Every value "
+    updated = node.replace(source, "Set ``BUNCHA_AI_*`` variables to configure the router. Every value "
                                     "has a default, so a bare ``llm-router`` start works. A request "
                                     "waiting for a slot gets 504 after ``queue_wait_timeout_s``.")
     assert updated != source
@@ -567,19 +567,19 @@ def test_the_default_endpoint_is_the_named_router_and_the_env_can_move_it(monkey
     serves instead.
     """
     for name in ("DOCWRITER_BASE_URL", "DOCWRITER_API_KEY", "DOCWRITER_MODEL",
-                 "LLM_ROUTER_BASE_URL", "LLM_ROUTER_API_KEY", "LLM_ROUTER_DOCWRITER_MODEL"):
+                 "BUNCHA_AI_BASE_URL", "BUNCHA_AI_API_KEY", "BUNCHA_AI_DOCWRITER_MODEL"):
         monkeypatch.delenv(name, raising=False)
     args = build_parser().parse_args(["rewrite", "--text", "x", "--context", "c"])
     assert args.base_url == gemma.DEFAULT_BASE_URL
     assert args.model == gemma.DEFAULT_MODEL == "auto"
     assert gemma.api_origin(args.base_url) == gemma.DEFAULT_BASE_URL
 
-    monkeypatch.setenv("LLM_ROUTER_BASE_URL", "http://localhost:8000")
+    monkeypatch.setenv("BUNCHA_AI_BASE_URL", "http://localhost:8000")
     monkeypatch.setenv("DOCWRITER_BASE_URL", "http://elsewhere:8000")
     monkeypatch.setenv("DOCWRITER_API_KEY", "sk-lr-docwriter")
     monkeypatch.setenv("DOCWRITER_MODEL", "my-gemma")
     moved = build_parser().parse_args(["rewrite", "--text", "x", "--context", "c"])
-    assert moved.base_url == "http://elsewhere:8000", "DOCWRITER_* wins over LLM_ROUTER_*"
+    assert moved.base_url == "http://elsewhere:8000", "DOCWRITER_* wins over BUNCHA_AI_*"
     assert moved.api_key == "sk-lr-docwriter"
     assert moved.model == "my-gemma"
 
@@ -590,7 +590,7 @@ def test_the_key_can_come_from_a_file_named_by_the_environment(tmp_path, monkeyp
     A real key on a command line is visible to every user on the machine through `pgrep -fa` and stays in
     shell history; a file the environment points at is neither.
     """
-    for name in ("DOCWRITER_API_KEY", "LLM_ROUTER_API_KEY", "DOCWRITER_KEY_FILE"):
+    for name in ("DOCWRITER_API_KEY", "BUNCHA_AI_API_KEY", "DOCWRITER_KEY_FILE"):
         monkeypatch.delenv(name, raising=False)
     key_file = tmp_path / "router.example-docwriter-key"
     key_file.write_text("sk-lr-from-the-file\n", encoding="utf-8")

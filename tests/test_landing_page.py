@@ -21,8 +21,8 @@ from llm_router.models import User
 from llm_router.security import hash_password
 from llm_router.settings_runtime import reset_runtime_settings
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # Code defaults (env_file is disabled in conftest). The repo link is a fixed source constant.
 DEFAULT_REPO = REPO_URL

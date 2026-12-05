@@ -518,21 +518,21 @@ NON_SETTINGS_HEADING = "### Names that look like settings but are not"
 
 
 def declared_non_settings(text: str | None = None) -> set[str]:
-    """`LLM_ROUTER_*` names deployment.md declares are read by something other than `Settings`."""
+    """`BUNCHA_AI_*` names deployment.md declares are read by something other than `Settings`."""
     deployment = DEPLOYMENT.read_text(encoding="utf-8") if text is None else text
     start = deployment.index(NON_SETTINGS_HEADING)
     end = deployment.find("\n### ", start + len(NON_SETTINGS_HEADING))
     names = {match.group(1) for match in
-             re.finditer(r"`(LLM_ROUTER_[A-Z0-9_]+)`", deployment[start:end])}
+             re.finditer(r"`(BUNCHA_AI_[A-Z0-9_]+)`", deployment[start:end])}
     assert names, f"deployment.md lost {NON_SETTINGS_HEADING!r}"
     return names
 
 
 def table_named_variables(deployment_text: str | None = None) -> set[str]:
-    """`LLM_ROUTER_*` names inside `docs/deployment.md`'s tables — the half it claims to own."""
+    """`BUNCHA_AI_*` names inside `docs/deployment.md`'s tables — the half it claims to own."""
     deployment = DEPLOYMENT.read_text(encoding="utf-8") if deployment_text is None else deployment_text
     return {match.group(1) for line in deployment.splitlines() if line.startswith("| `")
-            for match in re.finditer(r"`(LLM_ROUTER_[A-Z0-9_]+)`", line)}
+            for match in re.finditer(r"`(BUNCHA_AI_[A-Z0-9_]+)`", line)}
 
 
 def test_every_runtime_setting_is_renderable_by_the_settings_page() -> None:
@@ -584,16 +584,16 @@ def test_the_environment_table_names_no_variable_that_does_not_exist() -> None:
     """
     named = table_named_variables()
     assert named, "deployment.md has no variable rows to check, which would make this vacuous"
-    fields = {"LLM_ROUTER_" + name.upper() for name in Settings.model_fields}
+    fields = {"BUNCHA_AI_" + name.upper() for name in Settings.model_fields}
     invented = sorted(named - fields - declared_non_settings())
     assert invented == [], f"the guide's tables name variables nothing reads: {invented}"
 
 
 def test_the_env_guide_guard_fails_on_a_secret_it_never_names() -> None:
-    """Non-vacuity: #293's `LLM_ROUTER_PII_SECRET` is a boot-only secret this guard insists on."""
+    """Non-vacuity: #293's `BUNCHA_AI_PII_SECRET` is a boot-only secret this guard insists on."""
     text = DEPLOYMENT.read_text(encoding="utf-8")
     stripped = "\n".join(line for line in text.splitlines()
-                         if "LLM_ROUTER_PII_SECRET" not in line)
+                         if "BUNCHA_AI_PII_SECRET" not in line)
     assert len(stripped) < len(text), "the vault secret is named nowhere in deployment.md to begin with"
     assert undocumented_boot_only(stripped) == ["pii_secret"], (
         "deleting every mention of the vault secret left it looking documented"
@@ -636,8 +636,8 @@ def test_the_starter_file_names_only_real_settings_or_declared_non_settings() ->
     `env_file` behaviour `docs/deployment.md` §2 warns about), and a declared "looks like a setting but
     is not" name that *is* a settings field would send an operator to the wrong place.
     """
-    fields = {"LLM_ROUTER_" + name.upper() for name in Settings.model_fields}
-    written = {m.group(1) for m in re.finditer(r"(?m)^#?\s*(LLM_ROUTER_[A-Z0-9_]+)\s*=",
+    fields = {"BUNCHA_AI_" + name.upper() for name in Settings.model_fields}
+    written = {m.group(1) for m in re.finditer(r"(?m)^#?\s*(BUNCHA_AI_[A-Z0-9_]+)\s*=",
                                                ENV_EXAMPLE.read_text(encoding="utf-8"))}
     assert written, ".env.example names no variable at all"
     unknown = written - fields
@@ -651,10 +651,10 @@ def test_the_starter_file_names_only_real_settings_or_declared_non_settings() ->
 
 def test_the_starter_file_guard_fails_on_a_name_nobody_reads() -> None:
     """Non-vacuity for the env-name guard: a typo'd variable is exactly what it catches."""
-    text = ENV_EXAMPLE.read_text(encoding="utf-8") + "\n# LLM_ROUTER_QUEU_WAIT_TIMEOUT_S=45\n"
-    written = {m.group(1) for m in re.finditer(r"(?m)^#?\s*(LLM_ROUTER_[A-Z0-9_]+)\s*=", text)}
-    fields = {"LLM_ROUTER_" + name.upper() for name in Settings.model_fields}
-    assert "LLM_ROUTER_QUEU_WAIT_TIMEOUT_S" in written - fields
+    text = ENV_EXAMPLE.read_text(encoding="utf-8") + "\n# BUNCHA_AI_QUEU_WAIT_TIMEOUT_S=45\n"
+    written = {m.group(1) for m in re.finditer(r"(?m)^#?\s*(BUNCHA_AI_[A-Z0-9_]+)\s*=", text)}
+    fields = {"BUNCHA_AI_" + name.upper() for name in Settings.model_fields}
+    assert "BUNCHA_AI_QUEU_WAIT_TIMEOUT_S" in written - fields
 
 
 # --------------------------------------------------------------------------- MCP surface

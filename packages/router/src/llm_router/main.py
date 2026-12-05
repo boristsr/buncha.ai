@@ -31,7 +31,7 @@ from .admin import web as admin_web
 from .admin.config_io import seed_config_from_yaml
 from .auth.session_epoch import ensure_session_epoch
 from .bootstrap import bootstrap_admin
-from .config import Settings, get_settings
+from .config import Settings, get_settings, retired_env_names
 from .db import dispose_engine, get_engine, get_session_factory
 from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
@@ -76,15 +76,15 @@ def log_secret_config(settings: Settings, log: Any) -> None:
         log.warning(
             "session_secret_name_retired",
             note=(
-                "LLM_ROUTER_SECRET_KEY is retired — rename it to LLM_ROUTER_SESSION_SECRET. "
+                "BUNCHA_AI_SECRET_KEY is retired — rename it to BUNCHA_AI_SESSION_SECRET. "
                 "Stored upstream API keys are still encrypted under a key derived from this value "
-                "until they are re-encrypted with LLM_ROUTER_ENGINE_SECRET (#247)."
+                "until they are re-encrypted with BUNCHA_AI_ENGINE_SECRET (#247)."
             ),
         )
     if settings.session_secret_is_ephemeral:
         log.warning(
             "ephemeral_session_secret",
-            note="LLM_ROUTER_SESSION_SECRET not set; sessions will not survive a restart",
+            note="BUNCHA_AI_SESSION_SECRET not set; sessions will not survive a restart",
         )
     if not settings.engine_secret:
         # A router with no engine secret still works — it encrypts upstream keys under a
@@ -94,7 +94,7 @@ def log_secret_config(settings: Settings, log: Any) -> None:
         log.warning(
             "engine_secret_unset",
             note=(
-                "LLM_ROUTER_ENGINE_SECRET not set, so upstream API keys are encrypted under a key "
+                "BUNCHA_AI_ENGINE_SECRET not set, so upstream API keys are encrypted under a key "
                 "derived from the session secret. "
                 + (
                     "This process's session secret is ephemeral, so every stored upstream key "
@@ -102,7 +102,29 @@ def log_secret_config(settings: Settings, log: Any) -> None:
                     if settings.session_secret_is_ephemeral
                     else "Rotating the session secret would then orphan those keys too. "
                 )
-                + "Set LLM_ROUTER_ENGINE_SECRET and re-encrypt the stored keys (#247)."
+                + "Set BUNCHA_AI_ENGINE_SECRET and re-encrypt the stored keys (#247)."
+            ),
+        )
+
+
+def log_env_prefix_retired(log: Any) -> None:
+    """One startup line per retired env name still set (#579) — the swap is proven by their absence.
+
+    A separate helper for the same reason `log_secret_config` is one: a test asserts the wording without
+    restarting the app. It is `info`, not `warning`: the instance is running on the values its operator
+    tuned, which is the shim doing its job rather than a fault. What makes the swap (#581) checkable is
+    that this list goes to zero, so each line names the one file the name has to be moved in — a name in
+    Coolify's Environment Variables and a line in a `.env` file are fixed by different hands.
+    """
+    for one in retired_env_names():
+        log.info(
+            "env_name_retired",
+            name=one.name,
+            renamed_to=one.renamed_to,
+            source=one.source,
+            note=(
+                f"rename {one.name} to {one.renamed_to} in the {one.source}; the retired spelling is "
+                "read only for the one deploy that lands the rename (#579), and is deleted by #584"
             ),
         )
 
@@ -114,6 +136,7 @@ async def lifespan(app: FastAPI):
     log = get_logger("lifespan")
 
     log_secret_config(settings, log)
+    log_env_prefix_retired(log)
 
     if settings.cors_allow_origins:
         # Loud on purpose: CORS grants were enabled (#118), so an operator who flips the
@@ -138,7 +161,7 @@ async def lifespan(app: FastAPI):
     # instance before any loop reads an interval/weight, so edits survive restarts.
     await load_runtime_settings()
 
-    # Browser-session epoch (#247): read it, and honour LLM_ROUTER_SESSION_EPOCH. A new value in
+    # Browser-session epoch (#247): read it, and honour BUNCHA_AI_SESSION_EPOCH. A new value in
     # the environment bumps it, which invalidates every cookie a browser holds — the half of a
     # secret rotation that a still-accepted old secret would otherwise leave alive.
     async with get_session_factory()() as session:
@@ -243,7 +266,7 @@ def create_app() -> FastAPI:
 
     # CORS (#118): deny-all is the default posture — with an empty origin list no CORS
     # middleware is mounted at all and every surface keeps the browser-blocking behavior
-    # docs/api.md §9 describes. A configured LLM_ROUTER_CORS_ALLOW_ORIGINS grants exactly the
+    # docs/api.md §9 describes. A configured BUNCHA_AI_CORS_ALLOW_ORIGINS grants exactly the
     # listed origins: preflight short-circuits for them, and their requests get
     # Access-Control-Allow-Origin on every response. Credentials stay off (cookie auth is
     # same-origin; /v1 auth is the bearer key), and Starlette answers disallowed preflights

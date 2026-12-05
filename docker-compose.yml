@@ -8,7 +8,7 @@
 # Optional standalone TLS: a `tls` profile adds nginx (80/443) + a certbot sidecar
 # in front of the router. See docs/deployment.md for the first-certificate sequence.
 #
-#   LLM_ROUTER_DOMAIN=router.example.com LLM_ROUTER_CERT_EMAIL=you@example.com \
+#   BUNCHA_AI_DOMAIN=router.example.com BUNCHA_AI_CERT_EMAIL=you@example.com \
 #     docker compose --profile tls up -d
 
 services:
@@ -21,14 +21,14 @@ services:
     env_file:
       - .env
     environment:
-      LLM_ROUTER_DATA_DIR: /data
+      BUNCHA_AI_DATA_DIR: /data
       # Behind TLS, set these so agent commands advertise wss:// and cookies are Secure:
-      #   LLM_ROUTER_PUBLIC_URL=https://router.example.com
-      #   LLM_ROUTER_COOKIE_SECURE=true
-      LLM_ROUTER_PUBLIC_URL: ${LLM_ROUTER_PUBLIC_URL:-}
-      LLM_ROUTER_COOKIE_SECURE: ${LLM_ROUTER_COOKIE_SECURE:-false}
+      #   BUNCHA_AI_PUBLIC_URL=https://router.example.com
+      #   BUNCHA_AI_COOKIE_SECURE=true
+      BUNCHA_AI_PUBLIC_URL: ${BUNCHA_AI_PUBLIC_URL:-}
+      BUNCHA_AI_COOKIE_SECURE: ${BUNCHA_AI_COOKIE_SECURE:-false}
     ports:
-      - "${LLM_ROUTER_PORT:-8000}:8000"
+      - "${BUNCHA_AI_PORT:-8000}:8000"
     volumes:
       - ./data:/data
     healthcheck:
@@ -59,7 +59,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      LLM_ROUTER_DOMAIN: ${LLM_ROUTER_DOMAIN:?set LLM_ROUTER_DOMAIN in .env to use the tls profile}
+      BUNCHA_AI_DOMAIN: ${BUNCHA_AI_DOMAIN:?set BUNCHA_AI_DOMAIN in .env to use the tls profile}
     volumes:
       - ./deploy/nginx/templates:/etc/nginx/templates:ro
       - ./certs:/etc/letsencrypt:ro
@@ -90,7 +90,7 @@ services:
     volumes:
       - ./certs:/etc/letsencrypt
       - ./certs-webroot:/var/www/certbot
-    entrypoint: ["/bin/sh", "-c", "certbot certonly --webroot -w /var/www/certbot -d \"$LLM_ROUTER_DOMAIN\" --email \"$LLM_ROUTER_CERT_EMAIL\" --agree-tos --non-interactive"]
+    entrypoint: ["/bin/sh", "-c", "certbot certonly --webroot -w /var/www/certbot -d \"$BUNCHA_AI_DOMAIN\" --email \"$BUNCHA_AI_CERT_EMAIL\" --agree-tos --non-interactive"]
     environment:
-      LLM_ROUTER_DOMAIN: ${LLM_ROUTER_DOMAIN:?set LLM_ROUTER_DOMAIN in .env to use the tls profile}
-      LLM_ROUTER_CERT_EMAIL: ${LLM_ROUTER_CERT_EMAIL:?set LLM_ROUTER_CERT_EMAIL in .env to use the tls profile}
+      BUNCHA_AI_DOMAIN: ${BUNCHA_AI_DOMAIN:?set BUNCHA_AI_DOMAIN in .env to use the tls profile}
+      BUNCHA_AI_CERT_EMAIL: ${BUNCHA_AI_CERT_EMAIL:?set BUNCHA_AI_CERT_EMAIL in .env to use the tls profile}

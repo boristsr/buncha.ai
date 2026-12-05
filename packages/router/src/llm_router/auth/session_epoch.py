@@ -12,7 +12,7 @@ touching a credential — after a leaked admin password, or after restoring an o
 `Setting` rows are not an option, because `reset_runtime_settings()` deletes them all.
 
 Two ways to change it: the admin action (`POST /settings/session-epoch` on the Settings page and
-`POST /admin/api/v1/session-epoch`), and `LLM_ROUTER_SESSION_EPOCH` at startup, which is what makes
+`POST /admin/api/v1/session-epoch`), and `BUNCHA_AI_SESSION_EPOCH` at startup, which is what makes
 a secret rotation done in one step (new secret + new epoch value in the environment, restart) sign
 everyone out even though nothing else refuses the old cookies.
 """
@@ -55,7 +55,7 @@ async def bump_session_epoch(db: AsyncSession) -> int:
 
 
 async def ensure_session_epoch(db: AsyncSession, force: str | None) -> int:
-    """Load the epoch at startup, honouring `LLM_ROUTER_SESSION_EPOCH` (#247).
+    """Load the epoch at startup, honouring `BUNCHA_AI_SESSION_EPOCH` (#247).
 
     With `force` set and different from the value last applied, the boot signs everyone out — that
     is how a one-step secret rotation (new secret *and* new epoch value in the environment) kills

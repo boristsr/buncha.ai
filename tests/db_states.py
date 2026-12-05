@@ -56,7 +56,7 @@ def stamp(engine: sa.engine.Engine, revision: str | None) -> None:
     """Write (or clear) the revision row, the way `alembic stamp` does.
 
     Stamping `None` leaves the tables with no `alembic_version` at all — the bootstrap trap §6
-    documents and the state the dev router fell into by running with `LLM_ROUTER_RUN_MIGRATIONS=0`.
+    documents and the state the dev router fell into by running with `BUNCHA_AI_RUN_MIGRATIONS=0`.
     """
     with engine.begin() as conn:
         names = [name.lower() for name in sa.inspect(conn).get_table_names()]
@@ -127,8 +127,8 @@ def isolated_database(tmp_path: Path):
     gate may have refused, or a migration may have moved the isolated file to `base`, before the app
     ever created anything.
     """
-    prev_data_dir = os.environ["LLM_ROUTER_DATA_DIR"]
-    os.environ["LLM_ROUTER_DATA_DIR"] = str(tmp_path)
+    prev_data_dir = os.environ["BUNCHA_AI_DATA_DIR"]
+    os.environ["BUNCHA_AI_DATA_DIR"] = str(tmp_path)
     get_settings.cache_clear()
     asyncio.run(dispose_engine())
     try:
@@ -138,7 +138,7 @@ def isolated_database(tmp_path: Path):
             # Dispose while the environment still names the isolated directory, then rebuild the
             # shared world the rest of the module (and every later module) expects.
             await dispose_engine()
-            os.environ["LLM_ROUTER_DATA_DIR"] = prev_data_dir
+            os.environ["BUNCHA_AI_DATA_DIR"] = prev_data_dir
             get_settings.cache_clear()
             engine = get_engine()
             async with engine.begin() as conn:

@@ -1,6 +1,6 @@
 """First-boot bootstrap: guarantee an initial admin so the system is never lockout-stuck (§10.4).
 
-The seed can come from `LLM_ROUTER_BOOTSTRAP_ADMIN_*` or from `data/config.yaml`, and whoever
+The seed can come from `BUNCHA_AI_BOOTSTRAP_ADMIN_*` or from `data/config.yaml`, and whoever
 writes either can write it wrong. #246: bootstrap used to insert the row unchecked, which meant a
 mis-typed seed could produce an admin whose username breaks the public model-id namespace
 (`ops/beta` makes that account's profiles address as `ops/beta/fast`, which no client can resolve)
@@ -88,12 +88,12 @@ async def bootstrap_admin() -> None:
         # so a rejected seed leaves no partial state behind. Values that were generated always
         # clear it, which is why the fallbacks are named as sources only for completeness.
         username_source = (
-            "LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME" if settings.bootstrap_admin_username
+            "BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME" if settings.bootstrap_admin_username
             else "data/config.yaml (admin.username)" if admin_cfg.get("username")
             else "the generated default username"
         )
         password_source = (
-            "LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD" if settings.bootstrap_admin_password
+            "BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD" if settings.bootstrap_admin_password
             else "data/config.yaml (admin.password)" if admin_cfg.get("password")
             else "the generated default password"
         )
@@ -139,7 +139,7 @@ async def bootstrap_admin() -> None:
                     f"    password: {password}\n"
                     "  Log in now and change it. It is printed once here and is NOT\n"
                     "  written to the structured logs. To avoid this, set\n"
-                    "  LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.\n"
+                    "  BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.\n"
                     "================================================================",
                     flush=True,
                 )

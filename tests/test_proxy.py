@@ -36,7 +36,7 @@ from llm_router.models import (
 from llm_router.proxy.discovery import discover_server
 from llm_router.tunnel.registry import registry
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
 # A stand-in inference engine exposing the OpenAI subset Phase 4 proxies. Model ids are

@@ -44,8 +44,8 @@ if str(REPO) not in sys.path:
 # side is what makes a path added for a live run asserted here too; a copy in each file drifts.
 from scripts.loadtest.secprobe import CONTROLS, SCRAPER_PATHS, STATIC_TRAVERSALS  # noqa: E402
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # Written into the app's working directory below. Anything that ends up in a response body means the
 # working tree is being served.
@@ -89,8 +89,8 @@ def _plant_working_tree(tmp_path: Path) -> None:
     reachable target: if a future mount exposes the working tree, these values appear in a response.
     """
     (tmp_path / ".env").write_text(
-        f"LLM_ROUTER_SECRET_KEY={DOTENV_SENTINEL}\n"
-        f"LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD={DOTENV_SENTINEL}\n",
+        f"BUNCHA_AI_SECRET_KEY={DOTENV_SENTINEL}\n"
+        f"BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD={DOTENV_SENTINEL}\n",
         encoding="utf-8",
     )
     (tmp_path / "config.json").write_text(f'{{"secret": "{DOTENV_SENTINEL}"}}', encoding="utf-8")

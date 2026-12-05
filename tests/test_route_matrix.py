@@ -115,8 +115,8 @@ from llm_router.security import hash_password
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 REPO = Path(__file__).resolve().parents[1]
 # Aware UTC: #332 stores the stamp as a column, and SQLModel's UTCDateTime refuses a naive datetime rather
 # than guessing which zone it meant. The stamp the card prints therefore carries the offset, and the

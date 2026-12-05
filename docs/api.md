@@ -102,7 +102,7 @@ unchanged. Send the model as a plain form field named `model`; if it cannot be f
 request is rejected with 400 rather than forwarded with a namespaced id an engine would
 reject.
 
-**Size.** `LLM_ROUTER_MAX_REQUEST_BODY_BYTES` (default 64 MiB, runtime-editable on the
+**Size.** `BUNCHA_AI_MAX_REQUEST_BODY_BYTES` (default 64 MiB, runtime-editable on the
 Settings page) caps a request body. It is checked against `Content-Length` *before* the body
 is read, so an oversized request is refused with 413 instead of being buffered into memory:
 
@@ -164,7 +164,7 @@ learned warmth dropped, server marked **offline** with #32's backoff behind it �
 agent's single typo read to the operator as its host going away, and requests belonging to other
 accounts failed with it. "Offline" now means the host went away.
 
-**Answers.** `LLM_ROUTER_MAX_RESPONSE_BODY_BYTES` (default **64 MiB**, the same size as the request
+**Answers.** `BUNCHA_AI_MAX_RESPONSE_BODY_BYTES` (default **64 MiB**, the same size as the request
 cap, **boot-only** — deliberately absent from the Settings page, because widening it means holding
 more of an engine's answer in RAM, while narrowing it can refuse an answer an in-flight request is
 already waiting for) caps an answer the router has to **hold** (#266). Nothing bounded
@@ -491,7 +491,7 @@ its own body carries the conversation; see the last bullet below (#355).
   **different model**, or names a different server, is treated as a fresh request for that
   model: the router respects the client's model choice and drops `previous_response_id`
   instead of overriding the model back to the chain's.
-- Records expire after `LLM_ROUTER_RESPONSE_STATE_TTL_S` (default 3600 s); an expired chain is
+- Records expire after `BUNCHA_AI_RESPONSE_STATE_TTL_S` (default 3600 s); an expired chain is
   a 400 with `code: "previous_response_id_not_found"`.
 - Records are key-scoped. Another key asking for the same id gets 404 `response_not_found`,
   because confirming that an id exists under someone else's key would leak it.
@@ -534,7 +534,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211) — unless its caller had already hung up during that wait, which is recorded as `499 client_cancelled` on that machine instead (#361). |
 | `model_load_failed` | 503 | A machine spent real time **failing to load** this model — a warm-up probe that ran long and failed, or a load the engine reported as `loading` whose wait (`warm_wait_timeout_s`) ran out — and is skipped while that failure is remembered for `warm_cooldown_s` (#312). A load is the expensive failure in this fleet, so the requests queued behind a doomed attempt are refused rather than each paying for another one; the skip happens before the slot, so this costs no queue time, no warm-up probe and no engine round trip, and leaves no attempt row. `Retry-After` is the rest of that window, which is why this is a different code from `model_warming`: a wait that can end, not a load in progress. Which machines is the operator's log line (`model_load_failed_all_candidates`), not this message — #206 withholds a foreign shared server's load state. The memory ends early when the engine reports the model resident, a request is served, a probe answers, or the server is rediscovered after an outage. |
 | `model_swap_cooldown` | 503 | The router declined to **make a single-model machine swap** in order to serve this request (#333). Two per-machine guards: a model this router evicted within `model_swap_cooldown_s` is not loaded back onto that machine (the ping-pong shape — two callers alternating between two models pay a load every turn and neither ever gets a warm answer), and no machine may make more than `model_swap_cooldown_max_swaps` router-caused swaps per `model_swap_cooldown_window_s`. Both bind only where a load requires eviction, so an idle engine bringing up its first model and a host that really holds several models pay nothing. Like #312's load-failure skip the candidate is passed over **before its slot**: no queue time, no warm-up probe, no engine round trip, no attempt row, and the walk moves to the next machine. `Retry-After` is the rest of the hold — the moment the oldest swap leaves the window for the rate guard — so this is a different code from `model_warming`, which promises a load that is happening. Neither guard may starve a caller: the ping-pong hold gives way to a waiter on that machine for that model that has already waited as long as the hold still has to run, and the rate cap gives way once the machine has served nothing for a whole window. Which machines, and which guard, is the operator's fact (`model_swap_cooldown_all_candidates`), not this message (#206). A third swap rule (#400's quiet period, §6) is **not** in this code: it queues on the machine rather than passing it over, so its cost appears as `queue_wait_ms`. |
-| `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `LLM_ROUTER_ENGINE_SECRET` in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
+| `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `BUNCHA_AI_ENGINE_SECRET` in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
 | `request_too_large` | 413 | Body over the ceiling that applies to this caller: `max_request_body_bytes`, or the tighter `anonymous_max_request_body_bytes` for a request with no credential (#208). The message names which one. Refused before routing, so no slot is taken and no engine is dialled. |
 | `response_too_large` | 502 | The engine's answer is over `max_response_body_bytes`, so the router refuses it instead of holding it (#266, §3). Never a truncated body, and never a failover: the generation is already paid for and there is nothing left to relay, so the walk stops and the attempt row names that server. At the Messages door it renders as `500 api_error` with the same message, because that wire's vocabulary has no 502 slot (§10). On a realtime turn it arrives as an `error` event (§8). |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, owned by another key, or the caller has no credential at all (#208: a keyless request records no chain and may not continue one). |
@@ -863,8 +863,8 @@ know: the §8 realtime WebSocket is reachable from a browser directly (WS handsh
 preflight), so the same rule applies there — the key belongs server-side.
 
 If a deployment ever genuinely needs a browser client, open this up on purpose:
-`LLM_ROUTER_CORS_ALLOW_ORIGINS` (#118; env or `.env`, a JSON list of explicit origins in the
-same shape as `LLM_ROUTER_IP_ALLOWLIST`, e.g. `'["https://app.example.com"]'`). A non-empty
+`BUNCHA_AI_CORS_ALLOW_ORIGINS` (#118; env or `.env`, a JSON list of explicit origins in the
+same shape as `BUNCHA_AI_IP_ALLOWLIST`, e.g. `'["https://app.example.com"]'`). A non-empty
 list mounts a `CORSMiddleware` when the app is built, granting exactly those origins — never a
 wildcard — for `GET`/`POST`/`PUT`/`PATCH`/`DELETE` with the `Authorization`, `Content-Type`,
 and `X-Priority` request headers, and never with credentials (cookies stay same-origin; `/v1`

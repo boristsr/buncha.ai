@@ -43,16 +43,23 @@ identity to stay readable for an abuse investigation (#293):
 ```bash
 cp .env.example .env
 # Generate a secret:
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SESSION_SECRET
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_ENGINE_SECRET
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_PII_SECRET, optional (#293)
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> BUNCHA_AI_SESSION_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> BUNCHA_AI_ENGINE_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> BUNCHA_AI_PII_SECRET, optional (#293)
 ```
 
-Every `Settings` field is read from an environment variable named `LLM_ROUTER_` plus the field name in
-upper case — `queue_wait_timeout_s` is `LLM_ROUTER_QUEUE_WAIT_TIMEOUT_S` — and `.env` is read as a file
-source with **unknown names ignored** (`config.py:20-29`). A misspelled variable therefore never fails a
-boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
-is the annotated list of the variables an operator normally touches.
+Every `Settings` field is read from an environment variable named `BUNCHA_AI_` plus the field name in
+upper case — `queue_wait_timeout_s` is `BUNCHA_AI_QUEUE_WAIT_TIMEOUT_S` — and `.env` is read as a file
+source with **unknown names ignored** (`Settings.model_config`). A misspelled variable therefore never
+fails a boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one.
+`.env.example` is the annotated list of the variables an operator normally touches.
+
+One exception, for one deploy: the prefix this product used before the rename (#579) is still read,
+ranked below every name of this build, so an instance that has not been renamed yet boots on the values
+its operator tuned instead of on defaults. Startup logs one line per leftover name, each naming its
+replacement and whether it sits in the environment or in `.env`; renaming ends when those lines stop
+appearing, and the retired spelling is deleted afterwards, after which a leftover name is ignored like
+any other unknown one.
 
 Of the 139 settings fields, 115 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
@@ -112,42 +119,42 @@ Key variables:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `LLM_ROUTER_SESSION_SECRET` | — | **Required.** Signs the session, CSRF and flash cookies. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_session_secret`, saying plainly that sessions will not survive a restart. Never leave it unset in production. It encrypts nothing: upstream keys live under `LLM_ROUTER_ENGINE_SECRET` (#247). |
-| `LLM_ROUTER_ENGINE_SECRET` | unset | Encrypts each server's upstream API key at rest. Unset, keys are encrypted under a key derived from the session secret (the pre-#247 behaviour) and startup logs `engine_secret_unset` — including that those stored keys become unreadable at the next restart if the session secret is itself ephemeral. Set it and re-encrypt once after upgrading; see "Rotating either secret" below. |
-| `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` | `[]` | Retired engine secrets still accepted for decryption, as a JSON list (same shape as `LLM_ROUTER_IP_ALLOWLIST`). This is what turns a rotation into a procedure: keep the old value here until the re-encrypt counts show zero rows on its key id, then drop it. |
-| `LLM_ROUTER_PII_SECRET` | unset | Encrypts the deletion vault (#293): the username, email and source addresses an erased account would otherwise leave unreadable, kept for `deleted_account_pii_retention_days` and then purged. Its own secret on purpose — sharing `LLM_ROUTER_ENGINE_SECRET` would couple personal data to the credential-rotation drain above, which does not re-encrypt it. Unset, there is no vault: an erasure anonymizes immediately and keeps nothing, which is #292's behaviour and the safe default. Generate once and keep it stable, like the other two; a database restored under a different value reports its vault rows as unreadable rather than guessing at them. `docs/security.md` §6. |
-| `LLM_ROUTER_SESSION_EPOCH` | unset | Sign every browser out at startup (#247). Any value **different from the one last applied** bumps the stored epoch, which refuses every cookie browsers hold — including cookies still signed by a secret this router accepts. An unchanged environment is a no-op, so the variable can stay in the file. Browsers only: client keys, admin API tokens and tunnel agents keep working. |
-| `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
-| `LLM_ROUTER_SECRET_KEY` | — | **Retired name of `LLM_ROUTER_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
-| `LLM_ROUTER_MODEL_SWAP_QUIET_PERIOD_S` | — | **Retired name of `LLM_ROUTER_MODEL_LEASE_IDLE_RELEASE_S`** (#478, and #400 before it). The key is no longer runtime-editable and no longer has a card on the Settings page, but a value set under the old name is still honoured: startup folds it into `model_lease_idle_release_s` and logs `setting_name_retired`, for the environment and for a stored row alike. Writing the old key through `PUT /admin/api/v1/settings` is refused like any unknown key. Rename it at your next deploy. |
-| `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
-| `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
-| `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
-| `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
-| `LLM_ROUTER_AGENT_IMAGE` | `ghcr.io/boristsr/llm-router-agent:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
-| `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
-| `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
-| `LLM_ROUTER_APP_NAME` | `llm-router` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
-| `LLM_ROUTER_SECURITY_CONTACT` | unset | **Runtime-editable** (#281). Where people report a vulnerability to you: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Set, the router serves `GET /.well-known/security.txt` with a `Contact:` line and an `Expires:` one year out, recomputed on every response so the file cannot go quietly stale; unset, that path is a 404 exactly like any other unknown path, so a deployment with no stated contact publishes nothing. Anything else is refused — including `http://`, because a disclosure report usually carries a working proof of an unpatched flaw and plain HTTP sends it unencrypted. The path is public and unauthenticated, so whatever you set here is public. On the Settings page it is the **Vulnerability disclosure** card, at the bottom — below the operational cards and just above **Advanced** (#371), because it is filled once and only revisited to retire a contact. |
-| `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it. Since #277 it is a **revocation switch**, not only a rule about what may be saved: setting it `false` takes every stored direct-mode server whose engine URL resolves to a private or loopback address out of routing — logged, notified, badged `guard off` on its card — and none of those can be enabled by hand while it is off. Setting it back `true` puts back exactly the servers this switch stopped; anything a person had switched off stays off (#194). The same rule is enforced at startup, so a restart with `false` in the environment does not leave rows stored while it said `true` dialable. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. Since #289 the address a stored host resolves to is also re-asked on every health cycle, whatever this switch says: a direct server whose host moves into a forbidden range leaves routing badged `address off`, with `disabled_by_guard = engine_address` and the address in `guard_reason`, and **turning this switch back on does not bring it back** — re-point its engine URL, then its owner enables it. A host that stops resolving is not a policy failure; that stays the health monitor's availability story (`degraded`). |
-| `LLM_ROUTER_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. |
-| `LLM_ROUTER_SIGNUP_AUTO_APPROVE` | `false` | Runtime-editable (#39). `true` makes a codeless signup an active account immediately instead of a pending request an admin approves. Invite codes always pre-approve either way. |
-| `LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS` | `false` | Runtime-editable (#208). Serving `/v1` without a client key. Refused while `LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN` is `0`, in both directions, and the read path re-checks the pair per request so an uncapped keyless surface cannot survive a config import or a direct database edit. `docs/security.md` §7 states what a keyless caller may reach. |
-| `LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY` | `true` | Boot-only. A signup email's domain must resolve (MX, or an A/AAAA per RFC 5321 §5); fails *open* on a transient DNS error so a resolver outage never blocks a genuine signup. `false` validates syntax only — the right setting for an offline deploy with no DNS. |
-| `LLM_ROUTER_CORS_ALLOW_ORIGINS` | unset | Boot-only (#118): the middleware is built at startup, so the Settings page cannot change it. Empty mounts no CORS middleware at all. See `docs/api.md` §9 for what a non-empty list grants, and `.env.example` for the JSON shape. |
-| `LLM_ROUTER_MAX_REQUEST_BODY_BYTES` | `67108864` (64 MiB) | Runtime-editable. Oversized bodies are refused with `413` before buffering; interacts with the tunnel (§5, `docs/api.md`). |
-| `LLM_ROUTER_ANONYMOUS_MAX_REQUEST_BODY_BYTES` | `1048576` (1 MiB) | Runtime-editable (#208). The body cap for a request that arrives with **no client key**, enforced before routing on every door that accepts keyless traffic. Applies only while `LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS` is on, and only where it is smaller than `LLM_ROUTER_MAX_REQUEST_BODY_BYTES`, which still binds. Its range has no `0`: the smallest accepted value is 1 MiB, because the keyless address cap limits how often a client may ask and never how large one ask is. `docs/security.md` §7. |
-| `LLM_ROUTER_MAX_RESPONSE_BODY_BYTES` | `67108864` (64 MiB) | Boot-only (#266). The answer-side counterpart of the cap above: it bounds an upstream answer the router must **hold** in memory — a non-streaming reply, an upstream error or cold-model body relayed on to the caller, realtime's one buffered read — and one over it is refused with `502 response_too_large` instead of being buffered or truncated. Over a tunnel it also bounds the answer frames the router holds *unread*, so an agent whose client has stopped reading cannot grow the process (#266, `docs/api.md` §3). Streamed generations are outside it by design, since they are relayed chunk by chunk and accumulate nothing. Not runtime-editable, unlike the request cap above: widening it means holding more of an engine's answer in RAM, and narrowing it can refuse an answer an in-flight request is already waiting for. `docs/api.md` §3, `docs/security.md` §11. |
-| `LLM_ROUTER_BACKOFF_BASE_S` / `LLM_ROUTER_BACKOFF_MAX_S` | `1.0` / `300.0` | Boot-only offline backoff (#32): a request for a model cached only on an unavailable server gets `503` + `Retry-After`, starting at the base and doubling per consecutive failed health probe up to the cap (~5 minutes), until the server is healthy again. Neither is runtime-editable — the wait a caller is told is written into the refusal at the moment routing decides, so changing the ceiling mid-flight would mean a client holding two different promises about the same server. |
-| `LLM_ROUTER_NOTIFY_QUEUE_MAX` | `1000` | Boot-only by design (#110): the notification bus queue is sized once at construction, so `PUT /settings` refuses it. Everything else about notifications is a runtime `notify_*` setting (§5 of `docs/admin-api.md`). |
-| `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111 as amended by #325): app URL + app token. Both are **runtime settings whose default is this variable**, so a deployment configured entirely from the environment behaves exactly as before, and pointing alerts at a new server from the Settings page takes effect on the next event rather than at the next restart. The provider is always on the bus and skips an event with one named line when either half is empty. The token is stored as #247's envelope under `ENGINE_SECRET`, shown on the page only as a marker, never returned by the settings API, never exported, and sent in the `X-Gotify-Key` header rather than the URL so it cannot reach stdout through the request-line logger (#274). A URL with a query string is refused at the write. |
-| `LLM_ROUTER_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
-| `LLM_ROUTER_LOGIN_FAIL_THRESHOLD` / `_WINDOW_S` / `_BACKOFF_MAX_S` / `_IP_LIMIT_PER_MIN` | `3` / `900` / `60` / `60` | Failed-sign-in guard on the admin panel (#244), all runtime-editable. Failures against one username inside the window make further attempts wait, one second **doubling** per extra failure up to the cap; the last figure caps attempts per minute from one source address. Never a lockout — the delay ages out, a correct sign-in clears it, and an admin clears a username on the Users page. `0` disables the delay or the address cap. Details in `docs/security.md` §4. |
-| `LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN` | `6` | Sign-up submissions accepted per minute from one source address (#290), runtime-editable. Sign-up needs no credential and can create account rows or approval requests, so the bound is per address: no identity exists yet to count against. Charged before the form is validated, because that validation — a mail-server lookup, two uniqueness queries, a password hash — is the work being bounded; a submission that succeeds gets its token back, so several applicants behind one office exit are not punished. Over the cap the form answers `429` with `Retry-After`. `0` turns it off, which also stops the `signup_storm` event. Details in `docs/security.md` §4. |
+| `BUNCHA_AI_SESSION_SECRET` | — | **Required.** Signs the session, CSRF and flash cookies. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_session_secret`, saying plainly that sessions will not survive a restart. Never leave it unset in production. It encrypts nothing: upstream keys live under `BUNCHA_AI_ENGINE_SECRET` (#247). |
+| `BUNCHA_AI_ENGINE_SECRET` | unset | Encrypts each server's upstream API key at rest. Unset, keys are encrypted under a key derived from the session secret (the pre-#247 behaviour) and startup logs `engine_secret_unset` — including that those stored keys become unreadable at the next restart if the session secret is itself ephemeral. Set it and re-encrypt once after upgrading; see "Rotating either secret" below. |
+| `BUNCHA_AI_ENGINE_SECRET_PREVIOUS` | `[]` | Retired engine secrets still accepted for decryption, as a JSON list (same shape as `BUNCHA_AI_IP_ALLOWLIST`). This is what turns a rotation into a procedure: keep the old value here until the re-encrypt counts show zero rows on its key id, then drop it. |
+| `BUNCHA_AI_PII_SECRET` | unset | Encrypts the deletion vault (#293): the username, email and source addresses an erased account would otherwise leave unreadable, kept for `deleted_account_pii_retention_days` and then purged. Its own secret on purpose — sharing `BUNCHA_AI_ENGINE_SECRET` would couple personal data to the credential-rotation drain above, which does not re-encrypt it. Unset, there is no vault: an erasure anonymizes immediately and keeps nothing, which is #292's behaviour and the safe default. Generate once and keep it stable, like the other two; a database restored under a different value reports its vault rows as unreadable rather than guessing at them. `docs/security.md` §6. |
+| `BUNCHA_AI_SESSION_EPOCH` | unset | Sign every browser out at startup (#247). Any value **different from the one last applied** bumps the stored epoch, which refuses every cookie browsers hold — including cookies still signed by a secret this router accepts. An unchanged environment is a no-op, so the variable can stay in the file. Browsers only: client keys, admin API tokens and tunnel agents keep working. |
+| `BUNCHA_AI_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
+| `BUNCHA_AI_SECRET_KEY` | — | **Retired name of `BUNCHA_AI_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
+| `BUNCHA_AI_MODEL_SWAP_QUIET_PERIOD_S` | — | **Retired name of `BUNCHA_AI_MODEL_LEASE_IDLE_RELEASE_S`** (#478, and #400 before it). The key is no longer runtime-editable and no longer has a card on the Settings page, but a value set under the old name is still honoured: startup folds it into `model_lease_idle_release_s` and logs `setting_name_retired`, for the environment and for a stored row alike. Writing the old key through `PUT /admin/api/v1/settings` is refused like any unknown key. Rename it at your next deploy. |
+| `BUNCHA_AI_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
+| `BUNCHA_AI_HOST` / `BUNCHA_AI_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
+| `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
+| `BUNCHA_AI_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
+| `BUNCHA_AI_AGENT_IMAGE` | `ghcr.io/boristsr/llm-router-agent:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
+| `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
+| `BUNCHA_AI_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
+| `BUNCHA_AI_APP_NAME` | `llm-router` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
+| `BUNCHA_AI_SECURITY_CONTACT` | unset | **Runtime-editable** (#281). Where people report a vulnerability to you: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Set, the router serves `GET /.well-known/security.txt` with a `Contact:` line and an `Expires:` one year out, recomputed on every response so the file cannot go quietly stale; unset, that path is a 404 exactly like any other unknown path, so a deployment with no stated contact publishes nothing. Anything else is refused — including `http://`, because a disclosure report usually carries a working proof of an unpatched flaw and plain HTTP sends it unencrypted. The path is public and unauthenticated, so whatever you set here is public. On the Settings page it is the **Vulnerability disclosure** card, at the bottom — below the operational cards and just above **Advanced** (#371), because it is filled once and only revisited to retire a contact. |
+| `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it. Since #277 it is a **revocation switch**, not only a rule about what may be saved: setting it `false` takes every stored direct-mode server whose engine URL resolves to a private or loopback address out of routing — logged, notified, badged `guard off` on its card — and none of those can be enabled by hand while it is off. Setting it back `true` puts back exactly the servers this switch stopped; anything a person had switched off stays off (#194). The same rule is enforced at startup, so a restart with `false` in the environment does not leave rows stored while it said `true` dialable. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. Since #289 the address a stored host resolves to is also re-asked on every health cycle, whatever this switch says: a direct server whose host moves into a forbidden range leaves routing badged `address off`, with `disabled_by_guard = engine_address` and the address in `guard_reason`, and **turning this switch back on does not bring it back** — re-point its engine URL, then its owner enables it. A host that stops resolving is not a policy failure; that stays the health monitor's availability story (`degraded`). |
+| `BUNCHA_AI_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. |
+| `BUNCHA_AI_SIGNUP_AUTO_APPROVE` | `false` | Runtime-editable (#39). `true` makes a codeless signup an active account immediately instead of a pending request an admin approves. Invite codes always pre-approve either way. |
+| `BUNCHA_AI_ALLOW_ANONYMOUS_ACCESS` | `false` | Runtime-editable (#208). Serving `/v1` without a client key. Refused while `BUNCHA_AI_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN` is `0`, in both directions, and the read path re-checks the pair per request so an uncapped keyless surface cannot survive a config import or a direct database edit. `docs/security.md` §7 states what a keyless caller may reach. |
+| `BUNCHA_AI_EMAIL_CHECK_DELIVERABILITY` | `true` | Boot-only. A signup email's domain must resolve (MX, or an A/AAAA per RFC 5321 §5); fails *open* on a transient DNS error so a resolver outage never blocks a genuine signup. `false` validates syntax only — the right setting for an offline deploy with no DNS. |
+| `BUNCHA_AI_CORS_ALLOW_ORIGINS` | unset | Boot-only (#118): the middleware is built at startup, so the Settings page cannot change it. Empty mounts no CORS middleware at all. See `docs/api.md` §9 for what a non-empty list grants, and `.env.example` for the JSON shape. |
+| `BUNCHA_AI_MAX_REQUEST_BODY_BYTES` | `67108864` (64 MiB) | Runtime-editable. Oversized bodies are refused with `413` before buffering; interacts with the tunnel (§5, `docs/api.md`). |
+| `BUNCHA_AI_ANONYMOUS_MAX_REQUEST_BODY_BYTES` | `1048576` (1 MiB) | Runtime-editable (#208). The body cap for a request that arrives with **no client key**, enforced before routing on every door that accepts keyless traffic. Applies only while `BUNCHA_AI_ALLOW_ANONYMOUS_ACCESS` is on, and only where it is smaller than `BUNCHA_AI_MAX_REQUEST_BODY_BYTES`, which still binds. Its range has no `0`: the smallest accepted value is 1 MiB, because the keyless address cap limits how often a client may ask and never how large one ask is. `docs/security.md` §7. |
+| `BUNCHA_AI_MAX_RESPONSE_BODY_BYTES` | `67108864` (64 MiB) | Boot-only (#266). The answer-side counterpart of the cap above: it bounds an upstream answer the router must **hold** in memory — a non-streaming reply, an upstream error or cold-model body relayed on to the caller, realtime's one buffered read — and one over it is refused with `502 response_too_large` instead of being buffered or truncated. Over a tunnel it also bounds the answer frames the router holds *unread*, so an agent whose client has stopped reading cannot grow the process (#266, `docs/api.md` §3). Streamed generations are outside it by design, since they are relayed chunk by chunk and accumulate nothing. Not runtime-editable, unlike the request cap above: widening it means holding more of an engine's answer in RAM, and narrowing it can refuse an answer an in-flight request is already waiting for. `docs/api.md` §3, `docs/security.md` §11. |
+| `BUNCHA_AI_BACKOFF_BASE_S` / `BUNCHA_AI_BACKOFF_MAX_S` | `1.0` / `300.0` | Boot-only offline backoff (#32): a request for a model cached only on an unavailable server gets `503` + `Retry-After`, starting at the base and doubling per consecutive failed health probe up to the cap (~5 minutes), until the server is healthy again. Neither is runtime-editable — the wait a caller is told is written into the refusal at the moment routing decides, so changing the ceiling mid-flight would mean a client holding two different promises about the same server. |
+| `BUNCHA_AI_NOTIFY_QUEUE_MAX` | `1000` | Boot-only by design (#110): the notification bus queue is sized once at construction, so `PUT /settings` refuses it. Everything else about notifications is a runtime `notify_*` setting (§5 of `docs/admin-api.md`). |
+| `BUNCHA_AI_NOTIFY_GOTIFY_URL` / `BUNCHA_AI_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111 as amended by #325): app URL + app token. Both are **runtime settings whose default is this variable**, so a deployment configured entirely from the environment behaves exactly as before, and pointing alerts at a new server from the Settings page takes effect on the next event rather than at the next restart. The provider is always on the bus and skips an event with one named line when either half is empty. The token is stored as #247's envelope under `ENGINE_SECRET`, shown on the page only as a marker, never returned by the settings API, never exported, and sent in the `X-Gotify-Key` header rather than the URL so it cannot reach stdout through the request-line logger (#274). A URL with a query string is refused at the write. |
+| `BUNCHA_AI_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
+| `BUNCHA_AI_LOGIN_FAIL_THRESHOLD` / `_WINDOW_S` / `_BACKOFF_MAX_S` / `_IP_LIMIT_PER_MIN` | `3` / `900` / `60` / `60` | Failed-sign-in guard on the admin panel (#244), all runtime-editable. Failures against one username inside the window make further attempts wait, one second **doubling** per extra failure up to the cap; the last figure caps attempts per minute from one source address. Never a lockout — the delay ages out, a correct sign-in clears it, and an admin clears a username on the Users page. `0` disables the delay or the address cap. Details in `docs/security.md` §4. |
+| `BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN` | `6` | Sign-up submissions accepted per minute from one source address (#290), runtime-editable. Sign-up needs no credential and can create account rows or approval requests, so the bound is per address: no identity exists yet to count against. Charged before the form is validated, because that validation — a mail-server lookup, two uniqueness queries, a password hash — is the work being bounded; a submission that succeeds gets its token back, so several applicants behind one office exit are not punished. Over the cap the form answers `429` with `Retry-After`. `0` turns it off, which also stops the `signup_storm` event. Details in `docs/security.md` §4. |
 
 ### Which families the listener answers on (#349)
 
-`LLM_ROUTER_HOST` is handed to `uvicorn.run` unchanged (`main.py:serve`), and uvicorn's standard path
+`BUNCHA_AI_HOST` is handed to `uvicorn.run` unchanged (`main.py:serve`), and uvicorn's standard path
 is `loop.create_server(host=…, port=…)`. That one call is the whole answer to "does this router speak
 IPv6": the value decides how many sockets the process ends up with, and therefore which families it
 accepts. Nothing else about the router changes, and it still serves plain HTTP (#284).
@@ -156,7 +163,7 @@ Measured on this machine with three throwaway instances, each with its own data 
 `scripts/loadtest.fake_engine` behind it so the request reached admission and wrote a request-log row
 (a refused request that never reaches admission records nothing):
 
-| `LLM_ROUTER_HOST` | What the process binds | Who gets an answer | `requestlog.client_ip` |
+| `BUNCHA_AI_HOST` | What the process binds | Who gets an answer | `requestlog.client_ip` |
 | --- | --- | --- | --- |
 | empty **(default)** | two sockets, one per family | both — 200 from `127.0.0.1` and from `[::1]` | `127.0.0.1` from a v4 caller, `::1` from a v6 one |
 | `0.0.0.0` | one IPv4 socket | IPv4 only — `http://[::1]:PORT/healthz` is refused | `127.0.0.1` |
@@ -183,7 +190,7 @@ a safe change to make now." The counter-argument that held it for a day was that
 widens what every existing deployment exposes on hosts whose operator may not want an IPv6 address
 reachable at all (#281, #284's posture is written around the default) — true, and outweighed by there
 being no deployment to widen. So the trade is recorded rather than hidden: **an operator who wants the
-old behaviour sets `LLM_ROUTER_HOST=0.0.0.0`, and an operator who had `.env` carrying that value keeps
+old behaviour sets `BUNCHA_AI_HOST=0.0.0.0`, and an operator who had `.env` carrying that value keeps
 being IPv4-only after an upgrade**, because a value in the file outranks the default. `tests/test_ipv6_posture.py`
 measures all three binds by actually binding them, so the table above cannot rot.
 
@@ -200,7 +207,7 @@ Where IPv6 actually arrives depends on what sits in front of the process:
   `listen [::]:443 ssl;` and Traefik its v6 entrypoint; a front end listening on IPv4 alone refuses v6
   clients however the router is bound. Everything else about the front end is unchanged
   (`docs/security.md` §8, §10).
-* **`LLM_ROUTER_PUBLIC_URL` should name something clients can reach on the family they use.** It is
+* **`BUNCHA_AI_PUBLIC_URL` should name something clients can reach on the family they use.** It is
   what generated agent commands and links advertise, so a hostname is the safe form: neither
   `0.0.0.0` nor `::` is an address anybody can dial.
 * **The tunnel agent needs no change.** It dials `ROUTER_URL` by hostname (§5), so on an IPv6-only
@@ -218,7 +225,7 @@ resolves (#212, #270), so a v6 caller is limited exactly as a v4 one is.
 
 ### First boot refuses a bad seed (#246)
 
-The seed for the first admin comes from `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` or an
+The seed for the first admin comes from `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` or an
 `admin:` block in `data/config.yaml`, and whoever writes either can write it wrong. Bootstrap used to
 insert whatever it was given, so a typo could produce an admin whose username breaks the public model
 id namespace (`ops/beta` makes that account's profiles address as `ops/beta/fast`, which no client can
@@ -227,12 +234,12 @@ admin's create-user form and `POST /admin/api/v1/users` apply, and **fails close
 created and startup raises, naming the key and the minimum it broke:
 
 ```text
-first-boot bootstrap refused to create the admin: LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME: Letters,
+first-boot bootstrap refused to create the admin: BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME: Letters,
 numbers, dot, dash, or underscore only — no spaces or slashes. Nothing was created; fix the named
 key and start the router again.
 ```
 
-A password that is too short names `LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD` (or
+A password that is too short names `BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD` (or
 `data/config.yaml (admin.password)`) and quotes the minimum. The rejection is logged as
 `bootstrap_admin_rejected` with the username and the reason, never the password. Because bootstrap
 only runs when the user table is empty, this can never stop an instance that is already running — it
@@ -300,11 +307,11 @@ setting, so the environment is the only place to change them.
 
 **The engine secret** (the one that encrypts every server's upstream API key):
 
-1. Set the new `LLM_ROUTER_ENGINE_SECRET` and keep the old value in
-   `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` (a JSON list). Restart — nothing is logged out, and old rows
+1. Set the new `BUNCHA_AI_ENGINE_SECRET` and keep the old value in
+   `BUNCHA_AI_ENGINE_SECRET_PREVIOUS` (a JSON list). Restart — nothing is logged out, and old rows
    stay readable while the old key is accepted.
 2. Re-encrypt onto the new key: `POST /admin/api/v1/engine-keys/re-encrypt`, or "Re-encrypt stored
-   keys now" on the Settings page. The background pass (`LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S`)
+   keys now" on the Settings page. The background pass (`BUNCHA_AI_ENGINE_KEY_MIGRATE_INTERVAL_S`)
    and the startup pass do the same drain.
 3. `GET /admin/api/v1/engine-keys` — or the Settings page's table — shows each key fingerprint with
    its row count and whether this router can still read it. Drop the old entry from the previous
@@ -325,29 +332,29 @@ accepted list for the signing half) and accept the sign-out.
 To sign every browser out **without** changing a credential — a leaked admin password, a restored
 database, or a rotation you want completed in one boot — raise the session epoch:
 `POST /admin/api/v1/session-epoch`, "Sign every browser out now" on the Settings page, or a new
-`LLM_ROUTER_SESSION_EPOCH` value in the environment. Client keys, admin API tokens and tunnel agent
+`BUNCHA_AI_SESSION_EPOCH` value in the environment. Client keys, admin API tokens and tunnel agent
 connections keep working; only browsers are signed out, including the admin who triggered it.
 
 ### Names that look like settings but are not
 
-Three `LLM_ROUTER_*` variables are read by things *other than* `Settings`, and a bare `llm-router`
+Three `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `llm-router`
 launch ignores them:
 
-- `LLM_ROUTER_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
+- `BUNCHA_AI_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
   default `1`), which runs `alembic upgrade head` before the app starts. It is not a `Settings` field,
   so `uv run llm-router` does not consult it at all — see §9 for why a bare restart must migrate by hand.
-- `LLM_ROUTER_DOMAIN` and `LLM_ROUTER_CERT_EMAIL` — inputs to the nginx and certbot templates in the
+- `BUNCHA_AI_DOMAIN` and `BUNCHA_AI_CERT_EMAIL` — inputs to the nginx and certbot templates in the
   `tls` compose profile (§3). No settings field reads them; outside that profile they do nothing.
-- The landing page's repository link is the source-level constant `REPO_URL` (`config.py:15`),
+- The landing page's repository link is the source-level constant `REPO_URL` (`config.py:21`),
   deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
   source and a running instance cannot be talked into pointing somewhere else.
 
 
 ### Model discovery has no interval of its own (#232)
 
-There is no `LLM_ROUTER_DISCOVERY_INTERVAL_S` or `LLM_ROUTER_DISCOVERY_INTERVAL_SECONDS`, and there is
+There is no `BUNCHA_AI_DISCOVERY_INTERVAL_S` or `BUNCHA_AI_DISCOVERY_INTERVAL_SECONDS`, and there is
 nothing to set: model discovery runs **on connect/reconnect** (a direct server's create, and a tunnel
-agent's first connection) and **on the health cycle** — `LLM_ROUTER_HEALTH_CHECK_INTERVAL_S`, default
+agent's first connection) and **on the health cycle** — `BUNCHA_AI_HEALTH_CHECK_INTERVAL_S`, default
 **60 seconds**, runtime-editable on the Settings page — because the health probe is `GET /v1/models`
 per server and therefore *is* discovery. That cycle refreshes the model catalog, the engine fingerprint,
 each model's load state, and the context length and capability flags a family publishes natively; what
@@ -374,7 +381,7 @@ ordinary editing. See `docs/admin-api.md` §4.4b for the rule per engine family.
 The two dead names were removed rather than wired up: neither had a reader, neither was runtime-editable,
 and neither appeared in `.env.example`, so an operator who set one was changing nothing while the
 settings shape published at `/openapi.json` implied otherwise. `pydantic-settings` ignores unknown
-variable names, so an existing deployment that still sets `LLM_ROUTER_DISCOVERY_INTERVAL_SECONDS` boots
+variable names, so an existing deployment that still sets `BUNCHA_AI_DISCOVERY_INTERVAL_SECONDS` boots
 normally — the variable is simply unused.
 
 
@@ -404,7 +411,7 @@ volumes:
 
 Default mode — the router serves HTTP on `:8000`; put your own reverse proxy in front, or
 expose it directly on a private network. A published container port is reachable over IPv6
-whatever the container binds, so this needs no `LLM_ROUTER_HOST` change (§2's
+whatever the container binds, so this needs no `BUNCHA_AI_HOST` change (§2's
 "Which families the listener answers on", #349):
 
 ```bash
@@ -488,8 +495,8 @@ docker run --rm -p 80:80 \
     -d router.example.com --email you@example.com --agree-tos --non-interactive
 
 # 2. Now the profile can start, because the files its template names exist.
-LLM_ROUTER_DOMAIN=router.example.com \
-LLM_ROUTER_CERT_EMAIL=you@example.com \
+BUNCHA_AI_DOMAIN=router.example.com \
+BUNCHA_AI_CERT_EMAIL=you@example.com \
   docker compose --profile tls up -d
 ```
 
@@ -501,11 +508,11 @@ the long-running `certbot` sidecar renews with `--webroot` every 12h, and by the
 the sequence above is the one that works.
 
 After the first issuance, `certbot` renews every 12h automatically. Set
-`LLM_ROUTER_PUBLIC_URL=https://router.example.com` and `LLM_ROUTER_COOKIE_SECURE=true`
+`BUNCHA_AI_PUBLIC_URL=https://router.example.com` and `BUNCHA_AI_COOKIE_SECURE=true`
 in `.env` so agent commands use `wss://` and cookies are `Secure`.
 
 > The nginx site config is a template (`deploy/nginx/templates/buncha-ai.conf.template`);
-> the nginx image substitutes `${LLM_ROUTER_DOMAIN}` from the environment. Certificates and
+> the nginx image substitutes `${BUNCHA_AI_DOMAIN}` from the environment. Certificates and
 > the ACME webroot persist in `./certs` and `./certs-webroot`.
 
 ---
@@ -557,13 +564,13 @@ Coolify front it.
    the container; a literal `KEY: value` is passed but never appears as an editable variable, which is why
    the secrets are references rather than values. `${NAME:?}` marks it **required**: Coolify highlights it
    when empty and refuses the deploy until a value is entered.
-   - `LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET` — required (`:?`). Generate **two different
+   - `BUNCHA_AI_SESSION_SECRET`, `BUNCHA_AI_ENGINE_SECRET` — required (`:?`). Generate **two different
      values** with §2's command (`python -c "import secrets; print(secrets.token_urlsafe(48))"`) and record
      them wherever the §8 backup lives: they are not in the volume, and a database restored without the
      `engine_secret` that wrote it reports its stored upstream keys as unreadable. Required rather than
      optional because an empty `session_secret` does not fail: the router mints a throwaway one at startup
      and warns in the logs, so the panel works and every session dies at the next restart.
-   - `LLM_ROUTER_PUBLIC_URL` — the public origin, scheme included and with **no port**:
+   - `BUNCHA_AI_PUBLIC_URL` — the public origin, scheme included and with **no port**:
      `https://router.example.com`. The internal port above is how Coolify reaches the container over its
      private network and is not part of the address a browser or an agent uses, so leaving `:8000` here
      makes the panel advertise a URL only the proxy host can reach. It is what the panel bakes into the
@@ -571,9 +578,9 @@ Coolify front it.
      breaks tunnelling while the panel itself looks fine. Coolify's `SERVICE_URL_ROUTER` magic variable can
      supply it from the wildcard domain instead, and the Settings page edits it live — effective from the
      next generated command, no redeploy.
-   - `LLM_ROUTER_COOKIE_SECURE` — defaults to `true` in the file, since this deployment is behind
+   - `BUNCHA_AI_COOKIE_SECURE` — defaults to `true` in the file, since this deployment is behind
      Coolify's TLS proxy.
-   - `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` — optional; blank is the same to the router as
+   - `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` — optional; blank is the same to the router as
      unset, and first boot then prints a generated admin password once, to the container logs.
 4. **Persistent storage.** This is where SQLite lives, so it must survive redeploys.
    `deploy/compose.ghcr.yml` declares it — a named volume `llm-router-data` mounted at `/data`. Coolify
@@ -734,7 +741,7 @@ else's DNS, and the guard then refuses the row instead of dialling whatever it n
 ## 6. Migrations
 
 The container entrypoint runs `alembic upgrade head` before starting the router
-(`LLM_ROUTER_RUN_MIGRATIONS=1` by default). Alembic is the production schema-migration path: the
+(`BUNCHA_AI_RUN_MIGRATIONS=1` by default). Alembic is the production schema-migration path: the
 app adds no schema of its own to an existing database. At startup
 [`schema_gate.ensure_schema`](../packages/router/src/llm_router/schema_gate.py) creates the tables
 and stamps the revision **only when the database file is empty**, and otherwise checks what is there
@@ -742,7 +749,7 @@ and refuses to boot when a table or a column this build needs is missing (#257).
 unconditional `create_all` created a release's new *tables* while leaving its new *columns* absent,
 because `create_all` never `ALTER`s an existing table — so a skewed deployment looked healthy and
 then failed per request. Cross-release upgrades rely on the entrypoint step. To skip migrations
-(e.g. a read-only replica), set `LLM_ROUTER_RUN_MIGRATIONS=0`; with them skipped, a build whose
+(e.g. a read-only replica), set `BUNCHA_AI_RUN_MIGRATIONS=0`; with them skipped, a build whose
 schema is ahead of the file refuses to start (see the refusal below) rather than serving pages that
 fail.
 
@@ -772,7 +779,7 @@ therefore distinguishable from one that fixed the schema.
 
 **Bootstrap trap.** A database built by the app's startup code — from running `llm-router`
 directly against a production data dir, or from a container booted once with
-`LLM_ROUTER_RUN_MIGRATIONS=0` — has every table but no `alembic_version`. That is now repaired at
+`BUNCHA_AI_RUN_MIGRATIONS=0` — has every table but no `alembic_version`. That is now repaired at
 boot: when the file holds every table and column this build needs and carries no revision row,
 startup stamps it at the chain head and logs one `schema_unstamped` warning line, instead of the
 next migration-enabled boot replaying the baseline `create_table` and dying with
@@ -837,7 +844,7 @@ divides the guard state as well as SQLite's single writer slot across those proc
 **Upgrading onto the split secrets (#247)** changes no data: every stored upstream key written
 before the split reports the session-secret-derived key id and keeps reading under it, and the new
 `sessionepoch` table starts empty (epoch 0), so browsers are signed out once by the upgrade. Then
-set `LLM_ROUTER_ENGINE_SECRET` if you have not, and the startup drain re-encrypts those rows onto it
+set `BUNCHA_AI_ENGINE_SECRET` if you have not, and the startup drain re-encrypts those rows onto it
 — until that has run, a stored key is still coupled to the session secret, so rotating the session
 secret first would orphan it.
 
@@ -869,7 +876,7 @@ and a deploy that reads as a bad image rather than as a schema step you skipped.
 |---|---|---|
 | The database | the online backup command in §8, run against the running container | it is the only way back from a stamp you did not mean, and it is safe to take while traffic flows |
 | The configuration | `GET /admin/api/v1/config` saved to a file | the differential restore (§8) needs it, and it is the cheap diff that shows what the rollback changed |
-| `LLM_ROUTER_SESSION_SECRET`, `LLM_ROUTER_ENGINE_SECRET` (and `_PREVIOUS` if set) | Coolify → the service's Environment Variables | they are **not in the volume**. A rollback that recreates the resource, or moves host, without them makes every stored upstream key unreadable (§8) |
+| `BUNCHA_AI_SESSION_SECRET`, `BUNCHA_AI_ENGINE_SECRET` (and `_PREVIOUS` if set) | Coolify → the service's Environment Variables | they are **not in the volume**. A rollback that recreates the resource, or moves host, without them makes every stored upstream key unreadable (§8) |
 | Which build is running now | `docker image inspect` for `org.opencontainers.image.revision` | so that "back" has a starting point to be compared against afterwards |
 
 ```bash
@@ -995,7 +1002,7 @@ tags the metadata step actually produced rather than trusting the template.
 
 ## 8. Backup and restore
 
-Everything durable lives in `LLM_ROUTER_DATA_DIR`:
+Everything durable lives in `BUNCHA_AI_DATA_DIR`:
 
 - `llm_router.db` (+ `-wal` / `-shm`) — SQLite in WAL mode.
 - `config.yaml` — optional first-boot seed (§10.2).
@@ -1017,12 +1024,12 @@ JSON/YAML via `GET /admin/api/v1/config` and re-imported with `POST /admin/api/v
 boundary and leaves history, users and keys untouched.
 
 A database backup is **not** restorable on its own: the stored upstream API keys are encrypted under
-`LLM_ROUTER_ENGINE_SECRET`, so the environment that produced them must still be in force (or that
-value must be back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). Restore an old database after rotating
+`BUNCHA_AI_ENGINE_SECRET`, so the environment that produced them must still be in force (or that
+value must be back in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS`). Restore an old database after rotating
 the engine secret and those servers answer `server_misconfigured` until their keys are re-entered —
 and raise the session epoch afterwards, so the restored cookies cannot be replayed (#247). The
 deletion vault (#293) has the same dependency under a different secret: rows written under the
-`LLM_ROUTER_PII_SECRET` that was in force at the backup's point become unreadable if that value has
+`BUNCHA_AI_PII_SECRET` that was in force at the backup's point become unreadable if that value has
 since changed, and the router reports each one as `409` naming the key id it wants rather than
 reading it as "no identity was kept".
 
@@ -1071,13 +1078,13 @@ that are easy to skip and each one is a different failure. Run them in this orde
    were there.
 6. **Align the engine secret (#247).** Rows name the key that encrypted them (`lrk1:<key-id>`), so if
    the backup's servers were written under a secret since rotated, put that value back in
-   `LLM_ROUTER_ENGINE_SECRET` or list it in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` *before* starting. The
+   `BUNCHA_AI_ENGINE_SECRET` or list it in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS` *before* starting. The
    preflight names the key ids; `GET /admin/api/v1/engine-keys` names the counts per id afterwards.
 7. **Bring the schema forward before the app starts.** The container entrypoint runs `alembic upgrade
    head` before uvicorn (§6), so a container restart does this for you; a bare `llm-router` launch does
    not run migrations (§9) and #257's startup gate **refuses to boot** a schema behind the code — which
    is the migration step asking for itself, not a broken restore. Migrations read the same
-   `LLM_ROUTER_DATA_DIR` and `.env` as the app, or you migrate the wrong database:
+   `BUNCHA_AI_DATA_DIR` and `.env` as the app, or you migrate the wrong database:
 
    ```bash
    uv run alembic -c packages/router/alembic.ini upgrade head
@@ -1109,7 +1116,7 @@ bug when they are read from the restored dashboard:
   than a defect in one, and it is why an instance restored from an old backup has to be pruned again;
 - **deleted accounts' vaulted identities come back too** (#293). A row the retention job had already
   purged is in the older file, so restoring it re-creates PII the router had promised to delete — and
-  only the `LLM_ROUTER_PII_SECRET` in force at the backup's point can read it. Read
+  only the `BUNCHA_AI_PII_SECRET` in force at the backup's point can read it. Read
   `GET /admin/api/v1/users/{id}/pii-vault` after a restore to see what came back and when each row is
   due again, and hold or wait out the window rather than editing rows by hand. Which facts a restored
   row *means* is a second question, answered in `docs/security.md` §2: its `addresses` are only the ones
@@ -1125,14 +1132,14 @@ safe to take while the router runs, and it is the only way back from a restore y
 
 ```bash
 uv sync
-cp .env.example .env          # set LLM_ROUTER_SESSION_SECRET and LLM_ROUTER_ENGINE_SECRET
+cp .env.example .env          # set BUNCHA_AI_SESSION_SECRET and BUNCHA_AI_ENGINE_SECRET
 uv run alembic -c packages/router/alembic.ini upgrade head
 uv run llm-router             # serves http://:8000 — the default empty bind answers IPv4 and IPv6 (§2)
 ```
 
-Run it behind your own nginx/caddy/Traefik for TLS, and set `LLM_ROUTER_PUBLIC_URL` /
-`LLM_ROUTER_COOKIE_SECURE` accordingly. On a bare process the bind is the family boundary: an IPv6
-client is refused unless `LLM_ROUTER_HOST` is empty or `::` (§2, #349). A container is not — its
+Run it behind your own nginx/caddy/Traefik for TLS, and set `BUNCHA_AI_PUBLIC_URL` /
+`BUNCHA_AI_COOKIE_SECURE` accordingly. On a bare process the bind is the family boundary: an IPv6
+client is refused unless `BUNCHA_AI_HOST` is empty or `::` (§2, #349). A container is not — its
 published port answers both families either way.
 
 ### Manual (non-container) restarts

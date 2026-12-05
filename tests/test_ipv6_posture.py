@@ -265,7 +265,7 @@ def _families_section() -> str:
 def test_the_guide_names_all_three_bind_values_and_their_families() -> None:
     """`docs/deployment.md` is what recommends `host=""`, so its claim is checked, not assumed.
 
-    #291's guards already insist every `LLM_ROUTER_*` name the guide's tables print is a real
+    #291's guards already insist every `BUNCHA_AI_*` name the guide's tables print is a real
     setting; this covers the other half — the guide must say *which families* each value answers,
     which is the sentence the ticket exists to write.
     """

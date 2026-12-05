@@ -39,8 +39,8 @@ from llm_router.main import app as router_app
 from llm_router.models import ClientKey, ConnectionPin, ConnectMode, KeyPriority, Server, User
 from llm_router.routing.pins import PIN_PREVIEW_LIMIT, pin_table
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 @pytest.fixture(autouse=True)

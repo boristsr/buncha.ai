@@ -62,8 +62,8 @@ from llm_router.routing.scheduler import scheduler_registry
 from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # The default is 64 MiB; a test that lowered nothing would have to allocate that to prove anything, so
 # every integration test sets a cap in KiB. The cap is boot-only (not runtime-editable) and tests set

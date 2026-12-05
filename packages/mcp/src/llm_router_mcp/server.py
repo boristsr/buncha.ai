@@ -1,9 +1,9 @@
 """MCP server exposing the Buncha.AI admin API as agent tools (#62).
 
 Runs over **stdio** (Claude Desktop / local agent harnesses) or **streamable HTTP** (remote
-agent harnesses). Two credentials, two directions: ``LLM_ROUTER_ADMIN_TOKEN`` is what this server
-presents **to the router** (``LLM_ROUTER_BASE_URL``, default ``http://localhost:8000``), and
-``LLM_ROUTER_MCP_AUTH_TOKEN`` is what a client must present **to this server** on the HTTP
+agent harnesses). Two credentials, two directions: ``BUNCHA_AI_ADMIN_TOKEN`` is what this server
+presents **to the router** (``BUNCHA_AI_BASE_URL``, default ``http://localhost:8000``), and
+``BUNCHA_AI_MCP_AUTH_TOKEN`` is what a client must present **to this server** on the HTTP
 transports (#272) — stdio trusts the local harness that spawned it, an HTTP endpoint refuses to
 start without its own credential. Every tool is a thin wrapper over the documented admin REST
 API, so ownership, SSRF guards, and the shown-once secret rules all apply unchanged.
@@ -565,7 +565,7 @@ def build_server(client: RouterClient) -> MCPServer:
         Open WebUI, and a generic OpenAI-compatible block.
 
         Read-only, and safe to call after the reveal: every snippet references the key only through
-        `LLM_ROUTER_API_KEY`, so this works whenever you can see the key's `id`, and it never prints a
+        `BUNCHA_AI_API_KEY`, so this works whenever you can see the key's `id`, and it never prints a
         secret. A **revoked** key still renders its snippets with `revoked: true` — they will not
         authenticate, and the flag is how you tell an old config from a working one. The answer is
         `{key_id, key_name, key_prefix, revoked, base_url, tools}`, where `tools` is
@@ -842,10 +842,10 @@ def main(argv: list[str] | None = None) -> None:
         prog="llm-router-mcp",
         description="Buncha.AI admin MCP server (stdio or streamable HTTP).",
         epilog=(
-            "Environment: LLM_ROUTER_BASE_URL, LLM_ROUTER_ADMIN_TOKEN (outbound, required), "
-            "LLM_ROUTER_MCP_AUTH_TOKEN (inbound: the bearer credential HTTP callers must present — "
+            "Environment: BUNCHA_AI_BASE_URL, BUNCHA_AI_ADMIN_TOKEN (outbound, required), "
+            "BUNCHA_AI_MCP_AUTH_TOKEN (inbound: the bearer credential HTTP callers must present — "
             "required for --transport streamable-http/sse, unused for stdio), "
-            "LLM_ROUTER_MCP_ALLOWED_HOSTS (Host/Origin allow-list, required for a wildcard --host)."
+            "BUNCHA_AI_MCP_ALLOWED_HOSTS (Host/Origin allow-list, required for a wildcard --host)."
         ),
     )
     parser.add_argument("--transport", choices=["stdio", "streamable-http", "sse"], default="stdio")
@@ -874,7 +874,7 @@ def main(argv: list[str] | None = None) -> None:
         hosts = allowed_hosts_from_env() or [f"{args.host}:*", "127.0.0.1:*"]
         print(
             f"[llm-router-mcp] {args.transport} on {args.host}:{args.port} is reachable from the "
-            f"network. Every call needs 'Authorization: Bearer $LLM_ROUTER_MCP_AUTH_TOKEN'; "
+            f"network. Every call needs 'Authorization: Bearer $BUNCHA_AI_MCP_AUTH_TOKEN'; "
             f"Host/Origin checks accept {', '.join(hosts)}.",
             flush=True,
         )

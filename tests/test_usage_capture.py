@@ -37,7 +37,7 @@ from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, S
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.router import _extract_cached_tokens, _strip_usage_event, _usage_pair
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # test_id -> the body the engine actually received (router rewrites included).
 ENGINE_BODIES: dict[str, dict] = {}

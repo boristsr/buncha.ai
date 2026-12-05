@@ -12,7 +12,7 @@ The broader documentation-currency census — every boot-only field appearing in
 environment table, and every name in `.env.example` resolving to a real field — is #291's guard, and
 deliberately not asserted here: #291 is still waiting on its release gate, and it needs this file to
 exist before it can be written at all. What #303 does assert is the two gaps it was filed to close:
-`LLM_ROUTER_BACKOFF_MAX_S` is named by the environment table, and the seven boot settings the starter
+`BUNCHA_AI_BACKOFF_MAX_S` is named by the environment table, and the seven boot settings the starter
 file was missing are in `.env.example`.
 """
 from __future__ import annotations
@@ -131,16 +131,16 @@ def test_no_meaning_line_breaks_a_table_row():
 
 
 def test_the_environment_table_names_the_gap_it_used_to_have():
-    """`LLM_ROUTER_BACKOFF_MAX_S` was the only boot-only setting no guide named (#303's census).
+    """`BUNCHA_AI_BACKOFF_MAX_S` was the only boot-only setting no guide named (#303's census).
 
     It was covered by a row that abbreviated the name to `_MAX_S`, which reads fine to a person and
     fails a text search — so the row now spells both variables. Asserting the literal name is the
     point: the abbreviation is exactly how a setting ends up undocumented.
     """
     deployment = DEPLOYMENT.read_text(encoding="utf-8")
-    assert "LLM_ROUTER_BACKOFF_MAX_S" in deployment
-    assert "LLM_ROUTER_BACKOFF_BASE_S" in deployment
-    assert "`LLM_ROUTER_BACKOFF_BASE_S` / `_MAX_S`" not in deployment
+    assert "BUNCHA_AI_BACKOFF_MAX_S" in deployment
+    assert "BUNCHA_AI_BACKOFF_BASE_S" in deployment
+    assert "`BUNCHA_AI_BACKOFF_BASE_S` / `_MAX_S`" not in deployment
 
 
 def test_the_guide_states_which_surface_owns_which_key():
@@ -166,9 +166,9 @@ def test_the_starter_file_gained_the_boot_settings_it_was_missing():
     """
     env = ENV_EXAMPLE.read_text(encoding="utf-8")
     missing = [
-        "LLM_ROUTER_APP_NAME", "LLM_ROUTER_NOTIFY_QUEUE_MAX", "LLM_ROUTER_BACKOFF_BASE_S",
-        "LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY", "LLM_ROUTER_LAST_USED_MODEL_TTL_S",
-        "LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S", "LLM_ROUTER_BACKOFF_MAX_S",
+        "BUNCHA_AI_APP_NAME", "BUNCHA_AI_NOTIFY_QUEUE_MAX", "BUNCHA_AI_BACKOFF_BASE_S",
+        "BUNCHA_AI_EMAIL_CHECK_DELIVERABILITY", "BUNCHA_AI_LAST_USED_MODEL_TTL_S",
+        "BUNCHA_AI_ENGINE_KEY_MIGRATE_INTERVAL_S", "BUNCHA_AI_BACKOFF_MAX_S",
     ]
     for name in missing:
         assert name in env, name
@@ -176,7 +176,7 @@ def test_the_starter_file_gained_the_boot_settings_it_was_missing():
     # The seven are real fields, and boot-only: a starter file must not offer to set what the page
     # already owns, and must not invent a variable the code never reads.
     for name in missing:
-        key = name[len("LLM_ROUTER_"):].lower()
+        key = name[len("BUNCHA_AI_"):].lower()
         assert key in Settings.model_fields, name
         assert key not in RUNTIME_SETTINGS, f"{name} is runtime-editable; the page owns it"
 

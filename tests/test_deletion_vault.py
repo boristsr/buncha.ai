@@ -10,7 +10,7 @@ What this file pins, in the order the ticket states its acceptance criteria:
 * **The copy happens before the destruction.** A vault row written after `deactivate_user` would
   record a tombstone; the row holds the real username, email, source addresses and key labels while
   the live `User` row holds none of them.
-* **Its own secret.** A row decrypts with `LLM_ROUTER_PII_SECRET` and refuses with another one — the
+* **Its own secret.** A row decrypts with `BUNCHA_AI_PII_SECRET` and refuses with another one — the
   refusal names the key id and returns nothing, so a restore under a different secret fails closed
   instead of reading as "nothing was kept".
 * **Bounded, in three distinct ways.** `0` writes nothing; the window purges at the configured age;
@@ -52,8 +52,8 @@ from llm_router.settings_runtime import BOUND_HELP, RUNTIME_SETTINGS
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 VAULT_SECRET = "vault-secret-under-test"
 OTHER_SECRET = "a-different-pii-secret"
@@ -332,7 +332,7 @@ def test_no_secret_means_no_row_and_erasure_is_the_plain_anonymize(monkeypatch, 
 
     assert _rows(uid) == []
     skipped = _logs(capfd, {"pii_vault_skipped"})
-    assert skipped and skipped[-1]["reason"] == "LLM_ROUTER_PII_SECRET unset"
+    assert skipped and skipped[-1]["reason"] == "BUNCHA_AI_PII_SECRET unset"
 
 
 def test_zero_window_writes_nothing_and_purges_what_exists(monkeypatch):
@@ -532,7 +532,7 @@ def test_a_secret_that_does_not_match_fails_closed(monkeypatch, capfd):
     assert code == 409
     assert "restore@example.com" not in text and "vault-restore" not in text
     assert key_id(VAULT_SECRET) in text, "the operator's question is which secret this wants"
-    assert "LLM_ROUTER_PII_SECRET" in text
+    assert "BUNCHA_AI_PII_SECRET" in text
     _identity(uid)
     assert _logs(capfd, {"pii_vault_unreadable"})
 
@@ -686,10 +686,10 @@ def test_the_settings_catalog_documents_both_fields():
     reference = (REPO / "docs" / "settings.md").read_text(encoding="utf-8")
     assert "| `deleted_account_pii_retention_days` |" in reference
     assert "| `pii_secret` |" in reference
-    assert "`LLM_ROUTER_PII_SECRET`" in reference
+    assert "`BUNCHA_AI_PII_SECRET`" in reference
 
     deployment = (REPO / "docs" / "deployment.md").read_text(encoding="utf-8")
-    assert "| `LLM_ROUTER_PII_SECRET` |" in deployment, "a boot-only secret needs its env row (#291)"
+    assert "| `BUNCHA_AI_PII_SECRET` |" in deployment, "a boot-only secret needs its env row (#291)"
 
 
 def test_the_erasure_documentation_says_purged_is_not_never_existed():

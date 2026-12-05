@@ -28,8 +28,8 @@ from llm_router.models import ConnectMode, Server, ServerUser, ShareScope, User
 from llm_router.routing.scheduler import QueueEntry, scheduler_registry
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # A waiter's slot grant is an `asyncio.Future`, and it holds the loop that made it. One loop is kept
 # open for this module because the entries below are never awaited: closing the loop would strand

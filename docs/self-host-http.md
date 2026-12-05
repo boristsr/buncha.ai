@@ -26,8 +26,8 @@ python3 -c "import secrets; print(secrets.token_urlsafe(48))"   # twice
 ```
 
 ```dotenv
-LLM_ROUTER_SESSION_SECRET=<first value>
-LLM_ROUTER_ENGINE_SECRET=<second value>
+BUNCHA_AI_SESSION_SECRET=<first value>
+BUNCHA_AI_ENGINE_SECRET=<second value>
 ```
 
 Two secrets, not one, because they do different jobs and rotating one should not damage the other:
@@ -41,8 +41,8 @@ those keys, and nobody is logged out). Neither lives in `./data`, so a database 
 The compose file carries an optional `tls` profile whose services declare required variables:
 
 ```
-error while interpolating services.nginx.environment.LLM_ROUTER_DOMAIN: required variable LLM_ROUTER_DOMAIN
-        is missing a value: set LLM_ROUTER_DOMAIN in .env to use the tls profile
+error while interpolating services.nginx.environment.BUNCHA_AI_DOMAIN: required variable BUNCHA_AI_DOMAIN
+        is missing a value: set BUNCHA_AI_DOMAIN in .env to use the tls profile
 ```
 
 That is compose interpolating `${VAR:?}` for services the profile has **disabled**, before it decides which
@@ -50,8 +50,8 @@ services to run. So a plain, no-TLS deploy of `router` refuses to parse until th
 anything here — set them to anything:
 
 ```dotenv
-LLM_ROUTER_DOMAIN=unused.invalid
-LLM_ROUTER_CERT_EMAIL=you@example.com
+BUNCHA_AI_DOMAIN=unused.invalid
+BUNCHA_AI_CERT_EMAIL=you@example.com
 ```
 
 #426 carries the measurement and the candidate fixes. Until it lands, this is the workaround, and the error is
@@ -101,7 +101,7 @@ block you will not mistake for anything else in the log:
     password: <the printed value>
   Log in now and change it. It is printed once here and is NOT
   written to the structured logs. To avoid this, set
-  LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.
+  BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.
 ================================================================
 ```
 
@@ -139,20 +139,20 @@ Everything above is fine on a machine whose `:8000` is reachable only from a net
 on the same host. It is not fine as a public endpoint, and the reason is not vibes:
 
 * Client keys (`sk-lr-…`) and the admin API bearer tokens travel in the `Authorization` header, **in clear**.
-* Session cookies are not `Secure` by default (`LLM_ROUTER_COOKIE_SECURE=false`), because a browser will refuse
+* Session cookies are not `Secure` by default (`BUNCHA_AI_COOKIE_SECURE=false`), because a browser will refuse
   to send a `Secure` cookie over plain HTTP — the default is correct for this deployment and wrong for TLS.
 * A published container port is reachable over IPv6 whatever the container is bound to, so
-  `LLM_ROUTER_HOST=0.0.0.0` does not confine a published port to IPv4 (measured table in
+  `BUNCHA_AI_HOST=0.0.0.0` does not confine a published port to IPv4 (measured table in
   [`deployment.md`](deployment.md) §2).
 
 If a front proxy terminates TLS in front of this, three lines in `.env` then a restart:
 
 ```dotenv
-LLM_ROUTER_PUBLIC_URL=https://router.example.com
-LLM_ROUTER_COOKIE_SECURE=true
+BUNCHA_AI_PUBLIC_URL=https://router.example.com
+BUNCHA_AI_COOKIE_SECURE=true
 ```
 
-`LLM_ROUTER_PUBLIC_URL` is not cosmetic. Generated agent commands take their address from it, and if it is unset
+`BUNCHA_AI_PUBLIC_URL` is not cosmetic. Generated agent commands take their address from it, and if it is unset
 the router derives the scheme from the connection it actually sees — which, behind a TLS proxy, is plain HTTP —
 so the Servers page prints `ws://…/tunnel` for an agent that needs `wss://`. The panel looks fine; the first
 inference host to connect does not.

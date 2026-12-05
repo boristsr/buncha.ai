@@ -29,8 +29,8 @@ from llm_router.proxy.realtime_sessions import reset_live_sessions, session_open
 from llm_router.routing.scheduler import scheduler_registry
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 # --------------------------------------------------------------------------- helpers

@@ -23,8 +23,8 @@ from llm_router.main import app
 from llm_router.models import ClientKey, RequestLog, User, utcnow
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # An ISO-8601 stamp carrying an explicit UTC offset, e.g. 2026-10-16T12:36:27.888534+00:00.
 ISO_UTC = re.compile(r'datetime="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^"]*\+00:00"')

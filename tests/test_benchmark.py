@@ -896,8 +896,8 @@ def test_the_measured_column_renders_figures_an_incomplete_run_and_the_press() -
         csrf = client.cookies.get("lr_csrf")
         assert client.post(
             "/login",
-            data={"username": os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"],
-                  "password": os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"],
+            data={"username": os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"],
+                  "password": os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"],
                   "csrf_token": csrf},
             follow_redirects=False).status_code == 303
         html = client.get("/servers").text

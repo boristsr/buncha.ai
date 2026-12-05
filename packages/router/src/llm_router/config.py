@@ -1,26 +1,41 @@
 """Application settings (pydantic-settings): environment variables + optional data/config.yaml seed."""
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from dotenv import dotenv_values
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, DotEnvSettingsSource, EnvSettingsSource, SettingsConfigDict
+from pydantic_settings.sources import PydanticBaseSettingsSource
 
 from .i18n import validate_locale
 
 # The project repository linked from the public landing page. This is a fixed, source-level
 # constant — deliberately NOT a Settings field, so a running instance cannot change it via env
-# (LLM_ROUTER_REPO_URL), the Settings UI, or the config API. It describes the codebase, not a
+# (BUNCHA_AI_REPO_URL), the Settings UI, or the config API. It describes the codebase, not a
 # deployment. A fork repoints it by editing this constant (or the landing template) in source;
 # blanking it hides the landing-page link.
 REPO_URL = "https://github.com/boristsr/buncha.ai"
 
-# Env prefix every ``Settings`` field reads from (``LLM_ROUTER_PORT``, …). Kept as a constant so
+# Env prefix every ``Settings`` field reads from (``BUNCHA_AI_PORT``, …). Kept as a constant so
 # the Settings page can show an operator the variable name behind a control (#205) without
 # hard-coding the prefix a second time.
-ENV_PREFIX = "LLM_ROUTER_"
+ENV_PREFIX = "BUNCHA_AI_"
+
+# The prefix this product used until the rename (#579). It is not a supported spelling: no document,
+# not `.env.example`, no snippet, and no Settings-page hint spells it out — deployment.md says the
+# retired prefix is read for one deploy without naming it, which is all an operator needs to act on.
+# This constant, the two sources in
+# ``Settings.settings_customise_sources``, and the startup notice in `main.log_env_prefix_retired` are
+# the whole compatibility path. They exist because pydantic-settings silently ignores an environment
+# variable no field reads, so a rename of the *prefix* would otherwise drop every value an operator
+# ever tuned at once — the same silent loss #478 and #247 guard against for single renamed fields, at
+# full scale. #584 deletes this constant, those sources, `retired_env_names()`, its log line, and flips
+# `tests/test_env_prefix_shim.py` from "the retired names are still read" to "they are inert".
+LEGACY_ENV_PREFIX = "LLM_ROUTER_"
 
 
 # --------------------------------------------------------------------------- deletion vault (#293)
@@ -43,7 +58,7 @@ def pii_retention_days(settings: Any | None = None) -> int:
     Read live rather than cached: the window is runtime-editable, and the purge, the vault's write and
     the status route all have to agree on the same number in the same request — so the argument is
     optional and defaults to the live settings object, which is what every caller wants. The clamp is
-    the point — `LLM_ROUTER_DELETED_ACCOUNT_PII_RETENTION_DAYS=365` is a value the runtime write
+    the point — `BUNCHA_AI_DELETED_ACCOUNT_PII_RETENTION_DAYS=365` is a value the runtime write
     refuses but the environment can still carry, and an unclamped purge would obey it.
     """
     settings = settings or get_settings()
@@ -63,7 +78,7 @@ def normalize_security_contact(value: str) -> str:
     across the network unencrypted, and this router's own #284 warning calls that transport out.
 
     Both write paths raise `ValueError` here rather than each inventing a rule: pydantic's validator
-    below, so a bad `LLM_ROUTER_SECURITY_CONTACT` refuses the boot and names the key, and
+    below, so a bad `BUNCHA_AI_SECURITY_CONTACT` refuses the boot and names the key, and
     `settings_runtime._coerce` for the Settings page and `PUT /admin/api/v1/settings`, where the same
     refusal is one row in the response instead of a broken startup.
     """
@@ -100,6 +115,48 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Rank the retired prefix (#579) below every live source, and above the defaults.
+
+        Both added sources are pydantic-settings' own reader with only `env_prefix` swapped, so a
+        retired name is parsed — scalar, compound, list, duration — exactly as its live spelling would
+        be, and a value that parses under one name cannot behave differently under the other.
+        `settings_customise_sources` is the only hook that covers every construction: `get_settings`
+        and the bare `Settings()` calls in `settings_runtime` (which ask what a fresh instance would
+        carry, so a deployment half on each spelling must not make the two disagree).
+
+        The order is the substance. pydantic-settings applies sources left to right and keeps the first
+        value it finds, so a live `BUNCHA_AI_*` — from the environment or from `.env` — beats
+        `LLM_ROUTER_*` from either. That is what makes moving one variable at a time safe, and what
+        stops the bridge from overriding a value someone has already moved. A Docker secret outranks a
+        retired name as well: a secret is an explicit act, a retired name is a leftover label.
+
+        The retired dotenv source is given the *live* source's `env_file` rather than reading
+        `model_config` again, so the two always point at the same file. `conftest` blanks
+        `env_file` to keep the suite hermetic, callers can pass `_env_file=`, and a bridge that read a
+        different file from the one it is bridging would fail differently in every one of those cases.
+        """
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+            EnvSettingsSource(settings_cls, env_prefix=LEGACY_ENV_PREFIX),
+            DotEnvSettingsSource(
+                settings_cls,
+                env_file=getattr(dotenv_settings, "env_file", None),
+                env_prefix=LEGACY_ENV_PREFIX,
+            ),
+        )
 
     app_name: str = "buncha-ai"
     log_level: str = "INFO"
@@ -231,7 +288,7 @@ class Settings(BaseSettings):
     # safe failure is losing the trail, not storing PII in plaintext.
     # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
     pii_secret: str = Field(default="", repr=False)
-    # Retired name (#247): `LLM_ROUTER_SECRET_KEY` used to be the single secret. It is still read
+    # Retired name (#247): `BUNCHA_AI_SECRET_KEY` used to be the single secret. It is still read
     # so an upgrade does not silently drop a deployment's secret — get_settings() folds it into
     # `session_secret` and says so in the log. Nothing else reads it, and it is not a runtime setting.
     secret_key: str = Field(default="", repr=False)
@@ -240,7 +297,7 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     # Set at runtime when no session_secret was configured (dev only).
     session_secret_is_ephemeral: bool = False
-    # Set at runtime when the retired `secret_key` / LLM_ROUTER_SECRET_KEY supplied the session
+    # Set at runtime when the retired `secret_key` / BUNCHA_AI_SECRET_KEY supplied the session
     # secret (#247): startup logs the rename, so a deployment that has not moved to the new
     # variable name is told rather than silently migrated.
     session_secret_from_legacy_name: bool = False
@@ -839,7 +896,7 @@ class Settings(BaseSettings):
     notify_server_edit_enabled: bool = True  # #243 D: an admin changed a server someone else owns
     notify_servers: list[str] = []
     # Gotify provider (#111 as amended by #325): both halves are runtime settings whose default is
-    # LLM_ROUTER_NOTIFY_GOTIFY_URL / _TOKEN, so pointing alerts at a server from the Settings page
+    # BUNCHA_AI_NOTIFY_GOTIFY_URL / _TOKEN, so pointing alerts at a server from the Settings page
     # takes effect on the next event rather than at the next restart. The token is a *credential*: it
     # is stored as #247's envelope under ENGINE_SECRET, held on the live settings object as that
     # ciphertext, masked in every outward read, dropped from a config export, and decrypted only
@@ -867,7 +924,7 @@ class Settings(BaseSettings):
     @field_validator("security_contact")
     @classmethod
     def _check_security_contact(cls, value: str) -> str:
-        """A bad `LLM_ROUTER_SECURITY_CONTACT` refuses the boot rather than publishing a bad file (#281).
+        """A bad `BUNCHA_AI_SECURITY_CONTACT` refuses the boot rather than publishing a bad file (#281).
 
         The runtime write path validates the same value in `settings_runtime._coerce`, so the Settings
         page and the config API refuse it as one row in a response instead of failing startup.
@@ -877,7 +934,7 @@ class Settings(BaseSettings):
     @field_validator("ui_locale")
     @classmethod
     def _check_ui_locale(cls, value: str) -> str:
-        """A bad `LLM_ROUTER_UI_LOCALE` refuses the boot rather than quietly rendering English (#353).
+        """A bad `BUNCHA_AI_UI_LOCALE` refuses the boot rather than quietly rendering English (#353).
 
         Same division of labour as `security_contact` above: the two write paths validate in
         `settings_runtime._coerce` (one refused row, no restart), and startup validates here so an
@@ -897,6 +954,45 @@ class Settings(BaseSettings):
         return self.data_dir / "config.yaml"
 
 
+class RetiredEnvName(NamedTuple):
+    """One retired-prefix name (#579) an instance still has set, and where it is set."""
+
+    name: str
+    renamed_to: str
+    # Which source carries it: "environment", "env file", or "both". The runbook (#581) needs the
+    # difference, because the fix for a name in Coolify's Environment Variables and the fix for a line
+    # in a `.env` file are done by different hands in different places.
+    source: str
+
+
+def retired_env_names() -> tuple[RetiredEnvName, ...]:
+    """Every retired-prefix name (#579) this instance still has set, sorted by name.
+
+    Reports the *names present*, not the values the shim folded, and that distinction is the point: a
+    `LLM_ROUTER_*` line still sitting in `.env` is a swap half-finished even when its `BUNCHA_AI_*`
+    spelling shadows it, and the swap (#581) is proven by this list being empty. Under-reporting is the
+    failure this function must not have, so it reads both places a name can come from — the process
+    environment and the same `.env` file `Settings` reads — and asks nothing about fields: a name this
+    build does not read (`BUNCHA_AI_BASE_URL`, the loadtest and MCP tools' own variable) is still a name
+    the operator has to move.
+    """
+    in_env = {name for name in os.environ if name.startswith(LEGACY_ENV_PREFIX)}
+    in_file: set[str] = set()
+    env_file = Settings.model_config.get("env_file")
+    candidates = [env_file] if isinstance(env_file, (str, Path)) else list(env_file or [])
+    for path in candidates:
+        if not path or not Path(path).is_file():
+            continue
+        for name in dotenv_values(path):
+            if name.startswith(LEGACY_ENV_PREFIX):
+                in_file.add(name)
+    out: list[RetiredEnvName] = []
+    for name in sorted(in_env | in_file):
+        source = "both" if name in in_env and name in in_file else ("environment" if name in in_env else "env file")
+        out.append(RetiredEnvName(name, ENV_PREFIX + name.removeprefix(LEGACY_ENV_PREFIX), source))
+    return tuple(out)
+
+
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
@@ -906,7 +1002,7 @@ def get_settings() -> Settings:
     ):
         # #478 renamed `model_swap_quiet_period_s` to `model_lease_idle_release_s`. pydantic-settings
         # ignores a misspelled or retired variable silently, so an upgrade still setting
-        # LLM_ROUTER_MODEL_SWAP_QUIET_PERIOD_S would boot on the new default and lose the window someone
+        # BUNCHA_AI_MODEL_SWAP_QUIET_PERIOD_S would boot on the new default and lose the window someone
         # tuned. Fold the old value into the new field; `settings_runtime` does the same for a stored
         # row, and the retired name is no longer writable.
         settings.model_lease_idle_release_s = settings.model_swap_quiet_period_s
@@ -916,7 +1012,7 @@ def get_settings() -> Settings:
     if not settings.session_secret and settings.secret_key:
         # #247 retired `secret_key` in favour of `session_secret` + `engine_secret`. A misspelled
         # or renamed env variable is ignored silently by pydantic-settings, so an upgrade that
-        # still sets LLM_ROUTER_SECRET_KEY would otherwise boot with a fresh random secret: every
+        # still sets BUNCHA_AI_SECRET_KEY would otherwise boot with a fresh random secret: every
         # session dead, and every stored upstream key unreadable. Fold the old value into the new
         # field and let startup say so.
         settings.session_secret = settings.secret_key
@@ -925,7 +1021,7 @@ def get_settings() -> Settings:
         # Dev convenience: an ephemeral secret keeps sessions working within one process, but
         # they will not survive a restart, and neither will any upstream key stored while
         # `engine_secret` is unset (it then rides a key derived from this value). Production must
-        # set LLM_ROUTER_SESSION_SECRET — and LLM_ROUTER_ENGINE_SECRET (#247).
+        # set BUNCHA_AI_SESSION_SECRET — and BUNCHA_AI_ENGINE_SECRET (#247).
         import secrets as _secrets
 
         settings.session_secret = _secrets.token_urlsafe(48)

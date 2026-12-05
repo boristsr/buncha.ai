@@ -374,7 +374,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.data_dir:
-        os.environ["LLM_ROUTER_DATA_DIR"] = os.path.abspath(args.data_dir)
+        os.environ["BUNCHA_AI_DATA_DIR"] = os.path.abspath(args.data_dir)
 
     async def _go() -> str:
         try:

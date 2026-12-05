@@ -69,8 +69,8 @@ if TYPE_CHECKING:
     # queue's machinery must not be pulled in by a test module that only wants an engine stub.
     from llm_router.routing.scheduler import ResidencyStand
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # A context window wide enough that #439's capacity gate never fires by accident; a test that wants
 # the gate to fire sets its own `context_length` on the `EngineSpec`.

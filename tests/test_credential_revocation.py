@@ -47,8 +47,8 @@ from llm_router.security import sha256_hex
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 VERSIONS_DIR = os.path.abspath(
     os.path.join(__file__, "..", "..", "packages", "router", "alembic", "versions")
 )
@@ -803,7 +803,7 @@ def test_the_documented_rules_match_the_code():
     assert "clear_key_cache" in section
     assert "accountedit" in section
     assert "GET /admin/api/v1/users/{id}/edits" in section
-    assert "LLM_ROUTER_SESSION_EPOCH" in section  # the deliberate absence of a boot-time equivalent
+    assert "BUNCHA_AI_SESSION_EPOCH" in section  # the deliberate absence of a boot-time equivalent
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     rest = admin_api.split("- **`require_reauthentication`")[1]

@@ -1,7 +1,7 @@
 """Which key a stored upstream API key is encrypted under, and what happens when it cannot be
 read (#247).
 
-`LLM_ROUTER_SECRET_KEY` used to do two unrelated jobs: it signed browser sessions and it derived
+`BUNCHA_AI_SECRET_KEY` used to do two unrelated jobs: it signed browser sessions and it derived
 the Fernet key for every server's engine credential. Rotating it therefore logged everyone out
 *and* made every engine call fail, and the failure was a bare `InvalidToken` reaching a Starlette
 500 — no mention of the secret, the server, or what to do about it. Health probes and model
@@ -67,7 +67,7 @@ _decrypt_failure_at: dict[tuple[object, str], float] = {}
 # (#247: the whole complaint was that the failure named nothing and pointed at nothing).
 REMEDY = (
     "Re-enter this server's engine API key on its settings page, or add the previous "
-    "LLM_ROUTER_ENGINE_SECRET to LLM_ROUTER_ENGINE_SECRET_PREVIOUS and restart the router."
+    "BUNCHA_AI_ENGINE_SECRET to BUNCHA_AI_ENGINE_SECRET_PREVIOUS and restart the router."
 )
 
 
@@ -75,7 +75,7 @@ class EngineKeyUnreadable(Exception):
     """A stored upstream key cannot be decrypted with any key this process accepts (#247).
 
     Carries the server it belongs to and the key id the ciphertext names, so the log line can say
-    "server gpu1, key 1a2b3c4d, add it to LLM_ROUTER_ENGINE_SECRET_PREVIOUS or re-enter the key"
+    "server gpu1, key 1a2b3c4d, add it to BUNCHA_AI_ENGINE_SECRET_PREVIOUS or re-enter the key"
     instead of raising a bare `InvalidToken` into a 500.
     """
 
@@ -119,8 +119,8 @@ def misconfigured_error(server_names: Iterable[str]) -> OpenAIAPIError:
 # cannot share this module's *wording*: "server gpu1's upstream API key" is not something an operator
 # can read about a notification target, and #247's whole fix was that the message names the thing.
 CREDENTIAL_REMEDY = (
-    "Re-enter the value on the Settings page, or add the previous LLM_ROUTER_ENGINE_SECRET to "
-    "LLM_ROUTER_ENGINE_SECRET_PREVIOUS and restart the router."
+    "Re-enter the value on the Settings page, or add the previous BUNCHA_AI_ENGINE_SECRET to "
+    "BUNCHA_AI_ENGINE_SECRET_PREVIOUS and restart the router."
 )
 
 _credential_failure_at: dict[tuple[str, str], float] = {}

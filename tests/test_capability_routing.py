@@ -73,7 +73,7 @@ from llm_router.routing.metrics import metrics_registry
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 # Port 9 (discard): direct discovery probes it and fails fast — the #32 "unreachable host" shape.
 DEAD_ENGINE = "http://127.0.0.1:9/"
 

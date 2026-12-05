@@ -52,8 +52,8 @@ from llm_router.main import app
 from llm_router.models import User
 from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # Copy that comes straight out of the templates' own `{% trans %}` bodies. If the English page stops
 # containing these, wrapping changed the source language rather than only marking it up.
@@ -1301,7 +1301,7 @@ def test_ui_locale_refuses_a_language_with_no_catalog():
     assert "en" in str(raised.value) and "pir" in str(raised.value)
     with pytest.raises(ValueError):
         asyncio.run(set_runtime_setting("ui_locale", "fr"))
-    # The boot path validates too: `LLM_ROUTER_UI_LOCALE=fr` is a startup error, not a page that
+    # The boot path validates too: `BUNCHA_AI_UI_LOCALE=fr` is a startup error, not a page that
     # looks un-translated. `ValidationError` is a `ValueError`, so the two paths read alike.
     with pytest.raises(ValidationError):
         Settings(ui_locale="fr")

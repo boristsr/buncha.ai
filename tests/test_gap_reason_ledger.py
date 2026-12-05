@@ -37,8 +37,8 @@ from llm_router.monitor import analytics
 from llm_router.proxy.route_gaps import GAP_NEVER_TRIED, GAP_REASONS, GAP_ROUTE_ANSWERED
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 VERSIONS_DIR = os.path.abspath(
     os.path.join(__file__, "..", "..", "packages", "router", "alembic", "versions")
 )

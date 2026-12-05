@@ -80,7 +80,7 @@ from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 # point of it is a caller that leaves that turn early.
 pytestmark = pytest.mark.slow
 
-ADMIN = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # The residency box is the *fast* one here on purpose: the report's box was the slower of the pair and
 # still lost traffic it should have defended, so making speed irrelevant keeps the failure on the

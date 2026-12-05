@@ -83,8 +83,8 @@ from llm_router.settings_runtime import (
     set_runtime_setting,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:59999"  # live-by-status, unreachable-by-address (§6.5 candidate)
 VERSIONS_DIR = os.path.abspath(
     os.path.join(__file__, "..", "..", "packages", "router", "alembic", "versions")

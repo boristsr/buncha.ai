@@ -4,7 +4,7 @@ A signed-out browser used to need a secret rotation, which meant either killing 
 leaving them alive because the rotated secret was still accepted. The epoch rides in every session
 cookie and is checked on every read, so bumping it refuses cookies whose signature is still valid.
 Covers the payload and its refusal rules, the admin action on the Settings page and the REST route,
-`LLM_ROUTER_SESSION_EPOCH` at startup, and the credentials that must *not* be affected: client keys,
+`BUNCHA_AI_SESSION_EPOCH` at startup, and the credentials that must *not* be affected: client keys,
 admin API tokens, and the `Setting` rows a settings reset wipes.
 """
 from __future__ import annotations
@@ -25,14 +25,14 @@ from llm_router.db import get_session_factory
 from llm_router.main import app as router_app
 from llm_router.models import ClientKey, KeyPriority, Setting, User
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 # --------------------------------------------------------------------------- harness
 @contextlib.contextmanager
 def _session_epoch(value: str | None):
-    """Set `LLM_ROUTER_SESSION_EPOCH` for the next boot, restoring it afterwards."""
+    """Set `BUNCHA_AI_SESSION_EPOCH` for the next boot, restoring it afterwards."""
     settings = get_settings()
     previous = settings.session_epoch
     settings.session_epoch = value or ""
@@ -244,7 +244,7 @@ def test_the_settings_page_shows_the_epoch_and_the_sign_out_action():
     assert f"<code>{_epoch()}</code>" in page
 
 
-# --------------------------------------------------------------------------- startup: LLM_ROUTER_SESSION_EPOCH
+# --------------------------------------------------------------------------- startup: BUNCHA_AI_SESSION_EPOCH
 def test_an_unchanged_environment_does_not_sign_anyone_out_at_boot():
     with _session_epoch(None):
         before = _epoch()

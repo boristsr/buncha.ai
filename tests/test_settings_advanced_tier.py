@@ -37,8 +37,8 @@ from llm_router.models import User
 from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name, reset_runtime_settings
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 def _ensure_admin() -> None:

@@ -47,11 +47,11 @@ The tool talks to the **proxy** (`/v1/...`), so it authenticates with a **client
 ```bash
 --api-key  sk-lr-...           # or
 --key-file ./key.txt           # keeps the key out of shell history; or
-LLM_ROUTER_API_KEY=...        # environment variable
+BUNCHA_AI_API_KEY=...        # environment variable
 ```
 
 The base URL defaults to `http://127.0.0.1:8000` and is overridable with `--base-url` or
-`LLM_ROUTER_BASE_URL`.
+`BUNCHA_AI_BASE_URL`.
 
 **Driving the anonymous tier.** Any inference mode also runs with `--no-key` (#208), which sends no
 credential at all, so the request lands on the router's anonymous tier — the only way to load-measure
@@ -62,7 +62,7 @@ servers shared with everyone, is capped per source address by `rate_limit_per_ip
 `anonymous_max_request_body_bytes`, and leaves `key_id`/`user_id` NULL in the ledger. The report header
 names which tier ran, so a keyless report cannot be misread as a credentialed one. `--no-key` cannot ride
 along with `--api-key` or `--key-file` — that combination measures nothing — but it does override an
-`LLM_ROUTER_API_KEY` left in the shell, since the flag states the intent and the environment does not.
+`BUNCHA_AI_API_KEY` left in the shell, since the flag states the intent and the environment does not.
 
 A key is shown once and stored only as SHA-256, so it cannot be re-read. To mint a throwaway demo
 key (attached to an admin, which routes to every live server) and revoke it afterwards:
@@ -153,7 +153,7 @@ pass never depends on minting a credential against the instance under test. Its 
 to the battery), `--no-head`, and `--json-out PATH`.
 
 `--engine-addresses` (#289) is the one part of it that does want a credential: with
-`--admin-token TOKEN` (or `LLM_ROUTER_ADMIN_TOKEN`) the run also reads
+`--admin-token TOKEN` (or `BUNCHA_AI_ADMIN_TOKEN`) the run also reads
 `GET /admin/api/v1/settings` and `/servers` — two GETs, nothing written — and classifies the stored
 engine host of every **direct** server with the same `engine_address_verdict` the router's health cycle
 asks, printing `allowed`, `blocked`, `private-forbidden`, `unresolved` or `router-marked` per row and
@@ -198,7 +198,7 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--cool-off`/`--cool-off-after`/`--cool-off-max`/`--failfast-after`/`--failfast-timeout`/
           `--stream-stall-timeout` as for Soak
           `--retry-after-max SECONDS` (default 30; 0 disables — #182, see "Batch-affinity soak")
-          `--admin-token TOKEN` (opt-in read-only per-server attribution; or LLM_ROUTER_ADMIN_TOKEN)
+          `--admin-token TOKEN` (opt-in read-only per-server attribution; or BUNCHA_AI_ADMIN_TOKEN)
           `--json-out PATH` (opened truncated at run start, then one line appended per checkpoint)
           `--stream-pct PCT` (#126): mix transports per request — see "Batch-affinity soak" below
           `--bare-pct PCT` (#200): mix model-id forms per request — see "Batch-affinity soak" below
@@ -781,7 +781,7 @@ the gate path instead of randomizing it away:
   requests land on their own (`--drain-grace` bounds the wait, default 120) instead of being
   severed: a cancelled client request keeps burning engine time server-side after the client gave
   up, so a healthy batchsoak must show `drain_abandoned=0`.
-- **Per-server attribution (opt-in)** — `--admin-token` (or `LLM_ROUTER_ADMIN_TOKEN`) lets the tool
+- **Per-server attribution (opt-in)** — `--admin-token` (or `BUNCHA_AI_ADMIN_TOKEN`) lets the tool
   sample the **read-only** admin snapshot `GET /admin/api/v1/analytics/live` at every checkpoint
   and print a `[servers]` line with each server's `active / queued / serving / single_model` state.
   `queue_episodes` counts checkpoints where any server was queueing — direct server-side evidence
@@ -1228,7 +1228,7 @@ Four sections are printed, and every row is a verdict rather than just a status 
 |---|---|
 | `ok` | refused the way the router refuses (404, a login redirect, a key refusal), or an expected surface answering 200 |
 | `app-page` | the app's own HTML page — legitimate on `/` and on `/static/%2e%2e/`, which normalises back to `/` |
-| `config-leak` | a body carrying a file's shape: `SQLite format 3`, `-----BEGIN`, a git config, AWS credentials, `LLM_ROUTER_…=`, `[tool.pytest]` |
+| `config-leak` | a body carrying a file's shape: `SQLite format 3`, `-----BEGIN`, a git config, AWS credentials, `BUNCHA_AI_…=`, `[tool.pytest]` |
 | `disclosure` | a traceback frame or an absolute filesystem path in any response, whatever its status says — an error page that echoes a path is its own leak |
 | `unexpected-200` | a body where the router serves nothing: usually your proxy answering the path itself |
 | `control-missing` | `/healthz`, `/static/style.css`, `/openapi.json`, … did not answer as itself |

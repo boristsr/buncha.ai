@@ -140,9 +140,9 @@ CONFIG_SIGNATURES: tuple[tuple[str, str], ...] = (
 
 CONFIG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # `KEY=value` for the router's own variable names is what a leaked `.env` looks like. Settings
-    # tooltips name the variables (`LLM_ROUTER_QUEUE_GLOBAL_DEPTH`) but never assign them, so the `=` is
+    # tooltips name the variables (`BUNCHA_AI_QUEUE_GLOBAL_DEPTH`) but never assign them, so the `=` is
     # what separates a page from the file.
-    (re.compile(r"\bLLM_ROUTER_[A-Z0-9_]+\s*=\s*\S"), "router environment settings (an env file)"),
+    (re.compile(r"\bBUNCHA_AI_[A-Z0-9_]+\s*=\s*\S"), "router environment settings (an env file)"),
     (re.compile(r"^\s*\[tool\.", re.MULTILINE), "pyproject.toml"),
     (re.compile(r"requires-python\s*=\s*[\"']"), "a Python project manifest"),
     (re.compile(r"^\s*\[default\]\s*$", re.MULTILINE), "an AWS credentials file"),
@@ -585,7 +585,7 @@ async def cmd_secprobe(
                 address_skip = "no admin token supplied"
                 print("  SKIPPED: this pass reads GET /admin/api/v1/servers and "
                       "/admin/api/v1/settings, so it needs --admin-token (or "
-                      "LLM_ROUTER_ADMIN_TOKEN). A skipped pass is not a pass: nothing here says the "
+                      "BUNCHA_AI_ADMIN_TOKEN). A skipped pass is not a pass: nothing here says the "
                       "fleet's engine hosts are where the policy expects them.")
             else:
                 address_rows, address_skip = await engine_address_pass(http, admin_token=admin_token)

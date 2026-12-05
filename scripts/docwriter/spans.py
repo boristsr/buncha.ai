@@ -53,7 +53,7 @@ _PATH_RE = re.compile(r"(?<![\w])/[A-Za-z0-9_.{}/-]+")
 # an ordinary slash in prose is not mistaken for a path, and the dotted pattern alone would only
 # have caught the last segment.
 _REL_FILE_RE = re.compile(r"(?<![\w./])[A-Za-z0-9_]+(?:/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]+\.[A-Za-z]{1,5}\b")
-_ENV_RE = re.compile(r"\bLLM_ROUTER_[A-Z][A-Z0-9_]*\b")
+_ENV_RE = re.compile(r"\bBUNCHA_AI_[A-Z][A-Z0-9_]*\b")
 _SNAKE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b")
 _DOTTED_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*\b)+")
 _CAMEL_RE = re.compile(r"\b[A-Z][a-z]+(?:[A-Z][A-Za-z0-9]*)+\b")

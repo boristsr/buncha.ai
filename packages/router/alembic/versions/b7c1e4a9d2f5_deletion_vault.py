@@ -1,13 +1,13 @@
 """a deleted account's identity survives its erasure, encrypted and bounded (#293)
 
 Adds ``deletionvault``: one row per erasure, holding the username, email, source addresses, key labels
-and counts that #292's anonymization destroys, encrypted under ``LLM_ROUTER_PII_SECRET`` and purged
+and counts that #292's anonymization destroys, encrypted under ``BUNCHA_AI_PII_SECRET`` and purged
 ``deleted_account_pii_retention_days`` later (ceiling 90 days, per-row holds exempt).
 
 The table is the whole of the change: nothing else in the router reads it except
 ``admin/pii_vault.py`` and the retention job, and no export or page renders it. It starts empty, so an
 existing deployment upgrades with nothing kept about anybody until its next erasure — and with no
-``LLM_ROUTER_PII_SECRET`` configured it stays empty, because #292's immediate erasure is the default.
+``BUNCHA_AI_PII_SECRET`` configured it stays empty, because #292's immediate erasure is the default.
 
 Batches the CREATE (``render_as_batch=True`` in ``env.py``), and goes through the skew-tolerant
 helpers so a database that a partial release already created cannot break the upgrade (#257).

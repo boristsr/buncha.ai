@@ -44,7 +44,7 @@ from llm_router.tunnel.registry import registry
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # test_id -> "completed" | "error" | "cancelled"
 ENGINE_STATE: dict[str, str] = {}

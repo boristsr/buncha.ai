@@ -60,12 +60,12 @@ class RouterClient:
 
     @classmethod
     def from_env(cls) -> RouterClient:
-        """Build a client from ``LLM_ROUTER_BASE_URL`` + ``LLM_ROUTER_ADMIN_TOKEN``."""
-        base = os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL)
-        token = os.environ.get("LLM_ROUTER_ADMIN_TOKEN", "")
+        """Build a client from ``BUNCHA_AI_BASE_URL`` + ``BUNCHA_AI_ADMIN_TOKEN``."""
+        base = os.environ.get("BUNCHA_AI_BASE_URL", DEFAULT_BASE_URL)
+        token = os.environ.get("BUNCHA_AI_ADMIN_TOKEN", "")
         if not token:
             raise RuntimeError(
-                "LLM_ROUTER_ADMIN_TOKEN is required: set it to an admin API token "
+                "BUNCHA_AI_ADMIN_TOKEN is required: set it to an admin API token "
                 "(see docs/admin-api.md) before running the MCP server."
             )
         return cls(
@@ -428,7 +428,7 @@ class RouterClient:
                                   include_models: bool = False) -> dict[str, Any]:
         """Ready-to-paste client configs for one key (#123) — read-only, and never prints the secret.
 
-        The snippets refer to the key only through `LLM_ROUTER_API_KEY`, so this works long after the
+        The snippets refer to the key only through `BUNCHA_AI_API_KEY`, so this works long after the
         one-time reveal, and a revoked key still renders them with `revoked: true` while they will not
         authenticate. Query parameters are sent only when you name them: `base_url` overrides the base
         clients call `/v1` on (a non-absolute or non-http(s) value is `422`, not used as typed),

@@ -31,8 +31,8 @@ from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.proxy.ssrf import validate_engine_url
 from llm_router.security import hash_password, sha256_hex
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 # --------------------------------------------------------------------------- helpers
@@ -196,13 +196,13 @@ def test_client_keys_are_stored_hashed_not_plaintext():
 
 def test_bootstrap_generated_password_is_not_in_structured_logs(capsys):
     """The ephemeral first-boot password is printed to the console but never logged (§11)."""
-    prev_data_dir = os.environ.get("LLM_ROUTER_DATA_DIR")
+    prev_data_dir = os.environ.get("BUNCHA_AI_DATA_DIR")
     # Force the generated-password path: conftest seeds bootstrap creds into the env, so
     # drop them (and any config.yaml) for this isolated run against a fresh empty DB.
-    prev_user = os.environ.pop("LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME", None)
-    prev_pass = os.environ.pop("LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD", None)
+    prev_user = os.environ.pop("BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME", None)
+    prev_pass = os.environ.pop("BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD", None)
     tmp = tempfile.mkdtemp(prefix="lr_boot_", dir="/tmp/opencode")
-    os.environ["LLM_ROUTER_DATA_DIR"] = tmp
+    os.environ["BUNCHA_AI_DATA_DIR"] = tmp
     get_settings.cache_clear()
     asyncio.run(db_module.dispose_engine())
     try:
@@ -225,11 +225,11 @@ def test_bootstrap_generated_password_is_not_in_structured_logs(capsys):
         assert "ephemeral admin password" in capsys.readouterr().out
     finally:
         asyncio.run(db_module.dispose_engine())
-        os.environ["LLM_ROUTER_DATA_DIR"] = prev_data_dir
+        os.environ["BUNCHA_AI_DATA_DIR"] = prev_data_dir
         if prev_user is not None:
-            os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"] = prev_user
+            os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"] = prev_user
         if prev_pass is not None:
-            os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"] = prev_pass
+            os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"] = prev_pass
         get_settings.cache_clear()
         _ensure_admin()  # restore the shared admin/schema for later tests
 

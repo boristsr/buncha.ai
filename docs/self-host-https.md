@@ -26,10 +26,10 @@ Get `.env` as described in [`self-host-http.md`](self-host-http.md) §1 — the 
 profile-only variables #426 forces you to set even when they do nothing. Then set the four that matter here:
 
 ```dotenv
-LLM_ROUTER_DOMAIN=router.example.com
-LLM_ROUTER_CERT_EMAIL=you@example.com
-LLM_ROUTER_PUBLIC_URL=https://router.example.com
-LLM_ROUTER_COOKIE_SECURE=true
+BUNCHA_AI_DOMAIN=router.example.com
+BUNCHA_AI_CERT_EMAIL=you@example.com
+BUNCHA_AI_PUBLIC_URL=https://router.example.com
+BUNCHA_AI_COOKIE_SECURE=true
 ```
 
 The last two are not optional. `COOKIE_SECURE=true` is what makes the session cookie `Secure` — a browser will
@@ -118,7 +118,7 @@ curl -s https://router.example.com/openapi.json | python3 -c "import json,sys; p
 ```
 
 Then sign in at `https://router.example.com/` — and note whether you stay signed in. If the panel asks you to
-log in again after one page load, `LLM_ROUTER_COOKIE_SECURE` is not what §1 says it is.
+log in again after one page load, `BUNCHA_AI_COOKIE_SECURE` is not what §1 says it is.
 
 The real test of the proxy path is not a `curl`. Register a server ([`tunnel-agent.md`](tunnel-agent.md)) and
 connect one agent from another machine: a tunnel agent dials `wss://router.example.com/tunnel`, so its
@@ -127,7 +127,7 @@ connect one agent from another machine: a tunnel agent dials `wss://router.examp
 ## 5. Two sizes worth knowing about
 
 The template sets `client_max_body_size 32m;`. The router itself accepts request bodies to
-`LLM_ROUTER_MAX_REQUEST_BODY_BYTES`, default **64 MiB**. So behind this profile, anything over 32 MB is refused
+`BUNCHA_AI_MAX_REQUEST_BODY_BYTES`, default **64 MiB**. So behind this profile, anything over 32 MB is refused
 by nginx with `413` before the router ever sees it. Raise the template's value, or lower the router's, so the
 two agree — and know which one refused you, because a `413` from nginx does not carry the router's error
 envelope.
@@ -142,7 +142,7 @@ envelope.
   history; losing `./certs` costs one issuance, and Let's Encrypt's rate limits are the price of doing it often.
 * Watch for the profile's own failure modes rather than the router's: `docker compose --profile tls logs nginx
   --tail 50`. The three that happen are a certificate path that does not exist (§2's order done backwards), 80
-  or 443 already bound, and a DNS name that does not match `LLM_ROUTER_DOMAIN`.
+  or 443 already bound, and a DNS name that does not match `BUNCHA_AI_DOMAIN`.
 
 ## 7. What you still do not have
 

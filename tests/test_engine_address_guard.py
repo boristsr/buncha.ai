@@ -68,8 +68,8 @@ from llm_router.proxy.eligibility import authorized_servers, clear_owner_gate_ca
 from llm_router.security import hash_password
 from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 KEY = PRIVATE_ENGINE_URLS_KEY
 

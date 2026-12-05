@@ -65,7 +65,7 @@ from llm_router.proxy.protocols import (
 )
 from llm_router.routing.log_writer import flush_logs
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
 # --------------------------------------------------------------------------- battery mocks

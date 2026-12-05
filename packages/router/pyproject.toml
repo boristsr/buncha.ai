@@ -12,7 +12,12 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36,<2.1.5",
     "aiosqlite>=0.20",
     "pydantic>=2.9",
+    # The shim that reads the retired env prefix (#579) parses the `.env` file through
+    # `dotenv_values`. pydantic-settings already depends on python-dotenv for its own dotenv source,
+    # so this resolves either way — declared anyway for the #536 reason: a package the code imports is
+    # listed here, not inherited from someone else's graph.
     "pydantic-settings>=2.6",
+    "python-dotenv>=1.0",
     "alembic>=1.14",
     # Password hashing (#41): pwdlib is the FastAPI-recommended wrapper. Its [argon2] extra
     # installs argon2-cffi (the same argon2id backend and C extension as before), so existing

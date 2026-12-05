@@ -31,8 +31,8 @@ from llm_router.names import MIN_USERNAME_LEN
 from llm_router.security import MIN_PASSWORD_LEN, hash_password
 from llm_router.settings_runtime import reset_runtime_settings
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 def _login(client: TestClient) -> None:

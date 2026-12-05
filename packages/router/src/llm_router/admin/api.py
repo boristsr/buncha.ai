@@ -431,7 +431,7 @@ async def engine_keys_status(admin: User = Depends(require_admin)) -> EngineKeyS
     """Where every stored upstream engine credential sits, and whether it can still be read.
 
     Fingerprints and counts only. This is the read that tells an operator when a retired
-    `LLM_ROUTER_ENGINE_SECRET` may leave the environment: not before its row count is zero.
+    `BUNCHA_AI_ENGINE_SECRET` may leave the environment: not before its row count is zero.
     """
     rows = await key_usage()
     return EngineKeyStatus(

@@ -28,10 +28,10 @@ def _data_dir() -> str:
 
     The suffix is a hash of that path, not a guess at uniqueness: two worktrees of one repository
     have different paths but can share a basename, and a collision here would reintroduce exactly
-    the corruption #148 was written against. Override with `LLM_ROUTER_TEST_DATA_DIR` to point the
+    the corruption #148 was written against. Override with `BUNCHA_AI_TEST_DATA_DIR` to point the
     suite somewhere specific.
     """
-    override = os.environ.get("LLM_ROUTER_TEST_DATA_DIR")
+    override = os.environ.get("BUNCHA_AI_TEST_DATA_DIR")
     if override:
         return override
     root = Path(__file__).resolve().parent.parent
@@ -40,33 +40,33 @@ def _data_dir() -> str:
 
 
 DATA_DIR = _data_dir()
-os.environ["LLM_ROUTER_DATA_DIR"] = DATA_DIR
-os.environ["LLM_ROUTER_SESSION_SECRET"] = "test-session-secret-change-me"
+os.environ["BUNCHA_AI_DATA_DIR"] = DATA_DIR
+os.environ["BUNCHA_AI_SESSION_SECRET"] = "test-session-secret-change-me"
 # #247 splits the secrets; the suite runs with both configured, which is also what a production
 # deployment should look like. engine_keys' own tests unset the engine one to exercise the
 # legacy derivation.
-os.environ["LLM_ROUTER_ENGINE_SECRET"] = "test-engine-secret-change-me"
-os.environ["LLM_ROUTER_COOKIE_SECURE"] = "false"
-os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"] = "admin"
-os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"] = "admin-pass-123"
+os.environ["BUNCHA_AI_ENGINE_SECRET"] = "test-engine-secret-change-me"
+os.environ["BUNCHA_AI_COOKIE_SECURE"] = "false"
+os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"] = "admin"
+os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"] = "admin-pass-123"
 # Keep the suite hermetic: signup validates email syntax only, never a live MX lookup.
 # The deliverability path itself is covered by dedicated tests that stub the resolver.
-os.environ["LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY"] = "false"
+os.environ["BUNCHA_AI_EMAIL_CHECK_DELIVERABILITY"] = "false"
 # Short SSE keep-alive interval so streaming tests can observe injection quickly.
-os.environ["LLM_ROUTER_KEEPALIVE_INTERVAL_S"] = "1"
+os.environ["BUNCHA_AI_KEEPALIVE_INTERVAL_S"] = "1"
 # Keep the suite hermetic (#212): the per-address buckets are process-local and the test client
 # presents one address, so a default-on cap would throttle the suite itself. The limiter's own
 # tests set their limits explicitly, and the shipped default is asserted from the field default
 # rather than from the process settings.
-os.environ["LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN"] = "0"
-os.environ["LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN"] = "0"
+os.environ["BUNCHA_AI_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN"] = "0"
+os.environ["BUNCHA_AI_RATE_LIMIT_PER_IP_PER_MIN"] = "0"
 # Same reasoning for the failed-sign-in guard (#244): its address bucket would otherwise cap the
 # suite, which presents one address. Its tests set the knobs explicitly; the shipped defaults are
 # asserted from the field defaults.
-os.environ["LLM_ROUTER_LOGIN_IP_LIMIT_PER_MIN"] = "0"
+os.environ["BUNCHA_AI_LOGIN_IP_LIMIT_PER_MIN"] = "0"
 # Same again for the sign-up cap (#290): it is the same process-local bucket on the same single test
 # address, and most of the suite's signup tests create several accounts in one module.
-os.environ["LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN"] = "0"
+os.environ["BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN"] = "0"
 
 os.makedirs(DATA_DIR, exist_ok=True)
 # One pytest session per data directory (#148): the wipe below and the per-module re-creation target
@@ -79,7 +79,7 @@ try:
 except BlockingIOError:
     raise SystemExit(
         f"another pytest session is using {DATA_DIR} (this checkout's test data dir); "
-        "run batches in this checkout one at a time, or set LLM_ROUTER_TEST_DATA_DIR"
+        "run batches in this checkout one at a time, or set BUNCHA_AI_TEST_DATA_DIR"
     ) from None
 
 for _f in glob.glob(os.path.join(DATA_DIR, "*.db*")):

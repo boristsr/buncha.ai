@@ -34,7 +34,7 @@ from llm_router.proxy.protocols import ANTHROPIC, OPENAI
 from llm_router.proxy.wire import RESPONSES_FAMILY, ResponsesStreamScanner, wire_for
 from llm_router.routing.log_writer import flush_logs
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # One completed event, as LM Studio writes it: the whole response object, usage nested inside it.
 _USAGE_EVENT = (

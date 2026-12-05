@@ -43,8 +43,8 @@ from llm_router.models import ConnectMode, Server, ServerModel, User
 from llm_router.names import CREATURES, VERBS, is_generated_name, is_slug
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:59999"
 
 

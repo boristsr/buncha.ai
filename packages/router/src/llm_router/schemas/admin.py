@@ -673,7 +673,7 @@ class SnippetToolOut(BaseModel):
     id: str
     label: str
     note: str  # where the snippet belongs + tool-specific caveats
-    snippet: str  # paste-ready text; references LLM_ROUTER_API_KEY, never the secret itself
+    snippet: str  # paste-ready text; references BUNCHA_AI_API_KEY, never the secret itself
 
 
 class KeySnippetsOut(BaseModel):
@@ -863,7 +863,7 @@ class PiiVaultStatusOut(BaseModel):
     Deliberately no identity fields: this is what a page or an operator may read on the way to deciding
     whether to decrypt at all. `expires_at` is None while the row is held — a date the purge will ignore
     would be a lie about when the data goes away — and `readable` says whether this process's
-    `LLM_ROUTER_PII_SECRET` can read the row, which is the fact a restore under a different secret
+    `BUNCHA_AI_PII_SECRET` can read the row, which is the fact a restore under a different secret
     changes (#287's runbook caveat) and the one an operator needs before asking for the identity.
     `key_ref` is a key *id*, not a secret: it is what to look for in the environment.
     """

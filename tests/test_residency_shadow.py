@@ -48,7 +48,7 @@ from llm_router.routing.residency import residency_planner
 from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 DEAD_ENGINE = "http://127.0.0.1:59997"
 
 engine_app = FastAPI()

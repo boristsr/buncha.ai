@@ -40,8 +40,8 @@ from llm_router.settings_runtime import (
     reset_runtime_settings,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 KEYLESS_SIZE_KEY = "anonymous_max_request_body_bytes"  # #208's cap, floor 1 MiB
 PLAIN_KEY = "queue_global_depth"  # a runtime key with no pair rule, for the neutral cases

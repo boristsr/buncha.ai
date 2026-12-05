@@ -87,10 +87,10 @@ data directory has the same pages and no one's fleet on it:
 
 ```bash
 mkdir -p /tmp/opencode/repro-ui && cd /tmp/opencode/repro-ui
-LLM_ROUTER_DATA_DIR=/tmp/opencode/repro-ui LLM_ROUTER_SECRET_KEY=ui-skill-secret-key-0123456789 \
-LLM_ROUTER_SESSION_SECRET=ui-skill-session-secret LLM_ROUTER_ENGINE_SECRET=ui-skill-engine-secret \
-LLM_ROUTER_COOKIE_SECURE=false LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME=admin \
-LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD=repro-pass-123 LLM_ROUTER_PORT=8001 LLM_ROUTER_HOST=127.0.0.1 \
+BUNCHA_AI_DATA_DIR=/tmp/opencode/repro-ui BUNCHA_AI_SECRET_KEY=ui-skill-secret-key-0123456789 \
+BUNCHA_AI_SESSION_SECRET=ui-skill-session-secret BUNCHA_AI_ENGINE_SECRET=ui-skill-engine-secret \
+BUNCHA_AI_COOKIE_SECURE=false BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME=admin \
+BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD=repro-pass-123 BUNCHA_AI_PORT=8001 BUNCHA_AI_HOST=127.0.0.1 \
   <repo>/.venv/bin/llm-router > /tmp/opencode/repro-ui.log 2>&1 &
 ```
 

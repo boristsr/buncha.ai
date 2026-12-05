@@ -45,7 +45,7 @@ from llm_router.proxy.protocols import (
     stored_protocols,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
 # --------------------------------------------------------------------------- mock engines
@@ -490,7 +490,7 @@ def test_config_export_drops_protocols_and_a_stale_import_key_is_ignored(capfd):
     sid, name = asyncio.run(_seed())
 
     with TestClient(app) as c:
-        _login(c, ADMIN_USER, os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"])
+        _login(c, ADMIN_USER, os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"])
         doc = c.get("/admin/api/v1/config?format=json").json()
         entry = next(s for s in doc["servers"] if s["name"] == name)
         assert "protocols" not in entry  # a probe finding is not configuration

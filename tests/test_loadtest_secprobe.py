@@ -110,7 +110,7 @@ def test_a_served_config_file_is_named_by_what_it_looks_like():
         "-----BEGIN OPENSSH PRIVATE KEY\nb3Bl\n": "an SSH private key",
         "[core]\n\trepositoryformatversion = 0\n": "a git repository config",
         "[default]\naws_access_key_id = AKIA\n": "AWS credentials",
-        "LLM_ROUTER_SECRET_KEY = planted\n": "router environment settings (an env file)",
+        "BUNCHA_AI_SECRET_KEY = planted\n": "router environment settings (an env file)",
         "[tool.pytest.ini_options]\n": "pyproject.toml",
         'requires-python = ">=3.12"\n': "a Python project manifest",
     }
@@ -122,14 +122,14 @@ def test_a_served_config_file_is_named_by_what_it_looks_like():
 
 
 def test_an_env_variable_name_alone_is_not_a_leak():
-    """The settings page prints `LLM_ROUTER_QUEUE_GLOBAL_DEPTH`; only an assignment is an env file.
+    """The settings page prints `BUNCHA_AI_QUEUE_GLOBAL_DEPTH`; only an assignment is an env file.
 
-    The tooltip format is `<key> · LLM_ROUTER_<KEY>`, so the `=` is the whole difference between the
+    The tooltip format is `<key> · BUNCHA_AI_<KEY>`, so the `=` is the whole difference between the
     router's own page and the file a scraper wants. Without that distinction the mode would fail on a
     healthy deployment and an operator would stop running it.
     """
-    assert classify("GET", "/settings", 200, "LLM_ROUTER_QUEUE_GLOBAL_DEPTH · env\n").verdict != "config-leak"
-    assert classify("GET", "/.env", 200, "LLM_ROUTER_SECRET_KEY=\n").verdict != "config-leak"  # no value
+    assert classify("GET", "/settings", 200, "BUNCHA_AI_QUEUE_GLOBAL_DEPTH · env\n").verdict != "config-leak"
+    assert classify("GET", "/.env", 200, "BUNCHA_AI_SECRET_KEY=\n").verdict != "config-leak"  # no value
 
 
 def test_an_envelope_that_prints_a_path_is_a_disclosure_at_any_status():
@@ -266,7 +266,7 @@ def test_a_leaking_front_end_fails_loudly_and_is_written_into_the_record(capsys)
     """The whole point of the mode: the proxy in front, not the app, is what leaks `/.env`."""
     def leaking(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.env":
-            return httpx.Response(200, text="LLM_ROUTER_SECRET_KEY = scraped\n")
+            return httpx.Response(200, text="BUNCHA_AI_SECRET_KEY = scraped\n")
         if request.url.path == "/.git/config":
             return httpx.Response(200, text="[core]\nrepositoryformatversion = 0\n")
         return _router_handler(request)
@@ -411,7 +411,7 @@ def test_secprobe_is_a_mode_and_needs_no_client_key(monkeypatch):
         return 0
 
     monkeypatch.setattr(run_module, "cmd_secprobe", fake)
-    monkeypatch.delenv("LLM_ROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("BUNCHA_AI_API_KEY", raising=False)
     assert run_module.main(["secprobe", "--base-url", "http://127.0.0.1:9"]) == 0
     assert called["base_url"] == "http://127.0.0.1:9"
     assert called["verify"] is True and called["head_pass"] is True
@@ -433,7 +433,7 @@ def test_the_insecure_flag_reaches_the_probe_verifier(monkeypatch):
 
 def test_the_other_modes_still_refuse_to_run_without_a_key(monkeypatch):
     """The exemption is scoped to secprobe: a mode that sends inference still demands a credential."""
-    monkeypatch.delenv("LLM_ROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("BUNCHA_AI_API_KEY", raising=False)
     with pytest.raises(SystemExit) as exc:
         run_module.main(["probe", "--base-url", "http://127.0.0.1:9"])
     assert exc.value.code == 2

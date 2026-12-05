@@ -42,8 +42,8 @@ from llm_router.models import (
 )
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 TOOL_IDS = ["opencode", "opencode-v2", "codex", "claude-code", "openwebui", "openai-compatible"]
 
@@ -204,7 +204,7 @@ def test_snippets_render_named_tools_with_router_surface():
     options = opencode["provider"]["llm-router"]["options"]
     assert options["baseURL"] == "http://router.test:8000/v1"
     # OpenCode interpolates the env var; the secret itself never lands in the config file.
-    assert options["apiKey"] == "{env:LLM_ROUTER_API_KEY}"
+    assert options["apiKey"] == "{env:BUNCHA_AI_API_KEY}"
 
     # #350: the same provider in the shape OpenCode 2 reads (`providers`/`package`/`settings`).
     v2 = json.loads(by_id["opencode-v2"]["snippet"])
@@ -223,7 +223,7 @@ def test_snippets_render_named_tools_with_router_surface():
     # #163: Claude Code connects directly — the Messages door speaks its wire, no shim.
     claude_snip = by_id["claude-code"]["snippet"]
     assert "ANTHROPIC_BASE_URL=http://router.test:8000" in claude_snip
-    assert 'ANTHROPIC_API_KEY="$LLM_ROUTER_API_KEY"' in claude_snip
+    assert 'ANTHROPIC_API_KEY="$BUNCHA_AI_API_KEY"' in claude_snip
     assert 'ANTHROPIC_MODEL="cfgsrv-7/llama-3"' in claude_snip
     assert 'ANTHROPIC_SMALL_FAST_MODEL="cfgsrv-7/llama-3"' in claude_snip
     # The shim instruction is retired: no snippet or note recommends LiteLLM anymore, and the
@@ -240,7 +240,7 @@ def test_snippets_render_named_tools_with_router_surface():
 
     # Every tool authenticates through the key env var and embeds no key-shaped secret.
     for tool in tools:
-        assert "LLM_ROUTER_API_KEY" in tool["snippet"]
+        assert "BUNCHA_AI_API_KEY" in tool["snippet"]
         assert "sk-lr-" not in tool["snippet"]
 
 
@@ -571,7 +571,7 @@ def test_key_config_page():
         html = page.text
         assert "opencode.json" in html  # per-tool placement notes
         assert "config.toml" in html
-        assert "$LLM_ROUTER_API_KEY" in html
+        assert "$BUNCHA_AI_API_KEY" in html
         # The baked model comes from the key's catalog: this key's owner is the server's owner, so
         # its first addressable id is <server>/<model_id> (#350 replaces "the viewer's lowest id").
         assert str(fx["public_model"]) in html

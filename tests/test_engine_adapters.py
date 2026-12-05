@@ -38,7 +38,7 @@ from llm_router.proxy.engines import (
     unregister,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # --------------------------------------------------------------------------- registry invariants
 

@@ -49,8 +49,8 @@ from llm_router.monitor import analytics
 from llm_router.proxy.route_gaps import GAP_ENDPOINT
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 _TAG = uuid.uuid4().hex[:10]
 MODEL = f"digest-model-{_TAG}"        # the name most rows here ask for

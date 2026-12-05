@@ -55,8 +55,8 @@ from llm_router.proxy.engine_state import load_state_map
 from llm_router.routing import warmth
 from llm_router.security import fernet_key
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 # Port 9 (discard): a direct server pointed here never reaches an engine.
 DEAD_ENGINE = "http://127.0.0.1:9/"
 
@@ -234,7 +234,7 @@ def test_a_proxied_request_answers_the_named_misconfiguration(capfd):
     error = r.json()["error"]
     assert error["code"] == "server_misconfigured"
     assert server.name in error["message"]
-    assert "LLM_ROUTER_ENGINE_SECRET_PREVIOUS" in error["message"]
+    assert "BUNCHA_AI_ENGINE_SECRET_PREVIOUS" in error["message"]
     for secret in _secrets_in_scope():
         assert secret not in r.text  # the diagnosis is a remedy, not a key
     failed = _logs(capfd, {"decrypt_failed"})
@@ -477,7 +477,7 @@ def test_the_settings_page_shows_the_counts_and_never_a_secret():
             page = client.get("/settings").text
     assert "Upstream key encryption" in page
     assert "unreadable" in page
-    assert "LLM_ROUTER_ENGINE_SECRET_PREVIOUS" in page
+    assert "BUNCHA_AI_ENGINE_SECRET_PREVIOUS" in page
     assert "Re-encrypt stored keys now" in page
     for secret in _secrets_in_scope():
         assert secret not in page

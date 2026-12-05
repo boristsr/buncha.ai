@@ -45,22 +45,22 @@ services:
     # an empty `session_secret` boots happily and signs sessions with a throwaway key generated at startup
     # (`config.py`), so every session dies at the next restart and nothing ever looks wrong.
     environment:
-      LLM_ROUTER_DATA_DIR: /data
-      LLM_ROUTER_SESSION_SECRET: ${LLM_ROUTER_SESSION_SECRET:?}
-      LLM_ROUTER_ENGINE_SECRET: ${LLM_ROUTER_ENGINE_SECRET:?}
+      BUNCHA_AI_DATA_DIR: /data
+      BUNCHA_AI_SESSION_SECRET: ${BUNCHA_AI_SESSION_SECRET:?}
+      BUNCHA_AI_ENGINE_SECRET: ${BUNCHA_AI_ENGINE_SECRET:?}
       # Scheme included, exactly as browsers should see the panel: it is what the agent connects back over
       # (the router advertises `wss://` derived from it), so a bare hostname silently breaks tunnelling.
       # Coolify's `${SERVICE_URL_ROUTER}` magic variable can fill this from the configured wildcard domain;
       # leaving it required instead keeps one hand-typed value as the single source of that URL.
-      LLM_ROUTER_PUBLIC_URL: ${LLM_ROUTER_PUBLIC_URL:?}
+      BUNCHA_AI_PUBLIC_URL: ${BUNCHA_AI_PUBLIC_URL:?}
       # Defaulted true rather than left blank: this file describes a deployment behind Coolify's TLS proxy,
       # and an unset `cookie_secure` means session cookies that a browser will hand over on plain HTTP.
-      LLM_ROUTER_COOKIE_SECURE: ${LLM_ROUTER_COOKIE_SECURE:-true}
+      BUNCHA_AI_COOKIE_SECURE: ${BUNCHA_AI_COOKIE_SECURE:-true}
       # Empty is the same to the router as unset (`bootstrap.py` reads them with `or`), so leaving these
       # blank in the UI is not a misconfiguration — the first boot then prints a generated admin password
       # to the container logs once. Set both to name the first account yourself.
-      LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME: ${LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME:-}
-      LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD: ${LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD:-}
+      BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME: ${BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME:-}
+      BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD: ${BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD:-}
     volumes:
       - llm-router-data:/data
 

@@ -47,8 +47,8 @@ if str(REPO) not in sys.path:
 
 from scripts.loadtest.secprobe import _is_security_txt, classify  # noqa: E402
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
@@ -209,7 +209,7 @@ def test_a_contact_nobody_can_act_on_is_refused(value: str) -> None:
 
 
 def test_the_environment_refuses_a_bad_contact_at_the_boot():
-    """A bad `LLM_ROUTER_SECURITY_CONTACT` fails the boot and names the key.
+    """A bad `BUNCHA_AI_SECURITY_CONTACT` fails the boot and names the key.
 
     pydantic-settings ignores an unknown variable silently (`docs/deployment.md` says so plainly), so an
     operator who misspells a *known* variable's value must hear about it at startup rather than find a

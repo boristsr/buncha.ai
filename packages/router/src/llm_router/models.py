@@ -1369,7 +1369,7 @@ class SessionEpoch(SQLModel, table=True):
     __tablename__ = "sessionepoch"
     id: int = Field(default=1, primary_key=True)
     epoch: int = 0
-    # The last `LLM_ROUTER_SESSION_EPOCH` value applied (#247): comparing against what was applied,
+    # The last `BUNCHA_AI_SESSION_EPOCH` value applied (#247): comparing against what was applied,
     # rather than against a timestamp, is what makes restarting with an unchanged environment a
     # no-op while any change to the variable signs everyone out.
     env_value: str | None = None

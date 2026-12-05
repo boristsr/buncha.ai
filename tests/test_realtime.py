@@ -71,7 +71,7 @@ from llm_router.settings_runtime import RUNTIME_SETTINGS
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # Model ids are "{kind}-{serving port}", so each test's servers advertise distinct,
 # non-colliding models and the engine picks its behaviour from the kind prefix.

@@ -187,7 +187,7 @@ async def key_snippets(
 ) -> KeySnippetsOut:
     """Ready-to-paste client configs for this key (#123): OpenCode, Codex CLI, Claude Code,
     Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only through
-    ``LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here, so a
+    ``BUNCHA_AI_API_KEY`` — the secret was shown once at creation and is never re-read here, so a
     revoked key still renders its snippets (with ``revoked`` set) and they will not authenticate.
     ``?base_url=`` replaces the base clients call /v1 on; otherwise it is the ``public_url``
     setting, this request's own host, or a localhost fallback, and a value that is not an absolute

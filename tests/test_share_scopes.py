@@ -44,7 +44,7 @@ from llm_router.proxy.eligibility import (
 )
 from llm_router.proxy.errors import OpenAIAPIError
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 DEAD_ENGINE = "http://127.0.0.1:59999"
 
 

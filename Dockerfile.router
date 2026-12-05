@@ -26,7 +26,7 @@ FROM python:3.14-slim AS runtime
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
-    LLM_ROUTER_DATA_DIR=/data
+    BUNCHA_AI_DATA_DIR=/data
 
 WORKDIR /app
 

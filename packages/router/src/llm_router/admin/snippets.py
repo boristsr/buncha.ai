@@ -3,7 +3,7 @@
 Ready-to-paste configs for popular OpenAI-compatible clients (OpenCode, Codex, Claude Code,
 Open WebUI, generic OpenAI SDK/curl) pointed at this router with a chosen client key. The
 secret of a key is shown once at creation and never recoverable, so every snippet references
-the key through one environment variable (``LLM_ROUTER_API_KEY``) instead of embedding it:
+the key through one environment variable (``BUNCHA_AI_API_KEY``) instead of embedding it:
 paste the ``export`` line once and every tool authenticates.
 
 Each template carries ``{base}``/``{model}``/``{key_export}`` tokens substituted by
@@ -59,7 +59,7 @@ from ..proxy.protocols import OPENAI
 # themselves tell the user how to list the ids the key can actually use.
 MODEL_PLACEHOLDER = "MODEL_ID"
 
-_KEY_EXPORT = 'export LLM_ROUTER_API_KEY="<paste the key secret shown once at creation>"'
+_KEY_EXPORT = 'export BUNCHA_AI_API_KEY="<paste the key secret shown once at creation>"'
 
 _TOOLS: list[dict[str, str]] = [
     {
@@ -71,7 +71,7 @@ _TOOLS: list[dict[str, str]] = [
             "`models` are what its picker offers, and each must match the `id` this key answers "
             "for on `GET {base}/v1/models`. Its picker turns off tools or attachments for a model "
             "flagged false here, so the flags are the router's own verdict (#64), not guesses. "
-            "The config interpolates LLM_ROUTER_API_KEY — export it first."
+            "The config interpolates BUNCHA_AI_API_KEY — export it first."
         ),
         "snippet": """{
   "$schema": "https://opencode.ai/config.json",
@@ -81,7 +81,7 @@ _TOOLS: list[dict[str, str]] = [
       "name": "Buncha.AI",
       "options": {
         "baseURL": "{base}/v1",
-        "apiKey": "{env:LLM_ROUTER_API_KEY}"
+        "apiKey": "{env:BUNCHA_AI_API_KEY}"
       }{models_block}
     }
   }
@@ -104,7 +104,7 @@ _TOOLS: list[dict[str, str]] = [
       "name": "Buncha.AI",
       "settings": {
         "baseURL": "{base}/v1",
-        "apiKey": "{env:LLM_ROUTER_API_KEY}"
+        "apiKey": "{env:BUNCHA_AI_API_KEY}"
       }{models_v2_block}
     }
   }
@@ -121,12 +121,12 @@ _TOOLS: list[dict[str, str]] = [
 
 # ~/.codex/config.toml
 model_provider = "llm-router"
-model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $LLM_ROUTER_API_KEY"{codex_params}
+model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $BUNCHA_AI_API_KEY"{codex_params}
 
 [model_providers.llm-router]
 name = "Buncha.AI"
 base_url = "{base}/v1"
-env_key = "LLM_ROUTER_API_KEY"
+env_key = "BUNCHA_AI_API_KEY"
 wire_api = "responses"  # router-native /v1/responses; use "chat" for older Codex
 
 codex""",
@@ -145,7 +145,7 @@ codex""",
 
 # Point Claude Code straight at the router's native Messages door (#163):
 export ANTHROPIC_BASE_URL={base}
-export ANTHROPIC_API_KEY="$LLM_ROUTER_API_KEY"
+export ANTHROPIC_API_KEY="$BUNCHA_AI_API_KEY"
 export ANTHROPIC_MODEL="{model}"
 export ANTHROPIC_SMALL_FAST_MODEL="{model}"  # or a profile-alias name for Claude Code's haiku-tier picks
 claude""",
@@ -161,7 +161,7 @@ claude""",
 
 docker run -d -p 3000:8080 \\
   -e OPENAI_API_BASE_URL="{base}/v1" \\
-  -e OPENAI_API_KEY="$LLM_ROUTER_API_KEY" \\
+  -e OPENAI_API_KEY="$BUNCHA_AI_API_KEY" \\
   ghcr.io/open-webui/open-webui:main""",
     },
     {
@@ -175,10 +175,10 @@ docker run -d -p 3000:8080 \\
 export OPENAI_BASE_URL="{base}/v1"
 
 # list the models this key can route to:
-curl -s "$OPENAI_BASE_URL/models" -H "Authorization: Bearer $LLM_ROUTER_API_KEY"
+curl -s "$OPENAI_BASE_URL/models" -H "Authorization: Bearer $BUNCHA_AI_API_KEY"
 
 curl -s "$OPENAI_BASE_URL/chat/completions" \\
-  -H "Authorization: Bearer $LLM_ROUTER_API_KEY" -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer $BUNCHA_AI_API_KEY" -H "Content-Type: application/json" \\
   -d '{example_body}'
 
 # Python: pip install openai → `from openai import OpenAI; OpenAI()` reads both vars""",

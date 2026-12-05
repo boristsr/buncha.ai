@@ -31,8 +31,8 @@ from llm_router.main import app
 from llm_router.models import ConnectMode, RequestLog, Server, ServerModel, User, utcnow
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 PROMPT, TTFT, COMPL, LAT = 1000, 500.0, 100, 5500.0
 # #112 separators, values rounded to one decimal. #489: the shared speed cell draws prefill / decode;

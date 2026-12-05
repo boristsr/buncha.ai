@@ -61,8 +61,8 @@ from llm_router.security import hash_password
 # Long set (#354): each test pays real argon2 hashes for its own pair of accounts.
 pytestmark = pytest.mark.slow
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:59997"
 
 

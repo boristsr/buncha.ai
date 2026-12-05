@@ -64,34 +64,34 @@ and reviewing it again should not re-file the ticket. Three reasons:
 
 The agent does not persist or log it: `llm_agent/client.py` drops hop-by-hop headers and the only log
 on that path, `proxy_error`, records the exception text rather than the headers. What this design does
-*not* cover is a tunnel whose own link is plaintext — see `LLM_ROUTER_PUBLIC_URL` in
+*not* cover is a tunnel whose own link is plaintext — see `BUNCHA_AI_PUBLIC_URL` in
 `docs/deployment.md`, which is what makes generated agent commands `wss://`, and #284 for warning about
 unencrypted engine URLs in direct mode.
 
 ### Two secrets, one job each (#247)
 
-`LLM_ROUTER_SECRET_KEY` used to do two unrelated jobs: it signed browser sessions *and* derived the
+`BUNCHA_AI_SECRET_KEY` used to do two unrelated jobs: it signed browser sessions *and* derived the
 Fernet key for every server's upstream API key. Rotating it was therefore two incidents at once,
 and neither failure named a cause. There are now two fields:
 
 | Variable | Governs | Rotating it means |
 |---|---|---|
-| `LLM_ROUTER_SESSION_SECRET` | session, CSRF and flash cookies | every browser is signed out and CSRF tokens die; nothing else |
-| `LLM_ROUTER_ENGINE_SECRET` | `Server.engine_api_key_enc` at rest | stored keys must be re-encrypted; nobody is logged out |
-| `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` | accepted-for-decryption list of retired engine secrets | nothing, until you remove an entry whose rows are all moved |
+| `BUNCHA_AI_SESSION_SECRET` | session, CSRF and flash cookies | every browser is signed out and CSRF tokens die; nothing else |
+| `BUNCHA_AI_ENGINE_SECRET` | `Server.engine_api_key_enc` at rest | stored keys must be re-encrypted; nobody is logged out |
+| `BUNCHA_AI_ENGINE_SECRET_PREVIOUS` | accepted-for-decryption list of retired engine secrets | nothing, until you remove an entry whose rows are all moved |
 
 Generate one value each and keep them stable:
 
 ```bash
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SESSION_SECRET
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_ENGINE_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> BUNCHA_AI_SESSION_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> BUNCHA_AI_ENGINE_SECRET
 ```
 
 Both are **environment-only**: not runtime settings, not the config API, never `Setting` rows, so a
 secret cannot be persisted where a settings reset or a config export could reach it. Startup warns
 loudly, in words that name the field, when the session secret is unset (`ephemeral_session_secret`),
 when the engine secret is unset (`engine_secret_unset`, saying that stored upstream keys become
-unreadable at the next restart), and when the retired `LLM_ROUTER_SECRET_KEY` supplied the session
+unreadable at the next restart), and when the retired `BUNCHA_AI_SECRET_KEY` supplied the session
 secret (`session_secret_name_retired`). None of them refuses to boot: a throwaway dev instance stays
 frictionless, but it cannot fail silently.
 
@@ -104,10 +104,10 @@ upgrading.
 
 ### Rotating the engine secret
 
-1. Set the new `LLM_ROUTER_ENGINE_SECRET` **and** put the old value in
-   `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` (a JSON list). Restart.
+1. Set the new `BUNCHA_AI_ENGINE_SECRET` **and** put the old value in
+   `BUNCHA_AI_ENGINE_SECRET_PREVIOUS` (a JSON list). Restart.
 2. Re-encrypt: `POST /admin/api/v1/engine-keys/re-encrypt`, or "Re-encrypt stored keys now" on the
-   Settings page. A background pass (`LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S`, default 30 s, and
+   Settings page. A background pass (`BUNCHA_AI_ENGINE_KEY_MIGRATE_INTERVAL_S`, default 30 s, and
    one pass at startup) also drains them on its own.
 3. Read `GET /admin/api/v1/engine-keys` — or the Settings page's table — until the retired key id
    shows **zero** rows, then delete it from the previous list and restart.
@@ -125,7 +125,7 @@ signed out **without** touching a credential — a leaked admin password, a rest
 rotation where the old secret stays accepted — raise the **session epoch** instead:
 
 - `POST /admin/api/v1/session-epoch`, or "Sign every browser out now" on the Settings page.
-- `LLM_ROUTER_SESSION_EPOCH` at startup: a value different from the one last applied bumps the epoch,
+- `BUNCHA_AI_SESSION_EPOCH` at startup: a value different from the one last applied bumps the epoch,
   so a one-step rotation (new secret *and* a new epoch value in the environment) signs everyone out
   even though the old secret is still accepted. Restarting with an unchanged environment changes
   nothing.
@@ -199,13 +199,13 @@ revoking a tunnel token, so it follows #243: an `accountedit` row naming the act
 stopped (read it at `GET /admin/api/v1/users/{id}/edits`), a notification to the owner, and a line on
 that account's Profile page. A self-inflicted change records nothing, because there is nobody to tell.
 
-Deliberately absent: a boot-time equivalent of `LLM_ROUTER_SESSION_EPOCH`. There is no cookie to force,
+Deliberately absent: a boot-time equivalent of `BUNCHA_AI_SESSION_EPOCH`. There is no cookie to force,
 and a stamp written at startup would silently invalidate credentials on every restart. No new setting
 either — the option belongs to the one form that changes a password.
 
 ### The env file is never a file surface (#195)
 
-The router reads `LLM_ROUTER_*` values from a `.env` in its working directory at startup
+The router reads `BUNCHA_AI_*` values from a `.env` in its working directory at startup
 (pydantic-settings `env_file=".env"`), and scrapers hunt for exactly that file on self-hosted
 sites. The app exposes exactly one static surface — `/static`, confined to its own directory
 (`main.py`) — and no route reads the working tree, so `.env`, `data/llm_router.db`, `.git/` and
@@ -382,7 +382,7 @@ its secret.
 ### The deletion vault (#293): what an erasure keeps, for how long, and who may read it
 
 **Purged is not "never existed".** An erasure anonymizes the account's own rows immediately — and,
-when `LLM_ROUTER_PII_SECRET` is configured, it first copies the identity that anonymization destroys
+when `BUNCHA_AI_PII_SECRET` is configured, it first copies the identity that anonymization destroys
 into one encrypted row: the username, the email, the source addresses that account's requests arrived
 from, the labels its owner gave their client keys, and counts. That row is the router's only remaining
 record of who the subject was, and it is what an abuse investigation opened after an erasure reads.
@@ -405,8 +405,8 @@ one account's row past it is not possible either: a hold defers *that subject's*
 extend the ceiling for anyone else. `0` turns the vault off, which restores #292's immediate,
 unrecoverable erasure and purges rows already written on the next retention run.
 
-**Its own secret, and the reason it is separate.** The vault encrypts under `LLM_ROUTER_PII_SECRET`,
-not `LLM_ROUTER_ENGINE_SECRET` (#247's Fernet and key-id machinery, the same `lrk1:<key-id>:<token>`
+**Its own secret, and the reason it is separate.** The vault encrypts under `BUNCHA_AI_PII_SECRET`,
+not `BUNCHA_AI_ENGINE_SECRET` (#247's Fernet and key-id machinery, the same `lrk1:<key-id>:<token>`
 envelope). Coupling the two would mean a credential rotation silently moves personal data onto a key
 the rotation's drain does not re-encrypt — the drain's whole purpose is server credentials, and it
 would not know to touch this table. Unset, there is no vault and no plaintext fallback: an erasure
@@ -443,7 +443,7 @@ An empty `addresses` on a recently-active account therefore means *as far as the
 *never any traffic* — the difference between clean and unknown, which the reader has to know before
 acting on it. The fix is not to make a GDPR-motivated delete wait behind the request path's write queue.
 A database backup therefore carries the vault, and `docs/deployment.md` §8's restore
-runbook states the two consequences: a restore under another `LLM_ROUTER_PII_SECRET` cannot read the
+runbook states the two consequences: a restore under another `BUNCHA_AI_PII_SECRET` cannot read the
 rows, and restoring an older file brings back identities the purge had already deleted.
 
 ### Credential invalidation and the ≤60 s key-cache window (#168)
@@ -492,15 +492,15 @@ On an empty database the router bootstraps an admin account. If no password is s
 To avoid the console banner entirely (headless deploys), seed a password instead:
 
 ```bash
-export LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME=admin
-export LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD='a-strong-password'
+export BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME=admin
+export BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD='a-strong-password'
 # or seed data/config.yaml -> admin: {username, password}
 ```
 
-Set `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD=false` to suppress the console print while still
+Set `BUNCHA_AI_BOOTSTRAP_PRINT_PASSWORD=false` to suppress the console print while still
 using a generated password (you would then recover it by resetting it from another admin).
 
-**A bad seed is refused, not inserted (#246).** Whoever writes `LLM_ROUTER_BOOTSTRAP_ADMIN_*` or the
+**A bad seed is refused, not inserted (#246).** Whoever writes `BUNCHA_AI_BOOTSTRAP_ADMIN_*` or the
 `admin:` block in `data/config.yaml` can write it wrong, and until this rule bootstrap inserted the
 row unchecked — producing an admin whose username breaks the public model-id namespace (`ops/beta`
 makes that account's profiles address as `ops/beta/fast`, which no client can resolve), or one with
@@ -510,7 +510,7 @@ applies (`account_rules.validate_username_password`: the slug charset plus the #
 minimum it broke:
 
 ```text
-first-boot bootstrap refused to create the admin: LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME: Letters,
+first-boot bootstrap refused to create the admin: BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME: Letters,
 numbers, dot, dash, or underscore only — no spaces or slashes. Nothing was created; fix the named
 key and start the router again.
 ```
@@ -838,16 +838,16 @@ the Users page: sign-in failures are listed per username because an admin can cl
 to say which addresses were turned away keeps the panel from becoming a map of who got through.
 
 **The MCP port is a third surface and now has its own credential (#272).** `llm-router-mcp` presents
-`LLM_ROUTER_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
+`BUNCHA_AI_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
 *it*, while its tools are admin-API calls and `create_server` / `regenerate_token` return shown-once
 tunnel tokens — so any local process (and anyone reaching a `0.0.0.0` bind) could register a tunnel
 server, take its token, or re-mint another owner's agent token and disconnect that agent. The HTTP
-transports now refuse to start without `LLM_ROUTER_MCP_AUTH_TOKEN`, answer `401` with
+transports now refuse to start without `BUNCHA_AI_MCP_AUTH_TOKEN`, answer `401` with
 `WWW-Authenticate: Bearer` to a caller whose header is not exactly that token, and pass
 `transport_security` to the SDK explicitly: the SDK enables its Host/Origin checks only when the bind
 string is literally `127.0.0.1`, `localhost` or `::1`, so every other bind — `0.0.0.0`, `127.0.0.2` —
 used to answer any `Host` and any `Origin`. A wildcard bind — `0.0.0.0`, `::`, or an empty `--host`,
-which uvicorn binds to `0.0.0.0` (#383) — additionally requires `LLM_ROUTER_MCP_ALLOWED_HOSTS`, because
+which uvicorn binds to `0.0.0.0` (#383) — additionally requires `BUNCHA_AI_MCP_ALLOWED_HOSTS`, because
 a Host check over `0.0.0.0` cannot be written without knowing which names serve the port. stdio keeps
 its trust model: its caller is the harness that spawned the process and can already read the
 environment.
@@ -934,10 +934,10 @@ Two tiers:
 
 ```bash
 # Default: dialing your own loopback / LAN engines works out of the box.
-LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=true
+BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=true
 
 # Hostile-admin / multi-tenant: reject private and loopback engine URLs too.
-LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false
+BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false
 ```
 
 This flag is **runtime-editable**: it appears on the admin Settings page and can be set through
@@ -1010,7 +1010,7 @@ invite-codes — so loosening it is an admin action, recorded like any other set
 something a server owner can do. A rejected URL returns `422` on the REST API, flashes an error on
 the SSR page, and is skipped (with a warning) during config import.
 
-> Set `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false` if untrusted users can register servers.
+> Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false` if untrusted users can register servers.
 
 **Plain HTTP to a public engine is badged, not refused (#284).** The guard's own address
 classification decides a second thing at save time: a `direct` row whose scheme is not `https` and
@@ -1020,7 +1020,7 @@ travel unencrypted across the public internet. It is a **warning**: dialing a pu
 is a legitimate choice for a deployment that terminates TLS on its own leg, and refusing it would
 break those operators. Two exclusions follow from that. A **tunnel** row is never badged — the router
 dials nothing at that URL, the agent does, on the engine's own machine, and the leg that could be
-plaintext is the router's own public URL, which is `LLM_ROUTER_PUBLIC_URL`'s business (#283). A
+plaintext is the router's own public URL, which is `BUNCHA_AI_PUBLIC_URL`'s business (#283). A
 **loopback or LAN** engine is never badged either, because TLS termination for the router's own
 clients is part of what this product does, and warning on every self-hosted row would be noise. The
 verdict is stored rather than derived from the URL so a page render costs no DNS lookup, and it is
@@ -1119,9 +1119,9 @@ lower them without a restart. State is process-local; with a single router proce
 and with several it is a per-process cap.
 
 ```bash
-LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN=120        # per key; 0 = off
-LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN=60   # keyless / bad-key traffic per address
-LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN=0           # credentialed traffic per address; opt-in
+BUNCHA_AI_RATE_LIMIT_PER_KEY_PER_MIN=120        # per key; 0 = off
+BUNCHA_AI_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN=60   # keyless / bad-key traffic per address
+BUNCHA_AI_RATE_LIMIT_PER_IP_PER_MIN=0           # credentialed traffic per address; opt-in
 ```
 
 ### Realtime sessions are not requests, so they need their own caps (#270)
@@ -1217,8 +1217,8 @@ owner must see. The Requests page renders the same word in its Key and User colu
 em dash.
 
 ```bash
-LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS=true   # refused unless the unauthenticated address cap is above 0
-LLM_ROUTER_ANONYMOUS_MAX_REQUEST_BODY_BYTES=1048576   # default; 1 MiB is its lowest accepted value
+BUNCHA_AI_ALLOW_ANONYMOUS_ACCESS=true   # refused unless the unauthenticated address cap is above 0
+BUNCHA_AI_ANONYMOUS_MAX_REQUEST_BODY_BYTES=1048576   # default; 1 MiB is its lowest accepted value
 ```
 
 ---
@@ -1258,8 +1258,8 @@ network / proxy layer if you need it.
 
 ```bash
 # Boot-time default (a JSON list); or edit it live on the Settings page.
-LLM_ROUTER_IP_ALLOWLIST='["203.0.113.0/24", "198.51.100.7"]'
-LLM_ROUTER_TRUST_FORWARDED_FOR=true
+BUNCHA_AI_IP_ALLOWLIST='["203.0.113.0/24", "198.51.100.7"]'
+BUNCHA_AI_TRUST_FORWARDED_FOR=true
 ```
 
 ---
@@ -1296,14 +1296,14 @@ stored one, and a read of it returns only the marker.
 
 ## 10. Transport security and cookies
 
-* Session, CSRF and flash cookies are marked `Secure` when `LLM_ROUTER_COOKIE_SECURE=true`. Set it
+* Session, CSRF and flash cookies are marked `Secure` when `BUNCHA_AI_COOKIE_SECURE=true`. Set it
   whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile). The flash cookie
   (`lr_flash`) is the third signed cookie (#278): it carries a signed `{category, text}` payload and
   the text can quote what the router was just told, so it gets the same flags as the other two.
 * All three cookies are `HttpOnly` and `SameSite=Lax`.
 * The compose `tls` profile terminates TLS with nginx + certbot webroot; see
   [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
-* Behind a proxy, set `LLM_ROUTER_PUBLIC_URL` so generated agent commands use `wss://` and the
+* Behind a proxy, set `BUNCHA_AI_PUBLIC_URL` so generated agent commands use `wss://` and the
   correct host.
 * **The router's own outbound leg to a direct engine is only as private as its URL (#284).** TLS on
   the client-facing side does not encrypt `engine_url`; a `direct` row on plain `http://` to a public
@@ -1349,17 +1349,17 @@ stored one, and a read of it returns only the marker.
 
 For a hostile-admin or multi-tenant deployment:
 
-1. Set a stable `LLM_ROUTER_SESSION_SECRET` **and** a separate `LLM_ROUTER_ENGINE_SECRET` (#247):
+1. Set a stable `BUNCHA_AI_SESSION_SECRET` **and** a separate `BUNCHA_AI_ENGINE_SECRET` (#247):
    two secrets, one job each, so a rotation of either is one incident with one remedy.
-2. Set `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false`.
-3. Set `LLM_ROUTER_COOKIE_SECURE=true` and serve only over TLS.
+2. Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false`.
+3. Set `BUNCHA_AI_COOKIE_SECURE=true` and serve only over TLS.
 4. Seed the bootstrap admin (no generated console password) and require strong passwords.
-5. Set a non-zero `LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN`.
-6. Keep the realtime socket caps on (`LLM_ROUTER_REALTIME_MAX_SESSIONS_PER_KEY`, shipped at 8,
-   and `LLM_ROUTER_REALTIME_MAX_SESSIONS_PER_IP` where one address means many keys, #270). A
+5. Set a non-zero `BUNCHA_AI_RATE_LIMIT_PER_KEY_PER_MIN`.
+6. Keep the realtime socket caps on (`BUNCHA_AI_REALTIME_MAX_SESSIONS_PER_KEY`, shipped at 8,
+   and `BUNCHA_AI_REALTIME_MAX_SESSIONS_PER_IP` where one address means many keys, #270). A
    realtime session is not a request: the buckets above charge one token per handshake and never
    bound how many sockets stay open, and an idle socket asks for nothing while the router carries it.
-7. Leave the failed-sign-in guard on (`LLM_ROUTER_LOGIN_FAIL_THRESHOLD`, `_WINDOW_S`,
+7. Leave the failed-sign-in guard on (`BUNCHA_AI_LOGIN_FAIL_THRESHOLD`, `_WINDOW_S`,
    `_BACKOFF_MAX_S`, `_IP_LIMIT_PER_MIN`, #244) and read the Users page's **Failed sign-ins** panel
    after any restart or deploy — it is where a run against the panel shows up.
 8. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
@@ -1376,7 +1376,7 @@ For a hostile-admin or multi-tenant deployment:
    file, and only when the body really is a security.txt. A proxy or static handler in front of the
    router is the thing that can break either, and the app's own test suite cannot see it.
 11. If the MCP server runs over HTTP rather than stdio, give it its own inbound credential
-    (`LLM_ROUTER_MCP_AUTH_TOKEN`, #272) and a `LLM_ROUTER_MCP_ALLOWED_HOSTS` list for any wildcard
+    (`BUNCHA_AI_MCP_AUTH_TOKEN`, #272) and a `BUNCHA_AI_MCP_ALLOWED_HOSTS` list for any wildcard
     bind. Without the first the process refuses to start, which is the point: its tools mint tunnel
     tokens.
 12. Do not let a config document decide this box's posture (#279). `GET /config` exports
@@ -1391,12 +1391,12 @@ For a hostile-admin or multi-tenant deployment:
     `PUT /admin/api/v1/settings` and the Settings page accept either direction — there the operator is
     deciding about the router in front of them — and the page groups the three keys on a **Security
     posture** card that tags any one currently running unprotected.
-13. Publish a disclosure contact (`LLM_ROUTER_SECURITY_CONTACT`, #281). Blank is the default and it
+13. Publish a disclosure contact (`BUNCHA_AI_SECURITY_CONTACT`, #281). Blank is the default and it
     publishes nothing: `/.well-known/security.txt` answers 404 exactly like an unknown path. A
     `mailto:` address is the safer value — an `https://` disclosure URL advertises an endpoint on your
     infrastructure that any stranger can reach without signing in, and `http://` is refused outright
     because a report over plain HTTP carries the proof of an unpatched flaw unencrypted (§10).
-14. Decide what an erasure keeps (§2's deletion vault, #293). Leaving `LLM_ROUTER_PII_SECRET` unset is a
+14. Decide what an erasure keeps (§2's deletion vault, #293). Leaving `BUNCHA_AI_PII_SECRET` unset is a
     real answer — an erasure then removes the identity outright and nothing can be reconstructed after
     it — but then an abuse report about an account that has gone is unanswerable. If you set it, keep
     `deleted_account_pii_retention_days` at its default 30 rather than at the 90-day ceiling, and use

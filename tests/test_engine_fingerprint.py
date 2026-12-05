@@ -20,7 +20,7 @@ from llm_router.db import get_engine, get_session_factory
 from llm_router.models import ConnectMode, EngineType, Server, ShareScope, User
 from llm_router.proxy.discovery import discover_server
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
 # --------------------------------------------------------------------------- mock engines

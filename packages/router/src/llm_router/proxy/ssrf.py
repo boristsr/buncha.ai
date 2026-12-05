@@ -222,7 +222,7 @@ def validate_engine_url(url: str, *, allow_private: bool = True) -> EngineUrlVer
         if tier == "private" and not allow_private:
             raise ValueError(
                 f"engine_url resolves to a private/loopback address ({info[4][0]}); "
-                "set LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=true to permit self-hosted engines"
+                "set BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=true to permit self-hosted engines"
             )
 
     # #284: the transport may dial any of the addresses this host resolves to, so a single answer

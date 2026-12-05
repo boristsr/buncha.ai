@@ -4,7 +4,7 @@ Two `Settings` fields used to exist for a model-discovery cadence — `discovery
 boot block and `discovery_interval_s` in the health block — and nothing read either. The cadence that
 actually runs is the health loop's: `monitor/health.py` sleeps `health_check_interval_s` and each cycle
 calls `discover_server`, because the health probe *is* `GET /v1/models`. So an operator who set
-`LLM_ROUTER_DISCOVERY_INTERVAL_SECONDS=900` changed nothing, while the settings shape published at
+`BUNCHA_AI_DISCOVERY_INTERVAL_SECONDS=900` changed nothing, while the settings shape published at
 `/openapi.json` implied the knob did something, and the next contributor adding a reader had to pick one
 of two names for one concept.
 
@@ -72,7 +72,7 @@ def test_the_settings_shape_publishes_no_discovery_interval():
 async def _admin_id() -> int:
     async with get_session_factory()() as session:
         admin = (await session.exec(
-            select(User).where(User.username == os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"])
+            select(User).where(User.username == os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"])
         )).first()
         assert admin is not None and admin.id is not None
         return admin.id
@@ -140,10 +140,10 @@ def test_deployment_doc_states_the_cadence_and_the_way_to_bypass_it():
     assert "Model discovery has no interval of its own (#232)" in doc, \
         "the section an operator lands on when they go looking for a discovery interval is gone"
     section = doc.split("Model discovery has no interval of its own (#232)", 1)[1].split("\n### ", 1)[0]
-    assert "LLM_ROUTER_HEALTH_CHECK_INTERVAL_S" in section, "the cadence is not named"
+    assert "BUNCHA_AI_HEALTH_CHECK_INTERVAL_S" in section, "the cadence is not named"
     assert "60 seconds" in section, "the default is not stated"
     assert "/refresh" in section, "forcing a re-discovery is not stated"
     assert "connect/reconnect" in section, "the eager trigger is not stated"
     for name in DEAD_NAMES:
-        assert f"LLM_ROUTER_{name.upper()}" in section, \
+        assert f"BUNCHA_AI_{name.upper()}" in section, \
             f"{name} is gone from the code but the doc never says the variable is unused"

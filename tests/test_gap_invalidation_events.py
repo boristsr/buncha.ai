@@ -38,7 +38,7 @@ from llm_router.proxy.route_gaps import (
     route_gaps,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 PATH = "/v1/audio/speech"
 MODEL = f"gap-cycle-{uuid.uuid4().hex[:6]}"
 

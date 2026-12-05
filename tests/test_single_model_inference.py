@@ -56,8 +56,8 @@ from llm_router.proxy.route_matrix import load_matrix
 from llm_router.proxy.single_model import single_model_verdict
 from llm_router_mcp.server import build_server
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:59999"
 VERSIONS_DIR = os.path.abspath(
     os.path.join(__file__, "..", "..", "packages", "router", "alembic", "versions")

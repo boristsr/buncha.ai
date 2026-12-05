@@ -124,8 +124,8 @@ cp314 wheels; 3.15 is held back until `pyyaml` publishes cp315 wheels).
 
 ```bash
 uv sync                                             # install the workspace
-cp .env.example .env                                # then set both secrets: LLM_ROUTER_SESSION_SECRET,
-                                                    # LLM_ROUTER_ENGINE_SECRET (#247 — two jobs, two secrets)
+cp .env.example .env                                # then set both secrets: BUNCHA_AI_SESSION_SECRET,
+                                                    # BUNCHA_AI_ENGINE_SECRET (#247 — two jobs, two secrets)
 uv run alembic -c packages/router/alembic.ini upgrade head   # create the schema
 uv run llm-router                                   # http://:8000 — answers IPv4 and IPv6 (#365)
 uv run pytest                                       # tests
@@ -138,12 +138,12 @@ Open `http://localhost:8000` for the admin panel (bootstrap an admin via env var
 ### Run with Docker (recommended)
 
 ```bash
-cp .env.example .env          # set LLM_ROUTER_SESSION_SECRET and LLM_ROUTER_ENGINE_SECRET (#247)
+cp .env.example .env          # set BUNCHA_AI_SESSION_SECRET and BUNCHA_AI_ENGINE_SECRET (#247)
 docker compose up -d router   # HTTP on :8000; front it with your own TLS proxy
 ```
 
-Behind TLS, set `LLM_ROUTER_PUBLIC_URL=https://router.example.com` and
-`LLM_ROUTER_COOKIE_SECURE=true` so generated agent commands advertise `wss://` and cookies carry
+Behind TLS, set `BUNCHA_AI_PUBLIC_URL=https://router.example.com` and
+`BUNCHA_AI_COOKIE_SECURE=true` so generated agent commands advertise `wss://` and cookies carry
 the `Secure` flag. A standalone TLS stack (nginx + certbot) is available with
 `docker compose --profile tls up -d`. Coolify is the primary managed deployment target.
 

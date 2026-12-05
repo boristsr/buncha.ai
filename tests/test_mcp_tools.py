@@ -53,7 +53,7 @@ from llm_router.security import hash_password
 from llm_router_mcp.client import ME_PATH, ModelRowNotFound, RouterAPIError, RouterClient
 from llm_router_mcp.server import build_server
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
 async def _mint_admin_token() -> str:
@@ -854,7 +854,7 @@ async def test_a_minted_client_key_shows_the_secret_once_and_nothing_can_read_it
     Three things have to hold at once, and only the first is obvious:
     * `create_client_key` returns the secret, because it is the only route that ever will;
     * no later call repeats it — the listing carries `key_prefix`, and the snippets reference the key
-      through `LLM_ROUTER_API_KEY` instead of printing it (#123), which is what makes the snippet safe
+      through `BUNCHA_AI_API_KEY` instead of printing it (#123), which is what makes the snippet safe
       to fetch after the reveal;
     * and `revoke_client_key` is real on the next request rather than "expires out of a cache": the
       same secret authenticates `/v1/models` before the call and is refused after it, since the route
@@ -875,7 +875,7 @@ async def test_a_minted_client_key_shows_the_secret_once_and_nothing_can_read_it
         snippets = await rc.client_key_snippets(created["id"])
         assert snippets["revoked"] is False
         assert secret not in json.dumps(snippets), "a snippet describes the key, it does not print it"
-        assert "LLM_ROUTER_API_KEY" in json.dumps(snippets)
+        assert "BUNCHA_AI_API_KEY" in json.dumps(snippets)
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://testserver") as proxy:
@@ -1370,7 +1370,7 @@ async def test_the_key_tools_carry_the_rules_the_routes_enforce():
     assert "cache" in revoked, "the cut is immediate, which is the whole point"
 
     snippets = tools["client_key_snippets"].description
-    assert "LLM_ROUTER_API_KEY" in snippets, "how the secret is referenced instead of printed"
+    assert "BUNCHA_AI_API_KEY" in snippets, "how the secret is referenced instead of printed"
     assert "revoked" in snippets and "422" in snippets, "a revoked key renders, and a bad base URL does not"
     assert "#350" in snippets, "the models block is the reason this tool is in the ticket's group"
 

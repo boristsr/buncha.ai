@@ -2,7 +2,7 @@
 
 Modes: list / probe / random / stress / soak / batchsoak / features / reasoning / realtime / secprobe.
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
-flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
+flags or the ``BUNCHA_AI_BASE_URL`` / ``BUNCHA_AI_API_KEY`` environment variables; a key can also be
 read from a file (``--key-file``) so it never lands in shell history. Two ways to ask for no key:
 ``secprobe`` (#195) needs none by nature — it sends only GETs and HEADs to prove no HTTP path serves a
 config file, so a security pass never depends on minting a credential against the instance under test;
@@ -64,11 +64,11 @@ def _add_seed(parser: argparse.ArgumentParser) -> None:
 
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--base-url", default=os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL))
-    common.add_argument("--api-key", help="client key (sk-lr-…); falls back to LLM_ROUTER_API_KEY")
+    common.add_argument("--base-url", default=os.environ.get("BUNCHA_AI_BASE_URL", DEFAULT_BASE_URL))
+    common.add_argument("--api-key", help="client key (sk-lr-…); falls back to BUNCHA_AI_API_KEY")
     common.add_argument("--key-file", help="read the client key from this file (avoids shell history)")
     # #208: a run whose credential status is unknown measures nothing, so `--no-key` cannot ride along
-    # with a flag that names one. An `LLM_ROUTER_API_KEY` left in the operator's shell is *not* such a
+    # with a flag that names one. An `BUNCHA_AI_API_KEY` left in the operator's shell is *not* such a
     # flag — `--no-key` overrides it, and the report header names whichever mode actually ran.
     common.add_argument(
         "--no-key", dest="no_key", action="store_true",
@@ -293,8 +293,8 @@ def _build_parser() -> argparse.ArgumentParser:
              "timeout so a legitimate queue drain is not tallied as a stall, #134)",
     )
     p_batch.add_argument(
-        "--admin-token", default=os.environ.get("LLM_ROUTER_ADMIN_TOKEN"),
-        help="optional admin bearer token (or LLM_ROUTER_ADMIN_TOKEN): samples the read-only "
+        "--admin-token", default=os.environ.get("BUNCHA_AI_ADMIN_TOKEN"),
+        help="optional admin bearer token (or BUNCHA_AI_ADMIN_TOKEN): samples the read-only "
              "GET /admin/api/v1/analytics/live at every checkpoint for per-server attribution",
     )
     p_batch.add_argument(
@@ -336,8 +336,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_sec.set_defaults(head_pass=True)
     p_sec.add_argument(
-        "--admin-token", default=os.environ.get("LLM_ROUTER_ADMIN_TOKEN"),
-        help="admin bearer token (or LLM_ROUTER_ADMIN_TOKEN), used only by --engine-addresses to read "
+        "--admin-token", default=os.environ.get("BUNCHA_AI_ADMIN_TOKEN"),
+        help="admin bearer token (or BUNCHA_AI_ADMIN_TOKEN), used only by --engine-addresses to read "
              "GET /admin/api/v1/servers and /settings (#289); the rest of this mode asks for no "
              "credential at all",
     )
@@ -361,7 +361,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _resolve_api_key(args: argparse.Namespace) -> str | None:
     """The credential to send, or the empty string for the anonymous tier.
 
-    Order is explicit flag, key file, then ``LLM_ROUTER_API_KEY``. `--no-key` (#208) returns the empty
+    Order is explicit flag, key file, then ``BUNCHA_AI_API_KEY``. `--no-key` (#208) returns the empty
     string ahead of all three: an env var left in the operator's shell must not silently turn a run
     they asked to be keyless back into a credentialed one — the tier being measured is the whole point.
     """
@@ -372,7 +372,7 @@ def _resolve_api_key(args: argparse.Namespace) -> str | None:
             return fh.read().strip()
     if args.api_key:
         return args.api_key.strip()
-    env_key = os.environ.get("LLM_ROUTER_API_KEY")
+    env_key = os.environ.get("BUNCHA_AI_API_KEY")
     if env_key:
         return env_key.strip()
     return None
@@ -539,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
                      "measure (#208)")
     api_key = _resolve_api_key(args)
     if api_key is None and args.command not in KEYLESS_MODES:
-        parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY, or pass "
+        parser.error("no client key: pass --api-key, --key-file, or set BUNCHA_AI_API_KEY, or pass "
                      "--no-key to drive the router's anonymous tier (#208). secprobe needs none either "
                      "way — it asks for no inference (#195)")
     json_path = getattr(args, "json_out", None)

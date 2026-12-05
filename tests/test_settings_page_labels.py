@@ -1,7 +1,7 @@
 """#205: the Settings page names each setting and exposes its key + env variable.
 
 Every runtime key gets a display name (`settings_catalog.SETTING_LABELS`), a "?" tooltip whose
-first line is `<key> · LLM_ROUTER_<KEY>`, and a home in a named group instead of one run-on
+first line is `<key> · BUNCHA_AI_<KEY>`, and a home in a named group instead of one run-on
 "Routing & system" table. These tests pin the registry↔page contract: one badge per registered
 key, each key reachable through exactly one control, the display name where the key used to be,
 and the fail-safe card that keeps an ungrouped key editable. #251 adds the advanced tier: some keys
@@ -30,8 +30,8 @@ from llm_router.security import hash_password
 from llm_router.settings_catalog import SETTING_LABELS
 from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 def _ensure_admin() -> None:
@@ -134,7 +134,7 @@ def test_every_runtime_key_has_a_display_name():
 
 
 def test_env_var_name_is_the_variable_pydantic_actually_reads():
-    assert env_var_name("queue_global_depth") == "LLM_ROUTER_QUEUE_GLOBAL_DEPTH"
+    assert env_var_name("queue_global_depth") == "BUNCHA_AI_QUEUE_GLOBAL_DEPTH"
     assert env_var_name("server_name") == ENV_PREFIX + "SERVER_NAME"
     # Derived from Settings' own prefix: the page can never advertise a name that is never read.
     assert Settings.model_config["env_prefix"] == ENV_PREFIX
@@ -172,11 +172,11 @@ def test_every_setting_has_a_tooltip_naming_key_and_env():
     assert 'aria-label="More about Server name (server_name)"' in html
     # The no-JS path keeps the same identifier inside the native title attribute.
     assert (
-        'title="queue_global_depth · LLM_ROUTER_QUEUE_GLOBAL_DEPTH — Maximum requests the router '
+        'title="queue_global_depth · BUNCHA_AI_QUEUE_GLOBAL_DEPTH — Maximum requests the router '
         'holds'
     ) in html
     # A key with no prose still gets its identifier in the title (nothing renders an empty badge).
-    assert 'data-id="ip_allowlist · LLM_ROUTER_IP_ALLOWLIST"' in html
+    assert 'data-id="ip_allowlist · BUNCHA_AI_IP_ALLOWLIST"' in html
 
 
 # --------------------------------------------------------------------------- grouping
@@ -324,4 +324,4 @@ def test_ip_allowlist_textarea_has_a_label_and_a_badge():
     """The allow list had a paragraph and a bare textarea: no accessible name, no key/env."""
     html = _page()
     assert '<label for="ip_allowlist"><strong>Allowed client addresses</strong></label>' in html
-    assert 'data-id="ip_allowlist · LLM_ROUTER_IP_ALLOWLIST"' in html
+    assert 'data-id="ip_allowlist · BUNCHA_AI_IP_ALLOWLIST"' in html

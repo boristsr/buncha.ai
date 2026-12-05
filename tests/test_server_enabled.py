@@ -75,8 +75,8 @@ from llm_router.proxy.eligibility import authorized_servers
 from llm_router.routing.scheduler import acquire_slot, scheduler_registry
 from llm_router.tunnel.registry import registry
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 DEAD_ENGINE = "http://127.0.0.1:59999"
 

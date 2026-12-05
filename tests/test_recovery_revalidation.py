@@ -45,7 +45,7 @@ from llm_router.proxy.engine_state import LOADED
 from llm_router.routing import warmth
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
 # --------------------------------------------------------------------------- mock engine
@@ -133,7 +133,7 @@ async def _owner_id() -> int:
         # and leave later modules without their bootstrap admin.
         user = User(
             username=ADMIN_USER,
-            password_hash=hash_password(os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]),
+            password_hash=hash_password(os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]),
             is_admin=True,
         )
         session.add(user)

@@ -88,8 +88,8 @@ you want a specific one.
 
 Auth and connection settings follow `scripts.loadtest`: `--base-url`, `--api-key`, `--key-file` (so a key
 stays out of shell history), or `DOCWRITER_BASE_URL` / `DOCWRITER_API_KEY` / `DOCWRITER_MODEL` /
-`DOCWRITER_KEY_FILE`. The equivalent `LLM_ROUTER_BASE_URL` / `LLM_ROUTER_API_KEY` /
-`LLM_ROUTER_DOCWRITER_MODEL` are read too, with `DOCWRITER_*` winning, so an existing shell setup keeps
+`DOCWRITER_KEY_FILE`. The equivalent `BUNCHA_AI_BASE_URL` / `BUNCHA_AI_API_KEY` /
+`BUNCHA_AI_DOCWRITER_MODEL` are read too, with `DOCWRITER_*` winning, so an existing shell setup keeps
 working and a copy pass can point elsewhere. The tool's own key for the maintainer's router lives in
 `secure_content/` (git-ignored, mode 600) and is passed as `--key-file secure_content/<name>`.
 
@@ -335,7 +335,7 @@ markup.
 With no model involved, on every answer and on every `--candidate`:
 
 - every placeholder restored exactly once — a lost, duplicated or invented one is a rejection;
-- no technical identifier lost or added: ticket numbers, route paths, repo file paths, `LLM_ROUTER_*` names,
+- no technical identifier lost or added: ticket numbers, route paths, repo file paths, `BUNCHA_AI_*` names,
   `snake_case` keys, dotted module paths, CamelCase names. Latin abbreviations and dotted initialisms
   (`e.g.`, `U.S.`) are prose, not names: spelling "United States" out is a clarity edit, and every part of
   such a token has to be one or two letters for that to apply, so `admin.web` and `settings_catalog.py` are

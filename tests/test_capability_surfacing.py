@@ -61,7 +61,7 @@ from llm_router.proxy.discovery import discover_server
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ANTHROPI = {"anthropic-version": "2023-06-01"}
 TOOLS = [{"type": "function", "function": {"name": "get_weather"}}]
 

@@ -33,8 +33,8 @@ from llm_router.models import ConnectMode, RequestLog, Server, User, utcnow
 from llm_router.monitor import analytics
 from llm_router.security import hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # The served-request primitives above, and the cells they must produce. #489: the speed cell shows
 # prefill / decode. The end-to-end rate the seed also produces (100 tokens in 5.5 s → 18.2) is still

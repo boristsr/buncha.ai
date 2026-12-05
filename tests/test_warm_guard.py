@@ -82,7 +82,7 @@ from llm_router.settings_runtime import RUNTIME_SETTINGS
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 DEAD_ENGINE = "http://127.0.0.1:59999"
 
 LOADED, LOADING, NOT_LOADED = "loaded", "loading", "not-loaded"

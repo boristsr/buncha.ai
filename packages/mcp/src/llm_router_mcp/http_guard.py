@@ -1,6 +1,6 @@
 """Caller authentication and Host/Origin checks for the MCP server's HTTP transports (#272).
 
-The MCP server authenticates **itself** to the router with `LLM_ROUTER_ADMIN_TOKEN`
+The MCP server authenticates **itself** to the router with `BUNCHA_AI_ADMIN_TOKEN`
 (`client.py:32-47`); nothing in the package used to authenticate the clients connecting **to it**.
 The SDK offers no credential hook — `MCPServer.streamable_http_app()` and `sse_app()` take no auth
 parameter — so the wrapper has to live here. Every tool is an admin-API call, and two of them
@@ -16,7 +16,7 @@ built here and passed down explicitly, so a foreign `Host` is 421 whatever was b
 
 Trust model, stated once: **stdio** trusts the local harness that spawned the process (it can already
 read the environment, so the admin token is in the same place); **HTTP transports authenticate the
-caller** with `LLM_ROUTER_MCP_AUTH_TOKEN` and refuse to start without it — the same fail-closed-at-startup
+caller** with `BUNCHA_AI_MCP_AUTH_TOKEN` and refuse to start without it — the same fail-closed-at-startup
 shape as `RouterClient.from_env`, which refuses to run without the router token.
 """
 from __future__ import annotations
@@ -29,8 +29,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-AUTH_TOKEN_ENV = "LLM_ROUTER_MCP_AUTH_TOKEN"
-ALLOWED_HOSTS_ENV = "LLM_ROUTER_MCP_ALLOWED_HOSTS"
+AUTH_TOKEN_ENV = "BUNCHA_AI_MCP_AUTH_TOKEN"
+ALLOWED_HOSTS_ENV = "BUNCHA_AI_MCP_ALLOWED_HOSTS"
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 # #383: the empty string belongs in this tuple, not beside it. uvicorn binds an empty host to
@@ -90,7 +90,7 @@ class BearerAuthMiddleware:
 
 
 def allowed_hosts_from_env() -> list[str] | None:
-    """`LLM_ROUTER_MCP_ALLOWED_HOSTS`, split on commas; None when unset."""
+    """`BUNCHA_AI_MCP_ALLOWED_HOSTS`, split on commas; None when unset."""
     raw = os.environ.get(ALLOWED_HOSTS_ENV, "").strip()
     if not raw:
         return None
@@ -126,7 +126,7 @@ def transport_security(host: str, allowed_hosts: list[str] | None = None) -> Tra
     A loopback bind gets the SDK's own loopback patterns (kept in parity so a local client is not
     broken by this change). A bind to one named address allows that address plus loopback — a same-box
     reverse proxy keeps working, a foreign `Host` is 421. A wildcard bind allows exactly what
-    `LLM_ROUTER_MCP_ALLOWED_HOSTS` lists; it gets no patterns of its own (`_default_hosts` refuses).
+    `BUNCHA_AI_MCP_ALLOWED_HOSTS` lists; it gets no patterns of its own (`_default_hosts` refuses).
 
     Origins are derived from the host patterns. A pattern ending `:*` is matched by *prefix*: the SDK
     takes everything before the `:` and tests `Host` for `startswith(base + ":")`, so `':*'` accepts
@@ -154,7 +154,7 @@ def _default_hosts(host: str) -> list[str]:
     """The Host patterns a *named* bind may allow on its own, derived from that bind.
 
     Never reached for a wildcard on the normal path: `server.py:386` runs `caller_token` first, which
-    refuses a wildcard bind until the operator writes the names into `LLM_ROUTER_MCP_ALLOWED_HOSTS`.
+    refuses a wildcard bind until the operator writes the names into `BUNCHA_AI_MCP_ALLOWED_HOSTS`.
     This function refuses them too, because the interpolation *was* the second half of #383 — an empty
     `--host` became the pattern `:*`, so that bind started with the one entry nobody had asked for
     while `--host 0.0.0.0` on the same machine refused to start. A function answering "which names may

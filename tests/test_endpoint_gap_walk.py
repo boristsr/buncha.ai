@@ -54,7 +54,7 @@ from llm_router.proxy.route_gaps import (
 )
 from llm_router.routing.log_writer import flush_logs
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 SPEECH = "/v1/audio/speech"
 
 # Every mock engine advertises the same accumulated list, so candidate resolution really offers all of a

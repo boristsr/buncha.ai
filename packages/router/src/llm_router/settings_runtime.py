@@ -467,7 +467,7 @@ def credential_readable(stored: Any) -> bool:
     than decrypting, because the page renders this on every visit and the send is the authority that
     a value actually reads. Unset and environment plaintext are both readable by definition. A row
     whose id is no longer accepted is the state an operator has to act on — re-enter the value, or
-    put the old secret back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`.
+    put the old secret back in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS`.
     """
     if not stored or not is_credential(stored):
         return True
@@ -596,7 +596,7 @@ def posture_refusal(key: str, current: bool, proposed: bool) -> str:
 
 
 def env_var_name(key: str) -> str:
-    """The environment variable that seeds a runtime setting (``LLM_ROUTER_QUEUE_GLOBAL_DEPTH``).
+    """The environment variable that seeds a runtime setting (``BUNCHA_AI_QUEUE_GLOBAL_DEPTH``).
 
     ``Settings`` reads every field through ``ENV_PREFIX``, so this is the exact name an operator
     writes in ``.env``; the Settings page shows it inside each tooltip (#205) to connect the UI
@@ -972,8 +972,8 @@ async def load_runtime_settings() -> dict[str, Any]:
         # under the old name learns the name moved whichever way it tuned it.
         log.info("setting_name_retired", key=RETIRED_QUIET_NAME, renamed_to=QUIET_NAME_LIVE,
                  value=getattr(settings, RETIRED_QUIET_NAME), source="boot environment",
-                 note=f"rename LLM_ROUTER_{RETIRED_QUIET_NAME.upper()} to "
-                      f"LLM_ROUTER_{QUIET_NAME_LIVE.upper()}")
+                 note=f"rename BUNCHA_AI_{RETIRED_QUIET_NAME.upper()} to "
+                      f"BUNCHA_AI_{QUIET_NAME_LIVE.upper()}")
     if overrides.get(ANON_KEY) and not anonymous_access_allowed(settings):
         # The pair rule applied to a persisted pair (#208): a database written by an older release,
         # a direct edit, or a partial config import can hold "on" beside an uncapped bucket. The

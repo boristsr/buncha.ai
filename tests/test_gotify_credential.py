@@ -47,8 +47,8 @@ from llm_router.settings_runtime import (
     reset_runtime_settings,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 TOKEN = "gotify-app-token-ZQxk7"
 KEY = "notify_gotify_token"
 URL_KEY = "notify_gotify_url"

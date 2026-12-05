@@ -1,7 +1,7 @@
 """#287: a database restore gets a runbook and a read-only preflight, at the router's own entry point.
 
 The §8 backup text always told an operator how to *make* a backup and never how to put one back. A restore
-is replacing `$LLM_ROUTER_DATA_DIR/llm_router.db` — one file — with four steps around the copy that decide
+is replacing `$BUNCHA_AI_DATA_DIR/llm_router.db` — one file — with four steps around the copy that decide
 whether it works: stop the router (SQLite here is single-writer), delete the stale `-wal`/`-shm` pair, align
 the engine secret (#247), and bring the schema forward before booting (#257's gate refuses a schema behind
 the code). Three of those are checkable before anything is overwritten, which is what
@@ -214,7 +214,7 @@ def test_a_key_this_environment_cannot_read_names_the_variable_to_set(tmp_path, 
     code, text = _run(backup)
     assert code == 1, text
     assert "NOT readable here" in text
-    assert "LLM_ROUTER_ENGINE_SECRET_PREVIOUS" in text
+    assert "BUNCHA_AI_ENGINE_SECRET_PREVIOUS" in text
     assert "blocking:" in text
 
 
@@ -466,7 +466,7 @@ def test_the_restore_runbook_is_written_and_names_the_steps():
     assert "`-wal` and `-shm`" in section, "step 5: the deletion nothing used to mention"
     assert MIGRATION_COMMAND in section, "step 7: the migration before the app starts"
     assert "before the app starts" in section
-    assert "LLM_ROUTER_ENGINE_SECRET_PREVIOUS" in section, "step 6: the secret the rows were written under"
+    assert "BUNCHA_AI_ENGINE_SECRET_PREVIOUS" in section, "step 6: the secret the rows were written under"
     assert "POST /admin/api/v1/session-epoch" in section, "step 9: pre-backup browsers must not replay"
     assert "#243's audit rows roll back" in section, "the sharpest consequence, named out loud"
     assert "request_log_retention_days" in section, \

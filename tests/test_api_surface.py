@@ -56,7 +56,7 @@ from llm_router.tunnel.registry import registry
 pytestmark = pytest.mark.slow
 
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # A stand-in inference engine exposing the whole API surface the router proxies. Model ids
 # are keyed by the serving port, so each test's servers advertise distinct, non-colliding

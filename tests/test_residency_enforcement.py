@@ -95,7 +95,7 @@ from llm_router.routing.residency import (
 from llm_router.routing.scheduler import scheduler_registry
 from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, wait_scheduler
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 # The context window passed to the planner in tests that are not about the capacity gate. Wide
 # enough that a 40,000-character chain is comfortably inside it, so the gate never fires by accident

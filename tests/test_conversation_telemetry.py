@@ -41,7 +41,7 @@ from llm_router.routing.conversation import ConvIdentity, IdentityResolution, co
 from llm_router.routing.log_writer import flush_logs
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 engine_app = FastAPI()
 

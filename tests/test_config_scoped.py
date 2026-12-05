@@ -54,8 +54,8 @@ from llm_router.models import (
 from llm_router.security import hash_password
 from llm_router.settings_runtime import get_runtime_overrides, reset_runtime_settings
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 DEAD_ENGINE = "http://127.0.0.1:9/"
 MODEL = "alpha"

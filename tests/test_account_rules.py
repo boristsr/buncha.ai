@@ -33,8 +33,8 @@ from llm_router.models import User
 from llm_router.names import MIN_USERNAME_LEN, SLUG_HINT
 from llm_router.security import MIN_PASSWORD_LEN, hash_password
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
 @contextlib.contextmanager
@@ -175,7 +175,7 @@ def test_a_slashed_bootstrap_username_is_refused_and_names_the_env_key():
     """`ops/beta` would make that account's profiles address as `ops/beta/fast` — unresolvable."""
     with pytest.raises(BootstrapConfigError) as exc:
         _bootstrap(username="ops/beta", password="passw0rd123")
-    assert "LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME" in str(exc.value)
+    assert "BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME" in str(exc.value)
     assert SLUG_HINT in str(exc.value)
     assert _user_count() == 0  # nothing created, no partial state
 
@@ -183,7 +183,7 @@ def test_a_slashed_bootstrap_username_is_refused_and_names_the_env_key():
 def test_a_short_bootstrap_username_names_the_env_key_and_the_minimum():
     with pytest.raises(BootstrapConfigError) as exc:
         _bootstrap(username="abc", password="passw0rd123")
-    assert "LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME" in str(exc.value)
+    assert "BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME" in str(exc.value)
     assert str(MIN_USERNAME_LEN) in str(exc.value)
     assert _user_count() == 0
 
@@ -191,9 +191,9 @@ def test_a_short_bootstrap_username_names_the_env_key_and_the_minimum():
 def test_a_short_bootstrap_password_names_the_password_key_and_not_the_username():
     with pytest.raises(BootstrapConfigError) as exc:
         _bootstrap(username="operator", password="shortpw")
-    assert "LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD" in str(exc.value)
+    assert "BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD" in str(exc.value)
     assert str(MIN_PASSWORD_LEN) in str(exc.value)
-    assert "LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME" not in str(exc.value)
+    assert "BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME" not in str(exc.value)
     assert _user_count() == 0
 
 

@@ -183,7 +183,7 @@ def test_a_stdio_server_needs_no_inbound_credential(monkeypatch) -> None:
     """The stdio trust model is unchanged: the caller is the harness that spawned the process, and it
     can already read the environment. `main()` must not demand the inbound token on that path.
     """
-    monkeypatch.setenv("LLM_ROUTER_ADMIN_TOKEN", "lr-admin-whatever")
+    monkeypatch.setenv("BUNCHA_AI_ADMIN_TOKEN", "lr-admin-whatever")
     monkeypatch.delenv(AUTH_TOKEN_ENV, raising=False)
     started = {}
 
@@ -345,7 +345,7 @@ def test_main_serves_the_guarded_app_rather_than_calling_mcp_run(monkeypatch) ->
         seen["app"] = app
         seen["kwargs"] = kwargs
 
-    monkeypatch.setenv("LLM_ROUTER_ADMIN_TOKEN", "lr-admin-whatever")
+    monkeypatch.setenv("BUNCHA_AI_ADMIN_TOKEN", "lr-admin-whatever")
     monkeypatch.setenv(AUTH_TOKEN_ENV, CALLER_TOKEN)
     monkeypatch.setattr(sys.modules["uvicorn"], "run", fake_run)
     main(["--transport", "streamable-http", "--port", "8123"])

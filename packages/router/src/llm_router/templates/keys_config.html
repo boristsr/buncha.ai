@@ -23,7 +23,7 @@
       {% endif %}
     {% else %}
       {% trans base=base_url %}Copy-paste configs for common tools, pointed at <code>{{ base }}/v1</code> with a model placeholder to replace.{% endtrans %}
-    {% endif %} {% trans prefix=key.key_prefix %}Every snippet reads its secret from <code>LLM_ROUTER_API_KEY</code>, so paste the <code>export</code> line once with this key's value — shown when the key was created and never retrievable afterward (prefix <code>{{ prefix }}…</code>).{% endtrans %}
+    {% endif %} {% trans prefix=key.key_prefix %}Every snippet reads its secret from <code>BUNCHA_AI_API_KEY</code>, so paste the <code>export</code> line once with this key's value — shown when the key was created and never retrievable afterward (prefix <code>{{ prefix }}…</code>).{% endtrans %}
   </p>
 
   {% if key.revoked_at %}

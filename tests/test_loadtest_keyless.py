@@ -11,7 +11,7 @@ What is pinned here:
 
 * `--no-key` exists on every inference mode, and resolves to the **empty** credential rather than to a
   missing one: the difference is what makes the request keyless instead of unconfigured;
-* `--no-key` **beats** an `LLM_ROUTER_API_KEY` left in the operator's shell. A run asked to be keyless
+* `--no-key` **beats** an `BUNCHA_AI_API_KEY` left in the operator's shell. A run asked to be keyless
   has to be keyless, or the session measures the credentialed tier and reports as the anonymous one;
 * `--no-key` alongside an explicit `--api-key`/`--key-file` is refused, because that run would carry a
   credential while being reported as keyless — measuring nothing either way;
@@ -67,34 +67,34 @@ def test_no_key_is_accepted_by_every_inference_mode(mode, monkeypatch):
 @pytest.mark.parametrize("mode", INFERENCE_MODES)
 def test_a_mode_without_a_key_still_refuses_to_start(mode, monkeypatch):
     """The door is opt-in: with no credential named at all, today's refusal stands."""
-    monkeypatch.delenv("LLM_ROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("BUNCHA_AI_API_KEY", raising=False)
     with pytest.raises(SystemExit):
         run_module.main([mode, "--base-url", "http://127.0.0.1:9"])
 
 
 # --------------------------------------------------------------------------- which credential actually wins
 def test_no_key_beats_an_environment_key(monkeypatch):
-    """An `LLM_ROUTER_API_KEY` in the shell is a default, not an instruction; `--no-key` is."""
-    monkeypatch.setenv("LLM_ROUTER_API_KEY", "sk-lr-left-in-the-shell")
+    """An `BUNCHA_AI_API_KEY` in the shell is a default, not an instruction; `--no-key` is."""
+    monkeypatch.setenv("BUNCHA_AI_API_KEY", "sk-lr-left-in-the-shell")
     assert _key_for(["probe", "--base-url", "http://127.0.0.1:9", "--no-key"]) == ""
 
 
 def test_an_environment_key_still_authenticates_a_normal_run(monkeypatch):
     """The env fallback moved out of the argparse default into the resolver — it must not have been lost."""
-    monkeypatch.setenv("LLM_ROUTER_API_KEY", "sk-lr-from-the-shell")
+    monkeypatch.setenv("BUNCHA_AI_API_KEY", "sk-lr-from-the-shell")
     assert _key_for(["probe", "--base-url", "http://127.0.0.1:9"]) == "sk-lr-from-the-shell"
 
 
 def test_an_explicit_flag_still_beats_the_environment(monkeypatch):
     """And the flag remains the operator's word against the shell's."""
-    monkeypatch.setenv("LLM_ROUTER_API_KEY", "sk-lr-from-the-shell")
+    monkeypatch.setenv("BUNCHA_AI_API_KEY", "sk-lr-from-the-shell")
     key = _key_for(["probe", "--base-url", "http://127.0.0.1:9", "--api-key", "sk-lr-typed"])
     assert key == "sk-lr-typed"
 
 
 def test_a_key_file_still_wins_over_the_environment(monkeypatch, tmp_path):
     """Resolution order — flag, file, env — holds for the file too."""
-    monkeypatch.setenv("LLM_ROUTER_API_KEY", "sk-lr-from-the-shell")
+    monkeypatch.setenv("BUNCHA_AI_API_KEY", "sk-lr-from-the-shell")
     path = tmp_path / "key.txt"
     path.write_text("sk-lr-from-the-file\n", encoding="utf-8")
     key = _key_for(["probe", "--base-url", "http://127.0.0.1:9", "--key-file", str(path)])
@@ -105,7 +105,7 @@ def test_a_key_file_still_wins_over_the_environment(monkeypatch, tmp_path):
 def test_a_run_cannot_be_keyless_and_credentialed_at_once(flag, monkeypatch, tmp_path):
     """A run that might or might not carry a key measures nothing, so the contradiction is refused."""
     value = "sk-lr-x" if flag == "--api-key" else str(tmp_path / "key.txt")
-    monkeypatch.delenv("LLM_ROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("BUNCHA_AI_API_KEY", raising=False)
     with pytest.raises(SystemExit):
         run_module.main(["probe", "--base-url", "http://127.0.0.1:9", flag, value, "--no-key"])
 

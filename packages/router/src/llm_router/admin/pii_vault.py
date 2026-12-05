@@ -9,7 +9,7 @@ gives it a lifetime.
 
 Three rules hold it together, and each is here rather than in the caller so no surface can forget one:
 
-* **Its own secret.** `LLM_ROUTER_PII_SECRET` encrypts vault rows under `security.encrypt_secret`, with
+* **Its own secret.** `BUNCHA_AI_PII_SECRET` encrypts vault rows under `security.encrypt_secret`, with
   the producing key id stored beside the ciphertext (#247's envelope). It is deliberately *not*
   `engine_secret`: vault rows are personal data, and coupling them to a credential-rotation drain would
   mean an engine-key rotation quietly moves PII onto a key that drain does not re-encrypt. With no
@@ -31,7 +31,7 @@ into a listing or an export — the Users page keeps showing the anonymized proj
 
 A row that cannot be decrypted is reported, never guessed at: `VaultUnreadable` carries the key id the
 ciphertext names and the remedy, which is the same shape #247 uses for an unreadable engine credential.
-That is what makes a restore under a different `LLM_ROUTER_PII_SECRET` fail closed — no plaintext, no
+That is what makes a restore under a different `BUNCHA_AI_PII_SECRET` fail closed — no plaintext, no
 crash, and a message that says which key is missing.
 """
 from __future__ import annotations
@@ -70,14 +70,14 @@ class VaultUnreadable(Exception):
         self.current_key = current_key
         super().__init__(
             f"the vault row was encrypted under key {key_ref}, which this router's "
-            f"LLM_ROUTER_PII_SECRET ({current_key}) does not match"
+            f"BUNCHA_AI_PII_SECRET ({current_key}) does not match"
         )
 
     @property
     def remedy(self) -> str:
         """What to do, in one sentence, for the operator who has to act on it."""
         return (
-            "Set LLM_ROUTER_PII_SECRET back to the value that was in force when this account was "
+            "Set BUNCHA_AI_PII_SECRET back to the value that was in force when this account was "
             "deleted and restart, or accept that this row is unrecoverable — a purge deletes it at "
             "the end of the retention window, and nothing else can read it."
         )
@@ -169,7 +169,7 @@ async def capture(db: AsyncSession, target: User) -> DeletionVault | None:
             "pii_vault_skipped",
             user_id=target.id,
             retention_days=pii_retention_days(settings),
-            reason="vault off" if pii_retention_days(settings) == 0 else "LLM_ROUTER_PII_SECRET unset",
+            reason="vault off" if pii_retention_days(settings) == 0 else "BUNCHA_AI_PII_SECRET unset",
         )
         return None
     payload = await collect_identity(db, target)

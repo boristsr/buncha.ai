@@ -48,8 +48,8 @@ from llm_router.notify.manager import NotificationManager
 from llm_router.security import hash_password
 from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:9/"
 OTHER_ENGINE = "http://127.0.0.1:9999/"
 OLD_TOKEN_HASH = "token-hash-that-a-restore-must-not-touch"

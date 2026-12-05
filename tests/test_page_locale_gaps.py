@@ -58,8 +58,8 @@ from llm_router.models import (
     utcnow,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 REPO = Path(__file__).resolve().parents[1]
 EN_CATALOG = REPO / "packages/router/src/llm_router/locale/en/messages.po"

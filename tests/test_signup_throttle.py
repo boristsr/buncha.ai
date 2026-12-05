@@ -41,8 +41,8 @@ from llm_router.models import PendingSignup, User
 from llm_router.notify import SignupStorm
 from llm_router.notify.manager import NotificationManager
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 ADDRESS = "203.0.113.9"  # unit-level bucket tests use an address the route never sees
 
 
@@ -523,7 +523,7 @@ def test_the_documented_rules_match_the_code():
 
     deployment = (root / "docs" / "deployment.md").read_text()
     env_row = next(line for line in deployment.splitlines()
-                   if line.startswith("| `LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN`"))
+                   if line.startswith("| `BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN`"))
     assert "`6`" in env_row and "#290" in env_row
     # The signpost sentence, restated (#290 added no field; #352's two shadow knobs moved the pair
     # from (112, 89) to (114, 91), #353's interface language to (115, 92), #344's eviction shadow to
@@ -556,7 +556,7 @@ def test_the_documented_rules_match_the_code():
     assert "whether sign-up gets the same treatment" not in open_section  # it does now
 
     env = (root / ".env.example").read_text()
-    assert "LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN=6" in env
+    assert "BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN=6" in env
 
     guard_doc = (root / "packages" / "router" / "src" / "llm_router" / "admin" / "login_guard.py").read_text()
     assert "#290 sign-up" in guard_doc.split('"""')[1]

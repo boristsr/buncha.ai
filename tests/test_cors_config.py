@@ -1,8 +1,8 @@
 """#118: CORS allowed origins seeded from the environment.
 
 The #117 review established the deny-all posture (no CORS middleware anywhere; docs/api.md §9)
-and called for a knob; #118 is it: ``LLM_ROUTER_CORS_ALLOW_ORIGINS`` (env or ``.env``, a JSON
-list in the same shape as ``LLM_ROUTER_IP_ALLOWLIST``). A non-empty list mounts CORSMiddleware
+and called for a knob; #118 is it: ``BUNCHA_AI_CORS_ALLOW_ORIGINS`` (env or ``.env``, a JSON
+list in the same shape as ``BUNCHA_AI_IP_ALLOWLIST``). A non-empty list mounts CORSMiddleware
 when the app is built, granting exactly those origins for the proxy method set and the API's
 real request headers (Authorization / Content-Type / X-Priority), and never credentials. An
 empty or unset list mounts nothing, so the default surface keeps every #117 behavior intact:
@@ -43,13 +43,13 @@ def _middleware_names(app: FastAPI) -> list[str]:
 
 @pytest.fixture()
 def cors_app(monkeypatch: pytest.MonkeyPatch) -> Callable[[str | None], FastAPI]:
-    """Build an app with LLM_ROUTER_CORS_ALLOW_ORIGINS pinned to the given value (None = unset)."""
+    """Build an app with BUNCHA_AI_CORS_ALLOW_ORIGINS pinned to the given value (None = unset)."""
 
     def build(value: str | None) -> FastAPI:
         if value is None:
-            monkeypatch.delenv("LLM_ROUTER_CORS_ALLOW_ORIGINS", raising=False)
+            monkeypatch.delenv("BUNCHA_AI_CORS_ALLOW_ORIGINS", raising=False)
         else:
-            monkeypatch.setenv("LLM_ROUTER_CORS_ALLOW_ORIGINS", value)
+            monkeypatch.setenv("BUNCHA_AI_CORS_ALLOW_ORIGINS", value)
         get_settings.cache_clear()
         return create_app()
 

@@ -5,7 +5,7 @@ key, so rotating it logged everyone out and made every engine call fail, with an
 reaching a bare Starlette 500. Covers the split (`session_secret` / `engine_secret` plus the
 accepted-previous list), the key-id envelope, the legacy compatibility rule (rows written before
 the change read under the session secret), the named `EngineKeyUnreadable` failure, the retired
-`LLM_ROUTER_SECRET_KEY` alias, and the startup wording for an instance with no engine secret.
+`BUNCHA_AI_SECRET_KEY` alias, and the startup wording for an instance with no engine secret.
 """
 from __future__ import annotations
 
@@ -276,8 +276,8 @@ def test_the_retired_variable_still_seeds_the_session_secret(monkeypatch):
     `get_settings()` is cached, so the cache is dropped inside the patched environment and dropped
     again afterwards, leaving the suite's own settings to be rebuilt from the restored environment.
     """
-    monkeypatch.setenv("LLM_ROUTER_SECRET_KEY", "legacy-deployment-secret")
-    monkeypatch.delenv("LLM_ROUTER_SESSION_SECRET", raising=False)
+    monkeypatch.setenv("BUNCHA_AI_SECRET_KEY", "legacy-deployment-secret")
+    monkeypatch.delenv("BUNCHA_AI_SESSION_SECRET", raising=False)
     get_settings.cache_clear()
     try:
         settings = get_settings()
@@ -288,8 +288,8 @@ def test_the_retired_variable_still_seeds_the_session_secret(monkeypatch):
 
 
 def test_the_new_variable_wins_when_both_names_are_set(monkeypatch):
-    monkeypatch.setenv("LLM_ROUTER_SECRET_KEY", "legacy-deployment-secret")
-    monkeypatch.setenv("LLM_ROUTER_SESSION_SECRET", "current-deployment-secret")
+    monkeypatch.setenv("BUNCHA_AI_SECRET_KEY", "legacy-deployment-secret")
+    monkeypatch.setenv("BUNCHA_AI_SESSION_SECRET", "current-deployment-secret")
     get_settings.cache_clear()
     try:
         settings = get_settings()
@@ -301,8 +301,8 @@ def test_the_new_variable_wins_when_both_names_are_set(monkeypatch):
 
 def test_an_unset_session_secret_is_still_ephemeral_and_says_so(monkeypatch):
     """A dev instance with no secret still boots; the flag is what the startup warnings read."""
-    monkeypatch.delenv("LLM_ROUTER_SESSION_SECRET", raising=False)
-    monkeypatch.delenv("LLM_ROUTER_SECRET_KEY", raising=False)
+    monkeypatch.delenv("BUNCHA_AI_SESSION_SECRET", raising=False)
+    monkeypatch.delenv("BUNCHA_AI_SECRET_KEY", raising=False)
     get_settings.cache_clear()
     try:
         settings = get_settings()
@@ -326,7 +326,7 @@ def test_an_instance_without_an_engine_secret_warns_and_names_the_field():
     warnings = _secret_warnings(Settings(session_secret=SESSION, engine_secret=""))
     unreadable = [entry for entry in warnings if entry["event"] == "engine_secret_unset"]
     assert unreadable
-    assert "LLM_ROUTER_ENGINE_SECRET" in unreadable[0]["note"]
+    assert "BUNCHA_AI_ENGINE_SECRET" in unreadable[0]["note"]
     assert SESSION not in unreadable[0]["note"]  # the secret itself is never echoed
 
 

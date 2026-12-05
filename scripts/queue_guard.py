@@ -2826,7 +2826,7 @@ def main() -> None:
     if args.data_dir:
         # Set before any session factory is built: the ledger path reads the same database the router
         # writes, and `llm_router.db` resolves it from this variable.
-        os.environ["LLM_ROUTER_DATA_DIR"] = os.path.abspath(args.data_dir)
+        os.environ["BUNCHA_AI_DATA_DIR"] = os.path.abspath(args.data_dir)
 
     until = utcnow().replace(tzinfo=UTC)
     since = until - parse_window(args.window)
@@ -2894,9 +2894,9 @@ def pathlib_token(path: str | None) -> str:
     if path:
         with open(path) as fh:
             return fh.read().strip()
-    value = os.environ.get("LLM_ROUTER_ADMIN_TOKEN")
+    value = os.environ.get("BUNCHA_AI_ADMIN_TOKEN")
     if not value:
-        raise SystemExit("no admin token: pass --token-file or set LLM_ROUTER_ADMIN_TOKEN")
+        raise SystemExit("no admin token: pass --token-file or set BUNCHA_AI_ADMIN_TOKEN")
     return value
 
 

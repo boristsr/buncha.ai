@@ -53,8 +53,8 @@ from llm_router.settings_runtime import (
     set_runtime_setting,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 REPO = Path(__file__).resolve().parents[1]
 
 # The three keys, with the value that opens each protection and the value that closes it. Stated as
@@ -141,8 +141,8 @@ def test_the_hardened_value_is_stated_per_key_because_the_directions_differ():
     assert POSTURE_SETTINGS[LAX_ON2] is False
     # The hardened value of each key is the value a hardened deployment's docs tell you to set.
     docs = (REPO / "docs" / "security.md").read_text(encoding="utf-8")
-    assert "LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false" in docs
-    assert "LLM_ROUTER_COOKIE_SECURE=true" in docs
+    assert "BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false" in docs
+    assert "BUNCHA_AI_COOKIE_SECURE=true" in docs
 
 
 def test_the_rule_names_the_force_switch_and_survives_into_the_refusal():

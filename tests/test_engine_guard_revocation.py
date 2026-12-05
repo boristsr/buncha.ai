@@ -93,8 +93,8 @@ from llm_router.settings_runtime import (
     set_runtime_setting,
 )
 
-ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
-ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 KEY = PRIVATE_ENGINE_URLS_KEY
 
@@ -805,12 +805,12 @@ def test_a_reset_applies_the_switch_like_a_write_does():
     """
     _ensure_admin()
     sid = _server(f"g-reset-{uuid.uuid4().hex[:8]}", LOOPBACK)
-    saved = os.environ.get("LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS")
+    saved = os.environ.get("BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS")
     try:
         asyncio.run(set_runtime_setting(KEY, True, actor_name="op"))  # the override keeps it open
         assert _flags(sid) == (True, None)
 
-        os.environ["LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS"] = "false"
+        os.environ["BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS"] = "false"
         with TestClient(app) as c:
             _login(c)
             r = c.post("/settings/reset/allow_private_engine_urls", data={"csrf_token": _csrf(c)},
@@ -830,9 +830,9 @@ def test_a_reset_applies_the_switch_like_a_write_does():
         assert _flags(sid) == (False, GUARD_PRIVATE_ENGINE_URLS)
     finally:
         if saved is None:
-            os.environ.pop("LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS", None)
+            os.environ.pop("BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS", None)
         else:
-            os.environ["LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS"] = saved
+            os.environ["BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS"] = saved
         asyncio.run(reset_runtime_settings())
 
 
@@ -961,7 +961,7 @@ def test_the_docs_tell_the_revocation_story_not_the_save_only_story():
                      "exactly those rows and no others", "tunnel row is never touched",
                      "cannot be enabled by hand while the switch is off"):
         assert fragment in security, fragment
-    assert "LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false" in security, "the hardened value went missing"
+    assert "BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false" in security, "the hardened value went missing"
 
     assert "revocation switch" in deployment and "guard off" in deployment
     assert "The same rule is enforced at startup" in deployment

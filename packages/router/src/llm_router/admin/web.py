@@ -2973,7 +2973,7 @@ async def keys_config(
 ):
     """Per-key ready-to-paste client configs for common tools (#123): OpenCode, Codex, Claude
     Code, Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only as
-    ``$LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here.
+    ``$BUNCHA_AI_API_KEY`` — the secret was shown once at creation and is never re-read here.
     ``?base_url=`` overrides the public base the snippets print; invalid values are ignored.
     ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151).
     ``?model=`` picks which model the snippets bake, from the ids this key can address (#350);
