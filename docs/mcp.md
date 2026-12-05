@@ -86,7 +86,7 @@ names.
 ```json
 {
   "mcpServers": {
-    "llm-router": {
+    "buncha-ai": {
       "command": "uv",
       "args": ["--directory", "/path/to/llm_router_next", "run", "llm-router-mcp"],
       "env": {
@@ -121,7 +121,7 @@ Local (stdio) — OpenCode spawns the MCP server itself:
 ```json
 {
   "mcp": {
-    "llm-router": {
+    "buncha-ai": {
       "type": "local",
       "command": ["uv", "run", "--directory", "/path/to/llm_router_next", "llm-router-mcp"],
       "environment": {
@@ -139,7 +139,7 @@ bearer token the server demands (#272) goes in `headers`:
 ```json
 {
   "mcp": {
-    "llm-router": {
+    "buncha-ai": {
       "type": "remote",
       "url": "http://127.0.0.1:8081/mcp",
       "headers": { "Authorization": "Bearer {env:LLM_ROUTER_MCP_AUTH_TOKEN}" }
@@ -154,7 +154,7 @@ the agent as well.
 For the remote variant the environment variables are set on the `llm-router-mcp` process
 itself, not in `opencode.json`. Either way the agent then has the tools below — a bundled
 runbook for the full flow lives at
-`.opencode/skills/llm-router-configure` (`@llm-router-configure` in this repo).
+`.opencode/skills/buncha-ai-configure` (`@buncha-ai-configure` in this repo).
 
 ## Tools
 

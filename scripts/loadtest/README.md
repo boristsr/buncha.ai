@@ -1332,5 +1332,5 @@ the switch off on a fleet you do not own: a pre-warm spends engine time for a re
 This tool exercises the **proxy** surface (`/v1/...`, client-key auth). It does **not** call the
 admin REST API (`/admin/api/v1/...`) — with one opt-in exception: `batchsoak --admin-token` samples
 the **read-only** analytics snapshot (`GET /admin/api/v1/analytics/live`) for per-server attribution
-and nothing else. Use the admin API — or the `llm-router-configure` skill — to register servers,
+and nothing else. Use the admin API — or the `buncha-ai-configure` skill — to register servers,
 set `max_concurrent`, and mint/revoke keys; use this tool to put load on the result.

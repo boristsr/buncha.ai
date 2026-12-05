@@ -40,11 +40,11 @@ development guide: [`docs/development.md`](docs/development.md).
 7. **Contributing to the code:** [`docs/development.md`](docs/development.md) — how to run
    the router and tests, the repo layout, the conventions the code enforces, and the
    model → migration → handler → template → test loop for adding a feature.
-8. **Configure-a-server runbook (bundled skill):** [`.opencode/skills/llm-router-configure`](.opencode/skills/llm-router-configure/SKILL.md)
+8. **Configure-a-server runbook (bundled skill):** [`.opencode/skills/buncha-ai-configure`](.opencode/skills/buncha-ai-configure/SKILL.md)
    — an OpenCode skill that walks an agent from a base URL + one admin token to a live,
    routable inference server. OpenCode auto-discovers it from `.opencode/skills/` for any
    agent working in this repo; load it explicitly with the `skill` tool (id
-   `llm-router-configure`) or `@llm-router-configure`.
+   `buncha-ai-configure`) or `@buncha-ai-configure`.
 9. **UI screenshots and page-driving (bundled skill):** [`.opencode/skills/ui-screenshot`](.opencode/skills/ui-screenshot/SKILL.md)
    — Chromium from `mcr.microsoft.com/playwright:v1.52.0-noble` in an ephemeral container, so an agent
    can answer "what does this page look like" with a picture instead of prose: one card of the Settings

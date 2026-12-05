@@ -314,7 +314,7 @@ async def test_the_streamable_http_endpoint_answers_only_for_a_credentialed_call
 
         init = await _post(url, headers=AUTH)
         assert init.status_code == 200, init.text
-        assert "serverInfo" in init.text and "llm-router-admin" in init.text
+        assert "serverInfo" in init.text and "buncha-ai-admin" in init.text
 
         foreign_host = await _post(url, headers={**AUTH, "host": "evil.example"})
         assert foreign_host.status_code == 421, foreign_host.text

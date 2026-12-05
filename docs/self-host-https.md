@@ -95,7 +95,7 @@ Three services now: `router`, `nginx` (80/443) and `certbot`, the renewer. `ngin
 
 Now the profile is worth trusting, and this was measured against the shipped template with certificates present:
 nginx starts, `http://` answers `301` to the `https://` form, TLS terminates, and requests are proxied upstream.
-The rendered config (`docker compose exec nginx cat /etc/nginx/conf.d/llm-router.conf`) carries what
+The rendered config (`docker compose exec nginx cat /etc/nginx/conf.d/buncha-ai.conf`) carries what
 inference traffic needs, which is the reason this template exists rather than a stock one:
 
 ```

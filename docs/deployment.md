@@ -504,7 +504,7 @@ After the first issuance, `certbot` renews every 12h automatically. Set
 `LLM_ROUTER_PUBLIC_URL=https://router.example.com` and `LLM_ROUTER_COOKIE_SECURE=true`
 in `.env` so agent commands use `wss://` and cookies are `Secure`.
 
-> The nginx site config is a template (`deploy/nginx/templates/llm-router.conf.template`);
+> The nginx site config is a template (`deploy/nginx/templates/buncha-ai.conf.template`);
 > the nginx image substitutes `${LLM_ROUTER_DOMAIN}` from the environment. Certificates and
 > the ACME webroot persist in `./certs` and `./certs-webroot`.
 

@@ -101,7 +101,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "llm-router"
+    app_name: str = "buncha-ai"
     log_level: str = "INFO"
 
     # Storage

@@ -57,7 +57,7 @@ INSTRUCTIONS = (
 
 def build_server(client: RouterClient) -> MCPServer:
     """Create an MCP server whose tools call ``client`` (injectable for tests)."""
-    mcp = MCPServer(name="llm-router-admin", instructions=INSTRUCTIONS)
+    mcp = MCPServer(name="buncha-ai-admin", instructions=INSTRUCTIONS)
 
     @mcp.tool()
     async def list_servers(deleted: str = "active") -> list[dict[str, Any]]:
