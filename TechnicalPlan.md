@@ -1,4 +1,4 @@
-# Technical Plan — LLM Router
+# Technical Plan — Buncha.AI
 
 ## 1. Overview
 
