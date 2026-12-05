@@ -153,6 +153,15 @@ Medium). `fleet_wide_queue_enabled`, the switch between them, is retired with th
 at boot, logged as `setting_retired` and dropped, and writing the name is refused. #386 comment 14113
 records the ruling and both reversals; #309 carries the log entry.
 **Proves it.** Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further` — **green**, six waiters parked least favourably on a one-slot owned machine and awarded in the ruled order; `tests/test_routing_units.py::test_scheduler_awards_by_the_ruled_ladder` and `test_ladder_cannot_reach_a_model_this_machine_cannot_start` hold the two invariants (the key decides, and capability gates stay ahead of it). Live: `scripts/queue_guard.py` SPEC-P1, two halves: #315's `owner_pass` verdict — now read as the rung being visible, not as a violation — and median wait for owners against strangers per tier.
+**Witness** for the same ruling where the ladder does not reach — the residency gate, which decides *when* a
+caller may take a pair rather than which pair it may take: `tests/test_residency_owner_blind.py::test_the_machines_own_account_is_held_by_another_accounts_warm_claim`
+holds the box's own owner, carrying a `high` key, behind **another account's** warm claim on the machine they
+own, and its control `test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is` shows the exemption
+following the conversation rather than the account. #570 (comment 16107, 2026-12-05) ruled that this is what
+stays: ownership buys a rung in the queue and no reach into a hold, and the change ordered instead is a 20 s
+cap on a *stranger's* claim against the owner, not an exemption for the owner. These two rows are the
+population that cap has to be measured against, and until it is built a green run here is what keeps
+"owner-blind" from drifting back into "owner first".
 **Measured:** no `owner_pass` verdicts at all across the 1,286 awards the shadow evaluated — the instrument
 ran and the rule never had a chance to bite. The tier-and-owner half runs on both data paths since **#471**
 put `key_priority`/`request_priority` and `caller_is_owner` on the requests read: before it, the admin API
@@ -561,6 +570,21 @@ is the part no release can reach — a hold that had already run its own length 
 because #439 gives the slot back for the duration of a hold, `stand.open` ends the machine's reservation with
 the wait (`scheduler.py:_stand_owed`), and the caller's claim on the residency box therefore dies with the wait
 rather than with the request.
+Two more witnesses, both from #587's inventory of what the corpus had not reached.
+`tests/test_residency_award_then_lost.py::test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_asked_it`
+is the shape `router.example` keeps producing and no rig did: a pool turn parked at a box with residency off, awarded the
+residency box's freed slot and re-asked there, then moved off again by a third box's grant while the hold was
+still owed. Its row is what the guard's 49 % is made of — first id NULL (the parking box ran no residency, so
+there was no answer to record), re-ask id naming the box the seconds were spent on, `server_id` naming a box that
+never asked, `residency_declined_by` `award-elsewhere`, and a wait under the grace, which is #572's release
+reaching a caller on its second hop rather than its first. The same file's second test,
+`test_the_second_hop_with_no_reask_left_serves_the_residency_box_unasked_and_says_so`, is the first thing that
+ever **produced** `fleet_award_residency_unasked`: `rehome_asks` is one re-admission per request, so a hop onto a
+residency-enabled box after that budget is spent serves without asking, and until a rig wrote the line the event
+existed only in this entry and in another file's assertion that it had *not* happened. Its `reason` is
+`reask-spent`, which keeps a budget hop apart from "there was nothing here to ask about". Read live the
+population that line describes was **zero** — 1,992 rows on the fleet's only residency-enabled machine, none of
+them never-asked (#541, comment 16309) — so the rig, not the read, is what would notice if it ever starts.
 
 ## Fairness over one warm machine
 
@@ -651,6 +675,12 @@ keeping the wait outside a slot is untouched — and its wait is still recorded 
 **Proves it.** `tests/test_design_fairness.py::test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_in_play`
 — **green**; `test_rank_orders_the_queue_when_no_hold_is_in_play` — **green control**, the residency-off
 comparison that shows the queue's own order was never the problem.
+`tests/test_design_residency_award_release.py::test_a_reheld_caller_re_enters_the_line_at_the_arrival_it_asked_at`
+holds the same ruling over the **second** admission a moved caller makes (#587): re-parked with its stand, it
+takes the arrival the hold began at rather than the instant the hold ended, and keeps the freed turn ahead of a
+stranger that joined the line in between. Before that test the corpus proved only that a *first* admission keeps
+its arrival, and the ledger cannot supply the missing half — a row carries one wait, not the two orders it might
+have come from (208 paid holds, 161 of them overtaken at least once, on `router.example`'s 24 h read of 2026-12-05).
 `scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by tier.
 **Measured:** simulated, 1-slot machine, medium backlog queued, one High arrival behind it: **second of seven**
 with residency on, against **second of seven** with residency off — the two rigs now agree. Before the fix the
@@ -768,7 +798,12 @@ at boot and logged `setting_retired` (`settings_runtime.py`), the way #494 treat
 — drives a one-slot machine's queue to 12, deeper than the retired cap allowed, and asserts every
 waiter is admitted; then drives to the fleet bound and asserts the `503 queue_full` arrives there.
 `tests/test_routing_units.py::test_the_retired_per_machine_waiting_cap_is_gone` is the guard that the
-gate itself does not come back. Live: `scripts/queue_guard.py` SPEC-R1 — refusals by `error_class`,
+gate itself does not come back. `tests/test_design_residency_award_release.py::test_a_residency_reentry_is_still_an_admission_and_the_depth_bound_answers_it`
+— the bound is asked of a caller **re-entering** a box while it owes a residency hold, and answers `503
+queue_full` exactly as it does for an ordinary arrival: a stand is a claim on a (machine, model) pair, not a
+place in the fleet's line, so a paid hold cannot spend depth the caller would otherwise have been refused
+(`proxy/router.py` turns that refusal into #314's hop to the next candidate rather than an answer).
+Live: `scripts/queue_guard.py` SPEC-R1 — refusals by `error_class`,
 plus #341's `admission_note`.
 **Measured:** the retirement is what the 137-refusal window could not show — none were `queue_full`,
 so the cap never fired and no ledger row named it. Measured at the scheduler instead: the design test
@@ -1140,18 +1175,18 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 30 rules.** Twenty-four ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
+**Coverage of the 30 rules.** Twenty-five ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
 `SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
-`SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); thirteen are read by a live guard check — the ids
+`SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); thirteen are read by a live guard check — the ids
 `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
 `SPEC-C1`, `SPEC-H1`–`H3`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
-The six with no simulated proof split two ways. Two are guarded as **behaviour** only, by the witness tests
-named in their entries — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design is met
-and whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that does
-not exist yet; and `SPEC-H4`, which since #531 has a simulated-fleet witness that proves the moved dispatch is
-asked but cannot price a hold that moved. The other four are read live and not by a rig: `SPEC-Q2`, and
-`SPEC-H1`–`H3` — the last three because what they rule on is what a hold costs under real traffic, which a
-simulated fleet cannot say.
+The five with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
+witness tests named in its entry — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design
+is met and whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that
+does not exist yet. The other four are read live and not by a rig: `SPEC-Q2`, and `SPEC-H1`–`H3` — the last
+three because what they rule on is what a hold costs under real traffic, which a simulated fleet cannot say.
+(`SPEC-H4` sat in that list until #572 wrote its design tests; #587 added the witnesses for the two shapes the
+design tests did not reach — a hold the award moves twice, and the never-asked hop that leaves no column behind.)
 No id is without a proof of some kind:
 `SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
 `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.

@@ -33,6 +33,14 @@ serve: SPEC-F2's stand still binds its box, and `_stand_head` still refuses to h
 lower-ranked traffic while the best candidate for it is mid-hold **there**. The control asserts that a grant
 by the box the hold is about leaves the stand untouched.
 
+The last two tests are #587's witnesses for the halves of the same ruling the release did not settle. A
+caller the award re-homes is sent back through the queue with the stand the re-ask produced, and SPEC-H4
+says that re-entry takes **its own arrival** — the first test pins that the place it waited for survives
+the move, measured against a stranger that joined the line in between. The re-entry is also a normal
+admission, so #342's per-credential bound and #393's fleet bound still answer it: the second test pins that
+a held caller is refused at the door rather than let back in on the strength of a hold it has already paid,
+which is the refusal `proxy/router.py` treats as #314's hop to the next candidate.
+
 Measured at the scheduler rather than over HTTP, as `tests/test_design_queue_shape.py` measures the queue's
 shape: the release is a fact about the line and the award, and a client and an engine would only blur it. The
 machinery is the production one — `scheduler_registry`, the fleet `WaitQueue` (#393), `acquire_slot` — so a
@@ -50,7 +58,7 @@ import uuid
 import pytest
 
 from buncha_ai.routing.scheduler import ResidencyStand, scheduler_registry
-from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, wait_scheduler
+from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, patched_settings, wait_scheduler
 
 pytestmark = pytest.mark.slow
 
@@ -161,3 +169,114 @@ async def test_a_hold_still_binds_the_machine_that_is_going_to_serve() -> None:
         assert sched.active == 1, "the box that owes the turn is the box that serves it"
     finally:
         await drop_waiters(caller)
+
+
+def _stand_entry(sched, stand: ResidencyStand):
+    """The live queue entry a parked waiter is standing as, found by the stand it carries."""
+    found = [e for e in sched.wait_queue.waiting() if e.stand is stand]
+    assert len(found) == 1, f"expected one waiter standing as this stand, found {len(found)}"
+    return found[0]
+
+
+async def test_a_reheld_caller_re_enters_the_line_at_the_arrival_it_asked_at() -> None:
+    """SPEC-H4's "at its own arrival" half, measured at the line (#587 item 2).
+
+    The re-ask sends the caller back through `acquire_slot` with a stand, and the ruling says that re-entry
+    takes the arrival the hold began at — not the instant the hold ended. `routing/scheduler.py` reads
+    `stand.arrived_at` into `enqueue_time` for exactly this reason. Measured against a stranger that joined
+    the line in between, on the same rung, the two readings give opposite winners: timed by its arrival the
+    re-entering caller is first; timed by the clock it arrives last, and the stranger takes the turn.
+
+    This is the fact the live 24 h read of 2026-12-05 is full of — 208 paid holds, 161 of them overtaken at
+    least once while they waited — and the existing witnesses only prove the *first* admission keeps its
+    arrival. A hold that also costs a caller its place in the line is a hold charged twice, which is what
+    #570's cost question and #438's pricing question both need settled before they can be answered.
+    """
+    uid = _uid()
+    admin = await admin_id()
+    box = await bare_server(admin, f"h4-reenter-{uid}", max_concurrent=1)
+    sched = scheduler_registry.get(box)
+    assert sched.try_acquire("m"), "the residency box must be busy for a re-entry to have to queue"
+
+    # A stranger arrived at this box while our caller was still being moved and held elsewhere. Same rung,
+    # so arrival alone decides between them.
+    stranger = await park_waiter(box, user_id=admin, rank=2, model="m",
+                                 allowed=frozenset({box.id}), tag="later-stranger")
+    await wait_scheduler(box.id, lambda s: s.queued == 1, message="stranger parked at the residency box")
+    [ahead] = [e for e in sched.wait_queue.waiting() if e.stand is None]
+
+    # The caller arrived five seconds before that stranger — that is the arrival its first ask saw — and is
+    # only now coming back into the line, still owing the hold.
+    now = time.monotonic()
+    stand = ResidencyStand(server_id=box.id, arrived_at=ahead.enqueue_time - 5.0,
+                           until=now + 0.4, cap_at=now + 30.0, reask_at=now + 0.25,
+                           wake=asyncio.Event())
+    held = await park_waiter(box, user_id=admin, rank=2, model="m",
+                             allowed=frozenset({box.id}), tag="re-entering", stand=stand)
+    await wait_scheduler(box.id, lambda s: s.queued == 2, message="both standing at the residency box")
+
+    entry = _stand_entry(sched, stand)
+    assert entry.enqueue_time == stand.arrived_at, (
+        f"#473 item 1 / SPEC-H4: the re-entry was timed by the clock ({entry.enqueue_time:.3f}) instead "
+        f"of by the arrival the hold began at ({stand.arrived_at:.3f}), so a caller the award moved lost "
+        "the place it had already waited for")
+
+    sched.release("m")  # the box the hold is about frees its slot
+    await asyncio.sleep(0.05)
+    assert not stranger.outcome_settled(), (
+        "SPEC-F2 handed the freed turn to a stranger that arrived later, because the re-entering holder "
+        "was ranked by the instant it re-entered rather than by when it asked")
+    assert sched.active == 0, "the slot is the holder's turn, not somebody else's"
+    assert stand.granted_elsewhere_at is None, "this is the box the hold is about, so #572 does not apply"
+
+    stand.open = True
+    stand.opened_at = time.monotonic()
+    sched.redispatch()
+    try:
+        assert await held.result(timeout=2.0) == "granted", (
+            "the holder kept the place on the ladder and then did not get the turn it was holding for")
+        assert not stranger.outcome_settled(), "the stranger took a turn that belonged to the holder"
+    finally:
+        await drop_waiters(stranger, held)
+
+
+async def test_a_residency_reentry_is_still_an_admission_and_the_depth_bound_answers_it() -> None:
+    """#342 bounds the re-entry too: a held caller is refused at the door, not let back in (#587 item 4).
+
+    SPEC-H4 gives the re-entry a place in the queue, and the depth bounds are asked of every arrival that
+    has to wait (#393's fleet line, #342's share of it). A stand is a claim on a *pair*, not a guarantee of
+    a place in the line, and #439's premise is that a hold spends no engine capacity — so a caller whose own
+    credential has filled its line is refused exactly as an ordinary arrival is, and `proxy/router.py`
+    turns that refusal into #314's hop to the next candidate rather than an answer. A re-entry that quietly
+    took a place would make one caller's hold cost depth the whole fleet is bounded by.
+
+    The shape is the re-entry itself: the slot has been given back, the hold is owed, and the caller comes
+    back to the box with its stand. The box is busy, the key's other waiter is standing there, and the
+    bound is one.
+    """
+    uid = _uid()
+    admin = await admin_id()
+    box = await bare_server(admin, f"h4-rebind-{uid}", max_concurrent=1)
+    sched = scheduler_registry.get(box)
+    assert sched.try_acquire("m"), "the residency box must be busy for the caller to re-enter a queue"
+
+    key = 4751
+    with patched_settings(queue_per_key_depth=1):
+        own_line = await park_waiter(box, user_id=admin, rank=4, model="m",
+                                     allowed=frozenset({box.id}), key_id=key, tag="same-key")
+        await wait_scheduler(box.id, lambda s: s.queued == 1, message="the key's own waiter parked")
+
+        now = time.monotonic()
+        stand = ResidencyStand(server_id=box.id, arrived_at=now, until=now + 30.0,
+                               cap_at=now + 30.0, reask_at=now + 0.25, wake=asyncio.Event())
+        reentry = await park_waiter(box, user_id=admin, rank=2, model="m",
+                                    allowed=frozenset({box.id}), key_id=key, stand=stand,
+                                    tag="re-entry")
+        assert await reentry.result(timeout=2.0) == (503, "queue_full"), (
+            "#342's bound did not answer the residency re-entry: a caller held a place in the fleet's "
+            "line on the strength of a hold it had already paid, which is #342's defect wearing "
+            "SPEC-H4's coat")
+
+    assert not own_line.outcome_settled(), "the refusal still took the same credential's other place"
+    assert sched.queued == 1, "the refused re-entry left an entry in the line"
+    assert sched.active == 1, "a refused re-entry spent the box's slot as well"
