@@ -274,11 +274,11 @@ async def _refuse_nested_router(
 NESTED_REFUSED = "refused"
 NESTED_ALLOWED = "allowed"
 NESTED_REFUSED_NOTICE = (
-    'This engine_url is another LLM Router instance, so this server takes no traffic. '
+    'This engine_url is another Buncha.AI instance, so this server takes no traffic. '
     'Point it at a real engine, or tick “Allow nested router” to route it anyway.'
 )
 NESTED_ALLOWED_NOTICE = (
-    'This engine_url is another LLM Router instance, and “Allow nested router” is on, so the '
+    'This engine_url is another Buncha.AI instance, and “Allow nested router” is on, so the '
     "nesting is routed exactly as its engine advertises its models."
 )
 
@@ -318,7 +318,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     On the first successful probe (or when ``force_reprobe`` is set) the engine is also
     fingerprinted (#87) and cached on the server, so later cycles skip the extra probes.
 
-    A server whose engine endpoint fingerprints as another LLM Router is *refused* (#139):
+    A server whose engine endpoint fingerprints as another Buncha.AI is *refused* (#139):
     the fingerprint is cached, cached models are tombstoned and the server held degraded —
     unless ``Server.allow_nested_router`` explicitly allows the nesting. A refusal counts as
     a failed probe, so the health loop's backoff applies to it too.
@@ -555,7 +555,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 )
         effective_engine = engine_type if engine_type is not None else cached_engine
         # #139: fresh detection or stored fingerprint — this server's engine endpoint is
-        # another LLM Router; the override is the operator's explicit word that it is intended.
+        # another Buncha.AI; the override is the operator's explicit word that it is intended.
         nested_router = effective_engine == EngineType.llm_router.value
         refused_nested = nested_router and not allow_nested
         # #523: the engine refused the model list, and a **detected family** may name its models on the
@@ -681,7 +681,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         log.warning(
             "discovery_nested_router_allowed", server_id=server_id, signals=router_signals,
             models=len(entries),
-            hint="nesting an LLM Router as an engine is unsupported (allow_nested_router is set): "
+            hint="nesting a Buncha.AI as an engine is unsupported (allow_nested_router is set): "
                  "queues, timeouts and model ids stack across the two routers",
         )
 

@@ -2,7 +2,7 @@
 {# #204: the per-server table is the shared component, imported with context so it can name the
    viewer's own vs shared servers like the page does. The three stat pages import the same partial. #}
 {% from "_server_stats.html" import stats_table, stats_legend, speed_cell with context %}
-{% block title %}{% trans %}Dashboard{% endtrans %} — LLM Router{% endblock %}
+{% block title %}{% trans %}Dashboard{% endtrans %} — Buncha.AI{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}

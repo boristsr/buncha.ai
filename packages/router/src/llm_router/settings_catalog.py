@@ -220,7 +220,7 @@ ACCOUNT_HELP: dict[str, str] = {
 # the header and the public landing page. The project repository link is the fixed REPO_URL
 # constant (#73), so it is intentionally not editable here.
 BRANDING_HELP: dict[str, str] = {
-    "server_name": "Your instance name. Shown before the project name in the header and on the public landing page, so you can brand the server as your own. Leave blank to show just “LLM Router”.",
+    "server_name": "Your instance name. Shown before the project name in the header and on the public landing page, so you can brand the server as your own. Leave blank to show just “Buncha.AI”.",
     # #353: the app's default language, beside the instance name because both are how this deployment
     # presents itself. The order is stated here rather than only in the code because the default is
     # the last thing consulted, and an operator who changes it and sees no change needs to learn that

@@ -1,4 +1,4 @@
-# Developing LLM Router
+# Developing Buncha.AI
 
 This is the **contributing** guide — how to change the code safely. It complements
 [`AGENTS.md`](../AGENTS.md), which is about *operating* a running router over its API

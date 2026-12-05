@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{% if server_name %}{{ server_name }} — {% endif %}LLM Router{% endblock %}
+{% block title %}{% if server_name %}{{ server_name }} — {% endif %}Buncha.AI{% endblock %}
 {% block content %}
   {# #77: landing-only animated background — a dense node-link network motif (on-theme for a
      router), drifting filled geometric shapes, and blurred accent glows. Nodes are solid, slightly
@@ -139,7 +139,7 @@
 
   <section class="landing-hero">
     <h1 class="landing-title">
-      {% if server_name %}{{ server_name }}{% else %}LLM Router{% endif %}
+      {% if server_name %}{{ server_name }}{% else %}Buncha.AI{% endif %}
     </h1>
     <p class="landing-tagline">{% trans %}One OpenAI-compatible endpoint in front of all your inference engines.{% endtrans %}</p>
     {# #391: the whole lede is one message, not a sequence of sentences. The paragraph argues in order
@@ -148,7 +148,7 @@
        source's hard-wrapped lines with single spaces, so the id is one line and the rendered copy is
        the same sentence it was. #}
     <p class="landing-lede">
-      {% trans trimmed %}LLM Router is a fast, self-hosted reverse proxy that sits in front of every
+      {% trans trimmed %}Buncha.AI is a fast, self-hosted reverse proxy that sits in front of every
       OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, Strata, and anything else —
       and exposes a single OpenAI-compatible API. It is not an inference engine or a cluster: it is the
       smart layer between your apps and your hardware, handling routing, priorities, load balancing,

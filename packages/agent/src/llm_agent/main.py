@@ -8,7 +8,7 @@ from structlog import get_logger
 
 from .client import connect_and_run
 
-app = typer.Typer(add_completion=False, help="LLM router inference-server agent.")
+app = typer.Typer(add_completion=False, help="Buncha.AI inference-server agent.")
 
 
 @app.callback()

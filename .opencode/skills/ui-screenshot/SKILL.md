@@ -1,6 +1,6 @@
 ---
 name: Screenshot and drive the router's UI in Docker
-description: Take screenshots of, and script interactions with, a running LLM Router's web UI using the Playwright Docker image — Chromium in an ephemeral container, nothing installed on the host — for UI tickets, review evidence, and before/after checks
+description: Take screenshots of, and script interactions with, a running Buncha.AI's web UI using the Playwright Docker image — Chromium in an ephemeral container, nothing installed on the host — for UI tickets, review evidence, and before/after checks
 ---
 
 ## Overview

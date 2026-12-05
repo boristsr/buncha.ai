@@ -1,4 +1,4 @@
-"""MCP server exposing the LLM Router admin API as agent tools (#62).
+"""MCP server exposing the Buncha.AI admin API as agent tools (#62).
 
 Runs over **stdio** (Claude Desktop / local agent harnesses) or **streamable HTTP** (remote
 agent harnesses). Two credentials, two directions: ``LLM_ROUTER_ADMIN_TOKEN`` is what this server
@@ -28,7 +28,7 @@ from .http_guard import (
 )
 
 INSTRUCTIONS = (
-    "Configure and operate an LLM Router instance. A server is either 'tunnel' (an agent "
+    "Configure and operate a Buncha.AI instance. A server is either 'tunnel' (an agent "
     "container on the inference host dials back) or 'direct' (the router reaches engine_url "
     "itself). create_server returns a shown-once tunnel_token and docker_command for tunnel "
     "mode; run that command on the host, then poll get_server until 'routable' is true "
@@ -122,7 +122,7 @@ def build_server(client: RouterClient) -> MCPServer:
         a time (#98) — use it for engines that keep only one model resident. Omit it to let
         the router infer the flag once, at the server's first fingerprint (#255): it only
         ever turns the flag on, and naming it here makes the value yours forever.
-        allow_nested_router=true accepts an engine_url that is another LLM Router; by default
+        allow_nested_router=true accepts an engine_url that is another Buncha.AI; by default
         discovery detects the nesting and refuses the server (#139).
         residency_enabled=true lets a long conversation keep this machine's model pair for its
         protection horizon, so a request from another conversation waits for it (#439). It acts only
@@ -187,7 +187,7 @@ def build_server(client: RouterClient) -> MCPServer:
         (`single_model_inferred`) and the sentence naming its evidence.
 
         Nested router (#139): allow_nested_router=true lets the server route even though its
-        engine_url is another LLM Router; false (the default) makes discovery refuse it.
+        engine_url is another Buncha.AI; false (the default) makes discovery refuse it.
         A flip takes effect on the next discovery pass.
 
         Conversation residency (#439): residency_enabled=true lets a long conversation keep this
@@ -840,7 +840,7 @@ def build_server(client: RouterClient) -> MCPServer:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="llm-router-mcp",
-        description="LLM Router admin MCP server (stdio or streamable HTTP).",
+        description="Buncha.AI admin MCP server (stdio or streamable HTTP).",
         epilog=(
             "Environment: LLM_ROUTER_BASE_URL, LLM_ROUTER_ADMIN_TOKEN (outbound, required), "
             "LLM_ROUTER_MCP_AUTH_TOKEN (inbound: the bearer credential HTTP callers must present — "

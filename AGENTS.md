@@ -1,4 +1,4 @@
-# AGENTS.md — driving LLM Router from an AI agent
+# AGENTS.md — driving Buncha.AI from an AI agent
 
 This file points an AI agent at the right contract for **operating** the router over
 its API (registering servers, keys, virtual profiles, settings). For *contributing to

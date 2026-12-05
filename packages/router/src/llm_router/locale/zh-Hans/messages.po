@@ -12,11 +12,12 @@
 # same words.
 # What is not answered yet renders as English, and the page says so rather
 # than hiding it.
+#, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: llm-router 0.1.1\n"
+"Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-02 02:33+1100\n"
+"POT-Creation-Date: 2026-12-05 21:40+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh_Hans\n"
@@ -2614,8 +2615,8 @@ msgstr "在你所有的推理引擎前提供一个与 OpenAI 兼容的接入点�
 
 #: packages/router/src/llm_router/templates/landing.html:151
 msgid ""
-"LLM Router is a fast, self-hosted reverse proxy that sits in front of every"
-" OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
+"Buncha.AI is a fast, self-hosted reverse proxy that sits in front of every "
+"OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
 "Strata, and anything else — and exposes a single OpenAI-compatible API. It "
 "is not an inference engine or a cluster: it is the smart layer between your"
 " apps and your hardware, handling routing, priorities, load balancing, "
@@ -2625,7 +2626,7 @@ msgid ""
 "The router prefers warm models, fails over before the first byte, and never"
 " assumes a static datacenter behind it."
 msgstr ""
-"LLM Router 是一个快速、自托管的反向代理，位于你运行的每个 OpenAI 兼容引擎之前 —— 包括 LM "
+"Buncha.AI 是一个快速、自托管的反向代理，位于你运行的每个 OpenAI 兼容引擎之前 —— 包括 LM "
 "Studio、oMLX、vLLM、llama.cpp、Strata 以及其他任何引擎 —— 并公开单个 OpenAI 兼容 "
 "API。它不是推理引擎或集群：它是你的应用与硬件之间的智能层，负责处理路由、优先级、负载均衡、私有连接、监控和管理。它是为自托管推理的复杂现实而构建的：你的个人电脑会关机，引擎在空闲时会卸载模型，有的机器快但容量小，有的机器慢但容量大。路由器倾向于使用预热模型，在第一个字节传输前进行故障切换，并且绝不假设其背后有一个静态的数据中心。"
 
@@ -4755,12 +4756,12 @@ msgstr "允许嵌套路由器"
 
 #: packages/router/src/llm_router/templates/servers.html:102
 msgid ""
-"Accept an engine URL that is another LLM Router. Off by default, and that "
-"is the safe side: discovery recognises the nesting and refuses the server —"
-" no advertised models, no traffic — until the URL points at a real engine, "
+"Accept an engine URL that is another Buncha.AI. Off by default, and that is"
+" the safe side: discovery recognises the nesting and refuses the server — "
+"no advertised models, no traffic — until the URL points at a real engine, "
 "and each failed check pushes the next one further back."
 msgstr ""
-"接受另一个 LLM Router 的引擎 URL。默认关闭以确保安全：发现机制会识别嵌套并拒绝该服务器 —— 在 URL "
+"接受另一个 Buncha.AI 的引擎 URL。默认关闭以确保安全：发现机制会识别嵌套并拒绝该服务器 —— 在 URL "
 "指向真实的引擎之前，不会有模型发布，也不会有流量 —— 且每次检查失败都会推迟下一次检查。"
 
 #: packages/router/src/llm_router/templates/servers.html:104
@@ -4905,18 +4906,18 @@ msgstr ""
 #: packages/router/src/llm_router/templates/servers.html:233
 msgid ""
 "nested router: allowed — you have told the router this server's engine may "
-"be another LLM Router, so the ids that router advertises are routed as they"
-" come"
+"be another Buncha.AI, so the ids that router advertises are routed as they "
+"come"
 msgstr ""
 
 #: packages/router/src/llm_router/templates/servers.html:233
 msgid ""
-"nested router: refused — engine_url points at another LLM Router, so its "
+"nested router: refused — engine_url points at another Buncha.AI, so its "
 "models are pulled from the catalogue and this server takes no traffic. "
 "Point the URL at a real engine, or tick 'Allow nested router' in the "
 "Connection settings to route it anyway"
 msgstr ""
-"嵌套路由：拒绝 —— engine_url 指向另一个 LLM Router，因此其模型会从模型列表中提取，且此服务器不接收流量。请将 URL "
+"嵌套路由：拒绝 —— engine_url 指向另一个 Buncha.AI，因此其模型会从模型列表中提取，且此服务器不接收流量。请将 URL "
 "指向真实的引擎，或在连接设置中勾选「允许嵌套路由」以强制进行路由"
 
 #: packages/router/src/llm_router/templates/servers.html:233
@@ -5256,19 +5257,19 @@ msgstr "会话保持：<strong>关闭</strong> —— 其所有者的设置。 (
 #: packages/router/src/llm_router/templates/servers.html:502
 msgid ""
 "Let this server route even when discovery detects its engine URL is another"
-" LLM Router. Unchecked — the default — that detection refuses the server: "
+" Buncha.AI. Unchecked — the default — that detection refuses the server: "
 "models tombstoned, held unreachable, retries backing off until the URL "
 "points at a real engine."
 msgstr ""
-"即便发现机制检测到其引擎 URL 为另一个 LLM "
-"Router，也允许此服务器进行路由。若不勾选（默认值），则该检测会拒绝该服务器：模型将被标记为已停用，保持为无法访问，并不断退避重试，直到 URL "
-"指向真实的引擎。"
+"即便发现机制检测到其引擎 URL 为另一个 "
+"Buncha.AI，也允许此服务器进行路由。若不勾选（默认值），则该检测会拒绝该服务器：模型将被标记为已停用，保持为无法访问，并不断退避重试，直到 "
+"URL 指向真实的引擎。"
 
 #: packages/router/src/llm_router/templates/servers.html:503
 msgid ""
-"Route this server even if its engine is another LLM Router; by default that"
-" nesting is refused."
-msgstr "即使其引擎是另一个 LLM Router，也允许此服务器进行路由；默认情况下，这种嵌套是被拒绝的。"
+"Route this server even if its engine is another Buncha.AI; by default that "
+"nesting is refused."
+msgstr "即使其引擎是另一个 Buncha.AI，也允许此服务器进行路由；默认情况下，这种嵌套是被拒绝的。"
 
 #: packages/router/src/llm_router/templates/servers.html:506
 msgid "Nested-router gate: <strong>open</strong> — its owner's setting."
@@ -7399,4 +7400,12 @@ msgstr "· 所有者 %(name)s"
 #: packages/router/src/llm_router/templates/virtual.html:291
 msgid "· owner deleted user"
 msgstr "· 所有者已删除的用户"
+
+#~ msgid ""
+#~ "nested router: allowed — you have "
+#~ "told the router this server's engine "
+#~ "may be another LLM Router, so the"
+#~ " ids that router advertises are routed"
+#~ " as they come"
+#~ msgstr ""
 

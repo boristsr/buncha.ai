@@ -204,7 +204,7 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `tok/s` | the corpus spells the unit both ways; each entry is held to the spelling it was given |
 | `TTFT` | [vllm-perf] keeps `TTFT` and glosses it once |
 | `EWMA` | our own word for the live estimate; no Chinese equivalent anyone uses |
-| `LLM Router` | the product's name |
+| `Buncha.AI` | the product's name |
 | `API` | [bailian] writes `API 接口`; the abbreviation is the word |
 | `URL` | universal |
 | `HTTP` | protocol name |

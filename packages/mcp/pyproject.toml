@@ -1,7 +1,7 @@
 [project]
 name = "llm-router-mcp"
 version = "0.1.1"
-description = "MCP server exposing the LLM Router admin API as agent tools (configure a live server)."
+description = "MCP server exposing the Buncha.AI admin API as agent tools (configure a live server)."
 requires-python = ">=3.14,<3.15"
 dependencies = [
     # 2.x API: FastMCP was renamed to MCPServer (mcp.server.mcpserver). Pin to the 2.x line

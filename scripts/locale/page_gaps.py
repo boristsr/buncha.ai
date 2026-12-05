@@ -243,9 +243,10 @@ def _context(tag: str, attrs: dict[str, str | None], attr: str | None) -> str:
 
 
 def _keep_pattern(keeps: frozenset[str]) -> re.Pattern[str] | None:
-    """A pattern for the guide's kept words, longest first so `LLM Router` is one token.
+    """A pattern for the guide's kept words, longest first so `Buncha.AI` is one token.
 
-    Case-insensitive because a page writes `LLM Router` in a heading and `llm router` in an alt text, and
+    Case-insensitive because the same ruled word reaches a page in more than one spelling — `Buncha.AI`
+    in a heading, `buncha-ai` in an identifier someone quoted — and
     the guide rules the *word*, not one spelling of it.
     """
     phrases = sorted((one for one in keeps if one.strip()), key=len, reverse=True)

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# LLM router — OpenAI-compatible reverse proxy + SSR admin (§13, §16.9).
+# Buncha.AI — OpenAI-compatible reverse proxy + SSR admin (§13, §16.9).
 #
 # Multi-stage build with uv. The builder resolves the locked dependency set and
 # installs the router package as a real (non-editable) wheel, so the runtime

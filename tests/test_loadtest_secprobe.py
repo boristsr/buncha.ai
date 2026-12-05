@@ -55,7 +55,7 @@ from scripts.loadtest.secprobe import (  # noqa: E402
 
 # The app's own document, as `base.html` renders it: the marker the probe uses to tell "the app
 # answered" from "a file was served".
-APP_PAGE = '<!DOCTYPE html>\n<html lang="en"><head><title>LLM Router</title></head><body>hi</body></html>\n'
+APP_PAGE = '<!DOCTYPE html>\n<html lang="en"><head><title>Buncha.AI</title></head><body>hi</body></html>\n'
 CSS = "body { color: #111; }\n"
 
 

@@ -497,15 +497,18 @@ def test_the_guide_s_kept_words_are_not_residue():
     is what a translated page actually looks like: Han around the Latin terms, with the Latin ones spelled as
     the guide spells them.
     """
-    markup = ('<h2>LLM Router</h2><p>中文明白话语读取 API URL 与 OpenAI 端点，保留 tok/s 与 TTFT。'
+    markup = ('<h2>Buncha.AI</h2><p>中文明白话语读取 API URL 与 OpenAI 端点，保留 tok/s 与 TTFT。'
               'HTTPS 与 IP 同样写作拉丁字母。</p>')
     report = _judge(markup)
     assert report.total == 0, {one.word: one.context for one in page_gaps.scan(markup, keeps=_keeps())
                                if not one.exempt}
     kept = {one.word for one in page_gaps.scan(markup, keeps=_keeps()) if one.kept}
-    # The guide rules `LLM Router` as one phrase and the scanner matches it as one span, but the words it
-    # reports are the words a reader sees: the phrase is permitted, its halves are what get named.
-    assert {"LLM", "Router", "API", "URL", "OpenAI", "tok/s", "TTFT", "HTTPS", "IP"} <= kept, kept
+    # The product's name is reported as the one word the guide rules it to be. A ruled phrase whose parts
+    # were separate words — which is what the old two-word name was — reached this assertion as its halves,
+    # because the scanner names the words a reader sees inside the permitted span. The dot makes the new name
+    # one word, so it is named whole: the guard now reports exactly the spelling the guide rules, and a page
+    # that writes the brand some other way is residue rather than a permitted half.
+    assert {"Buncha.AI", "API", "URL", "OpenAI", "tok/s", "TTFT", "HTTPS", "IP"} <= kept, kept
 
 
 def test_a_quoted_literal_a_code_element_a_header_and_a_figure_are_not_residue():

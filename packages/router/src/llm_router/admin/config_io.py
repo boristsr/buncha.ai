@@ -579,7 +579,7 @@ def _note_nested_verdict(server: Server, result: dict[str, Any], log: Any) -> No
     Three states, because the third is the one an importer hits most often and the one with no
     sentence today:
 
-    * **refused** — the stored fingerprint says another LLM Router and the gate is off, so this row
+    * **refused** — the stored fingerprint says another Buncha.AI and the gate is off, so this row
       routes nothing. A warning line: an import that reports `servers_updated: 20` while two of them
       are inert is the silence this ticket is about.
     * **allowed** — fingerprint says router, gate on. Logged, not warned: this is the operator's
@@ -603,7 +603,7 @@ def _note_nested_verdict(server: Server, result: dict[str, Any], log: Any) -> No
         result["nested_servers"].append({"server": server.name, "verdict": NESTED_PENDING})
         log.info("config_server_nested_pending", name=server.name,
                  reason="allow_nested_router is on, but this endpoint has never been fingerprinted, "
-                        "so whether it is another LLM Router is not known yet; the first discovery "
+                        "so whether it is another Buncha.AI is not known yet; the first discovery "
                         "cycle answers it (#296)")
         return
     if verdict == NESTED_REFUSED:

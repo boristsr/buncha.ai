@@ -1,6 +1,6 @@
 ---
-name: Configure a remote LLM Router server
-description: Configure a remote LLM Router instance from a base URL and one admin token — register a tunnel or direct inference server, connect its agent, confirm it is routable, mint a client key, and run a test inference, via the admin REST API or the MCP tools
+name: Configure a remote Buncha.AI server
+description: Configure a remote Buncha.AI instance from a base URL and one admin token — register a tunnel or direct inference server, connect its agent, confirm it is routable, mint a client key, and run a test inference, via the admin REST API or the MCP tools
 ---
 
 ## Overview
@@ -268,7 +268,7 @@ see golden rule 5.
   capability answers `400 capability_not_supported` (#64).
 - **Server `status: degraded`** — the health loop failed to reach it `health_failure_threshold` times
   in a row (wrong host/port, engine down, a wrong engine key answering 401), or discovery refused it
-  as a nested LLM Router (#139), which also tombstones its cached models. The SSRF guard is not a
+  as a nested Buncha.AI (#139), which also tombstones its cached models. The SSRF guard is not a
   cause of `degraded`: it moves `enabled`, not `status`, so a row it stopped reads online-or-degraded
   with `enabled: false` and `disabled_by_guard` naming the switch (#277). A URL it refuses at write
   time answers `422`, and the same switch taking already-stored rows out of rotation answers `409`

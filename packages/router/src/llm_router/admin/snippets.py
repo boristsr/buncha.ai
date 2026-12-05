@@ -78,7 +78,7 @@ _TOOLS: list[dict[str, str]] = [
   "provider": {
     "llm-router": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "LLM Router",
+      "name": "Buncha.AI",
       "options": {
         "baseURL": "{base}/v1",
         "apiKey": "{env:LLM_ROUTER_API_KEY}"
@@ -101,7 +101,7 @@ _TOOLS: list[dict[str, str]] = [
   "providers": {
     "llm-router": {
       "package": "@ai-sdk/openai-compatible",
-      "name": "LLM Router",
+      "name": "Buncha.AI",
       "settings": {
         "baseURL": "{base}/v1",
         "apiKey": "{env:LLM_ROUTER_API_KEY}"
@@ -124,7 +124,7 @@ model_provider = "llm-router"
 model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $LLM_ROUTER_API_KEY"{codex_params}
 
 [model_providers.llm-router]
-name = "LLM Router"
+name = "Buncha.AI"
 base_url = "{base}/v1"
 env_key = "LLM_ROUTER_API_KEY"
 wire_api = "responses"  # router-native /v1/responses; use "chat" for older Codex

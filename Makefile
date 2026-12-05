@@ -1,4 +1,4 @@
-# LLM Router — dev task runner. Uses uv (https://docs.astral.sh/uv/).
+# Buncha.AI — dev task runner. Uses uv (https://docs.astral.sh/uv/).
 # Run `make <target>` from the repo root. Bare `make` prints this help.
 
 .DEFAULT_GOAL := help

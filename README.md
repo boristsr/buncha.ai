@@ -1,8 +1,8 @@
-# LLM Router
+# Buncha.AI
 
 **One OpenAI-compatible endpoint in front of all your inference engines.**
 
-LLM Router is a fully async FastAPI reverse proxy that sits in front of many OpenAI-compatible
+Buncha.AI is a fully async FastAPI reverse proxy that sits in front of many OpenAI-compatible
 engines — LM Studio, oMLX, vLLM, llama.cpp, Strata, whatever you have running — and exposes a
 single OpenAI-compatible API. It is not an inference engine or a cluster: it is the smart layer
 between your apps and your hardware, handling routing, priorities, load balancing, private

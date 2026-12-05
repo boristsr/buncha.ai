@@ -81,7 +81,7 @@ class Brief:
     # the narrowest possible permission (the bare English, and not the English plus a flourish), and like
     # `unit_headers` it is declared ids rather than a judgement, so a guard can audit and print it.
     #
-    # It is also the list a real language needs first. A `zh-Hans` catalog keeps `LLM Router`, model ids
+    # It is also the list a real language needs first. A `zh-Hans` catalog keeps `Buncha.AI`, model ids
     # and protocol names in Latin script for exactly the same reason, and the author would otherwise
     # spend its whole retry budget trying to translate words that must not move.
     name_ids: frozenset[str] = frozenset()
@@ -145,10 +145,10 @@ class Brief:
 
 
 # `Tok/s`, `TTFT` and `TTFT`'s cousins are what a column header says the column holds, and a reader
-# matches the header against the figure under it and against the request log; `LLM Router` is the
+# matches the header against the figure under it and against the request log; `Buncha.AI` is the
 # product's name. Pirate rewrites almost everything, so the list is short — but it is the same shape
 # a `zh-Hans` brief will need a long version of, which is why it exists here at all.
-_PIRATE_KEEP: frozenset[str] = frozenset({"Tok/s", "TTFT", "LLM Router"})
+_PIRATE_KEEP: frozenset[str] = frozenset({"Tok/s", "TTFT", "Buncha.AI"})
 
 # The column headers and cells that are a measurement and its unit (#498's ruling: these keep the flourish
 # tail, and are not exempt from the no-English rule). Every one is a decision, so the list is asserted

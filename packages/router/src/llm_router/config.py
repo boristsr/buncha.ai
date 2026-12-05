@@ -140,7 +140,7 @@ class Settings(BaseSettings):
 
     # Branding (#45): shown on the public landing page and in the header. ``server_name`` is
     # displayed before the project name so an operator can brand the instance as their own;
-    # blank shows just "LLM Router". It is runtime-editable on the Settings page. The project
+    # blank shows just "Buncha.AI". It is runtime-editable on the Settings page. The project
     # repository link is the fixed ``REPO_URL`` constant above (not a setting), so an instance
     # cannot repoint it — a fork edits the constant in source.
     server_name: str = ""

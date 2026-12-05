@@ -29,7 +29,7 @@ from .engines import ProbeCache, detection_adapters, fallback_adapters
 async def detect_llm_router(
     probe: ProbeCache, model_entries: list
 ) -> tuple[list[str], str | None]:
-    """#139: is the endpoint behind ``probe`` actually another LLM Router instance?
+    """#139: is the endpoint behind ``probe`` actually another Buncha.AI instance?
 
     Misconfiguration path: an operator points a server's ``engine_url`` at another router.
     Discovery happily answers ``/v1/models`` and the router ends up routing to another

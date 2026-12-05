@@ -2,7 +2,7 @@
 {# #204: the Servers page had no runtime stats at all — the dashboard had live ones, Analytics had
    windowed ones, and neither page agreed. The shared per-server component goes on this page too. #}
 {% from "_server_stats.html" import stats_table, stats_legend, disable_badge, speed_cell with context %}
-{% block title %}{% trans %}Servers{% endtrans %} — LLM Router{% endblock %}
+{% block title %}{% trans %}Servers{% endtrans %} — Buncha.AI{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}
@@ -22,7 +22,7 @@
   {% endif %}
 
   {% if nested_notice %}
-    {# #296: a direct engine_url that fingerprints as another LLM Router used to be accepted
+    {# #296: a direct engine_url that fingerprints as another Buncha.AI used to be accepted
        silently here — the row appeared, and only the next discovery cycle put the
        "nested router: refused" tag on its card. The verdict is known the moment the first probe
        runs, so it is said with the save. Refused is a warning, not an error: the row is real and
@@ -99,7 +99,7 @@
         <small class="hint">{% trans %}Stored encrypted in the router and decrypted per request, then sent to the engine as <code>Authorization: Bearer …</code>; an Anthropic-style engine gets the same key in the header that API expects too. Direct mode: the router sends it itself. Tunnel mode: it travels with the request and the agent relays it, so the agent never stores it — rotate the key here without redeploying the agent.{% endtrans %}</small>
       </label>
       <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"> {% trans %}Allow nested router{% endtrans %}
-        <small class="hint">{% trans %}Accept an engine URL that is another LLM Router. Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.{% endtrans %}</small>
+        <small class="hint">{% trans %}Accept an engine URL that is another Buncha.AI. Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.{% endtrans %}</small>
       </label>
       <button type="submit">{% trans %}Register{% endtrans %}</button>
     </form>
@@ -230,7 +230,7 @@
           {# #139: a nesting verdict is a state, not just a family — the tag names which way the
              gate went, so a refused server's zero models is self-explaining. #}
           {% if s.engine_type == 'llm_router' %}
-            <span class="tag" title="{% if s.allow_nested_router %}{% trans trimmed %}nested router: allowed — you have told the router this server's engine may be another LLM Router, so the ids that router advertises are routed as they come{% endtrans %}{% else %}{% trans trimmed %}nested router: refused — engine_url points at another LLM Router, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endtrans %}{% endif %}">{% if s.allow_nested_router %}{% trans %}nested router: allowed{% endtrans %}{% else %}{% trans %}nested router: refused{% endtrans %}{% endif %}</span>
+            <span class="tag" title="{% if s.allow_nested_router %}{% trans trimmed %}nested router: allowed — you have told the router this server's engine may be another Buncha.AI, so the ids that router advertises are routed as they come{% endtrans %}{% else %}{% trans trimmed %}nested router: refused — engine_url points at another Buncha.AI, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endtrans %}{% endif %}">{% if s.allow_nested_router %}{% trans %}nested router: allowed{% endtrans %}{% else %}{% trans %}nested router: refused{% endtrans %}{% endif %}</span>
           {% endif %}
           {# #197: the route matrix, read from the stored blob once per card so the header badges and the
              settings paragraph underneath cannot disagree. #}
@@ -499,8 +499,8 @@
                         {% trans %}Allow nested router{% endtrans %}
                       </label>
                       <button type="button" class="tip"
-                              data-tip="{% trans trimmed %}Let this server route even when discovery detects its engine URL is another LLM Router. Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine.{% endtrans %}"
-                              title="{% trans trimmed %}Route this server even if its engine is another LLM Router; by default that nesting is refused.{% endtrans %}">?</button>
+                              data-tip="{% trans trimmed %}Let this server route even when discovery detects its engine URL is another Buncha.AI. Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine.{% endtrans %}"
+                              title="{% trans trimmed %}Route this server even if its engine is another Buncha.AI; by default that nesting is refused.{% endtrans %}">?</button>
                     </div>
                   {% else %}
                     <p class="hint">{% if s.allow_nested_router %}{% trans %}Nested-router gate: <strong>open</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Nested-router gate: <strong>closed</strong> — its owner's setting.{% endtrans %}{% endif %}</p>

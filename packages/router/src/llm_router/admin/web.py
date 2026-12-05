@@ -277,13 +277,13 @@ def _engine_label(raw: str | None) -> str:
     OpenAI. Every genuinely-detected family (strata, lmstudio, ollama, llama.cpp, vllm, omlx) passes
     through unchanged. This is display-only: the stored ``Server.engine_type`` value stays ``openai``
     for the admin API / MCP / routing, which match on that value. #139: the ``llm_router`` verdict
-    (the endpoint *is* another router) renders as **LLM Router**; the server card pairs that family
+    (the endpoint *is* another router) renders as **Buncha.AI**; the server card pairs that family
     badge with a nested-router allowed/refused tag.
     """
     if not raw:
         return ""
     if raw == EngineType.llm_router.value:
-        return "LLM Router"  # #139: the family badge; the card tag adds allowed/refused
+        return "Buncha.AI"  # #139: the family badge; the card tag adds allowed/refused
     return "OpenAI-compatible" if raw == EngineType.openai.value else raw
 
 

@@ -1,7 +1,7 @@
 """nested-router override flag (#139)
 
 Adds ``server.allow_nested_router``: an explicit opt-in for pointing ``engine_url`` at
-another LLM Router instance. Discovery detects a router upstream from the router's own
+another Buncha.AI instance. Discovery detects a router upstream from the router's own
 surface (admin-API namespace, unauthenticated admin gate, the exact liveness pair,
 namespaced model ids) and by default *refuses* the server — nested queues and timeouts,
 doubled health checks and ``server/model`` ids inside model ids make routing-to-a-router
