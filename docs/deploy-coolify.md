@@ -63,7 +63,7 @@ services:
 
   ```bash
   curl -s -H "Authorization: Bearer <classic read:packages token>" \
-    https://ghcr.io/<owner>/llm-router/tags/list | head -c 400
+    https://ghcr.io/<owner>/buncha-ai/tags/list | head -c 400
   ```
 
 `latest` always resolves, and on a test box it is a reasonable choice. On anything you care about, pin: `latest`

@@ -21,10 +21,10 @@ Both images are built from the repo root with the same uv workspace.
 
 ```bash
 # Router (the single public container)
-docker build -f Dockerfile.router -t llm-router:latest .
+docker build -f Dockerfile.router -t buncha-ai:latest .
 
 # Agent (one per tunneled inference server)
-docker build -f Dockerfile.agent  -t llm-router-agent:latest .
+docker build -f Dockerfile.agent  -t buncha-ai-agent:latest .
 ```
 
 The router image is multi-stage: a builder resolves the locked dependency set with
@@ -617,7 +617,7 @@ hand; cutting the tag, or pushing the branch, is the release:
 
 ```bash
 # Builds Dockerfile.router and Dockerfile.agent for linux/amd64 and linux/arm64, and pushes
-# ghcr.io/OWNER/llm-router and ghcr.io/OWNER/llm-router-agent at vX.Y.Z, vX.Y and latest.
+# ghcr.io/OWNER/buncha-ai and ghcr.io/OWNER/buncha-ai-agent at vX.Y.Z, vX.Y and latest.
 git tag vX.Y.Z && git push github vX.Y.Z
 ```
 
@@ -675,8 +675,16 @@ pulling host's fault. So the registry is the thing to ask, not the git tag:
 
 ```bash
 curl -s -H "Authorization: Bearer <classic read:packages token>" \
-  https://ghcr.io/v2/<owner>/llm-router/tags/list
+  https://ghcr.io/v2/<owner>/buncha-ai/tags/list
 ```
+
+The packages carry the product's name, and the rename **created new packages rather than moving the old
+ones** (#582) — GHCR has no rename operation. Two things a puller needs to know about that. `ghcr.io/OWNER/llm-router`
+and `ghcr.io/OWNER/llm-router-agent` still exist and still pull, but nothing publishes to them any more, so a
+host left pointed at them does not fail: it quietly stops receiving builds, which is worse than an error. And
+the renamed packages started empty, so the tags they have are the ones this workflow has written since — naming
+a tag from the old package's history is how `manifest unknown` comes back. The command above is how you avoid
+both, and it is the only check that answers, for the same reason #423 gives.
 
 The shipped default is the published reference, so a default install already generates a command that
 pulls:

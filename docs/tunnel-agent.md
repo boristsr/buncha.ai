@@ -74,7 +74,7 @@ Then create your own token and use it:
 
    ```bash
    docker login ghcr.io -u <your-github-username>
-   docker pull ghcr.io/OWNER/llm-router-agent:latest   # proves the grant works
+   docker pull ghcr.io/OWNER/buncha-ai-agent:latest   # proves the grant works
    ```
 
 One honest caveat while the repository is private: **package Read is the image, not the source.** You
@@ -83,7 +83,7 @@ Read on the *repository* as well and build from the tag you want:
 
 ```bash
 git clone --depth 1 --branch vX.Y.Z <repository-url> && cd <repository>
-docker build -f Dockerfile.agent -t ghcr.io/OWNER/llm-router-agent:vX.Y.Z .
+docker build -f Dockerfile.agent -t ghcr.io/OWNER/buncha-ai-agent:vX.Y.Z .
 ```
 
 ---

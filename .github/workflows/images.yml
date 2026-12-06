@@ -77,9 +77,17 @@ jobs:
         include:
           # Both images are published by one run, so a release cannot ship a router that expects an agent
           # build which does not exist yet.
-          - name: llm-router
+          #
+          # These two names are the GHCR **package** names, and renaming them is a user-facing change, not a
+          # tidy-up: GHCR has no rename operation, so this creates two new packages and stops writing to
+          # `llm-router` and `llm-router-agent` (#582). The failure shape is worth naming because it is quiet —
+          # a host still pulling the old name does not get an error, it gets the last build that name ever
+          # received, because those tags simply stop moving. Nothing here deletes the old packages: they are
+          # the fallback every known puller needs before they have moved, and the only thing that makes the
+          # rename safe is telling those people the new names first.
+          - name: buncha-ai
             file: Dockerfile.router
-          - name: llm-router-agent
+          - name: buncha-ai-agent
             file: Dockerfile.agent
     runs-on: ubuntu-latest
     steps:
@@ -152,7 +160,9 @@ jobs:
           # `type=semver` does not recognise — it is not an error, the attribute is simply ignored, so
           # `v0.1.1` published `0.1.1`/`0.1`/`latest` exactly as `v0.1.0` had. Measured, not guessed:
           # `GET /v2/boristsr/llm-router/tags/list` on the run that published 0.1.1 returns
-          # `["0.1.0","0.1","latest","0.1.1"]`. An attribute this action does not know is a silent
+          # `["0.1.0","0.1","latest","0.1.1"]`. (That is the package under its name before #582 renamed it to
+          # `buncha-ai`; the measurement is of the old name and stays written that way, because it is what
+          # was actually observed.) An attribute this action does not know is a silent
           # no-op, so the tag list is the only check that says whether a tag-spelling fix worked.
           #
           # `prefix` is on the two semver entries only, so the `latest` entry keeps its name: a prefixed
@@ -233,7 +243,7 @@ jobs:
       # The stamp is the **commit's** UTC time, not the build's wall clock, and choosing `{{commit_date}}`
       # over `{{date}}` is what makes that work here. This job is a two-image matrix and each leg renders its
       # own metadata: `{{date}}` is read when that leg's step happens to run, so a build straddling a minute
-      # boundary would publish `llm-router:dev-...0745` and `llm-router-agent:dev-...0746` — two images from
+      # boundary would publish `buncha-ai:dev-...0745` and `buncha-ai-agent:dev-...0746` — two images from
       # one commit carrying two different stamps, which is the same class of "the tag says something untrue"
       # bug as `prefix_pattern=v` above. `commit_date` is a property of the commit, so both legs agree, and a
       # re-run of the same commit overwrites its own tag rather than minting a second name for identical
@@ -252,7 +262,7 @@ jobs:
       # the stamp tag; `<family>-<sha>` is what distinguishes them, and the stamp tag is a convenience name,
       # not the immutable handle.
       #
-      # The custom label `io.github.boristsr.llm-router.actions-run` is the run that produced the image, so
+      # The custom label `io.github.boristsr.buncha-ai.actions-run` is the run that produced the image, so
       # `docker image inspect` on the box reaches the build log without anyone guessing a run number. A custom
       # key is deliberate: `url`, `documentation` and `description` are OCI fields with defined meanings, and a
       # provenance pointer is none of them. Nothing is commented *inside* a `labels: |` block — block scalars
@@ -272,7 +282,7 @@ jobs:
             org.opencontainers.image.title=${{ matrix.name }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.family.outputs.prefix }}{{sha}}
-            io.github.boristsr.llm-router.actions-run=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            io.github.boristsr.buncha-ai.actions-run=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           tags: |
             type=raw,value=${{ steps.family.outputs.moving }}
             type=sha,prefix=${{ steps.family.outputs.prefix }}
