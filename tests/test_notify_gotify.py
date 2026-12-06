@@ -207,7 +207,7 @@ def test_gotify_send_posts_the_documented_message_shape():
     assert "server_name=alpha" in body["message"] and "new_status=degraded" in body["message"]
     assert body["priority"] == get_settings().notify_gotify_priority
     # extras: the per-recipient targeting hook — event name + full payload, filterable Gotify-side
-    assert body["extras"]["llm_router_event"] == "server_status_changed"
+    assert body["extras"]["buncha_ai_event"] == "server_status_changed"
     assert body["extras"]["server_id"] == 1
     assert body["extras"]["new_status"] == "degraded"
 
@@ -389,7 +389,7 @@ def test_bus_end_to_end_delivers_to_gotify(monkeypatch):
 
     assert delivered == 1
     assert seen["json"]["title"] == "New signup awaiting approval: 'newbie'"
-    assert seen["json"]["extras"] == {"llm_router_event": "user_registration_pending", "username": "newbie"}
+    assert seen["json"]["extras"] == {"buncha_ai_event": "user_registration_pending", "username": "newbie"}
 
 
 # --------------------------------------------------------------------------- settings surface

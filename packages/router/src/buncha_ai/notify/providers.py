@@ -220,7 +220,12 @@ class GotifyProvider:
             "title": event.headline(),
             "message": _render_body(event),
             "priority": settings.notify_gotify_priority,
-            "extras": {"llm_router_event": event.event_name, **event.payload()},
+            # The first key names the event so a recipient can filter Gotify-side. It carried the old
+            # product name until #580, and #586 ruled it a straight rename with no compatibility window:
+            # the maintainer is currently the only subscriber, and filters on nothing, so a second key
+            # spelling both names would have been a permanent wart for no benefit. A deployment that
+            # writes its own filter should know the key is now `buncha_ai_event`.
+            "extras": {"buncha_ai_event": event.event_name, **event.payload()},
         }
         async with httpx.AsyncClient(
             timeout=self._timeout_s,
