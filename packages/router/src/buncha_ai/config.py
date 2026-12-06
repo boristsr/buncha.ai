@@ -204,9 +204,16 @@ class Settings(BaseSettings):
     # has to stay backward-compatible across that gap, and "which build is that GPU box running" is no
     # longer answerable from the command alone. Both are recoverable by setting this setting — it is
     # runtime-editable, so pinning one deployment needs no redeploy.
-    agent_image: str = "ghcr.io/boristsr/llm-router-agent:latest"
+    agent_image: str = "ghcr.io/boristsr/buncha-ai-agent:latest"
     # Container name used in the generated agent command (docker run --name …).
-    agent_container_name: str = "llm-router-agent"
+    #
+    # Both of these defaults carry the product name (#582). What that does *not* touch is worth saying,
+    # because it is the question an operator asks first: the name is only ever written into the command
+    # somebody pastes, so an agent container started from the previous spelling keeps running with its
+    # tunnel and its token intact — nothing on the router's side looks a container name up. Re-creating
+    # that server from the panel is what moves it onto the new one, and the command it shows you is the
+    # new spelling from the moment this default changes.
+    agent_container_name: str = "buncha-ai-agent"
 
     # Branding (#45): shown on the public landing page and in the header. ``server_name`` is
     # displayed before the project name so an operator can brand the instance as their own;

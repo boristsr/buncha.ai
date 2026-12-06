@@ -45,7 +45,7 @@ Three things have to exist, and none of them is on your machine:
 ## 2. Getting the agent image (once per person)
 
 The command in §4 pulls whatever the router's `agent_image` setting holds — the shipped default is
-`ghcr.io/OWNER/llm-router-agent:latest`. While the project is closed, that
+`ghcr.io/OWNER/buncha-ai-agent:latest`. While the project is closed, that
 package is **private** (#418), so an anonymous pull answers `unauthorized` — which looks like a broken
 image rather than what it is: the host has not proven who it is.
 
@@ -109,7 +109,7 @@ After creating, the page shows two things **once**: the `tunnel_token` (`tun-…
 * **Check the image in that command before pasting it anywhere.** The router prints whatever its
   `agent_image` setting holds at the time you ask, and an instance that has not been upgraded since that
   default changed prints a reference that cannot resolve. It should read
-  `ghcr.io/OWNER/llm-router-agent:<something you can pull>` — `latest` is the shipped default and is
+  `ghcr.io/OWNER/buncha-ai-agent:<something you can pull>` — `latest` is the shipped default and is
   always a real tag. Edit only that string; nothing else in the command changes.
 
 ---
@@ -117,12 +117,12 @@ After creating, the page shows two things **once**: the `tunnel_token` (`tun-…
 ## 4. Run the agent on your inference host
 
 ```bash
-docker run -d --name llm-router-agent --restart unless-stopped \
+docker run -d --name buncha-ai-agent --restart unless-stopped \
   --network host \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  ghcr.io/OWNER/llm-router-agent:latest
+  ghcr.io/OWNER/buncha-ai-agent:latest
 ```
 
 * `--network host` is there so the agent can reach `127.0.0.1:8000` — **your** host's loopback. On a
@@ -131,12 +131,12 @@ docker run -d --name llm-router-agent --restart unless-stopped \
   the engine's network or resolve the host from inside the container:
 
   ```bash
-  docker run -d --name llm-router-agent --restart unless-stopped \
+  docker run -d --name buncha-ai-agent --restart unless-stopped \
     -e ROUTER_URL="wss://router.example.com/tunnel" \
     -e TUNNEL_TOKEN="tun-…" \
     -e ENGINE_URL="http://host.docker.internal:8000" \
     --add-host=host.docker.internal:host-gateway \
-    ghcr.io/OWNER/llm-router-agent:latest
+    ghcr.io/OWNER/buncha-ai-agent:latest
   ```
 
 * The image is built for both `linux/amd64` and `linux/arm64`, so an Apple Silicon or ARM box pulls the
@@ -148,7 +148,7 @@ docker run -d --name llm-router-agent --restart unless-stopped \
 Watch it once, immediately:
 
 ```bash
-docker logs -f llm-router-agent
+docker logs -f buncha-ai-agent
 ```
 
 What you want to see, in order: `agent_start`, then `connected`, then `welcome` carrying a

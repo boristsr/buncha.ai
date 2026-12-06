@@ -731,7 +731,7 @@ def documented_subcommands() -> set[str]:
     """`buncha-ai <subcommand>` spellings the docs use, backticks only.
 
     Backticks only, because prose writes the bare command beside ordinary words and hyphenated names
-    are different commands: `buncha-ai-mcp` is the MCP server, `llm-router-agent` an image, and
+    are different commands: `buncha-ai-mcp` and `buncha-ai-agent` are console scripts of their own, and
     neither is a subcommand.
     """
     return {match.group(1) for path in guide_files()

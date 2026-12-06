@@ -297,17 +297,17 @@ def test_allow_private_engine_urls_toggle():
 def test_container_name_appends_sanitized_name_and_unique_id():
     """The generated --name is <base>-<sanitized friendly name>-<id>, so reused friendly
     names still produce distinct, docker-legal container names."""
-    s = Settings()  # default base "llm-router-agent"
+    s = Settings()  # default base "buncha-ai-agent"
 
     # Friendly name is sanitized (spaces / '#' collapse to dashes) and the id is appended.
-    assert container_name(s, "My VLLM #1", 42) == "llm-router-agent-My-VLLM-1-42"
+    assert container_name(s, "My VLLM #1", 42) == "buncha-ai-agent-My-VLLM-1-42"
 
     # Two servers that reuse a friendly name still differ, by their unique id.
     assert container_name(s, "prod", 7) != container_name(s, "prod", 8)
 
     # No server context → the base name is unchanged (bare preview).
-    assert container_name(s, None, None) == "llm-router-agent"
+    assert container_name(s, None, None) == "buncha-ai-agent"
 
     # The full command carries the composed name.
     cmd = generate_docker_command(s, "tun-abc", "http://127.0.0.1:9", None, "my vllm", 5)
-    assert "--name llm-router-agent-my-vllm-5" in cmd
+    assert "--name buncha-ai-agent-my-vllm-5" in cmd

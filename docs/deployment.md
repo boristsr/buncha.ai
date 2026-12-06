@@ -131,7 +131,7 @@ Key variables:
 | `BUNCHA_AI_HOST` / `BUNCHA_AI_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
 | `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
 | `BUNCHA_AI_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
-| `BUNCHA_AI_AGENT_IMAGE` | `ghcr.io/boristsr/llm-router-agent:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
+| `BUNCHA_AI_AGENT_IMAGE` | `ghcr.io/boristsr/buncha-ai-agent:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
 | `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
 | `BUNCHA_AI_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
 | `BUNCHA_AI_APP_NAME` | `buncha-ai` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
@@ -690,7 +690,7 @@ The shipped default is the published reference, so a default install already gen
 pulls:
 
 ```
-ghcr.io/boristsr/llm-router-agent:latest
+ghcr.io/boristsr/buncha-ai-agent:latest
 ```
 
 `latest` there is a decision about *other people's machines*, not an oversight. This string is pasted onto
@@ -711,12 +711,12 @@ failed its pull and looked like the inference host's fault (#418).
 The router prints a copy-paste command like:
 
 ```bash
-docker run -d --name llm-router-agent --restart unless-stopped \
+docker run -d --name buncha-ai-agent --restart unless-stopped \
   --network host \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="<shown once at registration>" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  ghcr.io/OWNER/llm-router-agent:latest
+  ghcr.io/OWNER/buncha-ai-agent:latest
 ```
 
 Run that on the inference host. `--network host` lets the agent reach the local engine at

@@ -154,12 +154,12 @@ Register the server in the admin panel (tunnel mode) and the UI prints a copy-pa
 ```bash
 # The generated name is <agent_container_name>-<server name>-<id> (command.py:38-55),
 # so two servers reusing a friendly name still get distinct containers.
-docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \
+docker run -d --name buncha-ai-agent-gpu1-7 --restart unless-stopped \
   --network host \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  <registry>/llm-router-agent:latest
+  <registry>/buncha-ai-agent:latest
 ```
 
 Run it on the inference host. The agent connects outbound, the server flips online, models are
