@@ -2732,7 +2732,7 @@ needs telling to nobody.
 
 This is the **differential** restore, and it is not a backup: it writes configuration and touches no
 history, no user, no key. When the database itself is the thing to recover, that is a file restore —
-replacing `$BUNCHA_AI_DATA_DIR/llm_router.db` — and `docs/deployment.md` §8 is the runbook for it,
+replacing `$BUNCHA_AI_DATA_DIR/buncha_ai.db` — and `docs/deployment.md` §8 is the runbook for it,
 including `buncha-ai restore-preflight <backup.db>` (#287), the read-only check that says beforehand
 whether the backup's schema is behind this build and whether this environment can read the engine keys
 inside it.

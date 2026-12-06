@@ -2825,7 +2825,7 @@ def main() -> None:
     args.knobs: dict[str, Any] = {}   # filled per path below: the router's settings, or its overrides
     if args.data_dir:
         # Set before any session factory is built: the ledger path reads the same database the router
-        # writes, and `llm_router.db` resolves it from this variable.
+        # writes, and `buncha_ai.db` resolves it from this variable.
         os.environ["BUNCHA_AI_DATA_DIR"] = os.path.abspath(args.data_dir)
 
     until = utcnow().replace(tzinfo=UTC)

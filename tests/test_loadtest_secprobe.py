@@ -73,7 +73,7 @@ def test_the_path_battery_has_one_owner_and_the_app_test_imports_it():
     assert "STATIC_TRAVERSALS = (" not in battery
 
     # The hunt list is what a scraper actually asks for, and the files it is after are present.
-    for path in ("/.env", "/.env.production", "/.git/config", "/data/llm_router.db", "/pyproject.toml",
+    for path in ("/.env", "/.env.production", "/.git/config", "/data/buncha_ai.db", "/pyproject.toml",
                  "/.aws/credentials", "/.ssh/id_rsa", "/v1/.env", "/admin/.env"):
         assert path in SCRAPER_PATHS, path
     assert len(set(SCRAPER_PATHS)) == len(SCRAPER_PATHS), "a duplicate path doubles the request count"
@@ -142,11 +142,11 @@ def test_an_envelope_that_prints_a_path_is_a_disclosure_at_any_status():
     bodies = (
         "Traceback (most recent call last):\n  main.py\n",
         'File "/app/router/main.py", line 42, in handler\n',
-        "/home/deploy/buncha_ai/data/llm_router.db",
-        "C:\\Users\\deploy\\data\\llm_router.db",
+        "/home/deploy/buncha_ai/data/buncha_ai.db",
+        "C:\\Users\\deploy\\data\\buncha_ai.db",
         # The database URL is the most valuable absolute path on this deployment, so it is verdicted as
         # a disclosure even though it is also a config value.
-        "sqlite+aiosqlite:////app/data/llm_router.db",
+        "sqlite+aiosqlite:////app/data/buncha_ai.db",
     )
     for body in bodies:
         for status in (404, 400, 200, 303):
@@ -252,7 +252,7 @@ def test_a_correct_deployment_passes_and_says_so_in_the_report(capsys):
     assert "--- scraper battery ---" in report and "--- /static traversal" in report
     assert "--- public pages, admin pages and controls, unauthenticated ---" in report
     assert "--- HEAD parity" in report
-    assert "/.env" in report and "/data/llm_router.db" in report
+    assert "/.env" in report and "/data/buncha_ai.db" in report
     assert "RESULT: PASS" in report and "findings: 0" in report
     record = json.loads(json_text)
     assert record["result"] == "PASS" and record["findings"] == []

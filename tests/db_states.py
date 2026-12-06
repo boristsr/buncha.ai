@@ -120,7 +120,7 @@ def indexes_of(path: Path, table: str) -> set[str]:
 def isolated_database(tmp_path: Path):
     """Point the app at this directory and yield the database file it will actually open.
 
-    `Settings.database_url` is always `<data_dir>/llm_router.db`, so a test cannot name its own file
+    `Settings.database_url` is always `<data_dir>/buncha_ai.db`, so a test cannot name its own file
     — it builds the state at the path this yields. The app reads the directory through the cached
     `Settings`, so the cache and the engine are both replaced here and both restored afterwards, the
     same isolation #3's bootstrap test uses. The shared schema is rebuilt on the way out because the
@@ -132,7 +132,7 @@ def isolated_database(tmp_path: Path):
     get_settings.cache_clear()
     asyncio.run(dispose_engine())
     try:
-        yield tmp_path / "llm_router.db"
+        yield tmp_path / "buncha_ai.db"
     finally:
         async def _restore() -> None:
             # Dispose while the environment still names the isolated directory, then rebuild the

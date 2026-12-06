@@ -233,7 +233,7 @@ The short version, with the reasoning and the failure modes in [`deployment.md`]
 
    ```bash
    docker exec <router-container> python -c \
-     "import sqlite3; sqlite3.connect('/data/llm_router.db').backup(sqlite3.connect('/data/pre-rollback.db'))"
+     "import sqlite3; sqlite3.connect('/data/buncha_ai.db').backup(sqlite3.connect('/data/pre-rollback.db'))"
    ```
 
    Write down three other things while you are there: `GET /admin/api/v1/config`, the two signing secrets
@@ -242,7 +242,7 @@ The short version, with the reasoning and the failure modes in [`deployment.md`]
 
    ```bash
    docker exec <router-container> python -c \
-     "import sqlite3; print(sqlite3.connect('/data/llm_router.db').execute('select version_num from alembic_version').fetchall())"
+     "import sqlite3; print(sqlite3.connect('/data/buncha_ai.db').execute('select version_num from alembic_version').fetchall())"
    ```
 
 2. **Stamp it to the older build's head** — still while the newer build is running:

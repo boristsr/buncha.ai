@@ -1,6 +1,6 @@
 """Read-only restore preflight: what a backup file is, and whether this instance can take it (#287).
 
-A full database restore is one file operation — replace `$BUNCHA_AI_DATA_DIR/llm_router.db` — and
+A full database restore is one file operation — replace `$BUNCHA_AI_DATA_DIR/buncha_ai.db` — and
 `docs/deployment.md` §8 documents the steps around that copy: stop the router, swap the file, delete the
 stale `-wal`/`-shm` pair, align the engine secret, bring the schema forward before booting, then raise the
 session epoch. Three of those are *checkable*, and an operator can only check them after the swap if
@@ -34,7 +34,7 @@ from typing import IO, Any
 
 from sqlalchemy import create_engine, inspect, text
 
-from .config import get_settings
+from .config import DB_NAME, get_settings
 from .engine_keys import REMEDY, accepted_keys
 from .schema_gate import (
     MIGRATION_COMMAND,
@@ -49,9 +49,11 @@ from .schema_gate import (
 )
 from .security import InvalidToken, decrypt_secret, key_id, unwrap_key
 
-# The file a restore replaces, and the two sidecars that must go with it (§8). Named here rather than
-# inline because the runbook, the dispatcher's usage line and this report all have to say the same names.
-DB_NAME = "llm_router.db"
+# The file a restore replaces comes from `config.DB_NAME`, so the runbook, the dispatcher's usage line,
+# this report and the file the app actually opens are one name and not two. The sidecars are listed here
+# rather than sharing `config.DB_SIDECAR_SUFFIXES` because this list is what a *backup* is checked
+# against, and a snapshot taken off a quiet database carries no `-journal`; `config`'s list is what the
+# one-shot move carries, and it moves whatever it finds.
 SIDECAR_SUFFIXES = ("-wal", "-shm")
 
 # The variable a key id this box cannot read has to be added to (#247). Spelled out in the report because

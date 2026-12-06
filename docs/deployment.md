@@ -848,6 +848,19 @@ set `BUNCHA_AI_ENGINE_SECRET` if you have not, and the startup drain re-encrypts
 — until that has run, a stored key is still coupled to the session secret, so rotating the session
 secret first would orphan it.
 
+**Upgrading onto the renamed build (#580)** moves one file and signs browsers out once. On the first
+boot of a `buncha-ai` build, `get_settings()` renames `llm_router.db` to `buncha_ai.db` in the data
+directory, carries its `-wal` / `-shm` / `-journal` sidecars with it, and logs one `database_file_moved`
+warning line naming what moved. It happens inside `get_settings()` rather than in app startup because
+the entrypoint's `alembic upgrade head` resolves the database URL through that same call: a move the
+app performed later would let alembic migrate the empty file it had just created. A leftover
+`-wal` beside the renamed file is the same diagnosis in a quieter form — the main file moved and its
+un-applied history did not — so **any `llm_router.db*` name beside `buncha_ai.db` is a refusal, not a
+choice**: a manual `cp`, a restore dropped in beside the live file, or a half-finished attempt all
+mean two candidate histories, and the router will not pick one. The refusal names both files and
+deletes nothing, so the operator decides with everything still readable. The move runs on one boot
+and never again, and #584 deletes the code once no deployment needs it.
+
 ### Rolling a running instance back to an older build (#525)
 
 Rolling the **image** back is supported. Rolling the **schema** back by dropping things is available and is
@@ -882,7 +895,7 @@ and a deploy that reads as a bad image rather than as a schema step you skipped.
 ```bash
 # the database, online, from inside the running container (§8)
 docker compose exec router python -c \
-  "import sqlite3; sqlite3.connect('/data/llm_router.db').backup(sqlite3.connect('/data/pre-rollback.db'))"
+  "import sqlite3; sqlite3.connect('/data/buncha_ai.db').backup(sqlite3.connect('/data/pre-rollback.db'))"
 ```
 
 Coolify has no compose file on the host to run `docker compose exec` against; Coolify names the container on
@@ -893,7 +906,7 @@ afterwards:
 
 ```bash
 docker compose exec router python -c \
-  "import sqlite3; print(sqlite3.connect('/data/llm_router.db').execute('select version_num from alembic_version').fetchall())"
+  "import sqlite3; print(sqlite3.connect('/data/buncha_ai.db').execute('select version_num from alembic_version').fetchall())"
 ```
 
 **3. Stamp it back to the older build's head** — while the newer build is still the one running. Stamping
@@ -1004,14 +1017,14 @@ tags the metadata step actually produced rather than trusting the template.
 
 Everything durable lives in `BUNCHA_AI_DATA_DIR`:
 
-- `llm_router.db` (+ `-wal` / `-shm`) — SQLite in WAL mode.
+- `buncha_ai.db` (+ `-wal` / `-shm`) — SQLite in WAL mode.
 - `config.yaml` — optional first-boot seed (§10.2).
 
 Back up with SQLite's online backup (safe while the app runs):
 
 ```bash
 docker compose exec router python -c \
-  "import sqlite3; sqlite3.connect('/data/llm_router.db').backup(sqlite3.connect('/data/backup.db'))"
+  "import sqlite3; sqlite3.connect('/data/buncha_ai.db').backup(sqlite3.connect('/data/backup.db'))"
 ```
 
 §6's rollback procedure starts with this command and names the three other things worth writing down before a
@@ -1038,7 +1051,7 @@ reading it as "no identity was kept".
 | What went wrong | Use |
 |---|---|
 | A configuration change you regret — a cap, a node preference, a hidden model, a price, a capability declaration | `POST /admin/api/v1/config?restore=true` (#286). Configuration only: the request history, users, passwords, client keys and tunnel tokens stay as they are. |
-| The database itself — the file is lost or damaged, or the instance is being rebuilt on another machine | Replace `llm_router.db`, the procedure below. It takes history, users and keys back with it. |
+| The database itself — the file is lost or damaged, or the instance is being rebuilt on another machine | Replace `buncha_ai.db`, the procedure below. It takes history, users and keys back with it. |
 
 They are not interchangeable, and the config route's docstring says so: a bulk import is deliberately
 *not* a backup. A file restore cannot fix a configuration the backup already contains wrong, and a
@@ -1071,7 +1084,7 @@ that are easy to skip and each one is a different failure. Run them in this orde
    file (how far back you are about to go), and whether the `-wal`/`-shm` deletion is still pending. It
    exits non-zero when the file cannot be read, its schema is behind this build, or a stored engine key is
    unreadable here — fix what it names before step 4.
-4. **Replace the file**, keeping the backup as the backup: `cp /data/backup.db /data/llm_router.db`.
+4. **Replace the file**, keeping the backup as the backup: `cp /data/backup.db /data/buncha_ai.db`.
 5. **Delete the `-wal` and `-shm` pair beside it.** A WAL and shared-memory pair written against the
    *replaced* database reconciles against a main file it was never written against; that is the classic
    corruption source, and it is why the copy alone is not a restore. The preflight told you whether they

@@ -1,7 +1,7 @@
 """#287: a database restore gets a runbook and a read-only preflight, at the router's own entry point.
 
 The §8 backup text always told an operator how to *make* a backup and never how to put one back. A restore
-is replacing `$BUNCHA_AI_DATA_DIR/llm_router.db` — one file — with four steps around the copy that decide
+is replacing `$BUNCHA_AI_DATA_DIR/buncha_ai.db` — one file — with four steps around the copy that decide
 whether it works: stop the router (SQLite here is single-writer), delete the stale `-wal`/`-shm` pair, align
 the engine secret (#247), and bring the schema forward before booting (#257's gate refuses a schema behind
 the code). Three of those are checkable before anything is overwritten, which is what

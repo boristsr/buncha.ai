@@ -109,7 +109,7 @@ def _release_server_names():
     teardown, so no writer is held open) to stay independent of the async test loop.
     """
     yield
-    db = os.path.join(DATA_DIR, "llm_router.db")
+    db = os.path.join(DATA_DIR, "buncha_ai.db")
     if not os.path.exists(db):
         return
     con = sqlite3.connect(db)

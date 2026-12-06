@@ -96,7 +96,7 @@ def _plant_working_tree(tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text(f'{{"secret": "{DOTENV_SENTINEL}"}}', encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
-    (data / "llm_router.db").write_text(DB_SENTINEL, encoding="utf-8")
+    (data / "buncha_ai.db").write_text(DB_SENTINEL, encoding="utf-8")
 
 
 def _assert_no_secret(body: str, *, where: str) -> None:

@@ -81,7 +81,7 @@ already has `RequestLog` rows cannot be hard-deleted without a foreign-key viola
 the new key's `priority` to `high` — deliberate for a load client, so its traffic is not queued behind
 background keys.
 
-`mint_key` opens the router's **own database** (`llm_router.db`, i.e. its `data_dir`), so it works only
+`mint_key` opens the router's **own database** (`buncha_ai.db`, i.e. its `data_dir`), so it works only
 where that DB lives — the machine running the router. Against a remote router, mint through the admin
 API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key shown once) and
 `DELETE /admin/api/v1/keys/{id}` to revoke it (`admin/keys.py:50,141`).

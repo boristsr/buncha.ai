@@ -81,7 +81,7 @@ SCRAPER_PATHS: tuple[str, ...] = (
     "/.git/config", "/.git/HEAD", "/.git/index", "/.git/",
     "/config.json", "/config.yaml", "/settings.json", "/application.properties",
     "/pyproject.toml", "/requirements.txt", "/poetry.lock", "/uv.lock",
-    "/data/llm_router.db", "/llm_router.db", "/backup.sql", "/dump.sql",
+    "/data/buncha_ai.db", "/buncha_ai.db", "/backup.sql", "/dump.sql",
     "/app.log", "/router.log", "/node_modules", "/.aws/credentials", "/.ssh/id_rsa", "/.ssh/",
     "/wp-config.php", "/.DS_Store", DISCLOSURE_PATH,
     "/v1/.env", "/admin/.env", "/admin/api/.env",
@@ -93,8 +93,8 @@ SCRAPER_PATHS: tuple[str, ...] = (
 # 200 in this list that is allowed.
 STATIC_TRAVERSALS: tuple[str, ...] = (
     "/static/%2e%2e/.env", "/static/%2e%2e/%2e%2e/.env", "/static/..%2f.env", "/static/..%5c.env",
-    "/static/%2e%2e%2f.env", "/static/%2e%2e%5c.env", "/static/%2e%2e/data/llm_router.db",
-    "/static/%2e%2e%2fdata/llm_router.db", "/static/....//.env", "/static/.env", "/static/%2e",
+    "/static/%2e%2e%2f.env", "/static/%2e%2e%5c.env", "/static/%2e%2e/data/buncha_ai.db",
+    "/static/%2e%2e%2fdata/buncha_ai.db", "/static/....//.env", "/static/.env", "/static/%2e",
     "/static/%2e%2e/", "/static/style.css/../../.env",
 )
 

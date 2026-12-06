@@ -37,6 +37,19 @@ ENV_PREFIX = "BUNCHA_AI_"
 # `tests/test_env_prefix_shim.py` from "the retired names are still read" to "they are inert".
 LEGACY_ENV_PREFIX = "LLM_ROUTER_"
 
+# The SQLite filename, and the one this product used until the rename (#580, ruled on #586). Like the
+# env prefix, the old name is not a supported spelling — it is read exactly once, on the boot that
+# first runs the renamed build, and then it is gone because the file it names no longer exists.
+# `DB_NAME` is the single place the filename is written: `Settings.database_url` and
+# `restore_preflight.DB_NAME` both read it, so the file the app opens and the file the restore check
+# names cannot disagree.
+DB_NAME = "buncha_ai.db"
+LEGACY_DB_NAME = "llm_router.db"
+# The SQLite sidecars that belong to the main file. A WAL is un-applied committed history: moving the
+# database without its `-wal` silently drops the last transactions, so every one of these travels with
+# it or the move does not happen at all.
+DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
 
 # --------------------------------------------------------------------------- deletion vault (#293)
 # The hard ceiling on how long a deleted account's identity may stay readable, enforced in code rather
@@ -947,7 +960,7 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        return f"sqlite+aiosqlite:///{self.data_dir / 'llm_router.db'}"
+        return f"sqlite+aiosqlite:///{self.data_dir / DB_NAME}"
 
     @property
     def config_yaml_path(self) -> Path:
@@ -993,10 +1006,104 @@ def retired_env_names() -> tuple[RetiredEnvName, ...]:
     return tuple(out)
 
 
+class DatabaseFileMove(NamedTuple):
+    """What the one-shot filename move did on this boot (#580's #586 ruling 1)."""
+
+    from_name: str
+    to_name: str
+    # The sidecar names that travelled with the main file, in the order they were moved.
+    sidecars: tuple[str, ...]
+
+
+# What `migrate_legacy_database_file` did on the boot that built the cached Settings, or None when it
+# had nothing to do. Recorded rather than returned because `get_settings` is the only caller and its
+# return value is the Settings; `main.log_database_file_moved` reads this to write the one line the
+# operator is owed, and a test asserts the wording without booting the app.
+_DATABASE_FILE_MOVE: DatabaseFileMove | None = None
+
+
+def database_file_move() -> DatabaseFileMove | None:
+    """The filename move this process performed, or None when there was nothing to move."""
+    return _DATABASE_FILE_MOVE
+
+
+def migrate_legacy_database_file(data_dir: Path) -> DatabaseFileMove | None:
+    """Move `llm_router.db` to `buncha_ai.db` on the boot that first runs the renamed build.
+
+    Four outcomes, and the middle one is the whole reason this is code rather than a line in a
+    runbook:
+
+    * nothing named `llm_router.db*` in the directory — a fresh instance: nothing to do, returns None;
+    * new file absent, old file present — move it and its sidecars, and return what moved;
+    * **the new file present and any old-named file still beside it** — refuse, loudly. Two files of
+      that name is a half-finished move (a manual `cp`, a restore dropped in beside the live file, a
+      rollback of the previous attempt), and the app picking one of them is how a deployment boots on
+      the wrong history while looking healthy. A leftover `llm_router.db-wal` beside the renamed
+      database is the same diagnosis in a quieter form: the main file moved and its un-applied history
+      did not, so that WAL belongs to a database this app is no longer opening. Refusing is also the
+      safer failure for the *other* file: nothing here deletes, so a refusal leaves everything exactly
+      where it was and the operator decides.
+    * an old-named sidecar with **no** old main file and no new main file either is a stray file, not a
+      half-finished move: there is no database to move, SQLite ignores a WAL whose main file is absent,
+      and this returns None rather than refusing to start over debris.
+
+    The sidecars are moved with the main file, never after it is opened: an SQLite database in WAL
+    mode keeps committed transactions in `-wal` until it checkpoints, so moving only the main file
+    silently drops the most recent writes. A move is `os.replace`, which is atomic per file and does
+    not copy — an instance with a large ledger is renamed in one syscall rather than held up by a
+    multi-gigabyte copy.
+
+    This runs before anything in the process has opened a connection, so a router still running the
+    *old* build on the same `data_dir` is the one case this cannot make safe. #581's runbook stops it;
+    the file moves are only ever correct from a stopped instance.
+
+    #584 deletes this function, its call in `get_settings`, `database_file_move()`, the startup line
+    in `main.py`, and flips `tests/test_database_file_move.py` from "the move happens" to "it no longer
+    does", so a leftover move becomes a red test instead of a permanent oddity.
+    """
+    target = data_dir / DB_NAME
+    legacy = data_dir / LEGACY_DB_NAME
+    # Every old-named file, main first. `any()` over names rather than the main file alone: a leftover
+    # `-wal` beside the renamed database is the same half-finished move, just one the operator is less
+    # likely to notice, and the repair (decide which history to keep) is identical.
+    legacy_names = (LEGACY_DB_NAME, *(LEGACY_DB_NAME + suffix for suffix in DB_SIDECAR_SUFFIXES))
+    stale = [name for name in legacy_names if (data_dir / name).exists()]
+    if target.exists() and stale:
+        raise RuntimeError(
+            f"{data_dir} contains {DB_NAME} beside {', '.join(stale)}. This is a half-finished "
+            "database-file rename (#580), and the router will not guess which one is the live "
+            f"database. Keep one: move or delete the other, then start again. Nothing here writes "
+            f"either file, so {LEGACY_DB_NAME} is intact if you need to read it back."
+        )
+    if target.exists() or not legacy.exists():
+        return None
+
+    # Main file first, then the sidecars: a `-wal` whose database has already been renamed would be
+    # picked up by any process that opens the new name mid-move, and this order keeps that window empty.
+    os.replace(legacy, target)
+    moved: list[str] = []
+    for suffix in DB_SIDECAR_SUFFIXES:
+        source = data_dir / f"{LEGACY_DB_NAME}{suffix}"
+        if not source.exists():
+            continue
+        os.replace(source, data_dir / f"{DB_NAME}{suffix}")
+        moved.append(suffix.removeprefix("-"))
+    return DatabaseFileMove(from_name=LEGACY_DB_NAME, to_name=DB_NAME, sidecars=tuple(moved))
+
+
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    # The one-shot filename move (#580's #586 ruling 1) happens here rather than in `lifespan`
+    # because this is the first thing every consumer of the database does. The container's
+    # entrypoint runs `alembic upgrade head` before the app boots, and `alembic/env.py` resolves the
+    # URL through `get_settings()`; a move written in the startup path would therefore have alembic
+    # create an empty `buncha_ai.db` first and migrate *that*, leaving the real database sitting
+    # beside it looking like the one the router is using. Scripts (`queue_guard`, `thrash_report`)
+    # open the same URL without ever entering `lifespan`, and get the same answer from here.
+    global _DATABASE_FILE_MOVE
+    _DATABASE_FILE_MOVE = migrate_legacy_database_file(settings.data_dir)
     if settings.model_swap_quiet_period_s is not None and (
         "model_lease_idle_release_s" not in settings.model_fields_set
     ):

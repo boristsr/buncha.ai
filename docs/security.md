@@ -208,7 +208,7 @@ either — the option belongs to the one form that changes a password.
 The router reads `BUNCHA_AI_*` values from a `.env` in its working directory at startup
 (pydantic-settings `env_file=".env"`), and scrapers hunt for exactly that file on self-hosted
 sites. The app exposes exactly one static surface — `/static`, confined to its own directory
-(`main.py`) — and no route reads the working tree, so `.env`, `data/llm_router.db`, `.git/` and
+(`main.py`) — and no route reads the working tree, so `.env`, `data/buncha_ai.db`, `.git/` and
 config files are not reachable over HTTP: they answer the generic `404`.
 `tests/test_env_probe_hardening.py` pins that permanently — a scraper's path battery, the
 percent-encoded `/static` traversal forms a scraper actually puts on the wire, the public
@@ -1368,7 +1368,7 @@ For a hostile-admin or multi-tenant deployment:
 9. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
 10. Probe the live deployment for a served env file with the load tool's security mode —
    `uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl` — which
-   runs the whole battery (env files, `.git/config`, `data/llm_router.db`, credential homes, `/static`
+   runs the whole battery (env files, `.git/config`, `data/buncha_ai.db`, credential homes, `/static`
    traversal), every public and admin surface unauthenticated, and the error envelopes, then writes a
    written result and exits non-zero on any finding (#195). It also checks the browser-facing hardening
    headers on every response it sees (#281, §13) — the half only a live run can see, because a proxy

@@ -369,7 +369,7 @@ def main() -> None:
     parser.add_argument("--window", default="24h", help="1h | 24h | 7d | 30d | hours (default 24h)")
     parser.add_argument("--server", action="append", default=[],
                         help="restrict to a server, by id or name (repeatable)")
-    parser.add_argument("--data-dir", help="router data directory containing llm_router.db")
+    parser.add_argument("--data-dir", help="router data directory containing buncha_ai.db")
     parser.add_argument("--json", action="store_true", help="emit the raw report as JSON")
     args = parser.parse_args()
 
