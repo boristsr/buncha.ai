@@ -394,11 +394,11 @@ directory must be writable by uid `10001`:
 mkdir -p data && sudo chown 10001:10001 data
 ```
 
-A **named volume** (`llm-router-data:/data`) inherits the image's ownership automatically:
+A **named volume** (`buncha-ai-data:/data`) inherits the image's ownership automatically:
 
 ```yaml
 volumes:
-  - llm-router-data:/data
+  - buncha-ai-data:/data
 ```
 
 ---
@@ -538,7 +538,7 @@ Coolify front it.
    - *Docker Container*: a single container from an image reference typed into the UI.
    **What actually decides the outcome is the presence of `build:` on the service**, not which resource
    type you clicked. Coolify's compose deploy builds every service that declares `build:`, and the root
-   `docker-compose.yml` declares `build: Dockerfile.router` with a locally-tagged `image: llm-router:latest`
+   `docker-compose.yml` declares `build: Dockerfile.router` with a locally-tagged `image: buncha-ai:latest`
    — it is the build-from-source path, written for self-hosters who do have a shell in front of them.
    Pointed at that file, Coolify is the build machine: on a host nobody can log into to read a build
    failure, building for an architecture that may not match. That is precisely what publishing from a tag
@@ -546,7 +546,7 @@ Coolify front it.
    Either way, first: add the registry under **Deploy → Private Container Registry** — username = the
    GitHub account that owns the package, password = a **classic** personal access token with the
    `read:packages` scope and nothing else — and name the image with an **explicit version tag**
-   (`ghcr.io/OWNER/llm-router:0.1.1`) rather than `latest`, so a redeploy cannot silently change build —
+   (`ghcr.io/OWNER/ghcr.io/OWNER/buncha-ai:v0.2.0`) rather than `latest`, so a redeploy cannot silently change build —
    and name a tag the registry has, which §5 shows how to check.
    Pulling a private package with a token that cannot see it answers `unauthorized`, and since that happens
    before the container exists it surfaces as a deploy that never starts rather than as an application error.
@@ -583,13 +583,16 @@ Coolify front it.
    - `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` — optional; blank is the same to the router as
      unset, and first boot then prints a generated admin password once, to the container logs.
 4. **Persistent storage.** This is where SQLite lives, so it must survive redeploys.
-   `deploy/compose.ghcr.yml` declares it — a named volume `llm-router-data` mounted at `/data`. Coolify
+   `deploy/compose.ghcr.yml` declares it — a named volume `buncha-ai-data` mounted at `/data`. Coolify
    parses compose-owned volumes into its own **Persistent Storage** page (read-only there) and renames the
-   Docker volume to `<resource-uuid>_llm-router-data`, which means the volume is **owned by the resource**:
+   Docker volume to `<resource-uuid>_buncha-ai-data`, which means the volume is **owned by the resource**:
    deleting the service with volumes pruned deletes the router's database. So take §8's backup before
    deleting anything, and if the data has to outlive the resource, add `external: true` to the volume and
-   create it on the Coolify host first (`docker volume create llm-router-data`) — Coolify then uses the
+   create it on the Coolify host first (`docker volume create buncha-ai-data`) — Coolify then uses the
    declared name unchanged, and a missing volume fails the deploy loudly instead of starting empty.
+   A service created while the volume was still called `llm-router-data` needs §8's "Moving the database to a
+   renamed volume": editing the declared name alone mounts a *new empty* volume and leaves the database behind
+   in the old one, and the container looks healthy while it does that.
    On a *Docker Container* resource there is no compose file, so add a *Volumes* entry mounting a
    persistent path at `/data` instead (Coolify provisions host-persistent volumes).
 5. **Health & graceful shutdown.** Coolify honours the image `HEALTHCHECK` (`/healthz`).
@@ -1158,6 +1161,29 @@ bug when they are read from the restored dashboard:
 
 Back up before you restore, if the live database is still readable: the online backup in this section is
 safe to take while the router runs, and it is the only way back from a restore you did not want.
+
+### Moving the database to a renamed volume (#582)
+
+The data volume was called `llm-router-data` until the images were renamed with the product. Renaming it is a
+**deploy-time** change and not a rename on disk: compose owns a volume by name, so changing the name in the
+compose file makes the next deploy mount a **new, empty** volume while the old one — holding the database — is
+left behind, unreferenced. The router does not treat that as damage. `ensure_schema` creates and stamps the
+tables in the empty file (§6), the container reports healthy, and the panel opens with nobody in it. That makes
+this the one deploy in this document that looks like success after losing the instance, so the copy goes first:
+
+1. **Back up** with the online backup at the top of this section, and copy the file **off the volume** onto the
+   host. A copy inside the volume survives a redeploy; it does not survive deleting the service.
+2. **Stop the service.**
+3. **Create the volume under the name the renamed compose declares** — on Coolify that is
+   `<resource-uuid>_buncha-ai-data`, so create it before the deploy and Coolify uses the name it finds — and put
+   the backup into it as `/data/buncha_ai.db`, following the steps above from step 4 (replace, delete the
+   `-wal`/`-shm` pair, align the engine secret, migrate, start).
+4. **Deploy.** The old volume is still there and still holds the original database, so the rollback is putting
+   the volume's name back in the compose file. That is the reason to keep it until step 5.
+5. **Delete the old volume** only after the new one has served real traffic.
+
+The same steps apply to a deployment that is being moved between hosts, and the reason they are ordered this way
+is the same in both: the file is what matters, and the volume is only the thing holding it.
 
 ---
 

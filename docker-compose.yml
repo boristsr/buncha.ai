@@ -16,7 +16,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.router
-    image: llm-router:latest
+    image: buncha-ai:latest
     restart: unless-stopped
     env_file:
       - .env
@@ -40,10 +40,10 @@ services:
     # Coolify/Traefik example (Coolify injects its own labels; these are the manual equivalents):
     # labels:
     #   - traefik.enable=true
-    #   - traefik.http.routers.llm-router.rule=Host(`router.example.com`)
-    #   - traefik.http.routers.llm-router.entrypoints=websecure
-    #   - traefik.http.routers.llm-router.tls.certresolver=letsencrypt
-    #   - traefik.http.services.llm-router.loadbalancer.server.port=8000
+    #   - traefik.http.routers.buncha-ai.rule=Host(`router.example.com`)
+    #   - traefik.http.routers.buncha-ai.entrypoints=websecure
+    #   - traefik.http.routers.buncha-ai.tls.certresolver=letsencrypt
+    #   - traefik.http.services.buncha-ai.loadbalancer.server.port=8000
 
   # ---- Optional standalone TLS profile -------------------------------------
   # nginx terminates TLS and proxies to the router with buffering disabled and

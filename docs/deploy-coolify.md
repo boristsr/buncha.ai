@@ -54,7 +54,7 @@ Paste the content of `deploy/compose.ghcr.yml`, and change two things:
 ```yaml
 services:
   router:
-    image: ghcr.io/OWNER/llm-router:0.1.1
+    image: ghcr.io/OWNER/ghcr.io/OWNER/buncha-ai:v0.2.0
 ```
 
 * `OWNER` → the GitHub account that publishes the images.
@@ -133,14 +133,18 @@ per boot until an admin account exists, and once `admin` exists a restart prints
 
 ## 5. Persistent storage
 
-Already declared by the compose (`llm-router-data` → `/data`), and Coolify parses it into its **Persistent
+Already declared by the compose (`buncha-ai-data` → `/data`), and Coolify parses it into its **Persistent
 Storage** page, read-only there. Two consequences worth knowing before they matter:
 
-* Coolify **renames** the Docker volume to `<resource-uuid>_llm-router-data` and owns it. Deleting the service
+* Coolify **renames** the Docker volume to `<resource-uuid>_buncha-ai-data` and owns it. Deleting the service
   with volumes pruned deletes the router's SQLite — its users, keys, servers, and request history.
 * If the data must outlive the resource, add `external: true` to the volume and create it on the Coolify host
-  first (`docker volume create llm-router-data`). Coolify then uses the declared name unchanged, and a missing
+  first (`docker volume create buncha-ai-data`). Coolify then uses the declared name unchanged, and a missing
   volume fails the deploy loudly instead of starting against an empty one.
+* An instance created before the volume was renamed (it was `llm-router-data` until #582) **cannot be moved by
+  editing the compose name alone**. The deploy mounts a new empty volume and the old one keeps the database:
+  the container goes healthy and the panel has nobody in it. [`deployment.md`](deployment.md) §8's "Moving the
+  database to a renamed volume" is the order that survives it — back up first, fill the new volume, then deploy.
 
 Take the backup in [`deployment.md`](deployment.md) §8 before deleting anything.
 
@@ -255,7 +259,7 @@ The short version, with the reasoning and the failure modes in [`deployment.md`]
    restart of the *newer* build runs `upgrade head` and stamps the file forward again.
 
 3. **Change the tag and deploy.** *Docker Compose Empty*: **Edit Compose File**, set
-   `image: ghcr.io/OWNER/llm-router:prevstable-<sha>`, Deploy. *Docker Compose* from Git: change the tag in
+   `image: ghcr.io/OWNER/buncha-ai:prevstable-<sha>`, Deploy. *Docker Compose* from Git: change the tag in
    the repo and let the webhook pull it. Name the `<sha>` tag rather than `prevstable`, so a redeploy cannot
    quietly change which build you rolled back to — and not the stamp tag either: on this branch the stamp is
    the day the branch was cut, while the code in the image is `4dd15d8`'s.

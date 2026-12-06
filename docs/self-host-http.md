@@ -72,7 +72,7 @@ followed by a traceback, and `Exited (1)`. Measured. Create and hand it over bef
 mkdir -p data && sudo chown 10001:10001 data
 ```
 
-A **named volume** instead (`llm-router-data:/data`) inherits the image's ownership and needs neither step.
+A **named volume** instead (`buncha-ai-data:/data`) inherits the image's ownership and needs neither step.
 
 ## 3. Start it
 

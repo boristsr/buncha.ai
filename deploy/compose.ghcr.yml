@@ -33,9 +33,16 @@ services:
     #
     # The spelling has to be one the registry actually has, which is what #423 is about: the workflow asked
     # for `vX.Y.Z` using an attribute `type=semver` ignores, so `v0.1.0` and `v0.1.1` published `0.1.0` and
-    # `0.1.1`. The pin below names a tag that exists. `latest` is the fallback that is always right, and a
-    # tag written from a git tag rather than from the registry is how `manifest unknown` gets deployed.
-    image: ghcr.io/OWNER/llm-router:0.1.1
+    # `0.1.1`.
+    #
+    # This package also started **empty**: renaming the images with the product (#582) created it rather than
+    # moving the old one, because GHCR has no rename operation. `0.1.1` was never published under this name, so
+    # a tag copied from the old package's history answers `manifest unknown` after a successful login — the same
+    # refusal shape as #423, from a different cause. The tag below is the first release this package will carry.
+    # Deploying before that release exists means using a tag that does: `buncha-ai:dev-<sha>` for a test box, or
+    # `latest`, and changing the line when the release lands. Ask the registry which tags it has
+    # (docs/deployment.md §5) — a push that went green in your own terminal is not the witness.
+    image: ghcr.io/OWNER/buncha-ai:v0.2.0
     restart: unless-stopped
     # Each `${NAME}` below becomes an editable variable in Coolify's Environment Variables page for the
     # service, and Coolify passes the value it holds into the container. `${NAME:?}` additionally marks
@@ -62,15 +69,23 @@ services:
       BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME: ${BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME:-}
       BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD: ${BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD:-}
     volumes:
-      - llm-router-data:/data
+      - buncha-ai-data:/data
 
 volumes:
   # Coolify takes compose-owned volumes under its own management and renames them
-  # `<resource-uuid>_llm-router-data`, so this volume is *tied to this resource*: deleting the service with
+  # `<resource-uuid>_buncha-ai-data`, so this volume is *tied to this resource*: deleting the service with
   # volumes pruned deletes the router's SQLite along with it. Two consequences worth deciding on knowingly:
   # take the backup in docs/deployment.md §8 before deleting anything, and if the data must outlive the
   # resource, add `external: true` here and create the volume on the Coolify host first
-  # (`docker volume create llm-router-data`) — Coolify then uses the declared name as-is and leaves it
+  # (`docker volume create buncha-ai-data`) — Coolify then uses the declared name as-is and leaves it
   # alone, and a missing volume fails the deploy loudly rather than starting against an empty one.
-  llm-router-data:
-    name: llm-router-data
+  #
+  # An instance whose volume was still called `llm-router-data` does not get this name by editing this line.
+  # Compose owns a volume *by name*, so the deploy mounts a new empty one and the old volume keeps the database
+  # beside it, unnamed and unreferenced. Nothing reports that as a failure: `ensure_schema` stamps tables into
+  # the empty file, the healthcheck passes, and the panel comes up with no users, no servers and no keys. It is
+  # the one change in this file that looks like a successful deploy while it has lost the instance, which is why
+  # docs/deployment.md §8's "Moving the database to a renamed volume" backs the file up and copies it across
+  # *before* the deploy rather than afterwards.
+  buncha-ai-data:
+    name: buncha-ai-data
