@@ -23,7 +23,7 @@ replacement and revoke the old row.
 ## 1. Web sessions
 
 - The cookie is a signed, timestamped payload carrying the **user id** and the **session epoch** —
-  `URLSafeTimedSerializer(session_secret, salt="llm-router.session")` (`auth/serializers.py`,
+  `URLSafeTimedSerializer(session_secret, salt="buncha-ai.session")` (`auth/serializers.py`,
   `auth/sessions.py`). It is not a JWT: no claims, nothing a third party can verify, and no
   server-side session store.
 - Flags: `HttpOnly`, `SameSite=Lax`, `Secure` when `cookie_secure` is set (TLS behind a proxy),
@@ -50,6 +50,11 @@ replacement and revoke the old row.
     past that returns you to `/login`.
   - Rotating `session_secret` invalidates every session at once, by signature; raising the epoch does
     it by payload, which is the half that survives a rotation done the safe way — see §6 and #247.
+  - The **salt** is part of what a signature covers, so changing it has the same effect as rotating
+    the secret. #580 renamed all three salts with the product (`buncha-ai.session`, `buncha-ai.flash`,
+    `buncha-ai.csrf`), which signs every browser out on that build's first boot even with an unchanged
+    `BUNCHA_AI_SESSION_SECRET`. That cost is paid once, on an upgrade nobody is mid-way through; the
+    salt strings are not expected to move again.
 - Login always writes a **freshly generated** cookie value (`admin/web.py`), so a value an
   attacker supplied is never adopted: session fixation has nothing to fixate. A failed login writes
   no cookie at all and now counts against the failed-sign-in guard (#244), which slows further

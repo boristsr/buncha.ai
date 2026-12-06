@@ -861,6 +861,12 @@ mean two candidate histories, and the router will not pick one. The refusal name
 deletes nothing, so the operator decides with everything still readable. The move runs on one boot
 and never again, and #584 deletes the code once no deployment needs it.
 
+Separately, a cookie's salt is part of what its signature covers, and #580 renamed all three
+(`buncha-ai.session`, `.flash`, `.csrf`), so the first boot of the renamed build invalidates every
+session, flash and CSRF cookie even with `BUNCHA_AI_SESSION_SECRET` unchanged: everyone is signed out
+once. Client keys, tunnel tokens and stored engine keys are untouched — none of them is a signed
+cookie, and none is re-hashed by the rename.
+
 ### Rolling a running instance back to an older build (#525)
 
 Rolling the **image** back is supported. Rolling the **schema** back by dropping things is available and is
