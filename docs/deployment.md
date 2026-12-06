@@ -867,6 +867,12 @@ session, flash and CSRF cookie even with `BUNCHA_AI_SESSION_SECRET` unchanged: e
 once. Client keys, tunnel tokens and stored engine keys are untouched — none of them is a signed
 cookie, and none is re-hashed by the rename.
 
+And the key a Gotify recipient filters on changed name. Every message the Gotify provider posts carries
+`extras.buncha_ai_event`, holding the event name ahead of that event's own payload fields; until #580
+that key was `llm_router_event`, and #586 ruled it a straight rename with no window in which both
+spellings are sent. Nothing in the router reads the key back and no stored row holds it, so the only
+thing to retype is a filter of your own that matched the old one.
+
 ### Rolling a running instance back to an older build (#525)
 
 Rolling the **image** back is supported. Rolling the **schema** back by dropping things is available and is
