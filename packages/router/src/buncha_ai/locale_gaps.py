@@ -43,7 +43,7 @@ PRINTED_VALUES: Final[frozenset[str]] = frozenset({
 def enum_values() -> frozenset[str]:
     """Every value the router's own enums define — the strings its APIs and its tables print.
 
-    Read from `llm_router.models` rather than written out, so a value that stops existing stops being
+    Read from `buncha_ai.models` rather than written out, so a value that stops existing stops being
     exempt: `ready`, `degraded`, `tunnel`, `blocklist`, `fastest` are exempt because the product defines
     them, not because somebody listed them. A *word* that happens to spell one of them inside a sentence is
     still copy, and `scripts/locale/page_gaps.py` enforces that split.

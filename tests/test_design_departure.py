@@ -57,9 +57,9 @@ from typing import Any
 import httpx
 import pytest
 
-from llm_router.models import CLIENT_CANCELLED
-from llm_router.routing.metrics import metrics_registry
-from llm_router.routing.scheduler import scheduler_registry
+from buncha_ai.models import CLIENT_CANCELLED
+from buncha_ai.routing.metrics import metrics_registry
+from buncha_ai.routing.scheduler import scheduler_registry
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, patched_settings, sim_fleet
 
 pytestmark = pytest.mark.slow

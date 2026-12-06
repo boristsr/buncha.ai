@@ -1,12 +1,12 @@
 [project]
-name = "llm-router-workspace"
+name = "buncha-ai-workspace"
 version = "0.1.1"
 description = "Priority-aware, OpenAI-compatible LLM inference router (uv workspace root)."
 requires-python = ">=3.14,<3.15"
 dependencies = [
-    "llm-router",
-    "llm-agent",
-    "llm-router-mcp",
+    "buncha-ai",
+    "buncha-ai-agent",
+    "buncha-ai-mcp",
 ]
 
 # Supply-chain window: never resolve a package that was published less than three days ago, so a
@@ -24,9 +24,9 @@ exclude-newer = "3 days"
 members = ["packages/router", "packages/agent", "packages/mcp"]
 
 [tool.uv.sources]
-llm-router = { workspace = true }
-llm-agent = { workspace = true }
-llm-router-mcp = { workspace = true }
+buncha-ai = { workspace = true }
+buncha-ai-agent = { workspace = true }
+buncha-ai-mcp = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -112,7 +112,7 @@ ignore_missing_imports = true
 # The codes kept enabled (assignment, return-value, unreachable, no-any-return, strict_optional,
 # call-arg, ...) still catch genuine mistakes in the same files.
 [[tool.mypy.overrides]]
-module = ["llm_router.*"]
+module = ["buncha_ai.*"]
 disable_error_code = ["arg-type", "union-attr", "attr-defined", "call-overload", "operator", "index", "misc"]
 
 # --- ty (Astral's Rust-based type checker) ---
@@ -131,7 +131,7 @@ include = ["packages/router/src", "packages/agent/src", "packages/mcp/src"]
 # names above are what the newer checker recognises, and an ignore naming a retired rule does nothing
 # (ty 0.0.109 says so explicitly rather than failing silently).
 [[tool.ty.overrides]]
-include = ["packages/router/src/llm_router/**"]
+include = ["packages/router/src/buncha_ai/**"]
 
 [tool.ty.overrides.rules]
 invalid-argument-type = "ignore"

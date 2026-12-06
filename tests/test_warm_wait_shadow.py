@@ -51,15 +51,15 @@ from sqlalchemy import Boolean, Column, Integer, MetaData, String, Table, inspec
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateTable
 
-from llm_router import settings_catalog
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.config import Settings, get_settings
-from llm_router.models import ConnectMode, KeyPriority, ModelStatus, RequestLog, Server, ServerModel
-from llm_router.proxy.router import Choice, _Ctx, _shadow_warm_wait
-from llm_router.routing import warm_wait
-from llm_router.routing.metrics import metrics_registry
-from llm_router.routing.scheduler import scheduler_registry
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai import settings_catalog
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.models import ConnectMode, KeyPriority, ModelStatus, RequestLog, Server, ServerModel
+from buncha_ai.proxy.router import Choice, _Ctx, _shadow_warm_wait
+from buncha_ai.routing import warm_wait
+from buncha_ai.routing.metrics import metrics_registry
+from buncha_ai.routing.scheduler import scheduler_registry
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, patched_settings, sim_fleet, wait_until
 
 pytestmark = pytest.mark.slow

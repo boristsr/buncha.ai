@@ -54,12 +54,12 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient  # noqa: F401  (mirrors test_refusal_log's harness imports)
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     CLIENT_CANCELLED,
     ClientKey,
     ConnectMode,
@@ -70,13 +70,13 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.monitor import analytics
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.metrics import metrics_registry
-from llm_router.routing.scheduler import acquire_slot, scheduler_registry
-from llm_router.security import hash_password
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.metrics import metrics_registry
+from buncha_ai.routing.scheduler import acquire_slot, scheduler_registry
+from buncha_ai.security import hash_password
 
 # Long set (#354): 26.3 s measured — each test pays real argon2 hashes and waits on real router timers
 # (the #361 pair waits out a whole `warm_probe_timeout_s`, which is the point of them).

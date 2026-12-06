@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 
-from llm_router.schema_migrations import (
+from buncha_ai.schema_migrations import (
     add_column_if_missing,
     add_columns_if_missing,
     drop_column_if_present,

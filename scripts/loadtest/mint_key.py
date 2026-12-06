@@ -15,9 +15,9 @@ import json
 
 from sqlmodel import select
 
-from llm_router.auth.tokens import generate_client_key, hash_token, key_prefix
-from llm_router.db import dispose_engine, get_session_factory
-from llm_router.models import ClientKey, KeyPriority, User, utcnow
+from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
+from buncha_ai.db import dispose_engine, get_session_factory
+from buncha_ai.models import ClientKey, KeyPriority, User, utcnow
 
 
 async def _create(user: str, name: str, priority: str) -> None:

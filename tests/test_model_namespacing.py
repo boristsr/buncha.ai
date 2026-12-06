@@ -16,11 +16,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.auth.tokens import generate_client_key, hash_token, key_prefix
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AccountEdit,
     ClientKey,
     ConnectMode,
@@ -33,8 +33,8 @@ from llm_router.models import (
     VirtualProfile,
     VirtualStrategy,
 )
-from llm_router.proxy.eligibility import resolve_candidates_full
-from llm_router.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.eligibility import resolve_candidates_full
+from buncha_ai.proxy.errors import OpenAIAPIError
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

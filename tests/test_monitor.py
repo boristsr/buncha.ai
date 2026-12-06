@@ -16,12 +16,12 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectionPin,
     ConnectMode,
@@ -34,9 +34,9 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.monitor.health import clear_health_state, failure_count, health_check_cycle
-from llm_router.monitor.retention import prune_expired
-from llm_router.security import hash_password
+from buncha_ai.monitor.health import clear_health_state, failure_count, health_check_cycle
+from buncha_ai.monitor.retention import prune_expired
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

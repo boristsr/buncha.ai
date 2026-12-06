@@ -69,8 +69,8 @@ import httpx
 import pytest
 from sqlmodel import col, select
 
-from llm_router.db import get_session_factory
-from llm_router.models import RequestLog, ShareScope, User, VirtualProfile, VirtualStrategy
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import RequestLog, ShareScope, User, VirtualProfile, VirtualStrategy
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 # Every test here boots a simulated fleet and drives real HTTP through it (#354's long set). Measured on

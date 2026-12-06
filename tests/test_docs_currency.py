@@ -41,12 +41,12 @@ from typing import Any
 import httpx
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
-from llm_router import __version__, cli, settings_catalog
-from llm_router.config import Settings
-from llm_router.main import app
-from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
-from llm_router_mcp.client import RouterClient
-from llm_router_mcp.server import build_server
+from buncha_ai import __version__, cli, settings_catalog
+from buncha_ai.config import Settings
+from buncha_ai.main import app
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from buncha_ai_mcp.client import RouterClient
+from buncha_ai_mcp.server import build_server
 
 REPO = Path(__file__).resolve().parents[1]
 ADMIN_GUIDE = REPO / "docs" / "admin-api.md"
@@ -470,7 +470,7 @@ def test_a_behaviour_citation_in_the_code_points_at_the_document_not_the_ticket(
     reference that had drifted. Behaviour citations now name the file; #309 keeps its name only where
     the point genuinely is the history.
     """
-    for path in (REPO / "packages/router/src/llm_router/proxy/router.py",
+    for path in (REPO / "packages/router/src/buncha_ai/proxy/router.py",
                  REPO / "tests/test_start_now_admission.py",
                  REPO / "tests/test_backlog_reader.py"):
         text = path.read_text(encoding="utf-8")
@@ -478,7 +478,7 @@ def test_a_behaviour_citation_in_the_code_points_at_the_document_not_the_ticket(
             f"{path.name} cites the ticket body for behaviour again: #309 is the history, "
             "docs/routing.md is the current state"
         )
-    assert "docs/routing.md" in (REPO / "packages/router/src/llm_router/proxy/router.py").read_text(
+    assert "docs/routing.md" in (REPO / "packages/router/src/buncha_ai/proxy/router.py").read_text(
         encoding="utf-8"
     ), "the dispatch walk no longer points a reader at the routing document"
 
@@ -546,7 +546,7 @@ def test_every_runtime_setting_is_renderable_by_the_settings_page() -> None:
 def test_most_runtime_keys_appear_in_no_template_so_a_template_grep_would_lie() -> None:
     """#291's measured reason for reading the catalog: the page is generated from it."""
     templates = "\n".join(p.read_text(encoding="utf-8")
-                          for p in (REPO / "packages/router/src/llm_router/templates").glob("*.html"))
+                          for p in (REPO / "packages/router/src/buncha_ai/templates").glob("*.html"))
     absent = [key for key in RUNTIME_SETTINGS if key not in templates]
     assert len(absent) > len(RUNTIME_SETTINGS) // 2, (
         "the Settings page stopped being catalog-driven; if these literals really moved into the "
@@ -623,7 +623,7 @@ def test_the_guide_counts_are_the_registry_counts_not_numbers_someone_retyped() 
 
     rest_guide = _flat(ADMIN_GUIDE.read_text(encoding="utf-8"))
     assert f"**{runtime} of the {fields} settings fields**" in rest_guide
-    from llm_router.admin import api as admin_api
+    from buncha_ai.admin import api as admin_api
 
     assert f"{runtime} of the router's {fields} settings fields" in _flat(
         admin_api.read_settings.__doc__ or "")
@@ -723,19 +723,19 @@ def console_scripts() -> dict[str, tuple[str, str]]:
 
 
 def advertised_subcommands() -> set[str]:
-    """The names `llm-router` accepts, read off the help text an operator is shown (#287)."""
+    """The names `buncha-ai` accepts, read off the help text an operator is shown (#287)."""
     return {match.group(1) for match in re.finditer(r"^  ([a-z][a-z-]+)\s", cli.HELP, re.M)}
 
 
 def documented_subcommands() -> set[str]:
-    """`llm-router <subcommand>` spellings the docs use, backticks only.
+    """`buncha-ai <subcommand>` spellings the docs use, backticks only.
 
     Backticks only, because prose writes the bare command beside ordinary words and hyphenated names
-    are different commands: `llm-router-mcp` is the MCP server, `llm-router-agent` an image, and
+    are different commands: `buncha-ai-mcp` is the MCP server, `llm-router-agent` an image, and
     neither is a subcommand.
     """
     return {match.group(1) for path in guide_files()
-            for match in re.finditer(r"`(?:uv run )?llm-router ([a-z][a-z-]+)",
+            for match in re.finditer(r"`(?:uv run )?buncha-ai ([a-z][a-z-]+)",
                                      path.read_text(encoding="utf-8"))}
 
 
@@ -751,7 +751,7 @@ def test_the_packaged_commands_resolve_to_their_targets() -> None:
 def test_the_rest_guide_and_the_cli_agree_about_subcommands() -> None:
     """#287's surface, kept honest in both directions.
 
-    The router entry point is a dispatcher, so a doc naming `llm-router something` is promising a
+    The router entry point is a dispatcher, so a doc naming `buncha-ai something` is promising a
     command. Anything the docs name must be accepted, and anything the CLI advertises must be written
     down somewhere.
     """
@@ -759,7 +759,7 @@ def test_the_rest_guide_and_the_cli_agree_about_subcommands() -> None:
     assert {"run", "restore-preflight"} <= advertised, f"cli.HELP lost a subcommand: {advertised}"
     documented = documented_subcommands()
     invented = sorted(documented - advertised)
-    assert invented == [], f"docs name llm-router subcommands that do not exist: {invented}"
+    assert invented == [], f"docs name buncha-ai subcommands that do not exist: {invented}"
     undocumented = sorted(advertised - {"run"} - documented)
     assert undocumented == [], f"subcommands the CLI advertises that no doc explains: {undocumented}"
 
@@ -792,7 +792,7 @@ def test_an_unknown_subcommand_boots_nothing() -> None:
 def test_the_version_is_one_number_everywhere_it_is_stated() -> None:
     """The release step's own drift check (#291's release procedure, step 1).
 
-    The version is written in four places — three pyprojects, `llm_router.__version__`, and the literal
+    The version is written in four places — three pyprojects, `buncha_ai.__version__`, and the literal
     the FastAPI app publishes — and `/openapi.json` is the copy an agent reads before calling. A bump
     that misses one of them ships an image and an API document that disagree about what is running.
     """
@@ -800,7 +800,7 @@ def test_the_version_is_one_number_everywhere_it_is_stated() -> None:
                 for path in (REPO / "packages/router/pyproject.toml",
                              REPO / "packages/agent/pyproject.toml",
                              REPO / "packages/mcp/pyproject.toml")}
-    versions["llm_router.__init__"] = __version__
+    versions["buncha_ai.__init__"] = __version__
     versions["openapi"] = app.openapi()["info"]["version"]
     distinct = sorted(set(versions.values()))
     assert len(distinct) == 1, f"the release number disagrees with itself: {versions}"

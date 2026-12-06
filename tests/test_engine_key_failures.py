@@ -19,10 +19,10 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.engine_key_migration import (
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.engine_key_migration import (
     drain_stored_keys,
     key_usage,
     pending_count,
@@ -30,7 +30,7 @@ from llm_router.engine_key_migration import (
     reset_migration_warnings,
     run_migration_pass,
 )
-from llm_router.engine_keys import (
+from buncha_ai.engine_keys import (
     EngineKeyUnreadable,
     decrypt_engine_key,
     encrypt_engine_key,
@@ -38,8 +38,8 @@ from llm_router.engine_keys import (
     reset_decrypt_failure_log,
     stored_key_id,
 )
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -50,10 +50,10 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.engine_state import load_state_map
-from llm_router.routing import warmth
-from llm_router.security import fernet_key
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.engine_state import load_state_map
+from buncha_ai.routing import warmth
+from buncha_ai.security import fernet_key
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

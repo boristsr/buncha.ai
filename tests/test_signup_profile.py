@@ -22,14 +22,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
-from llm_router import email_validation
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.names import MIN_USERNAME_LEN
-from llm_router.security import MIN_PASSWORD_LEN, hash_password
-from llm_router.settings_runtime import reset_runtime_settings
+from buncha_ai import email_validation
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.names import MIN_USERNAME_LEN
+from buncha_ai.security import MIN_PASSWORD_LEN, hash_password
+from buncha_ai.settings_runtime import reset_runtime_settings
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -693,7 +693,7 @@ def test_signup_auto_approve_creates_active_account_immediately():
 
 def test_signup_auto_approve_off_by_default_still_needs_approval():
     """Default behaviour is unchanged: the setting defaults off and a no-code signup is reviewed."""
-    from llm_router.config import Settings
+    from buncha_ai.config import Settings
 
     assert Settings().signup_auto_approve is False  # class default
     asyncio.run(reset_runtime_settings())  # runtime baseline matches the default

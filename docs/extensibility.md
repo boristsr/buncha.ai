@@ -148,7 +148,7 @@ contributor needs to know.
    (`proxy/wire.py:28-35`). What it deliberately does **not** do is translate bodies between protocols —
    that is still the deferred decision, so an OpenAI client still cannot reach an Anthropic-only engine.
 4. **Still open: `EngineType` is closed.** Families are a fixed enum (eight members, including
-   `llm_router` from #139). A truly open third-party engine ecosystem would want engine families
+   `buncha_ai` from #139). A truly open third-party engine ecosystem would want engine families
    discoverable/registered without editing the core enum (minor, but relevant
    to "outside contributions").
 

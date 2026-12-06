@@ -17,13 +17,13 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.serializers import session_serializer
-from llm_router.auth.session_epoch import bump_session_epoch, current_epoch, ensure_session_epoch
-from llm_router.auth.sessions import SESSION_COOKIE, create_session_token, read_session_cookie
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import ClientKey, KeyPriority, Setting, User
+from buncha_ai.auth.serializers import session_serializer
+from buncha_ai.auth.session_epoch import bump_session_epoch, current_epoch, ensure_session_epoch
+from buncha_ai.auth.sessions import SESSION_COOKIE, create_session_token, read_session_cookie
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import ClientKey, KeyPriority, Setting, User
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -60,7 +60,7 @@ def _epoch() -> int:
 
 
 async def _client_key(user_id: int) -> str:
-    from llm_router.auth.tokens import generate_client_key, hash_token
+    from buncha_ai.auth.tokens import generate_client_key, hash_token
 
     raw = generate_client_key()
     factory = get_session_factory()

@@ -29,9 +29,9 @@ import pytest
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
-from llm_router import models
-from llm_router.main import app
-from llm_router.proxy import ssrf
+from buncha_ai import models
+from buncha_ai.main import app
+from buncha_ai.proxy import ssrf
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -59,7 +59,7 @@ async def _no_probe(server_id: int, *, force_reprobe: bool = False) -> bool:
 
 @pytest.fixture(autouse=True)
 def _no_engine_dials(monkeypatch):
-    for module in ("llm_router.admin.servers", "llm_router.admin.web"):
+    for module in ("buncha_ai.admin.servers", "buncha_ai.admin.web"):
         monkeypatch.setattr(f"{module}.discover_server", _no_probe)
 
 

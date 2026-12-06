@@ -27,13 +27,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import Setting, User
-from llm_router.security import hash_password
-from llm_router.settings_runtime import (
+from buncha_ai import models
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import Setting, User
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import (
     ANON_GUARD_KEY,
     ANON_KEY,
     anonymous_access_allowed,

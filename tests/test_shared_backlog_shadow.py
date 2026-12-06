@@ -38,23 +38,23 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateTable
 from sqlmodel import select
 
-from llm_router import settings_catalog
-from llm_router.auth.keys import anonymous_principal
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_session_factory
-from llm_router.models import ConnectMode, RequestLog, Server, ShareScope, utcnow
-from llm_router.monitor import analytics
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.proxy.router import _record_refusal
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.scheduler import (
+from buncha_ai import settings_catalog
+from buncha_ai.auth.keys import anonymous_principal
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ConnectMode, RequestLog, Server, ShareScope, utcnow
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.router import _record_refusal
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.scheduler import (
     QueueEntry,
     QueueRefusal,
     ServerScheduler,
     acquire_slot,
     scheduler_registry,
 )
-from llm_router.routing.shared_backlog import (
+from buncha_ai.routing.shared_backlog import (
     REASON_FAMILY,
     REASON_MODEL_BATCH,
     REASON_ORDER,
@@ -70,7 +70,7 @@ from llm_router.routing.shared_backlog import (
     BacklogShadow,
     decide,
 )
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 _SEQ = itertools.count(1)
 

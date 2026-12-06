@@ -16,8 +16,8 @@ import os
 
 from fastapi.testclient import TestClient
 
-from llm_router.admin.body_guard import MAX_ADMIN_BODY_BYTES, human_body_limit
-from llm_router.main import app
+from buncha_ai.admin.body_guard import MAX_ADMIN_BODY_BYTES, human_body_limit
+from buncha_ai.main import app
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

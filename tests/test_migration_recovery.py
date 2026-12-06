@@ -18,6 +18,9 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
+from buncha_ai import schema_gate
+from buncha_ai.main import app
+from buncha_ai.schema_migrations import SKIP_PREFIX
 from db_states import (
     ALEMBIC_DIR,
     LEGACY_LEDGER_COLUMNS,
@@ -34,9 +37,6 @@ from db_states import (
     sync_engine,
     tables_of,
 )
-from llm_router import schema_gate
-from llm_router.main import app
-from llm_router.schema_migrations import SKIP_PREFIX
 
 # The tables the dev router's `create_all` had already made while its columns were missing, in the
 # order the chain creates them: #219's session epoch, #246's server edits, #288's account edits.

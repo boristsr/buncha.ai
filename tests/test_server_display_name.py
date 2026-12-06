@@ -29,10 +29,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ConnectMode,
     KeyPriority,
     RequestLog,
@@ -41,10 +41,10 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.monitor import analytics
-from llm_router.proxy.eligibility import resolve_candidates_full
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.security import hash_password
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.eligibility import resolve_candidates_full
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -76,7 +76,7 @@ def _csrf(client: TestClient) -> str:
 def _admin_id() -> int:
     async def _go() -> int:
         async with get_engine().begin() as conn:
-            from llm_router import models as m
+            from buncha_ai import models as m
             await conn.run_sync(m.SQLModel.metadata.create_all)
         async with get_session_factory()() as s:
             row = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()

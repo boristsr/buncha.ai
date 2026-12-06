@@ -35,10 +35,10 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router.auth.tokens import hash_token
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.tokens import hash_token
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AdminApiToken,
     ConnectMode,
     ModelAccessMode,
@@ -51,8 +51,8 @@ from llm_router.models import (
     User,
     VirtualProfile,
 )
-from llm_router.security import hash_password
-from llm_router.settings_runtime import get_runtime_overrides, reset_runtime_settings
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import get_runtime_overrides, reset_runtime_settings
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

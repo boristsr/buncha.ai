@@ -34,17 +34,17 @@ from datetime import timedelta
 import pytest
 
 import test_warm_guard as wg  # the JIT-engine harness, reused rather than copied
-from llm_router import settings_catalog
-from llm_router.auth.keys import anonymous_principal
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.models import utcnow
-from llm_router.monitor import analytics
-from llm_router.proxy.router import _record_refusal
-from llm_router.routing import warmth
-from llm_router.routing.conversation import ConvIdentity
-from llm_router.routing.pins import pin_table
-from llm_router.routing.residency import (
+from buncha_ai import settings_catalog
+from buncha_ai.auth.keys import anonymous_principal
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import utcnow
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.router import _record_refusal
+from buncha_ai.routing import warmth
+from buncha_ai.routing.conversation import ConvIdentity
+from buncha_ai.routing.pins import pin_table
+from buncha_ai.routing.residency import (
     VERDICT_COOLDOWN,
     VERDICT_COSTLY,
     VERDICT_EVICT,
@@ -55,8 +55,8 @@ from llm_router.routing.residency import (
     VERDICT_WINDOW,
     residency_planner,
 )
-from llm_router.routing.scheduler import QueueEntry, scheduler_registry
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.routing.scheduler import QueueEntry, scheduler_registry
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 # Long set (#354): the end-to-end cases below boot a router against a JIT engine whose loads are real
 # seconds, so the file's measured cost is the router's own timers.
@@ -326,7 +326,7 @@ def test_the_verdict_vocabulary_is_the_set_the_ledger_column_holds():
 # --------------------------------------------------------------------------- the two new reads
 def _server_row(server_id: int):
     """An in-memory server row: `wait_facts` reads the machine, not the database."""
-    from llm_router.models import ConnectMode, Server, ShareScope
+    from buncha_ai.models import ConnectMode, Server, ShareScope
 
     return Server(id=server_id, owner_id=1, name=f"evict-{server_id}",
                   connect_mode=ConnectMode.direct, engine_url=wg.DEAD_ENGINE, max_concurrent=1,

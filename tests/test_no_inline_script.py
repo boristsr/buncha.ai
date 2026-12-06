@@ -40,11 +40,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.auth.tokens import generate_admin_token, generate_client_key, hash_token
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AdminApiToken,
     ClientKey,
     ConnectMode,
@@ -56,9 +56,9 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.names import countered, is_generated_name, suggested_server_name
-from llm_router.security import MIN_PASSWORD_LEN, hash_password
-from llm_router.settings_runtime import clear_runtime_setting, set_runtime_setting
+from buncha_ai.names import countered, is_generated_name, suggested_server_name
+from buncha_ai.security import MIN_PASSWORD_LEN, hash_password
+from buncha_ai.settings_runtime import clear_runtime_setting, set_runtime_setting
 
 # Long set (#354): 6.2 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow
@@ -71,9 +71,9 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 
 TEMPLATE_DIR = (pathlib.Path(__file__).resolve().parents[1]
-                / "packages/router/src/llm_router/templates")
+                / "packages/router/src/buncha_ai/templates")
 STATIC_DIR = (pathlib.Path(__file__).resolve().parents[1]
-              / "packages/router/src/llm_router/static")
+              / "packages/router/src/buncha_ai/static")
 
 # The pages that need a session. `/` is the dashboard, taken signed in: it is the page with a nav
 # drawer, a table and a graph, which is what `base.js` drives.

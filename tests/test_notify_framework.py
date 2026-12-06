@@ -25,12 +25,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlmodel import select
 
-from llm_router import models, notify
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import ConnectMode, RequestLog, Server, ServerStatus, User, utcnow
-from llm_router.notify import (
+from buncha_ai import models, notify
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, RequestLog, Server, ServerStatus, User, utcnow
+from buncha_ai.notify import (
     LoginStorm,
     ProbeNotification,
     ServerEditedByAdmin,
@@ -39,14 +39,14 @@ from llm_router.notify import (
     UserRegistrationPending,
     notification_loop,
 )
-from llm_router.notify.detector import TrafficSpikeDetector
-from llm_router.notify.manager import NotificationManager
-from llm_router.notify.providers import LogProvider
-from llm_router.proxy import discovery
-from llm_router.proxy.discovery import discover_server, set_server_status
-from llm_router.security import hash_password
-from llm_router.settings_runtime import reset_runtime_settings
-from llm_router.tunnel.endpoint import _set_status
+from buncha_ai.notify.detector import TrafficSpikeDetector
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.notify.providers import LogProvider
+from buncha_ai.proxy import discovery
+from buncha_ai.proxy.discovery import discover_server, set_server_status
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import reset_runtime_settings
+from buncha_ai.tunnel.endpoint import _set_status
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -76,7 +76,7 @@ class Boom:
 def _fresh_bus(monkeypatch) -> NotificationManager:
     """A fresh bus, wired as the process bus so module-level emit() feeds it."""
     manager = NotificationManager()
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", manager)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", manager)
     return manager
 
 

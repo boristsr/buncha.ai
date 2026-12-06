@@ -4,6 +4,11 @@ Exact reproduction of the 2026-10-23 run. Every socket is on 127.0.0.1: nothing
 leaves the NIC, so a router IDS can never see this traffic. Do not touch port 8000
 or any production router; this rig lives entirely on 8100–8105.
 
+> Recorded 2026-12-06: this file is kept verbatim as the record of that run, so the
+> names in it — `llm_router.db`, `.venv/bin/llm-router` — are 2026-10-23's spellings,
+> not this build's. Do not "fix" them: a reproduction whose commands no longer match
+> the transcript is no longer a reproduction.
+
 ## 0. Machine requirements
 
 - Python 3.14 only (`requires-python = ">=3.14,<3.15"` in the root and every package, so 3.12 and

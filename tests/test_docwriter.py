@@ -48,7 +48,7 @@ code fence content
 ```
 
 The router reads its configuration from environment variables prefixed ``BUNCHA_AI_``, and every
-value has a default so a bare ``llm-router`` start works. ``queue_wait_timeout_s`` bounds how long a
+value has a default so a bare ``buncha-ai`` start works. ``queue_wait_timeout_s`` bounds how long a
 request waits for a free slot before the router answers 504.
 
 - A list item that is long enough prose to be worth rewriting on its own for the review.
@@ -313,7 +313,7 @@ def test_replace_touches_only_the_node_and_rewraps_markdown(tmp_path):
     source = path.read_text(encoding="utf-8")
     node = next(n for n in nodes.extract(path, tmp_path) if "queue_wait_timeout_s" in n.text)
     updated = node.replace(source, "Set ``BUNCHA_AI_*`` variables to configure the router. Every value "
-                                    "has a default, so a bare ``llm-router`` start works. A request "
+                                    "has a default, so a bare ``buncha-ai`` start works. A request "
                                     "waiting for a slot gets 504 after ``queue_wait_timeout_s``.")
     assert updated != source
     assert "# Deployment" in updated and "```" in updated and "| col |" in updated
@@ -748,9 +748,9 @@ def test_every_documented_setting_text_is_visible_to_scan(tmp_path):
     constant is added, a dict is composed differently, or an extraction rule starts skipping a shape it
     used to report.
     """
-    from llm_router import settings_catalog
+    from buncha_ai import settings_catalog
 
-    module = REPO_ROOT / "packages/router/src/llm_router/settings_catalog.py"
+    module = REPO_ROOT / "packages/router/src/buncha_ai/settings_catalog.py"
     seen = {row.text for row in rows_for(module, REPO_ROOT, kinds=CATALOG_KINDS, quotes=[])}
     missing = [
         text for constant in (settings_catalog.SETTING_LABELS, settings_catalog.SETTING_MEANINGS)
@@ -1794,9 +1794,9 @@ def test_an_orphan_backtick_cannot_lift_paragraphs_as_a_single_span():
     unbounded, that lifts paragraphs and the heading between them as one "span": the prose silently
     stops reaching the model and every check still passes, which is the failure a guard must not have.
     """
-    text = "Notes: `orphan and then\n\n---\n\n## Section\n\n- Run `llm-router` here.\n"
+    text = "Notes: `orphan and then\n\n---\n\n## Section\n\n- Run `buncha-ai` here.\n"
     guarded = guard_document(text)
-    assert guarded.spans == ("`llm-router`",), "the orphan backtick is prose, not the start of a span"
+    assert guarded.spans == ("`buncha-ai`",), "the orphan backtick is prose, not the start of a span"
     assert "## Section" in guarded.prose and "Run" in guarded.prose
     assert all("\n\n" not in span for span in guarded.spans), "no code span crosses a blank line"
 

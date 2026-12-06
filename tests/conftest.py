@@ -85,7 +85,7 @@ except BlockingIOError:
 for _f in glob.glob(os.path.join(DATA_DIR, "*.db*")):
     os.remove(_f)
 
-from llm_router.config import Settings, get_settings  # noqa: E402
+from buncha_ai.config import Settings, get_settings  # noqa: E402
 
 # Isolate the suite from a developer's repo-root `.env`. pydantic-settings would otherwise
 # read it, leaking real bootstrap creds/secret into tests (and breaking ones that
@@ -149,23 +149,23 @@ async def _fresh_world() -> None:
     # Deferred imports: conftest must set the test env before any app module is imported.
     from sqlmodel import SQLModel
 
-    from llm_router import models, schema_gate  # noqa: F401  (models registers every table on SQLModel.metadata)
-    from llm_router.admin import login_guard
-    from llm_router.bootstrap import bootstrap_admin
-    from llm_router.db import get_engine
-    from llm_router.monitor.health import clear_health_state
-    from llm_router.proxy import ratelimit
-    from llm_router.proxy.eligibility import clear_owner_gate_cache
-    from llm_router.proxy.route_gaps import route_gaps
-    from llm_router.routing import warmth
-    from llm_router.routing.conversation import conversation_registry
-    from llm_router.routing.last_used import last_used_registry
-    from llm_router.routing.log_writer import init_log_queue
-    from llm_router.routing.metrics import metrics_registry
-    from llm_router.routing.pins import pin_table
-    from llm_router.routing.prewarm import reset as reset_prewarm
-    from llm_router.routing.residency import residency_planner
-    from llm_router.routing.scheduler import scheduler_registry
+    from buncha_ai import models, schema_gate  # noqa: F401  (models registers every table on SQLModel.metadata)
+    from buncha_ai.admin import login_guard
+    from buncha_ai.bootstrap import bootstrap_admin
+    from buncha_ai.db import get_engine
+    from buncha_ai.monitor.health import clear_health_state
+    from buncha_ai.proxy import ratelimit
+    from buncha_ai.proxy.eligibility import clear_owner_gate_cache
+    from buncha_ai.proxy.route_gaps import route_gaps
+    from buncha_ai.routing import warmth
+    from buncha_ai.routing.conversation import conversation_registry
+    from buncha_ai.routing.last_used import last_used_registry
+    from buncha_ai.routing.log_writer import init_log_queue
+    from buncha_ai.routing.metrics import metrics_registry
+    from buncha_ai.routing.pins import pin_table
+    from buncha_ai.routing.prewarm import reset as reset_prewarm
+    from buncha_ai.routing.residency import residency_planner
+    from buncha_ai.routing.scheduler import scheduler_registry
 
     init_log_queue()  # drop the previous module's buffered, unflushed rows
     engine = get_engine()

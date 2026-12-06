@@ -48,9 +48,9 @@ from collections.abc import Sequence
 import pytest
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import ShareScope, User
-from llm_router.proxy.eligibility import clear_owner_gate_cache
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ShareScope, User
+from buncha_ai.proxy.eligibility import clear_owner_gate_cache
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, patched_settings, sim_fleet, wait_scheduler
 
 pytestmark = pytest.mark.slow

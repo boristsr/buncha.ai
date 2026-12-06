@@ -28,10 +28,10 @@ import uvicorn
 from fastapi import FastAPI
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import ConnectMode, Server, ServerStatus, ShareScope, User
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.route_gaps import (
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ConnectMode, Server, ServerStatus, ShareScope, User
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.route_gaps import (
     GAP_FORGOT_REFRESH,
     GAP_FORGOT_VERSION,
     GAP_KNOWN,

@@ -34,17 +34,17 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ConnectMode,
     RequestLog,
     Server,
     User,
     utcnow,
 )
-from llm_router.monitor.analytics import OTHER_SERVER, evict_report
-from llm_router.routing.residency import (
+from buncha_ai.monitor.analytics import OTHER_SERVER, evict_report
+from buncha_ai.routing.residency import (
     _EVICT_ENFORCE_RATIO,
     EVICT_VERDICTS,
     VERDICT_COOLDOWN,
@@ -56,7 +56,7 @@ from llm_router.routing.residency import (
     VERDICT_WANTED,
     VERDICT_WINDOW,
 )
-from llm_router.security import hash_password
+from buncha_ai.security import hash_password
 
 # Long set (#354): each test pays real argon2 hashes for its own pair of accounts.
 pytestmark = pytest.mark.slow

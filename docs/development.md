@@ -29,7 +29,7 @@ Run the pieces you need from the repo root:
 cp .env.example .env                                          # set BUNCHA_AI_SESSION_SECRET and
                                                               # BUNCHA_AI_ENGINE_SECRET (#247)
 uv run alembic -c packages/router/alembic.ini upgrade head    # create/upgrade the schema
-uv run llm-router                                             # dev router → http://:8000, IPv4 + IPv6
+uv run buncha-ai                                             # dev router → http://:8000, IPv4 + IPv6
 uv run pytest                                                 # the whole suite (~9.5 min) — the gate
 uv run pytest -q -m "not slow"                                # quick set (#354), ~3.8 min
 uv run pytest -q -m slow                                      # long set (#354), ~5.7 min
@@ -54,9 +54,9 @@ Without that line every command above aborts during collection with
 `ModuleNotFoundError: No module named 'scripts'` and **zero tests run** — which reads like a broken
 checkout rather than a path gap.
 
-The router entry point is `llm_router.main:run` (`[project.scripts] llm-router`); the app object
-is `llm_router.main:app` (what `TestClient` imports). `run` is a dispatcher (#287): with no arguments it
-starts the server, exactly as before, and `llm-router restore-preflight <backup.db>` runs the read-only
+The router entry point is `buncha_ai.main:run` (`[project.scripts] buncha-ai`); the app object
+is `buncha_ai.main:app` (what `TestClient` imports). `run` is a dispatcher (#287): with no arguments it
+starts the server, exactly as before, and `buncha-ai restore-preflight <backup.db>` runs the read-only
 restore check packaged beside it. It is a subcommand rather than a script in `scripts/` because
 `Dockerfile.router` ships the virtualenv, the Alembic scripts and the entrypoint only — an operator inside
 a container has no repo checkout, and the check needs the same secret resolution `engine_keys.py` does.
@@ -82,13 +82,13 @@ are green across all three packages; keep them green before committing.
   `strict_optional`, the official `pydantic.mypy` plugin) rather than `--strict`, so it validates
   function bodies without demanding a full annotation on every FastAPI/SQLModel handler. A scoped
   override disables the codes SQLModel's typing makes unverifiable (`arg-type`, `union-attr`,
-  `attr-defined`, `call-overload`, `operator`, `index`, `misc` on `llm_router.*`) — SQLModel exposes
+  `attr-defined`, `call-overload`, `operator`, `index`, `misc` on `buncha_ai.*`) — SQLModel exposes
   model columns as plain Python types, so query idioms like `Model.col.is_(...)` / `.where(...)` are
   not checkable without a per-line ignore. Genuine issues still surface under the codes kept enabled.
 - **ty** runs the same file surface as mypy (`[tool.ty.src] include`) as a second, much faster signal.
   Its baseline mirrors the mypy override: the equivalent SQLModel-noise rule families
   (`invalid-argument-type`, `missing-attribute`, `missing-union-attribute`, `no-matching-overload`,
-  `unsupported-operator`, `invalid-assignment`) are ignored *only* under `packages/router/src/llm_router/**`;
+  `unsupported-operator`, `invalid-assignment`) are ignored *only* under `packages/router/src/buncha_ai/**`;
   the agent/mcp packages and every other ty rule stay enabled. A single inline
   `# ty: ignore[invalid-explicit-return]` (the SQLModel `Model.id: int | None` dict-key idiom in
   `admin/model_capacity.py`) keeps that rule live everywhere else instead of weakening it package-wide.
@@ -121,7 +121,7 @@ files, is the dependency set inside the image. Three rules that came out of meas
 ### The migration gotcha (read this before any schema change)
 
 At startup the app checks the schema instead of forward-filling it (#257):
-[`schema_gate.ensure_schema`](../packages/router/src/llm_router/schema_gate.py) creates the tables
+[`schema_gate.ensure_schema`](../packages/router/src/buncha_ai/schema_gate.py) creates the tables
 when the database file is empty and stamps that revision, and otherwise refuses to boot when a table
 or a column this build needs is missing, naming the revision in the database, the revision the code
 wants, and the command to run. `create_all` no longer runs against an existing database — it used to
@@ -149,7 +149,7 @@ exercise the *model* while the migration keeps the *dev/production* database in 
 consistent: a model change needs a matching migration.
 
 **A revision never assumes the database is exactly what its predecessor left.** Write every change
-through [`llm_router.schema_migrations`](../packages/router/src/llm_router/schema_migrations.py) —
+through [`buncha_ai.schema_migrations`](../packages/router/src/buncha_ai/schema_migrations.py) —
 `create_table_if_missing`, `add_column_if_missing`, `create_index_if_missing` (with `partial_where`
 for #142's partial unique indexes, which Alembic cannot express), `create_unique_constraint_if_missing`,
 `create_foreign_key_if_missing`, and their `*_if_present` counterparts — instead of `op.create_table`,
@@ -166,13 +166,13 @@ asserts that no revision calls an unguarded Alembic operation.
 ```
 pyproject.toml                 # uv workspace root (members: packages/router, packages/agent, packages/mcp)
 packages/
-  router/  src/llm_router/     # the router application (importable as llm_router)
+  router/  src/buncha_ai/     # the router application (importable as buncha_ai)
     alembic/                   #   migrations (alembic.ini lives in packages/router/)
     locale/                    #   committed catalogs, one <lang>/messages.po each (#353); the
                                #   messages.pot sync writes here is a local artifact, not tracked
     templates/                 #   Jinja2 templates; the translatable corpus for extraction
-  agent/   src/llm_agent/      # the tunnel agent (importable as llm_agent)
-  mcp/     src/llm_router_mcp/ # MCP server wrapping the admin API as agent tools
+  agent/   src/buncha_ai_agent/      # the tunnel agent (importable as buncha_ai_agent)
+  mcp/     src/buncha_ai_mcp/ # MCP server wrapping the admin API as agent tools
 scripts/
   locale/                      # the extract → merge → fill → coverage pipeline (#353), and the
                                # terminology guide it reads (#538)
@@ -183,7 +183,7 @@ docs/                          # api.md, admin-api.md, anthropic.md, extensibili
                              # terminology.md, this file
 ```
 
-### Where each concern lives inside `llm_router`
+### Where each concern lives inside `buncha_ai`
 
 | Area | Path | What goes here |
 |---|---|---|
@@ -370,15 +370,15 @@ itself lives in `secure_content/`, which git ignores.
 ```bash
 python -m scripts.docwriter list --kind title,intro,hint --json      # the #223 work list
 python -m scripts.docwriter scan                                     # every string, its review state, and which test quotes it (#458)
-python -m scripts.docwriter scan --path packages/router/src/llm_router/settings_catalog.py --state todo
+python -m scripts.docwriter scan --path packages/router/src/buncha_ai/settings_catalog.py --state todo
 python -m scripts.docwriter scan --explained none                     # every string a rewrite would be guessing at (#460)
-python -m scripts.docwriter note --path packages/router/src/llm_router/settings_catalog.py \
+python -m scripts.docwriter note --path packages/router/src/buncha_ai/settings_catalog.py \
   --key queue_per_key_depth --kind help --text "what this knob actually does, worked out from the code" --apply
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "what this text is for, and what must not change" --max-words 30 --ticket <n>
-python -m scripts.docwriter rewrite --path packages/router/src/llm_router/settings_catalog.py \
+python -m scripts.docwriter rewrite --path packages/router/src/buncha_ai/settings_catalog.py \
   --key queue_per_key_depth --kind help --keep --ticket <n>       # read, left as it stands
-python -m scripts.docwriter rewrite --path packages/router/src/llm_router/settings_catalog.py \
+python -m scripts.docwriter rewrite --path packages/router/src/buncha_ai/settings_catalog.py \
   --key queue_per_key_depth --kind help --ticket <n>              # no --context: the note filed it (#460)
 python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
   --context "how an operator starts the tunnel container" --context-file facts.md
@@ -485,8 +485,8 @@ hand-written list):
 | Every runtime setting is renderable by the Settings page, and every boot-only one is named in `docs/deployment.md` or declared startup state | `settings_runtime.RUNTIME_SETTINGS`, `config.Settings`, `settings_catalog` | a field is added with no label, or a boot-only secret is settable but named nowhere an operator looks |
 | The variables `docs/deployment.md`'s tables and `.env.example` name both exist | `config.Settings` + deployment.md's "Names that look like settings but are not" | a guide or the starter file grows a variable nothing reads — `.env` ignores unknown names, so a typo runs on the default forever |
 | Every registered MCP tool is in `docs/mcp.md`'s tools table, and the table names no tool that is not registered | `build_server(...).list_tools()` | a tool ships with no entry, or the guide promises a tool nobody registered |
-| The packaged entry points and the `llm-router` subcommands are what the docs name | each package's `[project.scripts]`, `llm_router.cli` | the docs name a command that does not exist (#287's subcommand question is why this is guarded before it matters) |
-| The version is one number everywhere it is stated | `packages/*/pyproject.toml`, `llm_router.__version__`, the published OpenAPI | a release bumps some of them and leaves the docs and `/openapi.json` on the old one |
+| The packaged entry points and the `buncha-ai` subcommands are what the docs name | each package's `[project.scripts]`, `buncha_ai.cli` | the docs name a command that does not exist (#287's subcommand question is why this is guarded before it matters) |
+| The version is one number everywhere it is stated | `packages/*/pyproject.toml`, `buncha_ai.__version__`, the published OpenAPI | a release bumps some of them and leaves the docs and `/openapi.json` on the old one |
 
 Two things the guard deliberately does **not** do, because both were measured to be wrong:
 
@@ -536,15 +536,15 @@ measured number rather than a claim.
 
 | Piece | What it is |
 |---|---|
-| `packages/router/src/llm_router/i18n.py` | The runtime half: the locale chain, catalog loading, `gettext`/`ngettext`, coverage |
-| `packages/router/src/llm_router/locale/` | One `messages.po` per language — committed, because a catalog is authored work. The `messages.pot` `sync` writes alongside them is a local build artifact: `*.pot` is ignored and it has never been tracked, and the English catalog is the committed corpus a reviewer diffs, holding every message id as both msgid and msgstr (#392) |
+| `packages/router/src/buncha_ai/i18n.py` | The runtime half: the locale chain, catalog loading, `gettext`/`ngettext`, coverage |
+| `packages/router/src/buncha_ai/locale/` | One `messages.po` per language — committed, because a catalog is authored work. The `messages.pot` `sync` writes alongside them is a local build artifact: `*.pot` is ignored and it has never been tracked, and the English catalog is the committed corpus a reviewer diffs, holding every message id as both msgid and msgstr (#392) |
 | `babel.cfg` (repo root) | What extraction reads: the wrapped templates only |
 | `scripts/locale/extract.py` | The corpus walk: what the templates actually ask for |
 | `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations |
 | `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
 | `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498) |
 | `scripts/locale/page_gaps.py` | The guard that reads the **served page** instead of the catalog: every Latin word on a rendered page, tagged with the *Kept shapes* rule that permits it, and the page's declared gaps checked against it (#546) |
-| `packages/router/src/llm_router/locale_gaps.py` | The declaration table on the product side: which regions of which page still print English, how many words each may, and why — the same table `base.html` renders the reader's notice from (#546) |
+| `packages/router/src/buncha_ai/locale_gaps.py` | The declaration table on the product side: which regions of which page still print English, how many words each may, and why — the same table `base.html` renders the reader's notice from (#546) |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
 
 Two commands, in this order:
@@ -655,7 +655,7 @@ Eight rules that are the design, not details:
   answers in another script, and refuses the English no declaration permits;
   `test_the_pages_the_router_renders_are_the_pages_the_guard_judges` reads the page list out of the route source,
   so a new template cannot join the build unjudged. A gap is declared in
-  `llm_router.locale_gaps.PAGE_GAPS` — the regions, a word **ceiling**, and a reason naming the ticket that
+  `buncha_ai.locale_gaps.PAGE_GAPS` — the regions, a word **ceiling**, and a reason naming the ticket that
   ruled it — and the same table is what `base.html` renders the reader's notice from (`p.locale-gap-notice`),
   because a gap the reader cannot see is a page claiming it is translated, which is the claim #388 was filed
   against. Reading the page rather than the catalog is what makes the half-translated line visible:
@@ -871,7 +871,7 @@ person. #316 is the ticket that turns them into a blocking check, and it is deli
 gate that refuses a tag nobody has yet produced would be written against a version that does not exist.
 
 1. **Version bump.** `version` in `packages/router/pyproject.toml`, `packages/agent/pyproject.toml`
-   and `packages/mcp/pyproject.toml`, and `llm_router.__version__` — the three packages ship together,
+   and `packages/mcp/pyproject.toml`, and `buncha_ai.__version__` — the three packages ship together,
    and the published `/openapi.json` reports the same number. A release that bumps some of them leaves
    the API documentation and the footer describing a build that is not the one running:
    `tests/test_docs_currency.py` fails when those four numbers disagree, so step 1 is checked rather

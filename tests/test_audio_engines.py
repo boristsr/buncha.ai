@@ -30,8 +30,8 @@ from sqlmodel import select
 from structlog.testing import capture_logs
 
 import test_engine_adapters as ea
-from llm_router.db import get_session_factory
-from llm_router.models import (
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import (
     ConnectMode,
     EngineType,
     ModelStatus,
@@ -41,10 +41,10 @@ from llm_router.models import (
     ServerStatus,
     ShareScope,
 )
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.eligibility import candidates_for_model
-from llm_router.proxy.engine_fingerprint import fingerprint_engine
-from llm_router.proxy.engines import (
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.eligibility import candidates_for_model
+from buncha_ai.proxy.engine_fingerprint import fingerprint_engine
+from buncha_ai.proxy.engines import (
     LOADED,
     NOT_LOADED,
     ProbeCache,
@@ -52,14 +52,14 @@ from llm_router.proxy.engines import (
     model_supplying_engines,
     supplies_models,
 )
-from llm_router.proxy.engines.kokoro import KOKORO_DEFAULT_MODEL
-from llm_router.proxy.route_matrix import (
+from buncha_ai.proxy.engines.kokoro import KOKORO_DEFAULT_MODEL
+from buncha_ai.proxy.route_matrix import (
     ROUTE_NAMES,
     ROUTES,
     SOURCE_KNOWN_BY_VERSION,
     load_matrix,
 )
-from llm_router.proxy.single_model import single_model_verdict
+from buncha_ai.proxy.single_model import single_model_verdict
 
 KOKORO_IDS = ["tts-1", "tts-1-hd", "kokoro", "gpt-4o-mini-tts"]
 # #197's registry as paths, so a test can say "the battery asked nothing on a routed surface"

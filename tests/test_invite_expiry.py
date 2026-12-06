@@ -18,9 +18,9 @@ from datetime import datetime
 
 from fastapi.testclient import TestClient
 
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import InviteCode, utcnow
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import InviteCode, utcnow
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

@@ -83,7 +83,7 @@ from .state import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_UI_TARGET = Path("packages/router/src/llm_router/templates")
+DEFAULT_UI_TARGET = Path("packages/router/src/buncha_ai/templates")
 
 Completer = Callable[..., str]
 
@@ -833,7 +833,7 @@ def _warn_quoted(target: Target, args: argparse.Namespace) -> None:
 # Files whose wording another file is generated from. A copy tool that rewrites one of these without
 # saying so leaves a document that no longer matches the surface it describes, and the test for that
 # mismatch reads as a mystery until someone realises which side moved.
-_GENERATED_FROM = {"packages/router/src/llm_router/settings_catalog.py":
+_GENERATED_FROM = {"packages/router/src/buncha_ai/settings_catalog.py":
                    ("docs/settings.md", "test_settings_reference.py")}
 
 # The block markers a generator writes around its own output, so the tool can find the generated half of a

@@ -34,9 +34,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ConnectMode,
     ModelAccessMode,
     Server,

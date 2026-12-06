@@ -32,7 +32,7 @@ from sqlalchemy.exc import TimeoutError as DBPoolTimeoutError
 from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from llm_router.db import (
+from buncha_ai.db import (
     _POOL_OVERFLOW,
     _POOL_SIZE,
     _POOL_TIMEOUT_S,
@@ -99,7 +99,7 @@ def _body(resp: httpx.Response) -> dict:
 
 
 def test_exhausted_pool_answers_capacity_not_500(monkeypatch: pytest.MonkeyPatch) -> None:
-    from llm_router.main import app
+    from buncha_ai.main import app
 
     with TestClient(app) as client:
         _exhaust_the_pool(monkeypatch)
@@ -118,7 +118,7 @@ def test_exhausted_pool_answers_capacity_not_500(monkeypatch: pytest.MonkeyPatch
 
 def test_exhausted_pool_on_the_messages_door_is_overloaded(monkeypatch: pytest.MonkeyPatch) -> None:
     """The Messages door relays capacity as its own wire's 529 (`errors.py` status table)."""
-    from llm_router.main import app
+    from buncha_ai.main import app
 
     with TestClient(app) as client:
         _exhaust_the_pool(monkeypatch)
@@ -136,7 +136,7 @@ def test_exhausted_pool_on_the_admin_door_keeps_the_detail_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Admin API refusals are FastAPI's `{"detail": ...}`, never the OpenAI envelope."""
-    from llm_router.main import app
+    from buncha_ai.main import app
 
     with TestClient(app) as client:
         _exhaust_the_pool(monkeypatch)

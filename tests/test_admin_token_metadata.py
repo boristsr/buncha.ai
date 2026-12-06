@@ -13,9 +13,9 @@ from datetime import timedelta
 
 from fastapi.testclient import TestClient
 
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import AdminApiToken, utcnow
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import AdminApiToken, utcnow
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

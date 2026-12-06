@@ -51,8 +51,8 @@ import httpx
 import pytest
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import RouteVerdict
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import RouteVerdict
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 pytestmark = pytest.mark.slow
@@ -146,7 +146,7 @@ async def _seed_scores(fleet) -> dict[str, tuple[float, float]]:
     cannot answer this surface is out of the running **even when it is the best host on every other
     measure**. Drop the exclusion and the faster box takes the traffic; the mutation check says so.
     """
-    from llm_router.routing.metrics import metrics_registry
+    from buncha_ai.routing.metrics import metrics_registry
 
     metrics_registry.get(fleet.server_ids["absent"]).update(tps=400.0, latency_ms=60.0, ok=True)
     metrics_registry.get(fleet.server_ids["serves"]).update(tps=40.0, latency_ms=900.0, ok=True)

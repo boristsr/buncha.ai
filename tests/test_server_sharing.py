@@ -16,11 +16,11 @@ import re
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import KeyPriority, ProfileUser, Server, ServerModel, ServerUser, User
-from llm_router.proxy.eligibility import authorized_servers
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import KeyPriority, ProfileUser, Server, ServerModel, ServerUser, User
+from buncha_ai.proxy.eligibility import authorized_servers
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

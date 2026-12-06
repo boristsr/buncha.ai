@@ -18,13 +18,13 @@ import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import ClientKey, ConnectMode, KeyPriority, Server, ServerModel, User
-from llm_router.proxy.discovery import discover_server
-from llm_router.routing.metrics import metrics_registry
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import ClientKey, ConnectMode, KeyPriority, Server, ServerModel, User
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.routing.metrics import metrics_registry
 
 # Long set (#354): 14.8 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

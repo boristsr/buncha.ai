@@ -13,10 +13,10 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerModel, ServerStatus, ShareScope, User, utcnow
-from llm_router.security import hash_password
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server, ServerModel, ServerStatus, ShareScope, User, utcnow
+from buncha_ai.security import hash_password
 
 DEAD_ENGINE = "http://127.0.0.1:59996"
 

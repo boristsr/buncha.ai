@@ -24,9 +24,9 @@ from datetime import UTC, datetime
 import pytest
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import KeyPriority, RequestLog
-from llm_router.routing.log_writer import flush_logs, init_log_queue
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import KeyPriority, RequestLog
+from buncha_ai.routing.log_writer import flush_logs, init_log_queue
 
 
 async def _rows() -> list[RequestLog]:
@@ -117,6 +117,6 @@ async def test_every_column_the_model_has_can_be_written_by_a_queued_row():
 
 
 def _enqueue(row: dict) -> None:
-    from llm_router.routing.log_writer import enqueue_log
+    from buncha_ai.routing.log_writer import enqueue_log
 
     enqueue_log(row)

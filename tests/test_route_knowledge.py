@@ -39,9 +39,9 @@ from sqlmodel import select
 from structlog.testing import capture_logs
 
 import test_route_matrix as rm
-from llm_router.db import get_session_factory
-from llm_router.models import EngineType, RouteVerdict, Server
-from llm_router.proxy.engines import (
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import EngineType, RouteVerdict, Server
+from buncha_ai.proxy.engines import (
     KnownBand,
     RouteKnowledge,
     adapter_for,
@@ -51,8 +51,8 @@ from llm_router.proxy.engines import (
     routes_known_at,
     version_parts,
 )
-from llm_router.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
-from llm_router.proxy.route_matrix import (
+from buncha_ai.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
+from buncha_ai.proxy.route_matrix import (
     ROUTE_NAMES,
     ROUTES,
     SOURCE_KNOWN_BY_VERSION,
@@ -361,7 +361,7 @@ def test_a_fingerprint_the_table_answers_spends_no_route_request_at_all():
     async def _run():
         server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             with capture_logs() as events:
                 assert await discover_server(sid)
             document = json.loads(await rm._load(sid))
@@ -402,7 +402,7 @@ def test_a_fingerprint_the_table_cannot_settle_still_asks_everything_it_has_left
     async def _run():
         server, task, sid, calls = await rm._serve(_omlx_origin("0.7.3"))
         try:
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             with capture_logs() as events:
                 assert await discover_server(sid)
             document = json.loads(await rm._load(sid))
@@ -424,7 +424,7 @@ def test_refresh_models_asks_the_engine_every_surface_the_table_assumed():
     async def _run():
         server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             with capture_logs() as events:
                 assert await discover_server(sid, force_reprobe=True)
             assert _only_battery_traffic(calls) == _battery_asks(ROUTE_NAMES), calls
@@ -455,7 +455,7 @@ def test_the_engine_s_own_earlier_answer_survives_a_cycle_the_table_settles():
                     authenticated=False, probed_at=rm.PROBED,
                 ))
                 await session.commit()
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             assert await discover_server(sid)
             document = json.loads(await rm._load(sid))
             assert document["verdicts"]["images"] == SUPPORTED, "the origin's word outranks the table"
@@ -479,7 +479,7 @@ def test_an_ordinary_health_cycle_writes_no_verdict_of_its_own():
     async def _run():
         server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             assert await discover_server(sid)
             first = await rm._load(sid)
             calls.clear()
@@ -506,7 +506,7 @@ def test_a_shipped_verdict_removes_its_host_from_candidacy():
         server, task, sid, calls = await rm._serve(
             _omlx_origin("0.7.2"), engine_key="sk-engine-secret")
         try:
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             assert await discover_server(sid)
             raw = await rm._load(sid)
             assert stored_matrix(raw)["images"] == UNSUPPORTED
@@ -532,7 +532,7 @@ def test_a_shipped_verdict_is_read_as_shipped_by_every_downstream_reader():
     async def _run():
         server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             assert await discover_server(sid)
             raw = await rm._load(sid)
             assert json.loads(raw)["sources"] == dict.fromkeys(ROUTE_NAMES, SOURCE_KNOWN_BY_VERSION)

@@ -30,8 +30,8 @@ import sys
 import httpx
 import pytest
 
-from llm_router.main import app as router_app
-from llm_router.security_headers import required_headers
+from buncha_ai.main import app as router_app
+from buncha_ai.security_headers import required_headers
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
@@ -142,7 +142,7 @@ def test_an_envelope_that_prints_a_path_is_a_disclosure_at_any_status():
     bodies = (
         "Traceback (most recent call last):\n  main.py\n",
         'File "/app/router/main.py", line 42, in handler\n',
-        "/home/deploy/llm_router/data/llm_router.db",
+        "/home/deploy/buncha_ai/data/llm_router.db",
         "C:\\Users\\deploy\\data\\llm_router.db",
         # The database URL is the most valuable absolute path on this deployment, so it is verdicted as
         # a disclosure even though it is also a config value.

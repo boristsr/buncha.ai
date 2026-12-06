@@ -50,11 +50,11 @@ import asyncio
 
 import pytest
 
-from llm_router.db import get_session_factory
-from llm_router.models import PREWARM_LOAD, Server
-from llm_router.routing import warmth
-from llm_router.routing.prewarm import prewarm_once
-from llm_router.routing.scheduler import scheduler_registry
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import PREWARM_LOAD, Server
+from buncha_ai.routing import warmth
+from buncha_ai.routing.prewarm import prewarm_once
+from buncha_ai.routing.scheduler import scheduler_registry
 from sim_fleet import (
     EngineSpec,
     KeySpec,

@@ -398,7 +398,7 @@ def serve() -> None:
     """Start the server. This is what the console entry point does when no subcommand is given."""
     settings = get_settings()
     uvicorn.run(
-        "llm_router.main:app",
+        "buncha_ai.main:app",
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level.lower(),
@@ -407,7 +407,7 @@ def serve() -> None:
         # MAX_MESSAGE_BYTES today: a deployment started with `--ws-max-size 64MB`, or by any harness
         # that sets it, silently removed the documented cap, and the only thing left refusing an
         # oversized frame was the *peer's* own limit — the agent's `max_size` in
-        # `llm_agent/client.py:118`, which is not a boundary because a hand-written agent chooses its
+        # `buncha_ai_agent/client.py:118`, which is not a boundary because a hand-written agent chooses its
         # own framing. Naming the constant here makes the protocol the single source of the limit.
         ws_max_size=MAX_MESSAGE_BYTES,
         # #281: no `server: uvicorn` banner on any response. It is only a software-and-release
@@ -421,12 +421,12 @@ def serve() -> None:
 def run() -> None:
     """The console entry point: start the router, or run one packaged command (#287).
 
-    `packages/router/pyproject.toml` still points `llm-router` at this function, and no arguments means
-    the server, so the container's `CMD ["llm-router"]`, `docker-entrypoint.sh`'s `exec "$@"`, the compose
+    `packages/router/pyproject.toml` still points `buncha-ai` at this function, and no arguments means
+    the server, so the container's `CMD ["buncha-ai"]`, `docker-entrypoint.sh`'s `exec "$@"`, the compose
     healthcheck and every documented invocation behave exactly as they did before the dispatcher existed.
     The command modules are imported inside `dispatch`, so the server's start path pays nothing for them.
     """
-    from .cli import dispatch  # local: keeps `import llm_router.main` free of the CLI's imports
+    from .cli import dispatch  # local: keeps `import buncha_ai.main` free of the CLI's imports
 
     code = dispatch(sys.argv[1:])
     if code:

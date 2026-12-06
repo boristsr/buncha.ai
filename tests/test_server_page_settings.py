@@ -38,7 +38,7 @@ import re
 
 from fastapi.testclient import TestClient
 
-from llm_router.main import app
+from buncha_ai.main import app
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -172,8 +172,8 @@ def test_model_selection_renders_when_models_exist():
     async def _add_model() -> None:
         from sqlmodel import select
 
-        from llm_router.db import get_session_factory
-        from llm_router.models import ModelStatus, Server, ServerModel
+        from buncha_ai.db import get_session_factory
+        from buncha_ai.models import ModelStatus, Server, ServerModel
 
         factory = get_session_factory()
         async with factory() as session:

@@ -102,7 +102,7 @@ async def _seed_error_history(fleet, *, bad: int, ok: int) -> dict[str, tuple[in
     The counts are returned so the caller compares the restored window against what was put in,
     rather than against a figure the traffic happened to change underneath it.
     """
-    from llm_router.routing.metrics import metrics_registry
+    from buncha_ai.routing.metrics import metrics_registry
 
     for _ in range(bad):
         metrics_registry.get(fleet.server_ids["a"]).update(ok=False)
@@ -133,7 +133,7 @@ async def _seed_scores(fleet, *, slow_ms: float, fast_ms: float,
     it has a warm-tier reason not to (#103). The ruling under test is whether a measurement the
     router has is kept, so the measurement is put in place and the question is asked cleanly.
     """
-    from llm_router.routing.metrics import metrics_registry
+    from buncha_ai.routing.metrics import metrics_registry
 
     metrics_registry.get(fleet.server_ids["a"]).update(tps=slow_tps, latency_ms=slow_ms, ok=True)
     metrics_registry.get(fleet.server_ids["b"]).update(tps=fast_tps, latency_ms=fast_ms, ok=True)
@@ -146,7 +146,7 @@ async def _snapshot(fleet) -> dict[str, tuple[float | None, float | None]]:
     test to read; the registry is the thing scoring actually uses, and reading it is the point —
     SPEC-S1 is about whether *this* survives a restart.
     """
-    from llm_router.routing.metrics import metrics_registry
+    from buncha_ai.routing.metrics import metrics_registry
 
     out: dict[str, tuple[float | None, float | None]] = {}
     for name in ("a", "b"):
@@ -219,7 +219,7 @@ def _window(fleet, name: str) -> tuple[int, int]:
     registry is the thing `scoring.py` actually reads, and SPEC-S1 is about whether *that* survives
     a restart.
     """
-    from llm_router.routing.metrics import metrics_registry
+    from buncha_ai.routing.metrics import metrics_registry
 
     rt = metrics_registry.peek(fleet.server_ids[name])
     return rt.window_counts() if rt else (0, 0)

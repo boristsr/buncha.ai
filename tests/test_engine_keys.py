@@ -16,10 +16,10 @@ import pytest
 from cryptography.fernet import Fernet, InvalidToken
 from structlog.testing import capture_logs
 
-from llm_router.auth.serializers import csrf_serializer, flash_serializer, session_serializer
-from llm_router.auth.sessions import create_session_token, read_session_cookie
-from llm_router.config import Settings, get_settings
-from llm_router.engine_keys import (
+from buncha_ai.auth.serializers import csrf_serializer, flash_serializer, session_serializer
+from buncha_ai.auth.sessions import create_session_token, read_session_cookie
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.engine_keys import (
     EngineKeyUnreadable,
     accepted_keys,
     active_key_id,
@@ -28,10 +28,10 @@ from llm_router.engine_keys import (
     needs_reencrypt,
     stored_key_id,
 )
-from llm_router.main import log_secret_config
-from llm_router.models import ConnectMode, Server
-from llm_router.proxy.transport import build_client
-from llm_router.security import decrypt_secret, fernet_key, key_id, unwrap_key
+from buncha_ai.main import log_secret_config
+from buncha_ai.models import ConnectMode, Server
+from buncha_ai.proxy.transport import build_client
+from buncha_ai.security import decrypt_secret, fernet_key, key_id, unwrap_key
 
 SESSION = "session-secret-value"
 ENGINE = "engine-secret-value"
@@ -108,8 +108,8 @@ def test_the_two_secrets_are_separate_fields_and_never_printed():
 
 def test_neither_secret_is_runtime_editable():
     """Secrets stay env-only, like the Gotify token (#111): never a Setting row, never the API."""
-    from llm_router.settings_catalog import SETTING_LABELS
-    from llm_router.settings_runtime import RUNTIME_SETTINGS
+    from buncha_ai.settings_catalog import SETTING_LABELS
+    from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
     # `session_epoch` (#247) is on this list too: it is a boot-time sign-out lever, not a knob,
     # and the `Setting` table is the wrong place for it — reset_runtime_settings() deletes rows.

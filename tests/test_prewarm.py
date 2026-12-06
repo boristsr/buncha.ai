@@ -33,11 +33,11 @@ from datetime import timedelta
 import pytest
 from sqlmodel import select
 
-from llm_router import settings_catalog
-from llm_router.auth.tokens import hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.models import (
+from buncha_ai import settings_catalog
+from buncha_ai.auth.tokens import hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import (
     PREWARM_LOAD,
     ClientKey,
     ConnectMode,
@@ -49,12 +49,12 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.monitor import analytics
-from llm_router.routing import prewarm, warmth
-from llm_router.routing.log_writer import flush_logs, init_log_queue
-from llm_router.routing.pins import pin_table
-from llm_router.routing.scheduler import QueueEntry, scheduler_registry
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.monitor import analytics
+from buncha_ai.routing import prewarm, warmth
+from buncha_ai.routing.log_writer import flush_logs, init_log_queue
+from buncha_ai.routing.pins import pin_table
+from buncha_ai.routing.scheduler import QueueEntry, scheduler_registry
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 _seq = itertools.count(1)
 OWNER_ID = 100
@@ -291,7 +291,7 @@ def test_the_switch_is_off_in_the_shipped_default():
 
 
 def _settings_fields():
-    from llm_router.config import Settings
+    from buncha_ai.config import Settings
 
     return Settings.model_fields
 

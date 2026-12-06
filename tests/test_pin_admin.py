@@ -32,12 +32,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import ClientKey, ConnectionPin, ConnectMode, KeyPriority, Server, User
-from llm_router.routing.pins import PIN_PREVIEW_LIMIT, pin_table
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import ClientKey, ConnectionPin, ConnectMode, KeyPriority, Server, User
+from buncha_ai.routing.pins import PIN_PREVIEW_LIMIT, pin_table
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

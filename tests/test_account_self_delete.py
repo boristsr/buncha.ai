@@ -32,11 +32,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.config import Settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.config import Settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ACCOUNT_EDIT_KIND_DELETED,
     AccountEdit,
     ClientKey,
@@ -54,13 +54,13 @@ from llm_router.models import (
     account_edit_kind_label,
     utcnow,
 )
-from llm_router.notify import AccountDeleted, NotificationManager
-from llm_router.notify.manager import _EVENT_FLAGS
-from llm_router.proxy.eligibility import resolve_candidates_full
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.security import sha256_hex, verify_password
-from llm_router.settings_runtime import RUNTIME_SETTINGS
-from llm_router.tunnel.endpoint import _lookup_server
+from buncha_ai.notify import AccountDeleted, NotificationManager
+from buncha_ai.notify.manager import _EVENT_FLAGS
+from buncha_ai.proxy.eligibility import resolve_candidates_full
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.security import sha256_hex, verify_password
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.tunnel.endpoint import _lookup_server
 
 # Long set (#354): 7.4 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow
@@ -288,7 +288,7 @@ def notify_bus(monkeypatch):
 
     bus = NotificationManager()
     bus.register(Capture())  # type: ignore[arg-type]
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
 
     class Bus:
         events = captured
@@ -739,7 +739,7 @@ def test_the_documented_rules_match_the_code():
     assert "409" in admin_api
 
     profile = (
-        root / "packages" / "router" / "src" / "llm_router" / "templates" / "profile.html"
+        root / "packages" / "router" / "src" / "buncha_ai" / "templates" / "profile.html"
     ).read_text(encoding="utf-8")
     assert 'action="/profile/delete"' in profile
     assert "cannot be undone" in profile
@@ -754,7 +754,7 @@ def test_the_documented_rules_match_the_code():
     # which is the promise a privacy-facing sentence cannot break. Anchoring on the trans's own
     # argument keeps the guard asking the same question through any further copy work.
     signup = (
-        root / "packages" / "router" / "src" / "llm_router" / "templates" / "signup.html"
+        root / "packages" / "router" / "src" / "buncha_ai" / "templates" / "signup.html"
     ).read_text(encoding="utf-8")
     assert "consequence=erase_consequence" in signup
     assert "{{ consequence }}" in signup

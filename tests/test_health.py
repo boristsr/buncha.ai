@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from llm_router import models
-from llm_router.main import app
+from buncha_ai import models
+from buncha_ai.main import app
 
 EXPECTED_TABLES = {
     "user", "clientkey", "server", "serveruser", "servermodel", "requestlog",

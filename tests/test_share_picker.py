@@ -34,10 +34,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server, User
-from llm_router.security import hash_password
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server, User
+from buncha_ai.security import hash_password
 
 # Long set (#354): 7.5 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow

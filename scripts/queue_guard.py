@@ -86,9 +86,9 @@ from typing import Any
 
 from sqlmodel import select
 
-from llm_router.db import dispose_engine, get_session_factory
-from llm_router.models import KeyPriority, RequestLog, Server, Setting, User, utcnow
-from llm_router.routing.priority import ANONYMOUS_RANK, ladder_band, priority_rank
+from buncha_ai.db import dispose_engine, get_session_factory
+from buncha_ai.models import KeyPriority, RequestLog, Server, Setting, User, utcnow
+from buncha_ai.routing.priority import ANONYMOUS_RANK, ladder_band, priority_rank
 
 # Named windows use the same grammar as the analytics API and `thrash_report`, so a reader who
 # switches between the two is not translating.
@@ -2572,7 +2572,7 @@ async def _db_boot_boundaries(gap_s: float) -> list[float]:
     rows is exactly what an idle fleet looks like — so the admin-API path, which cannot see the table,
     falls back to the weaker read and says which it used.
     """
-    from llm_router.models import ServerMetrics
+    from buncha_ai.models import ServerMetrics
 
     factory = get_session_factory()
     async with factory() as session:

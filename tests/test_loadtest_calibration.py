@@ -38,7 +38,7 @@ import pytest
 from scripts.loadtest import calibration as cal
 from scripts.loadtest import sim_engine as sim
 
-from llm_router.monitor.analytics import SPEED_MIN_TEXT_TOKENS
+from buncha_ai.monitor.analytics import SPEED_MIN_TEXT_TOKENS
 
 
 def _row(**kw) -> dict:

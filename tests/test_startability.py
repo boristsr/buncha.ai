@@ -39,20 +39,20 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy.engine import make_url
 
-from llm_router import models
-from llm_router.config import get_settings
-from llm_router.models import ConnectMode, Server, ShareScope
-from llm_router.proxy.engine_state import LOADED, LOADING, NOT_LOADED
-from llm_router.routing import warmth
-from llm_router.routing.scheduler import QueueEntry, scheduler_registry
-from llm_router.routing.shared_backlog import (
+from buncha_ai import models
+from buncha_ai.config import get_settings
+from buncha_ai.models import ConnectMode, Server, ShareScope
+from buncha_ai.proxy.engine_state import LOADED, LOADING, NOT_LOADED
+from buncha_ai.routing import warmth
+from buncha_ai.routing.scheduler import QueueEntry, scheduler_registry
+from buncha_ai.routing.shared_backlog import (
     REASON_ORDER,
     VERDICT_IDLE_FILL,
     BacklogPick,
     BacklogShadow,
     decide,
 )
-from llm_router.routing.startability import (
+from buncha_ai.routing.startability import (
     START_HELD,
     START_LOADABLE,
     START_LOADING,
@@ -67,7 +67,7 @@ from llm_router.routing.startability import (
 
 ROUTING_DIR = pathlib.Path(
     pathlib.Path(__file__).resolve().parent.parent,
-    "packages", "router", "src", "llm_router", "routing",
+    "packages", "router", "src", "buncha_ai", "routing",
 )
 
 REVISION_FILE = pathlib.Path(

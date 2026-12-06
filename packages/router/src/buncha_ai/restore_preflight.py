@@ -398,7 +398,7 @@ def lines(report: PreflightReport) -> list[str]:
 
 
 def preflight(argv: list[str], out: IO[str] | None = None) -> int:
-    """`llm-router restore-preflight <backup.db>`: print the report, exit non-zero when it blocks.
+    """`buncha-ai restore-preflight <backup.db>`: print the report, exit non-zero when it blocks.
 
     Returns rather than raising so the dispatcher owns the process exit, and takes `out` so a test can read
     the lines without capturing stdio.

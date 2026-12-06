@@ -20,9 +20,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from llm_router import settings_catalog
-from llm_router.config import Settings
-from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from buncha_ai import settings_catalog
+from buncha_ai.config import Settings
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
 
 REPO = Path(__file__).resolve().parents[1]
 REFERENCE = REPO / "docs" / "settings.md"

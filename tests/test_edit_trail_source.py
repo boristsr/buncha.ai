@@ -27,11 +27,11 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.admin.server_authority import edit_history, record_edit
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.admin.server_authority import edit_history, record_edit
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     EDIT_SOURCE_CASCADE,
     EDIT_SOURCE_CONFIG_IMPORT,
     EDIT_SOURCE_CONFIG_RESTORE,
@@ -50,8 +50,8 @@ from llm_router.models import (
     User,
     edit_source_label,
 )
-from llm_router.notify.manager import NotificationManager
-from llm_router.security import hash_password
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -190,7 +190,7 @@ def _fresh_bus(monkeypatch) -> tuple[NotificationManager, Capture]:
     bus = NotificationManager()
     cap = Capture()
     bus.register(cap)
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
     return bus, cap
 
 
@@ -408,7 +408,7 @@ def test_every_surface_in_the_vocabulary_has_a_writer():
     a User and no notification to emit for nobody acting. It is censused against that write, so the
     kind cannot be added to the vocabulary without a writer any more than a surface can.
     """
-    root = pathlib.Path(__file__).resolve().parents[1] / "packages/router/src/llm_router/admin"
+    root = pathlib.Path(__file__).resolve().parents[1] / "packages/router/src/buncha_ai/admin"
     names = {
         "EDIT_SOURCE_REST": EDIT_SOURCE_REST,
         "EDIT_SOURCE_WEB": EDIT_SOURCE_WEB,
@@ -425,7 +425,7 @@ def test_every_surface_in_the_vocabulary_has_a_writer():
             written.update(value for name, value in names.items() if name in call)
     discovery = (
         pathlib.Path(__file__).resolve().parents[1]
-        / "packages/router/src/llm_router/proxy/discovery.py"
+        / "packages/router/src/buncha_ai/proxy/discovery.py"
     ).read_text()
     for call in _call_sites(discovery, marker="ServerEdit("):
         written.update(value for name, value in names.items() if name in call)

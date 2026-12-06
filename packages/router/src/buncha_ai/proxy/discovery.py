@@ -427,7 +427,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
         if need_fingerprint:
             # #139: fingerprint even when /v1/models refused — a router upstream answers 401
-            # here unless engine_api_key is one of its client keys, and the llm_router
+            # here unless engine_api_key is one of its client keys, and the buncha_ai
             # fingerprint is what names the misconfiguration instead of leaving the server
             # looking merely offline.
             engine_type, engine_version, router_signals = await fingerprint_engine(client, entries, probe)

@@ -42,9 +42,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from scripts import thrash_report as cli  # noqa: E402
 from sqlmodel import SQLModel  # noqa: E402
 
-from llm_router.db import get_engine, get_session_factory  # noqa: E402
-from llm_router.main import app  # noqa: E402
-from llm_router.models import (  # noqa: E402
+from buncha_ai.db import get_engine, get_session_factory  # noqa: E402
+from buncha_ai.main import app  # noqa: E402
+from buncha_ai.models import (  # noqa: E402
     ConnectMode,
     RequestLog,
     Server,
@@ -52,7 +52,7 @@ from llm_router.models import (  # noqa: E402
     User,
     utcnow,
 )
-from llm_router.monitor.thrash import (  # noqa: E402
+from buncha_ai.monitor.thrash import (  # noqa: E402
     EVIDENCE_CACHED,
     EVIDENCE_PREFIX,
     REGIME_NOT_SEEN,
@@ -60,13 +60,13 @@ from llm_router.monitor.thrash import (  # noqa: E402
     REGIME_UNMEASURED,
     thrash_report,
 )
-from llm_router.routing.residency import (  # noqa: E402
+from buncha_ai.routing.residency import (  # noqa: E402
     HOLD_DECLINED_CAPACITY,
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
 )
-from llm_router.routing.warm_wait import observe  # noqa: E402
-from llm_router.security import hash_password  # noqa: E402
+from buncha_ai.routing.warm_wait import observe  # noqa: E402
+from buncha_ai.security import hash_password  # noqa: E402
 
 DEAD_ENGINE = "http://127.0.0.1:59996"
 

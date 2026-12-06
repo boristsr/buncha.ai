@@ -30,12 +30,11 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
-from llm_agent.client import connect_and_run
-from llm_router.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -45,12 +44,13 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy import errors, router
-from llm_router.proxy.discovery import discover_server
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.metrics import metrics_registry
-from llm_router.routing.pins import pin_table
-from llm_router.tunnel.registry import registry
+from buncha_ai.proxy import errors, router
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.metrics import metrics_registry
+from buncha_ai.routing.pins import pin_table
+from buncha_ai.tunnel.registry import registry
+from buncha_ai_agent.client import connect_and_run
 
 # Long set (#354): 8.9 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

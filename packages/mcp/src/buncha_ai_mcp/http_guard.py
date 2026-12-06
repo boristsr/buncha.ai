@@ -59,7 +59,7 @@ _REFUSED = Response(
     "This MCP endpoint requires a bearer credential. Send 'Authorization: Bearer <token>' with the "
     f"value of {AUTH_TOKEN_ENV} from the server's environment.",
     status_code=401,
-    headers={"WWW-Authenticate": 'Bearer realm="llm-router-mcp"'},
+    headers={"WWW-Authenticate": 'Bearer realm="buncha-ai-mcp"'},
 )
 
 

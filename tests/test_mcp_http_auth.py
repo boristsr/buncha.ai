@@ -27,8 +27,8 @@ import httpx
 import uvicorn
 from mcp.server.mcpserver import MCPServer
 
-from llm_router_mcp.client import RouterClient
-from llm_router_mcp.http_guard import (
+from buncha_ai_mcp.client import RouterClient
+from buncha_ai_mcp.http_guard import (
     ALLOWED_HOSTS_ENV,
     AUTH_TOKEN_ENV,
     WILDCARD_HOSTS,
@@ -40,7 +40,7 @@ from llm_router_mcp.http_guard import (
     caller_token,
     transport_security,
 )
-from llm_router_mcp.server import build_server, main
+from buncha_ai_mcp.server import build_server, main
 
 CALLER_TOKEN = "mcp-caller-token-abc"
 AUTH = {"authorization": f"Bearer {CALLER_TOKEN}"}
@@ -113,7 +113,7 @@ async def test_an_unauthenticated_caller_never_reaches_the_mcp_app() -> None:
                                  base_url="http://testserver") as c:
         r = await c.post("/mcp", json=INITIALIZE)
     assert r.status_code == 401
-    assert r.headers["www-authenticate"] == 'Bearer realm="llm-router-mcp"'
+    assert r.headers["www-authenticate"] == 'Bearer realm="buncha-ai-mcp"'
     assert AUTH_TOKEN_ENV in r.text
     assert entered == [], "the refusal must happen before the tool layer, not inside it"
 

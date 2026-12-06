@@ -25,10 +25,10 @@ import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import SQLModel
 
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -39,9 +39,9 @@ from llm_router.models import (
     VirtualProfile,
     VirtualStrategy,
 )
-from llm_router.proxy.eligibility import _profile_candidates
-from llm_router.routing.last_used import LastUsedRegistry, last_used_registry
-from llm_router.security import hash_password
+from buncha_ai.proxy.eligibility import _profile_candidates
+from buncha_ai.routing.last_used import LastUsedRegistry, last_used_registry
+from buncha_ai.security import hash_password
 
 
 async def _ensure_tables() -> None:
@@ -230,7 +230,7 @@ def test_proxy_records_signal_and_biases_profile_selection():
                 ])
                 await s.commit()
 
-            from llm_router.proxy.discovery import discover_server
+            from buncha_ai.proxy.discovery import discover_server
             await discover_server(server_id)
             assert await _wait_models(server_id, 2)
 

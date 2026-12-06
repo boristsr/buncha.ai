@@ -19,12 +19,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
-from llm_router.admin.servers import refresh_server
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerModel, ShareScope, User
-from llm_router.proxy.discovery import discover_server
-from llm_router.security import hash_password
+from buncha_ai.admin.servers import refresh_server
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server, ServerModel, ShareScope, User
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.security import hash_password
 
 DEAD_ENGINE = "http://127.0.0.1:59997"
 

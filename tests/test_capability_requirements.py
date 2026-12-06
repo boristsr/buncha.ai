@@ -17,8 +17,8 @@ pin the two things that make the answer trustworthy enough to gate routing on:
 """
 from __future__ import annotations
 
-from llm_router.proxy.protocols import ANTHROPIC, OPENAI
-from llm_router.proxy.requirements import Requirements, requirements_for
+from buncha_ai.proxy.protocols import ANTHROPIC, OPENAI
+from buncha_ai.proxy.requirements import Requirements, requirements_for
 
 
 def flags(protocol: str, path: str, payload: dict | None) -> set[str]:
@@ -207,7 +207,7 @@ def test_the_block_vocabularies_are_name_tuples_not_strings():
     string is a substring test — an empty ``type`` (every plain text part) would then match, and a
     text-only chat request would demand audio and exclude the fleet's image models.
     """
-    from llm_router.proxy import requirements as r
+    from buncha_ai.proxy import requirements as r
 
     for names in (r._OPENAI_IMAGE_TYPES, r._OPENAI_AUDIO_TYPES,
                   r._ANTHROPIC_IMAGE_TYPES, r._ANTHROPIC_AUDIO_TYPES):
@@ -224,14 +224,14 @@ def test_the_path_families_agree_with_the_endpoint_table():
     If a route is added or renamed in the endpoint table and this module's families drift, this
     test fails: a request would then be gated on rules nobody applied, or applied to nothing.
     """
-    from llm_router.proxy.requirements import (
+    from buncha_ai.proxy.requirements import (
         _AUDIO_PATHS,
         _CHAT_PATHS,
         _IMAGE_INPUT_PATHS,
         _MESSAGES_PATHS,
         _RESPONSES_PATHS,
     )
-    from llm_router.proxy.router import _ENDPOINTS
+    from buncha_ai.proxy.router import _ENDPOINTS
 
     mounted = set(_ENDPOINTS)
     for family in (_CHAT_PATHS, _RESPONSES_PATHS, _MESSAGES_PATHS, _AUDIO_PATHS, _IMAGE_INPUT_PATHS):

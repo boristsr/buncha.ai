@@ -23,18 +23,17 @@ from sqlmodel import select
 from structlog.testing import capture_logs
 from websockets.asyncio.client import connect
 
-from llm_agent.client import connect_and_run
-from llm_router.auth.tokens import (
+from buncha_ai.auth.tokens import (
     generate_admin_token,
     generate_client_key,
     generate_tunnel_token,
     hash_token,
 )
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.logging_config import get_logger
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.logging_config import get_logger
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     CLIENT_CANCELLED,
     AdminApiToken,
     ClientKey,
@@ -47,14 +46,15 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy.body_limit import ANSWER_TOO_LARGE, AnswerBufferOverflow
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.scheduler import scheduler_registry
-from llm_router.security import hash_password
-from llm_router.tunnel import endpoint
-from llm_router.tunnel.protocol import b64d, b64e
-from llm_router.tunnel.registry import TunnelConnection, registry
-from llm_router.tunnel.transport import TunnelTransport, _TunnelByteStream
+from buncha_ai.proxy.body_limit import ANSWER_TOO_LARGE, AnswerBufferOverflow
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.scheduler import scheduler_registry
+from buncha_ai.security import hash_password
+from buncha_ai.tunnel import endpoint
+from buncha_ai.tunnel.protocol import b64d, b64e
+from buncha_ai.tunnel.registry import TunnelConnection, registry
+from buncha_ai.tunnel.transport import TunnelTransport, _TunnelByteStream
+from buncha_ai_agent.client import connect_and_run
 
 # Long set (#354): 6.8 s measured — each test pays real argon2 hashes and waits on real router timers.
 pytestmark = pytest.mark.slow
@@ -286,8 +286,8 @@ def test_the_router_sets_the_tunnel_frame_cap_on_its_own_server(monkeypatch) -> 
     is not a boundary, since a hand-written agent chooses its own framing. Asserting the kwarg is
     what keeps that from drifting back: the value must come from the protocol module.
     """
-    from llm_router import main as main_module
-    from llm_router.tunnel.protocol import MAX_MESSAGE_BYTES
+    from buncha_ai import main as main_module
+    from buncha_ai.tunnel.protocol import MAX_MESSAGE_BYTES
 
     captured: dict = {}
 
@@ -302,14 +302,14 @@ def test_the_router_sets_the_tunnel_frame_cap_on_its_own_server(monkeypatch) -> 
     main_module.serve()
 
     assert captured["ws_max_size"] == MAX_MESSAGE_BYTES == 16 * 1024 * 1024
-    assert captured["target"] == "llm_router.main:app"
+    assert captured["target"] == "buncha_ai.main:app"
 
 
 # --------------------------------------------------------------------------- error frames (#263)
 class _FakeWs:
     """A tunnel peer that feeds `_receive_loop` queued frames and records what it sends back.
 
-    The integration tests above drive `llm_agent.client.connect_and_run`, which only ever behaves:
+    The integration tests above drive `buncha_ai_agent.client.connect_and_run`, which only ever behaves:
     it answers every `req` with `res`/`res_data`, so it cannot produce the mis-shaped `error` frames
     this ticket is about. A hand-written agent can, and did during #106's pass.
     """
@@ -439,7 +439,7 @@ async def _send_response(ws, rid: int, status: int, headers: dict[str, str], pay
 class _FakeAgent:
     """A tunnel peer that answers `req` frames however the test tells it to.
 
-    `llm_agent.client.connect_and_run` only ever answers, so it cannot produce the failures these
+    `buncha_ai_agent.client.connect_and_run` only ever answers, so it cannot produce the failures these
     tests need; a hand-written agent can, and did during #106's pass. Discovery always gets a real
     model list, so the server is genuinely routable when the failure is issued — which is the point
     of #264: the row says the server works while it is burning the capacity it advertises.

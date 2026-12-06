@@ -62,7 +62,7 @@ and reviewing it again should not re-file the ticket. Three reasons:
   with no agent restart. Giving the agent its own `ENGINE_API_KEY` would move rotation to a restart on
   every inference host and split one credential's authority across two places.
 
-The agent does not persist or log it: `llm_agent/client.py` drops hop-by-hop headers and the only log
+The agent does not persist or log it: `buncha_ai_agent/client.py` drops hop-by-hop headers and the only log
 on that path, `proxy_error`, records the exception text rather than the headers. What this design does
 *not* cover is a tunnel whose own link is plaintext — see `BUNCHA_AI_PUBLIC_URL` in
 `docs/deployment.md`, which is what makes generated agent commands `wss://`, and #284 for warning about
@@ -837,7 +837,7 @@ off, so a guard that is refusing traffic cannot be made to stop saying so. It is
 the Users page: sign-in failures are listed per username because an admin can clear them, while refusing
 to say which addresses were turned away keeps the panel from becoming a map of who got through.
 
-**The MCP port is a third surface and now has its own credential (#272).** `llm-router-mcp` presents
+**The MCP port is a third surface and now has its own credential (#272).** `buncha-ai-mcp` presents
 `BUNCHA_AI_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
 *it*, while its tools are admin-API calls and `create_server` / `regenerate_token` return shown-once
 tunnel tokens — so any local process (and anyone reaching a `0.0.0.0` bind) could register a tunnel
@@ -1431,7 +1431,7 @@ lines about a page that controls the fleet. #105's review found no XSS sink (aut
 is exactly when such a control has to exist: the page that would need it is a cookie-authenticated admin
 page, and #276 shows a stolen `lr_session` already survives a password change.
 
-* **One list, one place.** `llm_router/security_headers.py` owns the header set and the policy, and the
+* **One list, one place.** `buncha_ai/security_headers.py` owns the header set and the policy, and the
   load tool's `secprobe` imports that same list (#195's rule), so a header the app must send is the
   header a live run demands. It is added by a pure-ASGI middleware mounted outermost — pages, `/v1`, the
   admin REST API, `/static`, the docs pages, the health endpoints and the error envelope are all
@@ -1450,7 +1450,7 @@ page, and #276 shows a stolen `lr_session` already survives a password change.
   assets are cacheable and describe nothing. #482 then states how long the cacheable ones may be kept: the
   vendored font faces (`/static/fonts`, a megabyte of bytes) leave with `max-age=31536000, immutable`, and
   the stylesheet and scripts leave with no caching instruction at all, so they revalidate and an upgrade
-  cannot strand a panel on old styles. `llm_router/static_assets.py` owns that split.
+  cannot strand a panel on old styles. `buncha_ai/static_assets.py` owns that split.
 * **`server: uvicorn` is removed at the server**, not the app: `serve()` passes `server_header=False`. It
   is only a version banner, but it is the one header that names which software and release to go hunting
   for. The access log is not turned off as a side effect (#269's operational log is the reason that

@@ -15,21 +15,21 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 from structlog.testing import capture_logs
 
-from llm_router import db as db_module
-from llm_router import main, models
-from llm_router.auth.keys import clear_key_cache
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.bootstrap import bootstrap_admin
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.logging_config import REDACTED, configure_logging, redact_headers, redact_url
-from llm_router.main import app
-from llm_router.models import ClientKey, ConnectMode, KeyPriority, Server, ShareScope, User
-from llm_router.proxy import ratelimit
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.proxy.ssrf import validate_engine_url
-from llm_router.security import hash_password, sha256_hex
+from buncha_ai import db as db_module
+from buncha_ai import main, models
+from buncha_ai.auth.keys import clear_key_cache
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.bootstrap import bootstrap_admin
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.logging_config import REDACTED, configure_logging, redact_headers, redact_url
+from buncha_ai.main import app
+from buncha_ai.models import ClientKey, ConnectMode, KeyPriority, Server, ShareScope, User
+from buncha_ai.proxy import ratelimit
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.ssrf import validate_engine_url
+from buncha_ai.security import hash_password, sha256_hex
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -818,7 +818,7 @@ def test_readyz_reports_draining_while_healthz_stays_ok():
 
 # --------------------------------------------------------------------------- password hashing via pwdlib (#41)
 def test_password_hash_roundtrip_and_rehash_policy():
-    from llm_router.security import hash_password, needs_rehash, verify_password
+    from buncha_ai.security import hash_password, needs_rehash, verify_password
 
     h = hash_password("correct horse battery")
     assert h.startswith("$argon2id$")  # argon2id, unchanged format
@@ -842,7 +842,7 @@ def test_existing_argon2_cffi_hashes_stay_valid_after_the_swap():
     swap verify unchanged and need no rehash — no data migration is required."""
     from argon2 import PasswordHasher
 
-    from llm_router.security import needs_rehash, verify_password
+    from buncha_ai.security import needs_rehash, verify_password
 
     legacy = PasswordHasher(
         time_cost=3, memory_cost=65_536, parallelism=4, hash_len=32
@@ -950,7 +950,7 @@ def test_password_primitives_do_not_stall_the_event_loop(monkeypatch, call_name,
     The blocker stands in for argon2 so the test measures the *placement* of the work rather than its
     cost: if the primitive were still called directly, the ticker below would not turn while it ran.
     """
-    from llm_router import security
+    from buncha_ai import security
 
     def blocker(*_args):
         time.sleep(0.25)
@@ -991,7 +991,7 @@ def test_password_work_is_capped_at_three_concurrent(monkeypatch):
     concurrency makes every sign-in slower, the operator's included. Capping at three keeps a single
     login cheap while a wrong-password flood is in progress.
     """
-    from llm_router import security
+    from buncha_ai import security
 
     running = 0
     peak = 0

@@ -1,7 +1,7 @@
 """Authoring-time tooling for the UI message catalogs (#353).
 
 Nothing in here runs inside the router. Extraction, the merge and the catalog author all produce the
-committed `.po` files; a browser reads those catalogs through `llm_router.i18n` and knows nothing about
+committed `.po` files; a browser reads those catalogs through `buncha_ai.i18n` and knows nothing about
 how they were made. That separation is the point of the ticket: Pirate is a catalog like any other
 locale, so the machinery Chinese will use is the machinery Pirate exercises.
 

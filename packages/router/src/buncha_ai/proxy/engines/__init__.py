@@ -2,7 +2,7 @@
 
 Contract and registry queries live in ``base``; each engine family is one module in this
 package and self-registers on import. Importing this package pulls in every bundled family,
-so ``import llm_router.proxy.engines`` (through any of the chain modules) is what populates
+so ``import buncha_ai.proxy.engines`` (through any of the chain modules) is what populates
 the registry. Adding a family means adding a module here and listing it below — the core
 loops in engine_fingerprint / engine_enrich / engine_state are never edited.
 """

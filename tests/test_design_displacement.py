@@ -51,24 +51,24 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateTable
 from sqlmodel import select
 
-from llm_router import settings_catalog
-from llm_router.auth.keys import anonymous_principal
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.models import RequestLog, utcnow
-from llm_router.monitor import analytics
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.proxy.router import _displacement_fields, _record_refusal
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.priority import ladder_band
-from llm_router.routing.scheduler import (
+from buncha_ai import settings_catalog
+from buncha_ai.auth.keys import anonymous_principal
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import RequestLog, utcnow
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.router import _displacement_fields, _record_refusal
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.priority import ladder_band
+from buncha_ai.routing.scheduler import (
     QueueDisplacement,
     QueueRefusal,
     ResidencyStand,
     acquire_slot,
     scheduler_registry,
 )
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 from sim_fleet import (
     admin_id,
     bare_server,

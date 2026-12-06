@@ -29,15 +29,15 @@ from datetime import timedelta
 import pytest
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import KeyPriority, ServerMetrics
-from llm_router.routing import metrics as metrics_mod
-from llm_router.routing.metrics import (
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import KeyPriority, ServerMetrics
+from buncha_ai.routing import metrics as metrics_mod
+from buncha_ai.routing.metrics import (
     load_scores_from_db,
     metrics_registry,
     snapshot_to_db,
 )
-from llm_router.routing.scoring import rank_candidates
+from buncha_ai.routing.scoring import rank_candidates
 from sim_fleet import admin_id, bare_server
 
 ERROR_WINDOW_S = metrics_mod._ERROR_WINDOW_S
@@ -108,7 +108,7 @@ async def _restart(*, server_ids: list[int], age_s: float = 0.0) -> None:
     """
     await snapshot_to_db()
     if age_s:
-        from llm_router.models import Server
+        from buncha_ai.models import Server
 
         factory = get_session_factory()
         async with factory() as session:
@@ -312,7 +312,7 @@ def _pair(server_id: int):
     score's final tie-break is by id, so if the error window is lost, the traffic falls through to
     exactly the box it should be avoiding.
     """
-    from llm_router.models import ConnectMode, ModelStatus, Server, ServerModel
+    from buncha_ai.models import ConnectMode, ModelStatus, Server, ServerModel
 
     server = Server(
         id=server_id, owner_id=1, name=f"pair-{server_id}", connect_mode=ConnectMode.direct,

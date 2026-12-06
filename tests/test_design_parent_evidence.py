@@ -35,9 +35,9 @@ from __future__ import annotations
 
 import pytest
 
-from llm_router.db import get_session_factory
-from llm_router.models import RequestLog, ResponseState
-from llm_router.routing.conversation import (
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import RequestLog, ResponseState
+from buncha_ai.routing.conversation import (
     PARENT_VERDICTS,
     ConvIdentity,
     ParentEvidence,

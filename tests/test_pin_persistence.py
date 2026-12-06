@@ -27,11 +27,11 @@ import pytest
 from sqlmodel import select
 from structlog.testing import capture_logs
 
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.db import get_session_factory
-from llm_router.models import ClientKey, ConnectionPin, ConnectMode, KeyPriority, Server, User
-from llm_router.routing.log_writer import flush_pins
-from llm_router.routing.pins import PinTable, pin_table
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ClientKey, ConnectionPin, ConnectMode, KeyPriority, Server, User
+from buncha_ai.routing.log_writer import flush_pins
+from buncha_ai.routing.pins import PinTable, pin_table
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 

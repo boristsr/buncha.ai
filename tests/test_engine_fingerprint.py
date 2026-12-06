@@ -16,9 +16,9 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from sqlmodel import SQLModel, select
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.models import ConnectMode, EngineType, Server, ShareScope, User
-from llm_router.proxy.discovery import discover_server
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.models import ConnectMode, EngineType, Server, ShareScope, User
+from buncha_ai.proxy.discovery import discover_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -327,8 +327,8 @@ def test_fingerprint_is_cached_and_exposed_on_the_api():
     """
     from fastapi.testclient import TestClient
 
-    from llm_router.main import app
-    from llm_router.security import hash_password
+    from buncha_ai.main import app
+    from buncha_ai.security import hash_password
 
     # A self-contained admin: bootstrap_admin only seeds the default admin when the user table
     # is empty, and the unit tests above have already created owner users.

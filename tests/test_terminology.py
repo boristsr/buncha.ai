@@ -28,11 +28,11 @@ from scripts.locale import author, briefs, page_gaps
 from scripts.locale import extract as extract_mod
 from scripts.locale.terminology import TERMINOLOGY, _alts, _bare, glossary_block, parse
 
-from llm_router import i18n
+from buncha_ai import i18n
 
 REPO = Path(__file__).resolve().parents[1]
-TEMPLATES = REPO / "packages" / "router" / "src" / "llm_router" / "templates"
-LOCALES_DIR = REPO / "packages" / "router" / "src" / "llm_router" / "locale"
+TEMPLATES = REPO / "packages" / "router" / "src" / "buncha_ai" / "templates"
+LOCALES_DIR = REPO / "packages" / "router" / "src" / "buncha_ai" / "locale"
 
 # Rulings written for ids #537 has to create first: today they are rendered from Python or from bare
 # template text, so there is no message id to answer. The last test in this file asserts they are *still*
@@ -682,7 +682,7 @@ def test_a_brief_enforces_every_word_its_guide_keeps_latin() -> None:
 def test_the_guide_names_the_plural_ruling_it_describes() -> None:
     """#533 decision 1 is written down where the tooling will be changed by it.
 
-    The guide says `zh-Hans` declares `nplurals=1`; `scripts/locale/sync.py` and `llm_router.i18n` still
+    The guide says `zh-Hans` declares `nplurals=1`; `scripts/locale/sync.py` and `buncha_ai.i18n` still
     assume two forms. A reader who only ever reaches the guide must learn that a locale may rule one form,
     or they will read the tooling's behaviour as the rule.
     """

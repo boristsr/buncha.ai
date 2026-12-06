@@ -58,13 +58,13 @@ from sqlalchemy import Column, Integer, MetaData, String, Table, inspect
 from sqlalchemy.schema import CreateTable
 from sqlmodel import select
 
-from llm_router.auth.keys import authenticate_client_key
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import ClientKey, User
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.routing.scheduler import (
+from buncha_ai.auth.keys import authenticate_client_key
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ClientKey, User
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.routing.scheduler import (
     acquire_slot,
     key_waiting_bound,
     scheduler_registry,

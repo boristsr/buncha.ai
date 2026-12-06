@@ -34,8 +34,8 @@ from .state import Marker, classify, marker_above, normalise, note_above, state_
 # What `scan` looks at when told nothing: every place the repo keeps copy an operator or a reader sees.
 # `docs/` and `README.md` are here because they are read by other people and go stale; the catalog module
 # is here because it is the largest corpus and the one nobody could previously reach.
-_TEMPLATES = "packages/router/src/llm_router/templates"
-CATALOG_PATH = "packages/router/src/llm_router/settings_catalog.py"
+_TEMPLATES = "packages/router/src/buncha_ai/templates"
+CATALOG_PATH = "packages/router/src/buncha_ai/settings_catalog.py"
 _SOURCES = (_TEMPLATES, "docs", "README.md", CATALOG_PATH)
 
 # `--kind` accepts both vocabularies. A template kind and a catalog kind never name the same thing, which

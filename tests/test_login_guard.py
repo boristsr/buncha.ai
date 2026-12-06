@@ -18,16 +18,16 @@ import pytest
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
-from llm_router import security
-from llm_router.admin import login_guard as guard
-from llm_router.admin import web
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.notify import LoginStorm
-from llm_router.notify.manager import NotificationManager
-from llm_router.security import hash_password
+from buncha_ai import security
+from buncha_ai.admin import login_guard as guard
+from buncha_ai.admin import web
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.notify import LoginStorm
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.security import hash_password
 
 # Long set (#354): 13.4 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow
@@ -102,7 +102,7 @@ def _fresh_bus(monkeypatch) -> tuple[NotificationManager, Capture]:
     manager = NotificationManager()
     cap = Capture()
     manager.register(cap)
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", manager)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", manager)
     return manager, cap
 
 
@@ -133,8 +133,8 @@ def test_the_guard_ships_on_in_both_halves():
 
 def test_the_guard_knobs_are_runtime_editable():
     """Tightening during an incident must not need a restart."""
-    from llm_router.settings_catalog import SETTING_LABELS
-    from llm_router.settings_runtime import RUNTIME_SETTINGS
+    from buncha_ai.settings_catalog import SETTING_LABELS
+    from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
     for key in ("login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
                 "login_ip_limit_per_min", "notify_login_storm_enabled"):
@@ -335,8 +335,8 @@ def test_the_storm_event_is_gated_by_its_own_setting(monkeypatch):
 
 def test_the_storm_event_satisfies_the_catalog_contract_and_logs_its_line():
     """Every catalog entry must render through the built-in provider without raising (#110)."""
-    from llm_router.notify import NotifyEvent
-    from llm_router.notify.providers import LogProvider
+    from buncha_ai.notify import NotifyEvent
+    from buncha_ai.notify.providers import LogProvider
 
     event = LoginStorm(username="operator", failures=12, window_s=900)
     assert isinstance(event, NotifyEvent)  # the structural contract providers code against
@@ -655,9 +655,9 @@ def test_clearing_every_username_reports_how_many_were_cleared():
 
 def test_the_clear_route_is_admin_only():
     """A normal user must not be able to erase evidence of a run against their own account."""
-    from llm_router.db import get_session_factory
-    from llm_router.models import User
-    from llm_router.security import hash_password
+    from buncha_ai.db import get_session_factory
+    from buncha_ai.models import User
+    from buncha_ai.security import hash_password
 
     async def _seed() -> None:
         factory = get_session_factory()

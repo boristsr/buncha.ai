@@ -28,15 +28,15 @@ import time
 import uuid
 
 import test_warm_guard as wg  # the harness, reused rather than copied
-from llm_router import settings_catalog
-from llm_router.auth.keys import anonymous_principal
-from llm_router.config import get_settings
-from llm_router.models import ConnectMode, Server, ShareScope
-from llm_router.proxy.engines.base import LOADED
-from llm_router.proxy.router import _record_refusal
-from llm_router.routing import lease, warmth
-from llm_router.routing.scheduler import QueueEntry, scheduler_registry
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai import settings_catalog
+from buncha_ai.auth.keys import anonymous_principal
+from buncha_ai.config import get_settings
+from buncha_ai.models import ConnectMode, Server, ShareScope
+from buncha_ai.proxy.engines.base import LOADED
+from buncha_ai.proxy.router import _record_refusal
+from buncha_ai.routing import lease, warmth
+from buncha_ai.routing.scheduler import QueueEntry, scheduler_registry
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 _seq = itertools.count(1)
 

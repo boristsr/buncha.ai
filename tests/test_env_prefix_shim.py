@@ -18,14 +18,14 @@ from pathlib import Path
 import pytest
 from structlog.testing import capture_logs
 
-from llm_router.config import (
+from buncha_ai.config import (
     ENV_PREFIX,
     LEGACY_ENV_PREFIX,
     RetiredEnvName,
     Settings,
     retired_env_names,
 )
-from llm_router.main import log_env_prefix_retired
+from buncha_ai.main import log_env_prefix_retired
 
 REPO = Path(__file__).resolve().parents[1]
 LIVE = "BUNCHA_AI_"
@@ -70,7 +70,7 @@ def test_the_retired_prefix_is_hard_coded_in_the_shim_alone():
             if RETIRED in path.read_text(encoding="utf-8"):
                 offenders.append(path)
     allowed = {
-        REPO / "packages/router/src/llm_router/config.py",  # LEGACY_ENV_PREFIX, the two sources, the report
+        REPO / "packages/router/src/buncha_ai/config.py",  # LEGACY_ENV_PREFIX, the two sources, the report
         Path(__file__).resolve(),  # this file, which has to name the old spelling to test it
     }
     assert set(offenders) == allowed, offenders
@@ -84,7 +84,7 @@ def test_no_interface_surface_names_the_retired_prefix():
     mechanical form of the rule #579 was scoped with: docs never present the retired names as supported.
     """
     surfaces = [
-        *(REPO / "packages/router/src/llm_router/templates").rglob("*.html"),
+        *(REPO / "packages/router/src/buncha_ai/templates").rglob("*.html"),
         *sorted((REPO / "docs").rglob("*.md")),
         REPO / "README.md",
         REPO / "AGENTS.md",
@@ -262,7 +262,7 @@ def test_no_live_catalog_line_names_the_retired_prefix():
     this reads the live lines only, which is exactly what a page puts in front of an operator.
     """
     for locale in ("en", "pir", "zh-Hans"):
-        catalog = REPO / "packages/router/src/llm_router/locale" / locale / "messages.po"
+        catalog = REPO / "packages/router/src/buncha_ai/locale" / locale / "messages.po"
         for line_number, line in enumerate(catalog.read_text(encoding="utf-8").splitlines(), start=1):
             if line.startswith("#"):
                 continue

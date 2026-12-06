@@ -20,11 +20,10 @@ import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
-from llm_agent.client import connect_and_run
-from llm_router.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
-from llm_router.db import get_session_factory, session_scope
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
+from buncha_ai.db import get_session_factory, session_scope
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -33,8 +32,9 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy.discovery import discover_server
-from llm_router.tunnel.registry import registry
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.tunnel.registry import registry
+from buncha_ai_agent.client import connect_and_run
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 

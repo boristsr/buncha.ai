@@ -26,9 +26,9 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerModel, ServerUser, ShareScope, User, utcnow
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server, ServerModel, ServerUser, ShareScope, User, utcnow
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

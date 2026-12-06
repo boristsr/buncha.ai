@@ -18,20 +18,20 @@ from sqlalchemy import delete
 from sqlmodel import select
 from structlog.testing import capture_logs
 
-from llm_router import bootstrap as bootstrap_module
-from llm_router.account_rules import (
+from buncha_ai import bootstrap as bootstrap_module
+from buncha_ai.account_rules import (
     PASSWORD_TOO_SHORT,
     USERNAME_TOO_SHORT,
     username_error,
     validate_username_password,
 )
-from llm_router.bootstrap import BootstrapConfigError, bootstrap_admin
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.names import MIN_USERNAME_LEN, SLUG_HINT
-from llm_router.security import MIN_PASSWORD_LEN, hash_password
+from buncha_ai.bootstrap import BootstrapConfigError, bootstrap_admin
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.names import MIN_USERNAME_LEN, SLUG_HINT
+from buncha_ai.security import MIN_PASSWORD_LEN, hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

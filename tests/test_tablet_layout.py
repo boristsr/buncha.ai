@@ -28,11 +28,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import RequestLog, Server, User, utcnow
-from llm_router.security import hash_password
+from buncha_ai import models
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import RequestLog, Server, User, utcnow
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -465,7 +465,7 @@ def test_the_legend_names_the_control_and_what_it_holds():
 def test_the_definitions_are_written_once_for_header_and_expansion():
     """The prose a tablet reader reads is the prose a desktop reader hovers: the same macro in both
     places, so a rewording cannot land on one of the two and leave the other stale."""
-    source = (Path(__file__).resolve().parents[1] / "packages/router/src/llm_router/templates"
+    source = (Path(__file__).resolve().parents[1] / "packages/router/src/buncha_ai/templates"
               / "_server_stats.html").read_text(encoding="utf-8")
     for macro in ("help_tokens", "help_latency_avg", "help_ewma_timing", "help_ewma_speed",
                   "help_pin_warm", "label_tokens", "label_latency_avg", "label_ewma_timing",

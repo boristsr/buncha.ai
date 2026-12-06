@@ -46,12 +46,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -61,13 +61,13 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.routing.log_writer import flush_logs
-from llm_router.security import hash_password
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.security import hash_password
 
 if TYPE_CHECKING:
     # Only ever a name in an annotation here: `park_waiter` imports the scheduler lazily, and the
     # queue's machinery must not be pulled in by a test module that only wants an engine stub.
-    from llm_router.routing.scheduler import ResidencyStand
+    from buncha_ai.routing.scheduler import ResidencyStand
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -141,7 +141,7 @@ async def wait_until(check: Callable[[], bool], *, timeout: float = 10.0,  # noq
 
 async def wait_scheduler(server_id: int, check: Callable[[Any], bool], **kw) -> None:
     """`wait_until` over a machine's live scheduler, tolerating one that does not exist yet."""
-    from llm_router.routing.scheduler import scheduler_registry
+    from buncha_ai.routing.scheduler import scheduler_registry
 
     def _read() -> bool:
         sched = scheduler_registry.peek(server_id)
@@ -798,8 +798,8 @@ class SimFleet:
         it meant to measure. Use this beside `bring_down` when the test is about what the router
         *chooses* once it knows a box is gone — SPEC-C1's re-home is that decision.
         """
-        from llm_router.models import ServerStatus
-        from llm_router.proxy.discovery import set_server_status
+        from buncha_ai.models import ServerStatus
+        from buncha_ai.proxy.discovery import set_server_status
         await set_server_status(self.server_ids[server_name], ServerStatus.degraded)
 
     async def restart_metrics(self) -> None:
@@ -815,16 +815,16 @@ class SimFleet:
         the sim a crash, not a deploy — and a pin or a score that the process would have written is
         exactly the state the test is asking whether the router keeps.
         """
-        from llm_router.routing.conversation import conversation_registry
-        from llm_router.routing.last_used import last_used_registry
-        from llm_router.routing.log_writer import flush_pins
-        from llm_router.routing.metrics import (
+        from buncha_ai.routing.conversation import conversation_registry
+        from buncha_ai.routing.last_used import last_used_registry
+        from buncha_ai.routing.log_writer import flush_pins
+        from buncha_ai.routing.metrics import (
             load_scores_from_db,
             metrics_registry,
             snapshot_to_db,
         )
-        from llm_router.routing.pins import pin_table
-        from llm_router.routing.scheduler import scheduler_registry
+        from buncha_ai.routing.pins import pin_table
+        from buncha_ai.routing.scheduler import scheduler_registry
 
         await snapshot_to_db()
         await flush_pins()
@@ -945,7 +945,7 @@ async def _create_key(user_id: int, priority: KeyPriority, name: str) -> str:
 async def _create_server(owner_id: int, name: str, *, engine_port: int, max_concurrent: int,
                          single_model_mode: bool, residency_enabled: bool,
                          share: ShareScope, engine_type: str | None = None) -> int:
-    from llm_router.proxy.discovery import discover_server
+    from buncha_ai.proxy.discovery import discover_server
 
     factory = get_session_factory()
     async with factory() as session:
@@ -1081,8 +1081,8 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
     waiter with no conversation identity counts as contention — the ruling says it does, since it is a
     live request for this model on this machine — so the two shapes are worth parking in the same test.
     """
-    from llm_router.proxy.errors import OpenAIAPIError
-    from llm_router.routing.scheduler import acquire_slot, scheduler_registry
+    from buncha_ai.proxy.errors import OpenAIAPIError
+    from buncha_ai.routing.scheduler import acquire_slot, scheduler_registry
 
     loop = asyncio.get_running_loop()
     outcome: asyncio.Future = loop.create_future()

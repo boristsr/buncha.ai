@@ -67,7 +67,7 @@ jobs:
   # guard is a step now, conditional on the event being a tag.
   #
   # What it guards is worth stating, because it is the release half of the suite's own version check: the
-  # version is stated in four places (three pyprojects and `llm_router.__version__`), `/openapi.json` is the
+  # version is stated in four places (three pyprojects and `buncha_ai.__version__`), `/openapi.json` is the
   # copy an agent reads before calling, and Coolify's UI only ever shows the tag. A build whose tag and API
   # document tell different stories is cheaper to refuse than to publish.
   image:
@@ -106,9 +106,9 @@ jobs:
               with open(path, "rb") as fh:
                   stated[path] = tomllib.load(fh)["project"]["version"]
           match = re.search(r'^__version__ = "([^"]+)"',
-                            pathlib.Path("packages/router/src/llm_router/__init__.py").read_text("utf-8"),
+                            pathlib.Path("packages/router/src/buncha_ai/__init__.py").read_text("utf-8"),
                             re.M)
-          stated["llm_router.__init__"] = match.group(1) if match else None
+          stated["buncha_ai.__init__"] = match.group(1) if match else None
 
           wrong = {path: value for path, value in stated.items() if value != version}
           if wrong:

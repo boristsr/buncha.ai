@@ -21,11 +21,11 @@ from pathlib import Path
 
 from sqlmodel import select
 
-from llm_router.config import ENV_PREFIX, Settings, get_settings
-from llm_router.db import get_session_factory
-from llm_router.models import ConnectMode, Server, ShareScope, User
-from llm_router.monitor.health import health_check_cycle, health_check_loop
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.config import ENV_PREFIX, Settings, get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ConnectMode, Server, ShareScope, User
+from buncha_ai.monitor.health import health_check_cycle, health_check_loop
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 REPO = Path(__file__).resolve().parents[1]
 DEPLOY_DOC = REPO / "docs" / "deployment.md"
@@ -61,7 +61,7 @@ def test_a_deployment_still_setting_the_old_variable_boots_and_is_ignored():
 def test_the_settings_shape_publishes_no_discovery_interval():
     """`/openapi.json` is how an agent learns the settings surface (#242), so it must not carry a knob
     that does nothing — which is how this pair was still reachable at all."""
-    from llm_router.main import app
+    from buncha_ai.main import app
 
     schema_text = str(app.openapi()).lower()
     for name in DEAD_NAMES:
@@ -91,7 +91,7 @@ async def _direct_server(owner_id: int) -> int:
 
 async def test_a_health_cycle_is_what_runs_discovery(monkeypatch) -> None:
     """One cycle probes one server by discovering it — no second timer is involved."""
-    import llm_router.monitor.health as health
+    import buncha_ai.monitor.health as health
 
     seen: list[int] = []
 
@@ -129,7 +129,7 @@ def test_the_documented_field_count_tracks_the_registry():
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in DEPLOY_DOC.read_text()
     assert f"{runtime} of the {fields} settings fields" in (REPO / "docs" / "admin-api.md").read_text()
     assert f"{runtime} of the router's {fields} settings" in (
-        REPO / "packages" / "router" / "src" / "llm_router" / "admin" / "api.py"
+        REPO / "packages" / "router" / "src" / "buncha_ai" / "admin" / "api.py"
     ).read_text()
 
 

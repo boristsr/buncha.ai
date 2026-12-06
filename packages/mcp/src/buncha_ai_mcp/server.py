@@ -839,7 +839,7 @@ def build_server(client: RouterClient) -> MCPServer:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="llm-router-mcp",
+        prog="buncha-ai-mcp",
         description="Buncha.AI admin MCP server (stdio or streamable HTTP).",
         epilog=(
             "Environment: BUNCHA_AI_BASE_URL, BUNCHA_AI_ADMIN_TOKEN (outbound, required), "
@@ -873,7 +873,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.host not in LOOPBACK_HOSTS:
         hosts = allowed_hosts_from_env() or [f"{args.host}:*", "127.0.0.1:*"]
         print(
-            f"[llm-router-mcp] {args.transport} on {args.host}:{args.port} is reachable from the "
+            f"[buncha-ai-mcp] {args.transport} on {args.host}:{args.port} is reachable from the "
             f"network. Every call needs 'Authorization: Bearer $BUNCHA_AI_MCP_AUTH_TOKEN'; "
             f"Host/Origin checks accept {', '.join(hosts)}.",
             flush=True,

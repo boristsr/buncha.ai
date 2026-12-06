@@ -146,7 +146,7 @@
        and help prose, the flash strings route handlers pass, a tooltip nobody wrapped — is English under
        every language, and a page that knows that has to say it instead of letting a 100 % coverage number
        imply the opposite (#388). `render()` sets `locale_gap_notice` from the same table the per-page guard
-       reads (`llm_router.locale_gaps`), so this line and the guard's verdict cannot disagree, and a
+       reads (`buncha_ai.locale_gaps`), so this line and the guard's verdict cannot disagree, and a
        Latin-answering locale like `en` or `pir` never sees it: it has nothing untranslated to admit. #}
     {% if locale_gap_notice %}
       <p class="locale-gap-notice" role="note">{{ _('Some of this page is still English: that copy has no translation yet.') }}</p>

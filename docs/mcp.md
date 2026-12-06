@@ -54,11 +54,11 @@ local process, and anyone who could reach a `0.0.0.0` bind, the operator's power
 
 ```bash
 export BUNCHA_AI_ADMIN_TOKEN=lr-admin-…      # mint one per admin-api.md
-uv run llm-router-mcp                          # stdio (default) — no inbound credential
+uv run buncha-ai-mcp                          # stdio (default) — no inbound credential
 export BUNCHA_AI_MCP_AUTH_TOKEN=$(openssl rand -hex 24)   # what clients send back
-uv run llm-router-mcp --transport streamable-http --port 8081      # HTTP; endpoint /mcp
+uv run buncha-ai-mcp --transport streamable-http --port 8081      # HTTP; endpoint /mcp
 BUNCHA_AI_MCP_ALLOWED_HOSTS=router.example:8081 \
-  uv run llm-router-mcp --transport sse --host 0.0.0.0 --port 8081  # SSE, reachable from the network
+  uv run buncha-ai-mcp --transport sse --host 0.0.0.0 --port 8081  # SSE, reachable from the network
 ```
 
 `--transport` takes `stdio` (default), `streamable-http` or `sse`; the two HTTP transports also
@@ -88,7 +88,7 @@ names.
   "mcpServers": {
     "buncha-ai": {
       "command": "uv",
-      "args": ["--directory", "/path/to/llm_router_next", "run", "llm-router-mcp"],
+      "args": ["--directory", "/path/to/llm_router_next", "run", "buncha-ai-mcp"],
       "env": {
         "BUNCHA_AI_BASE_URL": "http://localhost:8000",
         "BUNCHA_AI_ADMIN_TOKEN": "lr-admin-…"
@@ -102,7 +102,7 @@ names.
 
 ```bash
 BUNCHA_AI_ADMIN_TOKEN=lr-admin-… BUNCHA_AI_MCP_AUTH_TOKEN=…random… \
-  uv run llm-router-mcp --transport streamable-http --port 8081
+  uv run buncha-ai-mcp --transport streamable-http --port 8081
 # MCP endpoint: http://127.0.0.1:8081/mcp
 # Clients must send: Authorization: Bearer $BUNCHA_AI_MCP_AUTH_TOKEN
 ```
@@ -123,7 +123,7 @@ Local (stdio) — OpenCode spawns the MCP server itself:
   "mcp": {
     "buncha-ai": {
       "type": "local",
-      "command": ["uv", "run", "--directory", "/path/to/llm_router_next", "llm-router-mcp"],
+      "command": ["uv", "run", "--directory", "/path/to/llm_router_next", "buncha-ai-mcp"],
       "environment": {
         "BUNCHA_AI_BASE_URL": "http://localhost:8000",
         "BUNCHA_AI_ADMIN_TOKEN": "lr-admin-…"
@@ -151,7 +151,7 @@ bearer token the server demands (#272) goes in `headers`:
 The client needs the same value the server was started with, so export it in the shell that runs
 the agent as well.
 
-For the remote variant the environment variables are set on the `llm-router-mcp` process
+For the remote variant the environment variables are set on the `buncha-ai-mcp` process
 itself, not in `opencode.json`. Either way the agent then has the tools below — a bundled
 runbook for the full flow lives at
 `.opencode/skills/buncha-ai-configure` (`@buncha-ai-configure` in this repo).

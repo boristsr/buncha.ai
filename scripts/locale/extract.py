@@ -27,35 +27,35 @@ from babel.messages.catalog import Catalog
 from babel.messages.extract import extract_from_dir
 from babel.messages.frontend import parse_mapping_cfg
 
-import llm_router
+import buncha_ai
 
 REPO = Path(__file__).resolve().parents[2]
 BABEL_CFG = REPO / "babel.cfg"
-LOCALE_DIR = REPO / "packages" / "router" / "src" / "llm_router" / "locale"
+LOCALE_DIR = REPO / "packages" / "router" / "src" / "buncha_ai" / "locale"
 POT_NAME = "messages.pot"
 
 # The corpus babel.cfg names, as the mapping file states it: repo-relative, because `pybabel extract`
 # is run from the repo root and the `.po` location references should read the same in both tools.
-TEMPLATE_GLOB = "packages/router/src/llm_router/templates/**.html"
+TEMPLATE_GLOB = "packages/router/src/buncha_ai/templates/**.html"
 TEMPLATE_DIR = TEMPLATE_GLOB.split("**", 1)[0].rstrip("/")
 TEMPLATE_ABS = REPO / TEMPLATE_DIR
 # #537: three Python modules, named one file at a time for the same reason `babel.cfg` names them. A
 # directory pattern here would pull every admin error detail and flash string into the catalog before
 # anything renders it — which is #543's scope, not this one.
 PYTHON_GLOBS = (
-    "packages/router/src/llm_router/admin/web.py",
-    "packages/router/src/llm_router/admin/engine_policy.py",
-    "packages/router/src/llm_router/admin/display.py",
+    "packages/router/src/buncha_ai/admin/web.py",
+    "packages/router/src/buncha_ai/admin/engine_policy.py",
+    "packages/router/src/buncha_ai/admin/display.py",
 )
 # The roots the walk must descend into: the template directory and the directories holding each named
 # module. `extract_from_dir` prunes a directory it is told to skip, so an ancestor of a corpus file has
 # to be kept as well as the file's own directory.
 CORPUS_ROOTS: tuple[Path, ...] = (TEMPLATE_ABS, *(REPO / glob for glob in PYTHON_GLOBS))
 
-PROJECT = "llm-router"
+PROJECT = "buncha-ai"
 # Read from the package rather than typed here: `tests/test_docs_currency.py` requires the version to
 # be one number everywhere it is stated, and a catalog header that drifts is a pot nobody can trust.
-VERSION = llm_router.__version__
+VERSION = buncha_ai.__version__
 
 
 def directory_filter(path: str) -> bool:

@@ -1,5 +1,5 @@
 [project]
-name = "llm-agent"
+name = "buncha-ai-agent"
 version = "0.1.1"
 description = "Inference-server agent: outbound WebSocket tunnel client + local engine proxy."
 requires-python = ">=3.14,<3.15"
@@ -18,11 +18,11 @@ dependencies = [
 ]
 
 [project.scripts]
-llm-agent = "llm_agent.main:app"
+buncha-ai-agent = "buncha_ai_agent.main:app"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/llm_agent"]
+packages = ["src/buncha_ai_agent"]

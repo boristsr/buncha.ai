@@ -46,12 +46,12 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlmodel import delete, select
 
-from llm_router.admin import servers as servers_api
-from llm_router.admin.digest import digest_text, human_ms
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.admin import servers as servers_api
+from buncha_ai.admin.digest import digest_text, human_ms
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ConnectMode,
     ModelBenchmark,
     ModelStatus,
@@ -62,11 +62,11 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.monitor import analytics
-from llm_router.routing import benchmark
-from llm_router.routing.scheduler import scheduler_registry
-from llm_router.routing.startability import START_RESIDENT
-from llm_router.schemas.admin import BenchmarkRequest
+from buncha_ai.monitor import analytics
+from buncha_ai.routing import benchmark
+from buncha_ai.routing.scheduler import scheduler_registry
+from buncha_ai.routing.startability import START_RESIDENT
+from buncha_ai.schemas.admin import BenchmarkRequest
 
 _seq = itertools.count(1)
 OWNER_ID = 700

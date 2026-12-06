@@ -25,7 +25,7 @@ from typing import Any
 
 from fastapi.routing import APIRoute
 
-from llm_router.main import app
+from buncha_ai.main import app
 
 ADMIN_PREFIX = "/admin/api/v1"
 # #242's explicit exclusion: analytics reads publish nothing on purpose.

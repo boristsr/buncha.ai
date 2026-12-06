@@ -35,12 +35,12 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.typing import Subprotocol
 
-from llm_router.auth.keys import clear_key_cache
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.auth.keys import clear_key_cache
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -53,19 +53,19 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.proxy import ratelimit, realtime
-from llm_router.proxy.body_limit import ANSWER_TOO_LARGE
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.realtime import _CHAT_PATH
-from llm_router.proxy.realtime_sessions import (
+from buncha_ai.proxy import ratelimit, realtime
+from buncha_ai.proxy.body_limit import ANSWER_TOO_LARGE
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.realtime import _CHAT_PATH
+from buncha_ai.proxy.realtime_sessions import (
     live_session_total,
     live_sessions_per_key,
     reset_live_sessions,
 )
-from llm_router.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.scheduler import scheduler_registry
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.scheduler import scheduler_registry
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 # Long set (#354): 15.3 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

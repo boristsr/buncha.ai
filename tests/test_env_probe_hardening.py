@@ -31,8 +31,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from llm_router.config import get_settings
-from llm_router.main import app as router_app
+from buncha_ai.config import get_settings
+from buncha_ai.main import app as router_app
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:

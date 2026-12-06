@@ -33,13 +33,13 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-import llm_router.admin.name_checks as name_checks
-import llm_router.admin.web as web
-from llm_router import models
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerStatus, User
-from llm_router.names import (
+import buncha_ai.admin.name_checks as name_checks
+import buncha_ai.admin.web as web
+from buncha_ai import models
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server, ServerStatus, User
+from buncha_ai.names import (
     CREATURES,
     SLUG_HINT,
     VERBS,
@@ -51,7 +51,7 @@ from llm_router.names import (
     suggested_display_name,
     suggested_server_name,
 )
-from llm_router.security import hash_password
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

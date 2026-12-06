@@ -23,10 +23,10 @@ import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import SQLModel, select
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.models import ConnectMode, EngineType, Server, ServerModel, ShareScope, User
-from llm_router.proxy.discovery import discover_server
-from llm_router.security import hash_password
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.models import ConnectMode, EngineType, Server, ServerModel, ShareScope, User
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -505,8 +505,8 @@ def test_catalog_exposes_capabilities_and_engine():
     """The admin model-catalog surfaces context, capabilities and the hosting engine family."""
     from fastapi.testclient import TestClient
 
-    from llm_router.main import app
-    from llm_router.names import public_id
+    from buncha_ai.main import app
+    from buncha_ai.names import public_id
 
     owner_name = f"cat-owner-{uuid.uuid4().hex[:8]}"
     owner_pass = "catpass123"

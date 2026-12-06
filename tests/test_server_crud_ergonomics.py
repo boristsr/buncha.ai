@@ -11,9 +11,9 @@ import os
 
 from fastapi.testclient import TestClient
 
-import llm_router.admin.servers as srv
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerStatus, utcnow
+import buncha_ai.admin.servers as srv
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server, ServerStatus, utcnow
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

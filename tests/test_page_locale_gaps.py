@@ -9,7 +9,7 @@ file pins is the mechanism in both directions, plus the one table the product an
 
 * A page that shows Latin prose the guard cannot account for is refused, whether that prose is a template
   line nobody wrapped or a Python string that never reaches a catalog.
-* A region may show English **only** under a gap declared in `llm_router.locale_gaps`, and only up to the
+* A region may show English **only** under a gap declared in `buncha_ai.locale_gaps`, and only up to the
   number of words it declared: translating costs no edit here, adding English costs one, and a declaration
   whose English has gone is refused as a stale claim.
 * A declaration is not a private note. A page that declares a gap renders the notice (`base.html`), so the
@@ -41,13 +41,13 @@ from scripts.locale import page_gaps
 from scripts.locale.terminology import parse
 from sqlmodel import select
 
-from llm_router import i18n, locale_gaps, models
-from llm_router.auth.flash import FLASH_COOKIE
-from llm_router.auth.serializers import flash_serializer
-from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai import i18n, locale_gaps, models
+from buncha_ai.auth.flash import FLASH_COOKIE
+from buncha_ai.auth.serializers import flash_serializer
+from buncha_ai.auth.tokens import generate_admin_token, generate_client_key, hash_token
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AdminApiToken,
     ClientKey,
     ConnectMode,
@@ -62,7 +62,7 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 REPO = Path(__file__).resolve().parents[1]
-EN_CATALOG = REPO / "packages/router/src/llm_router/locale/en/messages.po"
+EN_CATALOG = REPO / "packages/router/src/buncha_ai/locale/en/messages.po"
 
 # The fixture's tag: the real one. #546 wrote this file while no Chinese catalog existed, and `zh` was the
 # tag `normalize_locale` produced from a browser's `zh-CN` — the shape the real language would sit in. #558
@@ -336,7 +336,7 @@ def _residue(report: page_gaps.PageReport) -> dict[str, int]:
 def test_every_page_accounts_for_the_english_it_shows(han_pages):
     """The rule as #546 means it: each page says its words in the locale, or declares the gap.
 
-    The declarations come from `llm_router.locale_gaps` — the same table `base.html` renders the reader's
+    The declarations come from `buncha_ai.locale_gaps` — the same table `base.html` renders the reader's
     notice from — so this test refuses a page that shows English no one admitted to, English beyond what was
     admitted, a declaration whose English is gone, and a gap the reader cannot see.
     """
@@ -357,7 +357,7 @@ def test_the_pages_the_router_renders_are_the_pages_the_guard_judges(han_pages):
     exists to end. So the pages the router can answer are read out of the route source — where a new page
     appears first — and matched against what the fixture actually rendered.
     """
-    source = (REPO / "packages/router/src/llm_router/admin/web.py").read_text(encoding="utf-8")
+    source = (REPO / "packages/router/src/buncha_ai/admin/web.py").read_text(encoding="utf-8")
     rendered = set(re.findall(r"render\(\s*request,\s*\"([^\"]+\.html)\"", source))
     assert rendered, "no template is rendered in admin/web.py, so this test is reading the wrong file"
     judged = set(han_pages)
@@ -528,7 +528,7 @@ def test_a_quoted_literal_a_code_element_a_header_and_a_figure_are_not_residue()
 def test_a_value_the_router_prints_is_exempt_only_where_a_value_stands():
     """`medium` in a table cell is a stored priority; `medium` in a sentence is an adjective.
 
-    The guide rules the printed value (`llm_router.models`' own enums, plus the ledger's documented columns)
+    The guide rules the printed value (`buncha_ai.models`' own enums, plus the ledger's documented columns)
     as Latin because the reader meets the same word in a JSON response and in `docs/routing.md`. That is not
     the UI's status *word*: a card says 在线 rather than `online`, because a status word is product copy and
     translates (#533 decision 4a). The gate is the markup region, and without it the value rule would

@@ -22,9 +22,9 @@ from pathlib import Path
 
 import pytest
 
-from llm_router import settings_catalog
-from llm_router.config import Settings, get_settings
-from llm_router.net import client_ip, ip_in_allowlist, parse_allowlist
+from buncha_ai import settings_catalog
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.net import client_ip, ip_in_allowlist, parse_allowlist
 
 REPO = Path(__file__).resolve().parents[1]
 DEPLOYMENT = REPO / "docs" / "deployment.md"
@@ -170,7 +170,7 @@ def test_the_default_bind_is_the_empty_dual_stack_value_and_passed_through() -> 
     def fake_run(*args: object, **kwargs: object) -> None:
         seen.update(kwargs)
 
-    import llm_router.main as main
+    import buncha_ai.main as main
 
     original = main.uvicorn.run
     main.uvicorn.run = fake_run  # type: ignore[assignment]

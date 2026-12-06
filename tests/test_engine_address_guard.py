@@ -43,16 +43,16 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router.admin.engine_policy import (
+from buncha_ai.admin.engine_policy import (
     PRIVATE_ENGINE_URLS_KEY,
     enable_refusal,
     enforce_engine_addresses,
 )
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     GUARD_ENGINE_ADDRESS,
     GUARD_PRIVATE_ENGINE_URLS,
     ConnectMode,
@@ -61,12 +61,12 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.notify import EngineAddressBlocked
-from llm_router.notify.manager import _EVENT_FLAGS, NotificationManager
-from llm_router.proxy import ssrf
-from llm_router.proxy.eligibility import authorized_servers, clear_owner_gate_cache
-from llm_router.security import hash_password
-from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
+from buncha_ai.notify import EngineAddressBlocked
+from buncha_ai.notify.manager import _EVENT_FLAGS, NotificationManager
+from buncha_ai.proxy import ssrf
+from buncha_ai.proxy.eligibility import authorized_servers, clear_owner_gate_cache
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import reset_runtime_settings, set_runtime_setting
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -236,7 +236,7 @@ def notify_bus(monkeypatch):
 
     bus = NotificationManager()
     bus.register(Capture())  # type: ignore[arg-type]
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
 
     class Bus:
         events = captured
@@ -548,7 +548,7 @@ def test_the_health_cycle_runs_the_guard_before_it_probes(dns, monkeypatch):
     A row the guard stops is not probed in the same cycle, so no request ever reaches the forbidden
     address. The probe is stubbed so the assertion is about ordering rather than about a socket.
     """
-    from llm_router.monitor import health
+    from buncha_ai.monitor import health
 
     sid = _server(f"addr-cycle-{uuid.uuid4().hex[:8]}", MOVED_URL, owner_id=_admin_id())
     dns.answer(MOVED_HOST, METADATA_ANSWER)
@@ -613,7 +613,7 @@ def test_the_settings_copy_says_the_address_guard_is_a_separate_cause():
     Turning the switch on does not put a moved-address row back, so a copy that only tells the #277
     story would send an operator looking for a row the switch cannot restore.
     """
-    from llm_router import settings_catalog
+    from buncha_ai import settings_catalog
 
     help_text = settings_catalog.POSTURE_HELP[KEY]
     # #289's half of the story, in the sentence itself rather than as a citation: the address is asked

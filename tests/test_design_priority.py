@@ -32,8 +32,8 @@ import uuid
 
 import pytest
 
-from llm_router.routing.priority import ANONYMOUS_RANK
-from llm_router.routing.scheduler import scheduler_registry
+from buncha_ai.routing.priority import ANONYMOUS_RANK
+from buncha_ai.routing.scheduler import scheduler_registry
 from sim_fleet import admin_id, bare_server, create_user, drop_waiters, granted_in_order, park_waiter
 
 pytestmark = pytest.mark.slow

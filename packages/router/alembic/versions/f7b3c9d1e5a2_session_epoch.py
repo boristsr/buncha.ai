@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 
-from llm_router.schema_migrations import (
+from buncha_ai.schema_migrations import (
     create_table_if_missing,
     drop_table_if_present,
 )

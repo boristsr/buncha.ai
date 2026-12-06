@@ -28,7 +28,7 @@ Pinned here:
   pass is the deployment half, and it must never hide the file half. On the policy it asks presence
   only, because a front end that adds its own stricter policy has hardened the response.
 
-The list itself lives in `llm_router.security_headers` and is imported by the load-test tool, the same
+The list itself lives in `buncha_ai.security_headers` and is imported by the load-test tool, the same
 one-list rule `tests/test_env_probe_hardening.py` uses for the path battery (#195): a header added for a
 live run is asserted against the app too.
 """
@@ -44,8 +44,8 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from llm_router import main as main_module
-from llm_router.security_headers import (
+from buncha_ai import main as main_module
+from buncha_ai.security_headers import (
     BASE_HEADERS,
     CSP_HEADER,
     CSP_REDOC,
@@ -225,12 +225,12 @@ def test_the_strict_policy_names_what_the_admin_ui_actually_needs():
     # attributes ever go away — an exception kept past the thing that needed it is the drift this header
     # is supposed to prevent.
     inline_styles = sum(template.read_text(encoding="utf-8").count('style="')
-                        for template in (REPO / "packages/router/src/llm_router/templates").glob("*.html"))
+                        for template in (REPO / "packages/router/src/buncha_ai/templates").glob("*.html"))
     assert inline_styles >= 1, "no inline style left: drop 'unsafe-inline' from style-src"
     # The admin UI's fetches are same-origin relative paths, which is why `connect-src` needs no second
     # host: a fetch to another origin in any of these files would be refused by the policy above.
     for name in ("dashboard.js", "share-picker.js"):
-        body = (REPO / "packages/router/src/llm_router/static" / name).read_text(encoding="utf-8")
+        body = (REPO / "packages/router/src/buncha_ai/static" / name).read_text(encoding="utf-8")
         assert "fetch(" in body
         assert not re.search(r'fetch\(["\'`]https?://', body), f"{name} dials out to another origin"
 

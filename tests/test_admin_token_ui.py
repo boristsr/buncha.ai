@@ -39,11 +39,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.account_state import DISABLED_ACCOUNT_REFUSAL
-from llm_router.auth.tokens import hash_token
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import AdminApiToken, User, utcnow
+from buncha_ai.auth.account_state import DISABLED_ACCOUNT_REFUSAL
+from buncha_ai.auth.tokens import hash_token
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import AdminApiToken, User, utcnow
 
 # Long set (#354): 5.6 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow

@@ -13,13 +13,13 @@ import os
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.command import generate_docker_command
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.engine_keys import encrypt_engine_key
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server
-from llm_router.proxy.transport import build_client
+from buncha_ai.command import generate_docker_command
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.engine_keys import encrypt_engine_key
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server
+from buncha_ai.proxy.transport import build_client
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

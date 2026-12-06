@@ -1262,7 +1262,7 @@ searches every response for it, so a regression that starts serving the working 
 `secprobe` is the deployment half, and it recognises files by shape because a live instance has no
 planted sentinel to look for.
 
-The header set works the same way with the owner on the other side: `llm_router/security_headers.py`
+The header set works the same way with the owner on the other side: `buncha_ai/security_headers.py`
 owns the list (#281) and `secprobe` imports it, so a header the app is required to send is the same
 header a live run demands — and a mismatch is a finding, because a front end that rewrites
 `cache-control` or `x-frame-options` on the way through has weakened the control while leaving the

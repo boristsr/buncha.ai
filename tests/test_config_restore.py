@@ -29,9 +29,9 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     EDIT_SOURCE_CONFIG_IMPORT,
     EDIT_SOURCE_CONFIG_RESTORE,
     ConnectMode,
@@ -44,9 +44,9 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.notify.manager import NotificationManager
-from llm_router.security import hash_password
-from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import reset_runtime_settings, set_runtime_setting
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -206,7 +206,7 @@ def _fresh_bus(monkeypatch) -> tuple[NotificationManager, Capture]:
     bus = NotificationManager()
     cap = Capture()
     bus.register(cap)
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
     return bus, cap
 
 

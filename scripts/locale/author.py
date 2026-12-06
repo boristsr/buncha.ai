@@ -57,7 +57,7 @@ import httpx
 from babel.messages.catalog import Catalog, Message
 from babel.messages.pofile import read_po, write_po
 
-from llm_router import i18n
+from buncha_ai import i18n
 from scripts.docwriter import gemma
 from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded
 

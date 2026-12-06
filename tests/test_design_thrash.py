@@ -36,7 +36,7 @@ import itertools
 
 import pytest
 
-from llm_router.models import EngineType
+from buncha_ai.models import EngineType
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 pytestmark = pytest.mark.slow

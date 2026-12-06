@@ -91,7 +91,7 @@ BUNCHA_AI_DATA_DIR=/tmp/opencode/repro-ui BUNCHA_AI_SECRET_KEY=ui-skill-secret-k
 BUNCHA_AI_SESSION_SECRET=ui-skill-session-secret BUNCHA_AI_ENGINE_SECRET=ui-skill-engine-secret \
 BUNCHA_AI_COOKIE_SECURE=false BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME=admin \
 BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD=repro-pass-123 BUNCHA_AI_PORT=8001 BUNCHA_AI_HOST=127.0.0.1 \
-  <repo>/.venv/bin/llm-router > /tmp/opencode/repro-ui.log 2>&1 &
+  <repo>/.venv/bin/buncha-ai > /tmp/opencode/repro-ui.log 2>&1 &
 ```
 
 Then sign in through the form — the CSRF token is a hidden field on the page, so read it from the

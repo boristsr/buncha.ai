@@ -42,7 +42,7 @@ from typing import Any
 import sqlalchemy as sa
 from alembic import op
 
-from llm_router.schema_migrations import (
+from buncha_ai.schema_migrations import (
     add_column_if_missing,
     column_exists,
     create_index_if_missing,
@@ -86,7 +86,7 @@ def _stamp(value: Any) -> datetime | None:
 
     A naive stamp is read as UTC. SQLite stores a DATETIME without an offset and the app's
     ``UTCDateTime`` re-attaches UTC on the way back out, so UTC is what a column value means here — the
-    same assumption ``llm_router.models.utcnow`` documents.
+    same assumption ``buncha_ai.models.utcnow`` documents.
     """
     if isinstance(value, datetime):
         parsed = value
@@ -106,7 +106,7 @@ def _verdict_rows() -> list[dict[str, Any]]:
     A server whose document is empty, unparseable, or holds no verdicts contributes no rows: that is
     *never probed*, and inventing rows for it would turn an absence into nine `unmeasured` claims, which is
     the lie #239 removed for protocols. Signal names are re-sorted and coerced to strings so the rows read
-    back exactly as :func:`llm_router.proxy.route_matrix.document_from_rows` expects.
+    back exactly as :func:`buncha_ai.proxy.route_matrix.document_from_rows` expects.
     """
     if not column_exists('server', 'route_matrix_json'):
         # Already moved, or a database that never carried #197's column: nothing to carry over.

@@ -34,14 +34,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateTable
 from sqlmodel import SQLModel, select
 
-from llm_router.auth.keys import _CACHE_TTL
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import AccountEdit, AdminApiToken, ClientKey, User, utcnow
-from llm_router.notify import CredentialsInvalidatedByAdmin
-from llm_router.notify.manager import NotificationManager
-from llm_router.security import sha256_hex
+from buncha_ai.auth.keys import _CACHE_TTL
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import AccountEdit, AdminApiToken, ClientKey, User, utcnow
+from buncha_ai.notify import CredentialsInvalidatedByAdmin
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.security import sha256_hex
 
 # Long set (#354): 10.0 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow
@@ -243,7 +243,7 @@ def notify_bus(monkeypatch):
 
     bus = NotificationManager()
     bus.register(Capture())  # type: ignore[arg-type]
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
 
     class Bus:
         events = captured
@@ -785,7 +785,7 @@ def test_the_cache_window_the_docs_promise_is_the_codes_number():
 
     template = (
         Path(__file__).resolve().parents[1]
-        / "packages" / "router" / "src" / "llm_router" / "templates" / "profile.html"
+        / "packages" / "router" / "src" / "buncha_ai" / "templates" / "profile.html"
     ).read_text()
     assert "up to 60 seconds" in template  # the hint says the same thing to the person ticking it
 

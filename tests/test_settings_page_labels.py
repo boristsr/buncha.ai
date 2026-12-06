@@ -21,14 +21,14 @@ import os
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models, settings_catalog
-from llm_router.config import ENV_PREFIX, Settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.security import hash_password
-from llm_router.settings_catalog import SETTING_LABELS
-from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from buncha_ai import models, settings_catalog
+from buncha_ai.config import ENV_PREFIX, Settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.security import hash_password
+from buncha_ai.settings_catalog import SETTING_LABELS
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

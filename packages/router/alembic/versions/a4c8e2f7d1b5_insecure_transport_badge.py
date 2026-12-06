@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 import sqlalchemy as sa
 from alembic import op
 
-from llm_router.schema_migrations import (
+from buncha_ai.schema_migrations import (
     add_column_if_missing,
     drop_column_if_present,
 )

@@ -467,11 +467,11 @@ Full CRUD for users, client keys, servers (incl. command generation), virtual pr
 ## 12. Project Structure (uv workspace)
 
 ```
-llm_router/
+buncha_ai/
 ├── pyproject.toml               # uv workspace root
 ├── packages/
 │   ├── router/                  # main application
-│   │   └── src/llm_router/
+│   │   └── src/buncha_ai/
 │   │       ├── main.py          # app factory + lifespan (db, tasks)
 │   │       ├── config.py        # pydantic-settings (env + config.yaml)
 │   │       ├── db.py            # async engine, WAL setup, sessions
@@ -488,7 +488,7 @@ llm_router/
 │   │       ├── templates/       # Jinja2
 │   │       └── static/          # CSS, Chart.js
 │   └── agent/                   # inference-server agent
-│       └── src/llm_agent/
+│       └── src/buncha_ai_agent/
 │           ├── main.py          # CLI (typer), env config
 │           ├── client.py        # WS connect, backoff, heartbeat, reconnect
 │           └── proxy.py         # req/res handling → httpx to local engine
@@ -505,7 +505,7 @@ llm_router/
 
 - **Default — behind Coolify (recommended)**: Coolify deploys the `router` service; its Traefik terminates TLS (Let's Encrypt) and routes the public domain to `:8000` (HTTP + WebSocket upgrade). One exposed port. The `tls` compose profile is off.
 - **Standalone TLS (optional)**: activate the `tls` compose profile → `nginx` (80/443; `proxy_buffering off`, long `proxy_read_timeout`, WS upgrade headers) + `certbot` (webroot, auto-renewal) in front of the app.
-- **Direct Python**: `uv run llm-router` for dev or bare-metal.
+- **Direct Python**: `uv run buncha-ai` for dev or bare-metal.
 - **Agent**: one container per *tunneled* inference server, launched from the admin-panel-generated command (§10.3). Direct-mode engines need no agent — the router reaches them over the public internet.
 - **Volumes**: `./data` (SQLite, config.yaml), `./certs` (TLS profile only).
 - **Graceful shutdown / draining** (matters for Coolify rolling deploys): on `SIGTERM` the router stops admitting new requests (`/readyz` flips unhealthy), lets in-flight requests finish up to a drain timeout, dispatches or fails queued requests fast, closes agent WS connections (agents reconnect to the new instance), and flushes the log writer before exit — so a deploy does not silently drop active generations.

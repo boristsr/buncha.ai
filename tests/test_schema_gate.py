@@ -20,6 +20,9 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
+from buncha_ai import schema_gate
+from buncha_ai.main import app
+from buncha_ai.schema_gate import MISSING_TABLE, SchemaSkewError, stamp_head
 from db_states import (
     LEGACY_LEDGER_COLUMNS,
     OLD_REVISION,
@@ -32,9 +35,6 @@ from db_states import (
     stamp,
     sync_engine,
 )
-from llm_router import schema_gate
-from llm_router.main import app
-from llm_router.schema_gate import MISSING_TABLE, SchemaSkewError, stamp_head
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -74,10 +74,10 @@ def test_the_lifespan_no_longer_creates_the_schema_unconditionally():
     A gate that compares and then still forward-fills would half-apply a release exactly as before;
     the only `create_all` startup may run is the one behind the empty-database branch.
     """
-    lifespan_source = (REPO / "packages" / "router" / "src" / "llm_router" / "main.py").read_text()
+    lifespan_source = (REPO / "packages" / "router" / "src" / "buncha_ai" / "main.py").read_text()
     assert "metadata.create_all" not in lifespan_source, "the lifespan forward-fills again"
     assert "ensure_schema" in lifespan_source
-    gate_source = (REPO / "packages" / "router" / "src" / "llm_router" / "schema_gate.py").read_text()
+    gate_source = (REPO / "packages" / "router" / "src" / "buncha_ai" / "schema_gate.py").read_text()
     assert "SQLModel.metadata.create_all" in gate_source, "nothing creates an empty database"
 
 

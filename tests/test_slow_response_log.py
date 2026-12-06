@@ -23,10 +23,10 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
-from llm_router.config import get_settings
-from llm_router.main import app as router_app
-from llm_router.monitor.slow_log import SlowResponseLog
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.config import get_settings
+from buncha_ai.main import app as router_app
+from buncha_ai.monitor.slow_log import SlowResponseLog
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 
 def _app() -> FastAPI:

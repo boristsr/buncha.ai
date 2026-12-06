@@ -18,16 +18,16 @@ from datetime import datetime, timedelta
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import i18n, models
-from llm_router.admin.web import _hour_graph_svg
-from llm_router.auth.tokens import hash_token
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import ClientKey, ConnectMode, RequestLog, Server, User, utcnow
-from llm_router.monitor import analytics
-from llm_router.proxy.realtime_sessions import reset_live_sessions, session_opened
-from llm_router.routing.scheduler import scheduler_registry
-from llm_router.security import hash_password
+from buncha_ai import i18n, models
+from buncha_ai.admin.web import _hour_graph_svg
+from buncha_ai.auth.tokens import hash_token
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ClientKey, ConnectMode, RequestLog, Server, User, utcnow
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.realtime_sessions import reset_live_sessions, session_opened
+from buncha_ai.routing.scheduler import scheduler_registry
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

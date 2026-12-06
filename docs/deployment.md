@@ -28,7 +28,7 @@ docker build -f Dockerfile.agent  -t llm-router-agent:latest .
 ```
 
 The router image is multi-stage: a builder resolves the locked dependency set with
-`uv sync --frozen --no-editable --package llm-router`, and the runtime stage carries only
+`uv sync --frozen --no-editable --package buncha-ai`, and the runtime stage carries only
 the virtualenv plus the Alembic migration scripts. It runs as a **non-root** user
 (uid/gid `10001`) and exposes a single port (`8000`).
 
@@ -134,7 +134,7 @@ Key variables:
 | `BUNCHA_AI_AGENT_IMAGE` | `ghcr.io/boristsr/llm-router-agent:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
 | `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
 | `BUNCHA_AI_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
-| `BUNCHA_AI_APP_NAME` | `llm-router` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
+| `BUNCHA_AI_APP_NAME` | `buncha-ai` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
 | `BUNCHA_AI_SECURITY_CONTACT` | unset | **Runtime-editable** (#281). Where people report a vulnerability to you: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Set, the router serves `GET /.well-known/security.txt` with a `Contact:` line and an `Expires:` one year out, recomputed on every response so the file cannot go quietly stale; unset, that path is a 404 exactly like any other unknown path, so a deployment with no stated contact publishes nothing. Anything else is refused — including `http://`, because a disclosure report usually carries a working proof of an unpatched flaw and plain HTTP sends it unencrypted. The path is public and unauthenticated, so whatever you set here is public. On the Settings page it is the **Vulnerability disclosure** card, at the bottom — below the operational cards and just above **Advanced** (#371), because it is filled once and only revisited to retire a contact. |
 | `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it. Since #277 it is a **revocation switch**, not only a rule about what may be saved: setting it `false` takes every stored direct-mode server whose engine URL resolves to a private or loopback address out of routing — logged, notified, badged `guard off` on its card — and none of those can be enabled by hand while it is off. Setting it back `true` puts back exactly the servers this switch stopped; anything a person had switched off stays off (#194). The same rule is enforced at startup, so a restart with `false` in the environment does not leave rows stored while it said `true` dialable. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. Since #289 the address a stored host resolves to is also re-asked on every health cycle, whatever this switch says: a direct server whose host moves into a forbidden range leaves routing badged `address off`, with `disabled_by_guard = engine_address` and the address in `guard_reason`, and **turning this switch back on does not bring it back** — re-point its engine URL, then its owner enables it. A host that stops resolving is not a policy failure; that stays the health monitor's availability story (`degraded`). |
 | `BUNCHA_AI_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. |
@@ -337,12 +337,12 @@ connections keep working; only browsers are signed out, including the admin who 
 
 ### Names that look like settings but are not
 
-Three `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `llm-router`
+Three `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
 launch ignores them:
 
 - `BUNCHA_AI_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
   default `1`), which runs `alembic upgrade head` before the app starts. It is not a `Settings` field,
-  so `uv run llm-router` does not consult it at all — see §9 for why a bare restart must migrate by hand.
+  so `uv run buncha-ai` does not consult it at all — see §9 for why a bare restart must migrate by hand.
 - `BUNCHA_AI_DOMAIN` and `BUNCHA_AI_CERT_EMAIL` — inputs to the nginx and certbot templates in the
   `tls` compose profile (§3). No settings field reads them; outside that profile they do nothing.
 - The landing page's repository link is the source-level constant `REPO_URL` (`config.py:21`),
@@ -442,7 +442,7 @@ them through untouched by default. Three things are worth deciding on purpose:
 - **Rewriting a value is a finding.** `secprobe` (#195) checks those four headers for their shipped
   values on a live run, so a proxy that rewrites `x-frame-options` or `cache-control` is reported. It
   cannot tell a *replaced* CSP from an *added* one — a probe reads one header value, not two — so if your
-  front end replaces the policy, pin the expected value yourself. `llm_router/security_headers.py` is the
+  front end replaces the policy, pin the expected value yourself. `buncha_ai/security_headers.py` is the
   source of the shipped policy and `tests/test_security_headers.py` asserts it.
 - **The font is the one asset here with a long cache (#482).** `/static/fonts/*.woff2` — a megabyte of faces —
   leaves with `Cache-Control: max-age=31536000, immutable`; `style.css` and the scripts leave with no caching
@@ -743,7 +743,7 @@ else's DNS, and the guard then refuses the row instead of dialling whatever it n
 The container entrypoint runs `alembic upgrade head` before starting the router
 (`BUNCHA_AI_RUN_MIGRATIONS=1` by default). Alembic is the production schema-migration path: the
 app adds no schema of its own to an existing database. At startup
-[`schema_gate.ensure_schema`](../packages/router/src/llm_router/schema_gate.py) creates the tables
+[`schema_gate.ensure_schema`](../packages/router/src/buncha_ai/schema_gate.py) creates the tables
 and stamps the revision **only when the database file is empty**, and otherwise checks what is there
 and refuses to boot when a table or a column this build needs is missing (#257). The old
 unconditional `create_all` created a release's new *tables* while leaving its new *columns* absent,
@@ -770,14 +770,14 @@ than a half-migrated schema. Migrations complete in about a second, well inside 
 20 s healthcheck start period.
 
 A revision does not assume the database is exactly what its predecessor left: each change is
-written through [`schema_migrations`](../packages/router/src/llm_router/schema_migrations.py)
+written through [`schema_migrations`](../packages/router/src/buncha_ai/schema_migrations.py)
 helpers that apply only what is missing (#257). So `upgrade head` repairs a database whose newer
 tables already exist instead of dying on the first one with `table sessionepoch already exists`, and
 `downgrade` leaves an object it cannot find alone. Every object it declines to touch is printed as
 `#257 skipped create_table on sessionepoch: already present`; an upgrade that did nothing is
 therefore distinguishable from one that fixed the schema.
 
-**Bootstrap trap.** A database built by the app's startup code — from running `llm-router`
+**Bootstrap trap.** A database built by the app's startup code — from running `buncha-ai`
 directly against a production data dir, or from a container booted once with
 `BUNCHA_AI_RUN_MIGRATIONS=0` — has every table but no `alembic_version`. That is now repaired at
 boot: when the file holds every table and column this build needs and carries no revision row,
@@ -856,7 +856,7 @@ older build never reads the newer columns, so a rollback that keeps them loses n
 while `alembic downgrade` deletes the measurements the tickets that added them exist to collect — and cannot
 be undone by redeploying, because coming forward again recreates them empty.
 
-Two rules in [`schema_gate.ensure_schema`](../packages/router/src/llm_router/schema_gate.py) decide the shape
+Two rules in [`schema_gate.ensure_schema`](../packages/router/src/buncha_ai/schema_gate.py) decide the shape
 of the operation:
 
 | State of the database, as the older build sees it | What the older build does |
@@ -1059,8 +1059,8 @@ that are easy to skip and each one is a different failure. Run them in this orde
    entry point, so it runs inside the container as well as from the repo:
 
    ```bash
-   docker compose exec router llm-router restore-preflight /data/backup.db
-   # bare metal: uv run llm-router restore-preflight data/backup.db
+   docker compose exec router buncha-ai restore-preflight /data/backup.db
+   # bare metal: uv run buncha-ai restore-preflight data/backup.db
    ```
 
    It opens the file read-only (`mode=ro`), never opens the live database, and writes no database content,
@@ -1081,7 +1081,7 @@ that are easy to skip and each one is a different failure. Run them in this orde
    `BUNCHA_AI_ENGINE_SECRET` or list it in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS` *before* starting. The
    preflight names the key ids; `GET /admin/api/v1/engine-keys` names the counts per id afterwards.
 7. **Bring the schema forward before the app starts.** The container entrypoint runs `alembic upgrade
-   head` before uvicorn (§6), so a container restart does this for you; a bare `llm-router` launch does
+   head` before uvicorn (§6), so a container restart does this for you; a bare `buncha-ai` launch does
    not run migrations (§9) and #257's startup gate **refuses to boot** a schema behind the code — which
    is the migration step asking for itself, not a broken restore. Migrations read the same
    `BUNCHA_AI_DATA_DIR` and `.env` as the app, or you migrate the wrong database:
@@ -1134,7 +1134,7 @@ safe to take while the router runs, and it is the only way back from a restore y
 uv sync
 cp .env.example .env          # set BUNCHA_AI_SESSION_SECRET and BUNCHA_AI_ENGINE_SECRET
 uv run alembic -c packages/router/alembic.ini upgrade head
-uv run llm-router             # serves http://:8000 — the default empty bind answers IPv4 and IPv6 (§2)
+uv run buncha-ai             # serves http://:8000 — the default empty bind answers IPv4 and IPv6 (§2)
 ```
 
 Run it behind your own nginx/caddy/Traefik for TLS, and set `BUNCHA_AI_PUBLIC_URL` /
@@ -1145,7 +1145,7 @@ published port answers both families either way.
 ### Manual (non-container) restarts
 
 The container entrypoint runs `alembic upgrade head` before the app starts (§6), so container
-redeploys can never boot schema-skewed. A **bare `llm-router` launch does not run migrations**, and
+redeploys can never boot schema-skewed. A **bare `buncha-ai` launch does not run migrations**, and
 since #257 it cannot boot skewed either: startup compares the file with what the build needs and
 refuses, naming the current revision, the revision it wants, and the command. Before that it was the
 worst kind of failure — `create_all` added the missing *tables* and no *column*, so a restart onto a
@@ -1157,7 +1157,7 @@ column) while servers sat degraded. The safe restart order is unchanged:
 lsof -ti:8000 -sTCP:LISTEN | xargs -r kill     # kill only the listener: bare -ti:8000 also matches
                                                # client sockets and can kill unrelated processes
 uv run alembic -c packages/router/alembic.ini upgrade head   # BEFORE launching the new build
-uv run llm-router
+uv run buncha-ai
 ```
 
 If the refusal names a revision this build's chain does not contain, the database is from a newer

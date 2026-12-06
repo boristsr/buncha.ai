@@ -27,17 +27,17 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import ConnectMode, Server
-from llm_router.routing.scheduler import (
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Server
+from buncha_ai.routing.scheduler import (
     QueueEntry,
     ServerScheduler,
     acquire_slot,
     scheduler_registry,
 )
-from llm_router.routing.startability import START_QUIET
+from buncha_ai.routing.startability import START_QUIET
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -325,7 +325,7 @@ async def test_deferred_waiters_count_toward_the_queue_bound_with_503():
     """Deferral reuses the normal queue machinery: the backlog counts against the queue's depth
     bound (§6.2). SPEC-R1 (#393 comment 14939) retired the per-machine cap this test used to drive
     it, so the bound it exceeds here is the fleet's `queue_global_depth`."""
-    from llm_router.proxy.errors import OpenAIAPIError
+    from buncha_ai.proxy.errors import OpenAIAPIError
     from sim_fleet import patched_settings
 
     sid = 98012

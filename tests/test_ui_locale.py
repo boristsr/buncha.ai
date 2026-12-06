@@ -3,7 +3,7 @@
 The ticket is the maintainer's ask for a second UI language they can read themselves — Pirate — built
 on *"the same localisation workflow that something like chinese and other languages will eventually
 use"*. That rules out the cheap version: a render-time English transform would prove nothing about
-extraction, catalogs, translator tooling or coverage. So `llm_router.i18n` is ordinary gettext, and
+extraction, catalogs, translator tooling or coverage. So `buncha_ai.i18n` is ordinary gettext, and
 `locale/pir/messages.po` is an ordinary catalog that happens to be authored by a script.
 
 What this file guards, and why each one is a real failure rather than a nit:
@@ -45,12 +45,12 @@ from scripts.locale import extract as extract_mod
 from scripts.locale.sync import check_plural_forms, silently_english
 from sqlmodel import select
 
-from llm_router import i18n
-from llm_router.config import Settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
+from buncha_ai import i18n
+from buncha_ai.config import Settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.settings_runtime import reset_runtime_settings, set_runtime_setting
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -1461,6 +1461,6 @@ def test_a_template_that_does_not_parse_is_reported_not_dropped_silently():
 
     # The same template rendered through the app's own environment: `parse_error` agrees with the
     # renderer about what is valid, so the guard cannot drift into rejecting markup pages ship with.
-    from llm_router.admin.web import templates
+    from buncha_ai.admin.web import templates
 
     templates.env.parse("{% trans trimmed c=x %}a {{ c }} b{% endtrans %}")

@@ -202,7 +202,7 @@ Pick the mode by the question being asked, not by how hard you want to push:
   the OpenCode process holding a client connection to the router, so the kill takes OpenCode
   down with the router (this killed two OpenCode servers on 2026-10-16). Kill only the listener
   — `lsof -ti:8000 -sTCP:LISTEN | xargs -r kill` — or target the process by name
-  (`pkill -f 'llm-router'`) / PID instead. Same discipline applies to any port OpenCode is
+  (`pkill -f 'buncha-ai'`) / PID instead. Same discipline applies to any port OpenCode is
   testing in this machine.
 - **A live instance serves the templates on disk, not the ones it started with.** Jinja re-reads a
   template whose file changed (`admin/web.py:182`, `FileSystemLoader` with `follow_changes`), so editing

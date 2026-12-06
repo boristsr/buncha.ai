@@ -32,13 +32,13 @@ import asyncio
 
 import pytest
 
-from llm_router import settings_catalog
-from llm_router.config import get_settings
-from llm_router.models import RequestLog
-from llm_router.proxy.errors import ChainHolderUnavailable, OpenAIAPIError
-from llm_router.proxy.router import ChainRehome, _chain_fields, _chain_rehome_forced
-from llm_router.routing import chain_shadow
-from llm_router.routing.startability import (
+from buncha_ai import settings_catalog
+from buncha_ai.config import get_settings
+from buncha_ai.models import RequestLog
+from buncha_ai.proxy.errors import ChainHolderUnavailable, OpenAIAPIError
+from buncha_ai.proxy.router import ChainRehome, _chain_fields, _chain_rehome_forced
+from buncha_ai.routing import chain_shadow
+from buncha_ai.routing.startability import (
     START_HELD,
     START_LOADING,
     START_QUIET,
@@ -46,7 +46,7 @@ from llm_router.routing.startability import (
     START_RESIDENT,
     START_UNKNOWN,
 )
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet, wait_until
 
 # Only the sim-fleet tests boot a router; the rest of the file is pure classification.
@@ -205,8 +205,8 @@ def test_the_alternate_read_carries_the_requests_own_capability_demand():
     direction this instrument may not. The wiring is a single keyword argument, which is precisely the
     kind of thing a refactor drops without any test noticing, so it is asserted at the seam.
     """
-    from llm_router.proxy import router as router_mod
-    from llm_router.proxy.requirements import Requirements
+    from buncha_ai.proxy import router as router_mod
+    from buncha_ai.proxy.requirements import Requirements
 
     seen: dict[str, object] = {}
 

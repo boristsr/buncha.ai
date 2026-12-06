@@ -24,9 +24,9 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ConnectMode,
     ModelStatus,
     RequestLog,
@@ -36,8 +36,8 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.monitor import analytics
-from llm_router.security import hash_password
+from buncha_ai.monitor import analytics
+from buncha_ai.security import hash_password
 
 DEAD_ENGINE = "http://127.0.0.1:59995"
 

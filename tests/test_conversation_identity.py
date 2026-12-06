@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 
-from llm_router.routing.conversation import ConversationRegistry
+from buncha_ai.routing.conversation import ConversationRegistry
 
 BLOCK = 100  # canonical chars per prefix block: one longish message ≈ one block
 TTL = 1000.0
@@ -169,7 +169,7 @@ def test_default_knobs_read_the_runtime_settings():
 
 
 def test_defensive_ceilings_evict_the_oldest(monkeypatch):
-    from llm_router.routing import conversation as conv_mod
+    from buncha_ai.routing import conversation as conv_mod
 
     monkeypatch.setattr(conv_mod, "_MAX_CONVS", 3)
     reg = ConversationRegistry()

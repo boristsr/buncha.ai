@@ -33,7 +33,7 @@ from pathlib import Path
 from babel.messages.catalog import Catalog
 from babel.messages.pofile import read_po, write_po
 
-from llm_router import i18n
+from buncha_ai import i18n
 
 from . import briefs
 from . import extract as extract_mod

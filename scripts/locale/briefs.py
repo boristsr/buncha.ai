@@ -39,7 +39,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from llm_router import i18n
+from buncha_ai import i18n
 
 
 @dataclass(frozen=True)

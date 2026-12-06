@@ -61,8 +61,8 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
-from llm_router import i18n
-from llm_router.locale_gaps import (
+from buncha_ai import i18n
+from buncha_ai.locale_gaps import (
     NOTICE_CLASS,
     PRINTED_VALUES,
     Gap,
@@ -94,7 +94,7 @@ LITERAL_TAGS = frozenset({"code", "pre", "kbd", "samp", "var", "output"})
 
 # Where the reader is told about a gap. `base.html` writes this class, the guard requires it on any page that
 # declares one, and `tests/test_page_locale_gaps.py` pins the sentence inside it as a catalog id. The class is
-# imported from the product (`llm_router.locale_gaps.NOTICE_CLASS`) so the page and the guard name the same
+# imported from the product (`buncha_ai.locale_gaps.NOTICE_CLASS`) so the page and the guard name the same
 # element.
 NOTICE_CONTEXT = f"p.{NOTICE_CLASS}"
 
@@ -143,9 +143,9 @@ SHAPE_PATTERNS: dict[str, re.Pattern[str]] = {
 STRUCTURAL_SHAPES = frozenset({"code element"})
 # Implemented from the product's own data, because no pattern on a word can tell a ledger enum value away
 # from an ordinary English word: `medium` is a priority in a table cell and an adjective in a tooltip. The
-# values come from `llm_router.models`' enums plus `llm_router.locale_gaps.PRINTED_VALUES`; the language
-# tags and names come from `llm_router.i18n`; and an operator's own name is recognised by the region it
-# stands in rather than by a list of words. See `llm_router.locale_gaps.enum_values` and
+# values come from `buncha_ai.models`' enums plus `buncha_ai.locale_gaps.PRINTED_VALUES`; the language
+# tags and names come from `buncha_ai.i18n`; and an operator's own name is recognised by the region it
+# stands in rather than by a list of words. See `buncha_ai.locale_gaps.enum_values` and
 # `language_names` below.
 CALLER_SHAPES = frozenset({"value the router or the API prints", "language tag or language name",
                            "name the operator typed"})
@@ -162,7 +162,7 @@ VALUE_CLASSES = frozenset({"tag", "substate", "muted", "value", "locale-current"
 ALL_SHAPES = frozenset(SHAPE_PATTERNS) | STRUCTURAL_SHAPES | CALLER_SHAPES
 
 # The token the scanner extracts once the shapes have been taken out of the text: an ordinary Latin word.
-# Which script a locale's *answers* are in is not asked here: that is `llm_router.i18n.answers_in_other_script`,
+# Which script a locale's *answers* are in is not asked here: that is `buncha_ai.i18n.answers_in_other_script`,
 # and `uses_non_latin_answers` below is a thin wrapper over it so the two callers cannot drift.
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9@./+-]*[A-Za-z0-9]|[A-Za-z]")
 
@@ -386,7 +386,7 @@ def renders_notice(markup: str) -> bool:
 def uses_non_latin_answers(texts: list[str]) -> bool:
     """Whether a set of catalog answers is written in a non-Latin script (#546's discriminator).
 
-    The tooling side of `llm_router.i18n.answers_in_other_script`, which is one rule for two callers rather
+    The tooling side of `buncha_ai.i18n.answers_in_other_script`, which is one rule for two callers rather
     than two rules that can drift: the guard asks "why is this English here?", a question with no answer for
     a locale that answers in Latin — it would refuse Pirate for being Pirate. So a locale joins or leaves the
     enforced set by what its catalog holds, not by a name somebody adds to a list.
@@ -464,7 +464,7 @@ def check_page(
 ) -> PageReport:
     """Judge one rendered page against the gaps it declares.
 
-    ``page`` is the template name, because that is the key `llm_router.locale_gaps.PAGE_GAPS` is written
+    ``page`` is the template name, because that is the key `buncha_ai.locale_gaps.PAGE_GAPS` is written
     against. With ``declared`` left out the guard reads the product's own table \u2014 the same table
     `base.html` renders the reader's notice from \u2014 so a page cannot claim a gap the guard has not been
     told about or permit one it has not told the reader about. Passing ``declared`` explicitly is how a test

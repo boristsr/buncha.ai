@@ -5,13 +5,13 @@ is replacing `$BUNCHA_AI_DATA_DIR/llm_router.db` — one file — with four step
 whether it works: stop the router (SQLite here is single-writer), delete the stale `-wal`/`-shm` pair, align
 the engine secret (#247), and bring the schema forward before booting (#257's gate refuses a schema behind
 the code). Three of those are checkable before anything is overwritten, which is what
-`llm-router restore-preflight <backup.db>` does.
+`buncha-ai restore-preflight <backup.db>` does.
 
 The shape is the maintainer's decision on this ticket (comment 7649): a **subcommand of the packaged entry
 point**, not a script in `scripts/`, because `Dockerfile.router` ships only the virtualenv, the Alembic
 scripts and the entrypoint — an operator inside a container has no repo checkout, and the sharpest check
 the tool performs needs the same secret resolution `engine_keys.py` does. So `run` has to stay the default:
-`docker-entrypoint.sh`'s `exec "$@"`, the compose `CMD ["llm-router"]` and every documented command line
+`docker-entrypoint.sh`'s `exec "$@"`, the compose `CMD ["buncha-ai"]` and every documented command line
 must start the server exactly as before.
 """
 from __future__ import annotations
@@ -30,6 +30,25 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
+from buncha_ai import cli, main
+from buncha_ai.config import get_settings
+from buncha_ai.engine_keys import encrypt_engine_key
+from buncha_ai.main import app
+from buncha_ai.models import (
+    EDIT_SOURCE_REST,
+    ConnectMode,
+    ModelAccessMode,
+    NodeType,
+    RequestLog,
+    Server,
+    ServerEdit,
+    ShareScope,
+    User,
+)
+from buncha_ai.restore_preflight import DB_NAME, inspect_backup, lines, preflight
+from buncha_ai.schema_gate import MIGRATION_COMMAND, behind_message, head_revision
+from buncha_ai.security import hash_password
+from buncha_ai.tunnel.protocol import MAX_MESSAGE_BYTES
 from db_states import (
     ALEMBIC_DIR,
     LEGACY_LEDGER_COLUMNS,
@@ -41,25 +60,6 @@ from db_states import (
     stamp,
     sync_engine,
 )
-from llm_router import cli, main
-from llm_router.config import get_settings
-from llm_router.engine_keys import encrypt_engine_key
-from llm_router.main import app
-from llm_router.models import (
-    EDIT_SOURCE_REST,
-    ConnectMode,
-    ModelAccessMode,
-    NodeType,
-    RequestLog,
-    Server,
-    ServerEdit,
-    ShareScope,
-    User,
-)
-from llm_router.restore_preflight import DB_NAME, inspect_backup, lines, preflight
-from llm_router.schema_gate import MIGRATION_COMMAND, behind_message, head_revision
-from llm_router.security import hash_password
-from llm_router.tunnel.protocol import MAX_MESSAGE_BYTES
 
 REPO = Path(__file__).resolve().parents[1]
 # The ciphertext's contents and the secret that made it: neither may reach the report, which is ids and
@@ -374,16 +374,16 @@ def test_a_missing_file_is_reported_without_being_created(tmp_path, monkeypatch)
     assert not missing.exists()
 
 
-# --------------------------------------------------------------------------- the dispatcher keeps `llm-router` meaning "serve"
+# --------------------------------------------------------------------------- the dispatcher keeps `buncha-ai` meaning "serve"
 def test_a_bare_llm_router_still_starts_the_server_with_the_same_settings(monkeypatch):
-    """`CMD ["llm-router"]`, the entrypoint's `exec "$@"` and the compose healthcheck all depend on this."""
+    """`CMD ["buncha-ai"]`, the entrypoint's `exec "$@"` and the compose healthcheck all depend on this."""
     started = _capture_uvicorn(monkeypatch)
     settings = get_settings()
-    monkeypatch.setattr(sys, "argv", ["llm-router"])
+    monkeypatch.setattr(sys, "argv", ["buncha-ai"])
 
     main.run()
 
-    assert started["target"] == "llm_router.main:app"
+    assert started["target"] == "buncha_ai.main:app"
     assert started["host"] == settings.host
     assert started["port"] == settings.port
     assert started["log_level"] == settings.log_level.lower()
@@ -393,9 +393,9 @@ def test_a_bare_llm_router_still_starts_the_server_with_the_same_settings(monkey
 
 def test_an_explicit_run_subcommand_starts_the_server_and_takes_no_arguments(monkeypatch):
     started = _capture_uvicorn(monkeypatch)
-    monkeypatch.setattr(sys, "argv", ["llm-router", "run"])
+    monkeypatch.setattr(sys, "argv", ["buncha-ai", "run"])
     main.run()
-    assert started["target"] == "llm_router.main:app"
+    assert started["target"] == "buncha_ai.main:app"
 
     extra = _capture_uvicorn(monkeypatch)
     assert cli.dispatch(["run", "--workers", "4"], out=_Buffer(), err=_Buffer()) == 2
@@ -459,8 +459,8 @@ def test_the_restore_runbook_is_written_and_names_the_steps():
     deployment = (REPO / "docs" / "deployment.md").read_text()
     section = deployment.split("### Restoring a database backup")[1].split("## 9.")[0]
 
-    assert "llm-router restore-preflight" in section, "the check is in the runbook, not only in the code"
-    assert "docker compose exec router llm-router restore-preflight" in section, \
+    assert "buncha-ai restore-preflight" in section, "the check is in the runbook, not only in the code"
+    assert "docker compose exec router buncha-ai restore-preflight" in section, \
         "the invocation that works inside the container, where the restore happens"
     assert "Stop the router" in section, "step 1: SQLite is single-writer (§2.3)"
     assert "`-wal` and `-shm`" in section, "step 5: the deletion nothing used to mention"
@@ -480,7 +480,7 @@ def test_the_config_surface_points_at_the_two_restore_modes():
     assert "restore-preflight" in section
     assert "`docs/deployment.md` §8" in section, "the config door has to point at the file-restore runbook"
 
-    api = (REPO / "packages" / "router" / "src" / "llm_router" / "admin" / "api.py").read_text()
+    api = (REPO / "packages" / "router" / "src" / "buncha_ai" / "admin" / "api.py").read_text()
     export = api.split('"""Export the declarative config surface')[1].split('"""')[0]
     assert "#287" in export, "the route that is 'not a backup' has to say where the backup procedure is"
 
@@ -493,4 +493,4 @@ def test_the_preflight_is_packaged_where_the_restore_happens():
         "a repo-only script could not run in the deployment this ticket is for"
 
     pyproject = (REPO / "packages" / "router" / "pyproject.toml").read_text()
-    assert 'llm-router = "llm_router.main:run"' in pyproject, "one entry point, not two"
+    assert 'buncha-ai = "buncha_ai.main:run"' in pyproject, "one entry point, not two"

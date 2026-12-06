@@ -49,7 +49,7 @@ import uuid
 
 import pytest
 
-from llm_router.routing.scheduler import ResidencyStand, scheduler_registry
+from buncha_ai.routing.scheduler import ResidencyStand, scheduler_registry
 from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, wait_scheduler
 
 pytestmark = pytest.mark.slow

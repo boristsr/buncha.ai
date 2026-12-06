@@ -7,8 +7,8 @@ from itertools import pairwise
 
 import pytest
 
-from llm_router.config import Settings, get_settings
-from llm_router.models import (
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.models import (
     ConnectMode,
     KeyPriority,
     ModelStatus,
@@ -17,14 +17,14 @@ from llm_router.models import (
     ServerModel,
     VirtualStrategy,
 )
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.routing.metrics import metrics_registry
-from llm_router.routing.pins import pin_table
-from llm_router.routing.priority import ANONYMOUS_RANK, parse_request_priority, priority_rank
-from llm_router.routing.scheduler import QueueEntry, ServerScheduler, acquire_slot, scheduler_registry
-from llm_router.routing.scoring import rank_candidates
-from llm_router.routing.virtual import order_pool
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.routing.metrics import metrics_registry
+from buncha_ai.routing.pins import pin_table
+from buncha_ai.routing.priority import ANONYMOUS_RANK, parse_request_priority, priority_rank
+from buncha_ai.routing.scheduler import QueueEntry, ServerScheduler, acquire_slot, scheduler_registry
+from buncha_ai.routing.scoring import rank_candidates
+from buncha_ai.routing.virtual import order_pool
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 
 @pytest.fixture(autouse=True)

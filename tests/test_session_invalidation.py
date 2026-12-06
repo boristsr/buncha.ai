@@ -36,13 +36,13 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateTable
 from sqlmodel import SQLModel
 
-from llm_router.auth.serializers import session_serializer
-from llm_router.auth.session_epoch import bump_session_epoch, current_epoch
-from llm_router.auth.sessions import SESSION_COOKIE, create_session_token, read_session_cookie
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import ClientKey, KeyPriority, User, utcnow
-from llm_router.security import sha256_hex
+from buncha_ai.auth.serializers import session_serializer
+from buncha_ai.auth.session_epoch import bump_session_epoch, current_epoch
+from buncha_ai.auth.sessions import SESSION_COOKIE, create_session_token, read_session_cookie
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ClientKey, KeyPriority, User, utcnow
+from buncha_ai.security import sha256_hex
 
 # Long set (#354): 5.3 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow

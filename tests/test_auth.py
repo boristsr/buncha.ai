@@ -9,12 +9,12 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth import keys as keys_module
-from llm_router.auth.keys import authenticate_client_key, clear_key_cache
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import ClientKey, User, utcnow
-from llm_router.security import hash_password, sha256_hex
+from buncha_ai.auth import keys as keys_module
+from buncha_ai.auth.keys import authenticate_client_key, clear_key_cache
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ClientKey, User, utcnow
+from buncha_ai.security import hash_password, sha256_hex
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

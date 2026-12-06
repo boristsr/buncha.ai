@@ -24,8 +24,8 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from llm_router.main import app
-from llm_router.settings_runtime import reset_runtime_settings, set_runtime_setting
+from buncha_ai.main import app
+from buncha_ai.settings_runtime import reset_runtime_settings, set_runtime_setting
 
 ADMIN_USER = "admin"
 ADMIN_PASS = "admin-pass-123"

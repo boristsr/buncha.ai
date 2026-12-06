@@ -53,25 +53,25 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router import settings_catalog
-from llm_router.admin.engine_policy import (
+from buncha_ai import settings_catalog
+from buncha_ai.admin.engine_policy import (
     PRIVATE_ENGINE_URLS_KEY,
     GuardReport,
     GuardRow,
     cleared_on_enable,
 )
-from llm_router.admin.servers import _set_enabled
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.auth.tokens import (
+from buncha_ai.admin.servers import _set_enabled
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.auth.tokens import (
     generate_admin_token,
     generate_client_key,
     generate_tunnel_token,
     hash_token,
 )
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     GUARD_PRIVATE_ENGINE_URLS,
     AdminApiToken,
     ClientKey,
@@ -82,12 +82,12 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.notify import EngineGuardReleased, EngineGuardStopped
-from llm_router.notify.manager import _EVENT_FLAGS, NotificationManager
-from llm_router.proxy.eligibility import authorized_servers, clear_owner_gate_cache
-from llm_router.proxy.ssrf import policy_violation, validate_engine_url
-from llm_router.security import hash_password
-from llm_router.settings_runtime import (
+from buncha_ai.notify import EngineGuardReleased, EngineGuardStopped
+from buncha_ai.notify.manager import _EVENT_FLAGS, NotificationManager
+from buncha_ai.proxy.eligibility import authorized_servers, clear_owner_gate_cache
+from buncha_ai.proxy.ssrf import policy_violation, validate_engine_url
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import (
     load_runtime_settings,
     reset_runtime_settings,
     set_runtime_setting,
@@ -98,7 +98,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 KEY = PRIVATE_ENGINE_URLS_KEY
 
-SRC = Path(__file__).resolve().parents[1] / "packages" / "router" / "src" / "llm_router"
+SRC = Path(__file__).resolve().parents[1] / "packages" / "router" / "src" / "buncha_ai"
 REPO = Path(__file__).resolve().parents[1]
 
 # Addresses chosen so no test needs a resolver: an IP literal is classified without a DNS round trip,
@@ -305,7 +305,7 @@ def notify_bus(monkeypatch):
 
     bus = NotificationManager()
     bus.register(Capture())  # type: ignore[arg-type]
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
 
     class Bus:
         events = captured

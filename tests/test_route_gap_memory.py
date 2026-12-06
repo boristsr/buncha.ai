@@ -18,7 +18,7 @@ discovery cycle in `tests/test_gap_invalidation_events.py`.
 """
 from __future__ import annotations
 
-from llm_router.proxy.route_gaps import (
+from buncha_ai.proxy.route_gaps import (
     GAP_FORGOT_REFRESH,
     GAP_FORGOT_RESET,
     GAP_FORGOT_VERSION,

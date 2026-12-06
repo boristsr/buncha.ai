@@ -30,11 +30,11 @@ import httpx
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from llm_router.auth.tokens import hash_token
-from llm_router.capabilities import overlay_json
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.tokens import hash_token
+from buncha_ai.capabilities import overlay_json
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AdminApiToken,
     ConnectMode,
     ModelStatus,
@@ -44,9 +44,9 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.security import hash_password
-from llm_router_mcp.client import RouterClient
-from llm_router_mcp.server import build_server
+from buncha_ai.security import hash_password
+from buncha_ai_mcp.client import RouterClient
+from buncha_ai_mcp.server import build_server
 
 DEAD_ENGINE = "http://127.0.0.1:59993"
 

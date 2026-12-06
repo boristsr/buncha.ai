@@ -23,7 +23,7 @@ Run it as a module from the repo root::
 
     python -m scripts.docwriter list --kind title
     python -m scripts.docwriter scan --state todo
-    python -m scripts.docwriter rewrite --path packages/router/src/llm_router/templates/servers.html \\
+    python -m scripts.docwriter rewrite --path packages/router/src/buncha_ai/templates/servers.html \\
         --line 150 --context "Status badge on the servers table. Says why a degraded server is excluded." \\
         --max-words 30 --apply
     echo 'Some prose from anywhere' | python -m scripts.docwriter rewrite --text - \\

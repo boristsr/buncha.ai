@@ -23,8 +23,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from llm_router.config import get_settings
-from llm_router.main import create_app
+from buncha_ai.config import get_settings
+from buncha_ai.main import create_app
 
 GRANTED = "https://app.example.com"
 SECOND = "http://localhost:3000"

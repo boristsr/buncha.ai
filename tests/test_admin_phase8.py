@@ -13,12 +13,12 @@ import yaml
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import ServerModel, User
-from llm_router.security import hash_password
+from buncha_ai import models
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ServerModel, User
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -384,8 +384,8 @@ def test_config_export_import_json_and_yaml():
 # --------------------------------------------------------------------------- first-boot seed (§10.2)
 def test_config_yaml_seed_settings():
     _ensure_admin()
-    from llm_router.admin.config_io import seed_config_from_yaml
-    from llm_router.settings_runtime import reset_runtime_settings
+    from buncha_ai.admin.config_io import seed_config_from_yaml
+    from buncha_ai.settings_runtime import reset_runtime_settings
 
     cfg_file = get_settings().config_yaml_path  # data_dir/config.yaml (a computed property)
     wrote = not cfg_file.exists()

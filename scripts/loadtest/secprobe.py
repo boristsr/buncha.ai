@@ -60,9 +60,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-from llm_router.models import GUARD_ENGINE_ADDRESS
-from llm_router.proxy.ssrf import engine_address_verdict
-from llm_router.security_headers import CSP_HEADER, csp_absent, required_headers
+from buncha_ai.models import GUARD_ENGINE_ADDRESS
+from buncha_ai.proxy.ssrf import engine_address_verdict
+from buncha_ai.security_headers import CSP_HEADER, csp_absent, required_headers
 
 from .commands import _col, _header
 

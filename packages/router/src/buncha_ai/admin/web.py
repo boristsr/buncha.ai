@@ -540,7 +540,7 @@ def render(request: Request, name: str, *, user: User | None = None,
     i18n.current_locale.set(locale)
     # #546: a page that shows English the catalog has no id for says so out loud. `locale_gap_notice` joins
     # the context every template already receives because the declaration lives in one table
-    # (`llm_router.locale_gaps`): the notice in `base.html` and the verdict in `scripts/locale/page_gaps.py`
+    # (`buncha_ai.locale_gaps`): the notice in `base.html` and the verdict in `scripts/locale/page_gaps.py`
     # both read that table, so a page cannot show a gap the guard has not been told about, or permit one it has
     # not admitted to the reader. A Latin-answering locale (`en`, `pir`) has nothing untranslated to admit, so
     # its viewers never see the sentence.

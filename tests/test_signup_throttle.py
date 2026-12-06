@@ -31,15 +31,15 @@ import pytest
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
-from llm_router import email_validation
-from llm_router.admin import login_guard as guard
-from llm_router.admin import web
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import PendingSignup, User
-from llm_router.notify import SignupStorm
-from llm_router.notify.manager import NotificationManager
+from buncha_ai import email_validation
+from buncha_ai.admin import login_guard as guard
+from buncha_ai.admin import web
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import PendingSignup, User
+from buncha_ai.notify import SignupStorm
+from buncha_ai.notify.manager import NotificationManager
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -85,7 +85,7 @@ def _fresh_bus(monkeypatch) -> tuple[NotificationManager, Capture]:
     manager = NotificationManager()
     cap = Capture()
     manager.register(cap)
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", manager)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", manager)
     return manager, cap
 
 
@@ -173,8 +173,8 @@ def test_the_cap_ships_on_and_is_much_tighter_than_sign_ins():
 
 def test_the_knob_is_runtime_editable_labelled_and_helped():
     """Tightening during a spam run must not need a restart, and the page must describe the knob."""
-    from llm_router.settings_catalog import SETTING_LABELS, SETTING_MEANINGS
-    from llm_router.settings_runtime import RUNTIME_SETTINGS
+    from buncha_ai.settings_catalog import SETTING_LABELS, SETTING_MEANINGS
+    from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
     assert "signup_ip_limit_per_min" in RUNTIME_SETTINGS
     assert RUNTIME_SETTINGS["signup_ip_limit_per_min"] == (int, 0, 100_000)
@@ -444,7 +444,7 @@ def test_the_event_has_no_switch_of_its_own():
     A per-event flag would have been a second new setting on a ticket whose whole surface is one
     number (#290), and `login_storm`'s flag is what this ticket was asked not to copy.
     """
-    from llm_router.notify.manager import _EVENT_FLAGS
+    from buncha_ai.notify.manager import _EVENT_FLAGS
 
     assert "signup_storm" not in _EVENT_FLAGS
     assert not hasattr(Settings, "notify_signup_storm_enabled")
@@ -558,8 +558,8 @@ def test_the_documented_rules_match_the_code():
     env = (root / ".env.example").read_text()
     assert "BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN=6" in env
 
-    guard_doc = (root / "packages" / "router" / "src" / "llm_router" / "admin" / "login_guard.py").read_text()
+    guard_doc = (root / "packages" / "router" / "src" / "buncha_ai" / "admin" / "login_guard.py").read_text()
     assert "#290 sign-up" in guard_doc.split('"""')[1]
 
-    web_doc = (root / "packages" / "router" / "src" / "llm_router" / "admin" / "web.py").read_text()
+    web_doc = (root / "packages" / "router" / "src" / "buncha_ai" / "admin" / "web.py").read_text()
     assert "Signup is untouched" not in web_doc, "the login docstring still claims sign-up is unguarded"

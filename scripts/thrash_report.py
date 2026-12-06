@@ -31,10 +31,10 @@ from datetime import datetime, timedelta
 
 from sqlmodel import select
 
-from llm_router.db import dispose_engine, get_session_factory
-from llm_router.models import Server, utcnow
-from llm_router.monitor import thrash
-from llm_router.monitor.thrash import thrash_report
+from buncha_ai.db import dispose_engine, get_session_factory
+from buncha_ai.models import Server, utcnow
+from buncha_ai.monitor import thrash
+from buncha_ai.monitor.thrash import thrash_report
 
 _WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
 

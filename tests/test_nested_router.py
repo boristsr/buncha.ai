@@ -32,10 +32,10 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.logging_config import configure_logging
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.logging_config import configure_logging
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ConnectMode,
     EngineType,
     ModelStatus,
@@ -45,7 +45,7 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy.discovery import (
+from buncha_ai.proxy.discovery import (
     NESTED_ALLOWED,
     NESTED_ALLOWED_NOTICE,
     NESTED_REFUSED,
@@ -54,7 +54,7 @@ from llm_router.proxy.discovery import (
     nested_router_notice,
     nested_router_verdict,
 )
-from llm_router.security import hash_password
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

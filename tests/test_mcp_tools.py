@@ -27,11 +27,11 @@ import httpx
 import pytest
 from sqlmodel import select
 
-from llm_router.admin.server_authority import PRICE_RULE
-from llm_router.auth.tokens import hash_token, key_prefix
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.admin.server_authority import PRICE_RULE
+from buncha_ai.auth.tokens import hash_token, key_prefix
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     EDIT_SOURCE_CONFIG_RESTORE,
     AdminApiToken,
     ClientKey,
@@ -48,10 +48,10 @@ from llm_router.models import (
     VirtualStrategy,
     utcnow,
 )
-from llm_router.notify.manager import NotificationManager
-from llm_router.security import hash_password
-from llm_router_mcp.client import ME_PATH, ModelRowNotFound, RouterAPIError, RouterClient
-from llm_router_mcp.server import build_server
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.security import hash_password
+from buncha_ai_mcp.client import ME_PATH, ModelRowNotFound, RouterAPIError, RouterClient
+from buncha_ai_mcp.server import build_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -1693,7 +1693,7 @@ async def test_a_restore_through_the_tool_names_every_foreign_row_it_crossed(mon
     bus = NotificationManager()
     cap = _Capture()
     bus.register(cap)
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
 
     owner = f"mcp-rst-owner-{uuid.uuid4().hex[:8]}"
     async with admin_client() as rc:

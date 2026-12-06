@@ -36,9 +36,9 @@ from sqlalchemy import Column, Index, Integer, MetaData, String, Table, inspect
 from sqlalchemy.engine import make_url
 from sqlmodel import SQLModel, select
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     EDIT_SOURCE_INFERENCE,
     INFERENCE_ACTOR_NAME,
     ConnectMode,
@@ -49,12 +49,12 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.notify.manager import NotificationManager
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.engines import LOADED, LOADING, NOT_LOADED
-from llm_router.proxy.route_matrix import load_matrix
-from llm_router.proxy.single_model import single_model_verdict
-from llm_router_mcp.server import build_server
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.engines import LOADED, LOADING, NOT_LOADED
+from buncha_ai.proxy.route_matrix import load_matrix
+from buncha_ai.proxy.single_model import single_model_verdict
+from buncha_ai_mcp.server import build_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -479,7 +479,7 @@ def test_inference_emits_no_notification():
             assert (await _server_row(sid)).single_model_mode is True
             await bus.drain()
 
-    import llm_router.notify.manager as manager_module
+    import buncha_ai.notify.manager as manager_module
 
     original = manager_module._MANAGER
     manager_module._MANAGER = bus
@@ -673,7 +673,7 @@ def test_get_server_reports_the_provenance_and_flips_when_a_human_takes_over():
         async with _engine(app_) as sid:
             await discover_server(sid)
             async with get_session_factory()() as session:
-                from llm_router.admin.servers import _to_out
+                from buncha_ai.admin.servers import _to_out
 
                 srv = await session.get(Server, sid)
                 assert srv is not None
@@ -750,7 +750,7 @@ def test_the_edits_trail_names_the_router_as_the_actor():
         async with _engine(app_) as sid:
             await discover_server(sid)
             captured["sid"] = sid
-            from llm_router.admin.server_authority import edit_history
+            from buncha_ai.admin.server_authority import edit_history
 
             async with get_session_factory()() as session:
                 rows = await edit_history(session, sid)

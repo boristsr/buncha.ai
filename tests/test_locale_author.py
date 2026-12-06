@@ -19,7 +19,7 @@ from babel.messages.catalog import Catalog
 from babel.messages.pofile import read_po, write_po
 from scripts.locale import author, briefs, terminology
 
-from llm_router import i18n
+from buncha_ai import i18n
 
 
 class _Response:
@@ -1005,7 +1005,7 @@ def test_a_plural_pair_that_came_back_identical_is_asked_again():
 # --- the catalog side -------------------------------------------------------------------------------
 
 def _pot(*ids: str | tuple[str, str]) -> Catalog:
-    pot = Catalog(project="llm-router", version="test")
+    pot = Catalog(project="buncha-ai", version="test")
     for one in ids:
         pot.add(one)
     return pot

@@ -31,7 +31,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
-from llm_router.admin.pii_vault import (
+from buncha_ai.admin.pii_vault import (
     MAX_ADDRESSES,
     VaultUnreadable,
     capture,
@@ -41,12 +41,12 @@ from llm_router.admin.pii_vault import (
     read_identity,
     vault_enabled,
 )
-from llm_router.config import PII_RETENTION_CEILING_DAYS, get_settings, pii_retention_days
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import ClientKey, DeletionVault, RequestLog, User, utcnow
-from llm_router.security import decrypt_secret, key_id, sha256_hex
-from llm_router.settings_runtime import BOUND_HELP, RUNTIME_SETTINGS
+from buncha_ai.config import PII_RETENTION_CEILING_DAYS, get_settings, pii_retention_days
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ClientKey, DeletionVault, RequestLog, User, utcnow
+from buncha_ai.security import decrypt_secret, key_id, sha256_hex
+from buncha_ai.settings_runtime import BOUND_HELP, RUNTIME_SETTINGS
 
 # Long set (#354): 9.8 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow
@@ -447,7 +447,7 @@ def test_a_hold_is_logged_and_named_on_the_row(monkeypatch, capfd):
 
 def test_the_purge_count_is_reported_by_the_retention_loop(monkeypatch):
     """#293's acceptance: the vault's removals appear in the same report as the other tables."""
-    from llm_router.monitor.retention import prune_expired
+    from buncha_ai.monitor.retention import prune_expired
 
     _vault_on(monkeypatch, days=30)
     uid = _create_user("vault-report", email="report@example.com")
@@ -662,20 +662,20 @@ def test_the_users_page_still_shows_the_anonymized_projection(monkeypatch):
 
 def test_no_page_and_no_export_touches_the_table():
     """The vault has exactly one decrypting surface: the REST route, and no panel renders it."""
-    web_source = (REPO / "packages/router/src/llm_router/admin/web.py").read_text(encoding="utf-8")
+    web_source = (REPO / "packages/router/src/buncha_ai/admin/web.py").read_text(encoding="utf-8")
     assert "pii_vault" not in web_source and "DeletionVault" not in web_source, (
         "an admin page that renders vault rows would put PII in a listing (#293's rule)"
     )
-    export_source = (REPO / "packages/router/src/llm_router/admin/config_io.py").read_text(
+    export_source = (REPO / "packages/router/src/buncha_ai/admin/config_io.py").read_text(
         encoding="utf-8")
     assert "DeletionVault" not in export_source and "pii_vault" not in export_source
-    for template in (REPO / "packages/router/src/llm_router/templates").glob("*.html"):
+    for template in (REPO / "packages/router/src/buncha_ai/templates").glob("*.html"):
         assert "pii-vault" not in template.read_text(encoding="utf-8"), template.name
 
 
 def test_the_settings_catalog_documents_both_fields():
     """A field nobody can see is a field nobody can use (#303's exhaustive-reference rule)."""
-    from llm_router import settings_catalog
+    from buncha_ai import settings_catalog
 
     assert settings_catalog.SETTING_LABELS["deleted_account_pii_retention_days"]
     assert settings_catalog.SETTING_MEANINGS["deleted_account_pii_retention_days"]
@@ -718,6 +718,6 @@ def test_the_revision_chain_stays_linear():
     The literal below moves with every migration — that is the point, and the reason the name does not
     name the tip. Every revision's *place* in the order is guarded in `tests/test_warm_gate_ledger.py`.
     """
-    from llm_router.schema_gate import head_revision
+    from buncha_ai.schema_gate import head_revision
 
     assert head_revision() == "c9d5e7b1a3f6"  # #532

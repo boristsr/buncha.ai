@@ -30,8 +30,8 @@ import re
 
 from fastapi.testclient import TestClient
 
-from llm_router.main import STATIC_DIR, app
-from llm_router.static_assets import IMMUTABLE_CACHE
+from buncha_ai.main import STATIC_DIR, app
+from buncha_ai.static_assets import IMMUTABLE_CACHE
 
 STYLE_CSS = STATIC_DIR / "style.css"
 FONTS = STATIC_DIR / "fonts"

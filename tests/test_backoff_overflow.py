@@ -13,20 +13,20 @@ from __future__ import annotations
 import asyncio
 import uuid
 
-from llm_router import models
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.models import ConnectMode, Server, ServerStatus, User
-from llm_router.monitor import health
-from llm_router.monitor.health import clear_health_state, failure_count, health_check_cycle
-from llm_router.proxy.backoff import (
+from buncha_ai import models
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.models import ConnectMode, Server, ServerStatus, User
+from buncha_ai.monitor import health
+from buncha_ai.monitor.health import clear_health_state, failure_count, health_check_cycle
+from buncha_ai.proxy.backoff import (
     _attempt_ceiling,
     advance_backoff,
     backoff_delay,
     record_probe_failure,
     retry_after_seconds,
 )
-from llm_router.security import hash_password
+from buncha_ai.security import hash_password
 
 
 def _ensure_tables() -> None:

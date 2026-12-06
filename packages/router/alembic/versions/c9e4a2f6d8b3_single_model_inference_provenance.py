@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-from llm_router.schema_migrations import (
+from buncha_ai.schema_migrations import (
     add_columns_if_missing,
     drop_columns_if_present,
     set_column_nullable,

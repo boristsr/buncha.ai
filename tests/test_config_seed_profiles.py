@@ -32,13 +32,13 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, delete, select
 from structlog.testing import capture_logs
 
-from llm_router.admin.config_io import seed_config_from_yaml
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import ShareScope, User, VirtualProfile
-from llm_router.proxy.eligibility import accessible_profiles
-from llm_router.security import hash_password
+from buncha_ai.admin.config_io import seed_config_from_yaml
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ShareScope, User, VirtualProfile
+from buncha_ai.proxy.eligibility import accessible_profiles
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -484,7 +484,7 @@ def test_the_guide_says_what_a_seed_file_may_declare():
     assert "declarative **per key** (#301)" in section, \
         "without it the guide still promises that `strategy` and `entries` are always written"
 
-    api = _read(os.path.join(ROOT, "packages", "router", "src", "llm_router", "admin", "api.py"))
+    api = _read(os.path.join(ROOT, "packages", "router", "src", "buncha_ai", "admin", "api.py"))
     assert "`owner` and `share_scope` are export-only" not in api, \
         "the route description published on /docs still promises the old behaviour"
     assert "may narrow that pool's sharing and never widen it" in api

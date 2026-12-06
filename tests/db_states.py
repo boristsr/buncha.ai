@@ -18,11 +18,11 @@ from pathlib import Path
 import sqlalchemy as sa
 from sqlmodel import SQLModel
 
-from llm_router import models, schema_gate  # noqa: F401  (models registers every table on SQLModel.metadata)
-from llm_router.bootstrap import bootstrap_admin
-from llm_router.config import get_settings
-from llm_router.db import dispose_engine, get_engine
-from llm_router.schema_gate import stamp_head
+from buncha_ai import models, schema_gate  # noqa: F401  (models registers every table on SQLModel.metadata)
+from buncha_ai.bootstrap import bootstrap_admin
+from buncha_ai.config import get_settings
+from buncha_ai.db import dispose_engine, get_engine
+from buncha_ai.schema_gate import stamp_head
 
 REPO = Path(__file__).resolve().parents[1]
 ALEMBIC_DIR = REPO / "packages" / "router" / "alembic"

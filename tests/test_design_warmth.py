@@ -53,8 +53,8 @@ import asyncio
 import pytest
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import ModelStatus, ServerModel
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ModelStatus, ServerModel
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 pytestmark = pytest.mark.slow
@@ -164,7 +164,7 @@ async def _seed_scores(fleet) -> dict[str, tuple[float | None, float | None]]:
     go through the router's own registry, so the tier is beaten by a measurement the router holds rather
     than by a literal in the test.
     """
-    from llm_router.routing.metrics import metrics_registry
+    from buncha_ai.routing.metrics import metrics_registry
 
     metrics_registry.get(fleet.server_ids["resident"]).update(tps=SLOW_TPS, latency_ms=SLOW_TURN_MS,
                                                               ok=True)

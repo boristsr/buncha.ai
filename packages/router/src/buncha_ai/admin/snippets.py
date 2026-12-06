@@ -11,7 +11,7 @@ Each template carries ``{base}``/``{model}``/``{key_export}`` tokens substituted
 JSON bodies and OpenCode's ``{env:VAR}`` interpolation intact.
 
 #151 adds an opt-in injection of the model's pinned generation params (#150 store, read via
-:func:`llm_router.genparams.stored_params`) into the three tools that carry per-model
+:func:`buncha_ai.genparams.stored_params`) into the three tools that carry per-model
 generation options: OpenCode gets them under the provider's ``models`` block, Codex gets the
 keys its config actually understands (the rest as a comment — unknown config.toml keys make
 Codex reject the file), and the generic OpenAI block merges them into the example request
@@ -76,7 +76,7 @@ _TOOLS: list[dict[str, str]] = [
         "snippet": """{
   "$schema": "https://opencode.ai/config.json",
   "provider": {
-    "llm-router": {
+    "buncha-ai": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Buncha.AI",
       "options": {
@@ -99,7 +99,7 @@ _TOOLS: list[dict[str, str]] = [
         "snippet": """{
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "llm-router": {
+    "buncha-ai": {
       "package": "@ai-sdk/openai-compatible",
       "name": "Buncha.AI",
       "settings": {
@@ -120,10 +120,10 @@ _TOOLS: list[dict[str, str]] = [
         "snippet": """{key_export}
 
 # ~/.codex/config.toml
-model_provider = "llm-router"
+model_provider = "buncha-ai"
 model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $BUNCHA_AI_API_KEY"{codex_params}
 
-[model_providers.llm-router]
+[model_providers.buncha-ai]
 name = "Buncha.AI"
 base_url = "{base}/v1"
 env_key = "BUNCHA_AI_API_KEY"
@@ -190,7 +190,7 @@ curl -s "$OPENAI_BASE_URL/chat/completions" \\
 class ClientModel:
     """What one advertised id may promise inside a client config (#350).
 
-    Built from :func:`llm_router.proxy.advertised.advertised_view`, so the flags are the same ones
+    Built from :func:`buncha_ai.proxy.advertised.advertised_view`, so the flags are the same ones
     eligibility routes on: a flag the router has never been told is ``None`` and is left out of the
     emitted config rather than written ``false`` — #64's "absent means unknown", and the difference
     that matters here because OpenCode turns a model's tools and attachments off on a ``false``.

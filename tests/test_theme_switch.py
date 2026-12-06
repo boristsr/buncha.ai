@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from llm_router.main import app
+from buncha_ai.main import app
 
 
 def test_theme_contract() -> None:

@@ -75,10 +75,10 @@ import asyncio
 import pytest
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import ModelStatus, Server, ServerModel
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.metrics import metrics_registry
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ModelStatus, Server, ServerModel
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.metrics import metrics_registry
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet, wait_until
 
 pytestmark = pytest.mark.slow

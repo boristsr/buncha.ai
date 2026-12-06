@@ -42,10 +42,10 @@ from sqlmodel import select
 import test_refusal_log as rl
 from sim_fleet import wait_scheduler
 
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ConnectMode,
     KeyPriority,
     ModelAccessMode,
@@ -57,8 +57,8 @@ from llm_router.models import (
     VirtualProfile,
     utcnow,
 )
-from llm_router.monitor import analytics
-from llm_router.proxy.admission import (
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.admission import (
     AVAILABILITY,
     CAPABILITY,
     GAP_MEMORY,
@@ -73,21 +73,21 @@ from llm_router.proxy.admission import (
     WARMING,
     AdmissionTrace,
 )
-from llm_router.proxy.eligibility import resolve_candidates_full
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.proxy.protocols import ANTHROPIC
-from llm_router.proxy.requirements import Requirements
-from llm_router.proxy.route_gaps import route_gaps
-from llm_router.proxy.route_matrix import (
+from buncha_ai.proxy.eligibility import resolve_candidates_full
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.protocols import ANTHROPIC
+from buncha_ai.proxy.requirements import Requirements
+from buncha_ai.proxy.route_gaps import route_gaps
+from buncha_ai.proxy.route_matrix import (
     ROUTE_BY_PATH,
     SOURCE_ORIGIN_ANSWER,
     UNSUPPORTED,
     VerdictRow,
     store_matrix,
 )
-from llm_router.routing import warmth
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.scheduler import scheduler_registry
+from buncha_ai.routing import warmth
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.scheduler import scheduler_registry
 
 # Long set (#354): 5.4 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

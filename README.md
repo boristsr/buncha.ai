@@ -127,7 +127,7 @@ uv sync                                             # install the workspace
 cp .env.example .env                                # then set both secrets: BUNCHA_AI_SESSION_SECRET,
                                                     # BUNCHA_AI_ENGINE_SECRET (#247 — two jobs, two secrets)
 uv run alembic -c packages/router/alembic.ini upgrade head   # create the schema
-uv run llm-router                                   # http://:8000 — answers IPv4 and IPv6 (#365)
+uv run buncha-ai                                   # http://:8000 — answers IPv4 and IPv6 (#365)
 uv run pytest                                       # tests
 ```
 
@@ -198,12 +198,12 @@ Dockerfile.router         # router image (multi-stage uv build, non-root, health
 Dockerfile.agent          # tunnel agent image
 docker-compose.yml        # router service + optional `tls` profile (nginx + certbot)
 packages/
-  router/                 # main application (importable as llm_router)
-    src/llm_router/       #   config, db, models, admin, proxy, routing, tunnel, monitor, auth
+  router/                 # main application (importable as buncha_ai)
+    src/buncha_ai/       #   config, db, models, admin, proxy, routing, tunnel, monitor, auth
     alembic/              #   migrations
-  agent/                  # inference-server agent (importable as llm_agent)
+  agent/                  # inference-server agent (importable as buncha_ai_agent)
   mcp/                    # MCP server wrapping the admin API as agent tools
-    src/llm_router_mcp/   #   12 agent tools + a REST client for the admin API
+    src/buncha_ai_mcp/   #   12 agent tools + a REST client for the admin API
 tests/
 data/                     # SQLite (WAL) + config.yaml (gitignored)
 ```

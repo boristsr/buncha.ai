@@ -31,11 +31,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.auth.tokens import generate_admin_token, generate_client_key, hash_token
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AdminApiToken,
     ClientKey,
     ConnectMode,
@@ -45,7 +45,7 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.security import hash_password
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -61,7 +61,7 @@ TABLE_PAGES = ["/", "/analytics", "/servers", "/models", "/requests", "/model-co
 
 # The template source rather than the served page: a broken attribute is invisible in the served page
 # to exactly the checks that read it, so this one reads the files (#545).
-TEMPLATES = Path(__file__).resolve().parents[1] / "packages/router/src/llm_router/templates"
+TEMPLATES = Path(__file__).resolve().parents[1] / "packages/router/src/buncha_ai/templates"
 
 
 def _seed_world(tag: str) -> None:

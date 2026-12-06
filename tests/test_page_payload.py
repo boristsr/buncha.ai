@@ -41,11 +41,11 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.admin.web import templates
-from llm_router.auth.tokens import generate_admin_token, hash_token
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.admin.web import templates
+from buncha_ai.auth.tokens import generate_admin_token, hash_token
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AdminApiToken,
     ConnectMode,
     ModelAccessMode,

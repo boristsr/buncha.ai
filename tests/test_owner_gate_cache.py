@@ -28,10 +28,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ConnectMode,
     KeyPriority,
     Server,
@@ -40,7 +40,7 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy.eligibility import (
+from buncha_ai.proxy.eligibility import (
     authorized_servers,
     clear_owner_gate_cache,
     inactive_owner_ids,

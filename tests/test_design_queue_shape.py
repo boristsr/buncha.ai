@@ -29,7 +29,7 @@ import uuid
 
 import pytest
 
-from llm_router.routing.scheduler import scheduler_registry
+from buncha_ai.routing.scheduler import scheduler_registry
 from sim_fleet import (
     Waiter,
     admin_id,

@@ -28,12 +28,12 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models, settings_catalog
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.security import hash_password
-from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from buncha_ai import models, settings_catalog
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -114,7 +114,7 @@ def test_the_catalogue_covers_every_settings_field():
     reference into a document with a silent hole in it. The two derived startup flags are fields
     too, so they get a line; their line says what they are instead of pretending they are tunable.
     """
-    from llm_router.config import Settings
+    from buncha_ai.config import Settings
 
     fields = set(Settings.model_fields)
     assert set(settings_catalog.SETTING_MEANINGS) == fields, (
@@ -200,9 +200,9 @@ def test_no_settings_sentence_is_copied_back_into_the_page_module():
     avoid. The check is on the source text rather than on attributes because the failure mode is a
     future edit adding a local copy, not a rename.
     """
-    web_source = (REPO / "packages/router/src/llm_router/admin/web.py").read_text(encoding="utf-8")
+    web_source = (REPO / "packages/router/src/buncha_ai/admin/web.py").read_text(encoding="utf-8")
     runtime_source = (
-        REPO / "packages/router/src/llm_router/settings_runtime.py"
+        REPO / "packages/router/src/buncha_ai/settings_runtime.py"
     ).read_text(encoding="utf-8")
 
     assert not re.search(r"^[A-Z_]+_HELP: dict\[str, str\]", web_source, re.M), (
@@ -252,7 +252,7 @@ def test_the_catalogues_prose_never_quotes_the_issue_tracker():
     syntax tree rather than the file's text: in Python the character being looked for is also the
     character that starts a comment.
     """
-    source = (REPO / "packages" / "router" / "src" / "llm_router" / "settings_catalog.py")
+    source = (REPO / "packages" / "router" / "src" / "buncha_ai" / "settings_catalog.py")
     tree = ast.parse(source.read_text(encoding="utf-8"))
 
     doc_lines: set[int] = set()

@@ -85,7 +85,7 @@ two health cycles. There is no clock and no TTL on a stored verdict (#233, maint
 away is what otherwise clears it.
 
 **A surface the shipped support matrix settles is never dialed** (#329). Each engine family states what
-it mounts at each version band the router has measured (:data:`llm_router.proxy.engines.base.KnownBand`),
+it mounts at each version band the router has measured (:data:`buncha_ai.proxy.engines.base.KnownBand`),
 and discovery applies that band before the battery runs, so the battery posts only the routes the table
 cannot settle — and no control ``POST`` either, on a door whose every surface is settled. A verdict so
 settled carries ``source: known-by-version`` instead of ``origin-answer``, and precedence is the same
@@ -99,7 +99,7 @@ auditable — the badge, the settings paragraph and the refusal all name the sou
 engine said it. A ``native-read`` inference is the one source with no authority (#317's tier rule, kept).
 
 This module is the **only writer** of the route matrix's rows
-(:class:`llm_router.models.RouteVerdict`), exactly as ``protocols.py`` is the only writer of
+(:class:`buncha_ai.models.RouteVerdict`), exactly as ``protocols.py`` is the only writer of
 ``protocols_json`` (#239): a hand-set value could only ever be overwritten by the next re-probe, so there
 is no pin and no admin field. Storage moved from one JSON document on the server row to one row per
 (server, route) in **#332**, answering #308's storage question — the row shape is what lets **#329** record
@@ -111,14 +111,14 @@ the module's shape and the API's payload**: :func:`store_matrix` expands a verdi
 :func:`route_proven_absent` and :func:`route_absence_source` keep their signatures against that assembled
 document. :func:`route_absence_source` is what routing reads (#327, maintainer's answer reversing #305's
 boundary, with the routing authority #330 gave the shipped table), and it is read in one place only —
-:func:`llm_router.proxy.eligibility.route_absent_servers` drops every host whose verdict says the path the
+:func:`buncha_ai.proxy.eligibility.route_absent_servers` drops every host whose verdict says the path the
 client is asking for is not mounted, whether that verdict came from this engine or from the shipped matrix,
 so the request goes to a server that mounts the route instead of being dispatched onto one that cannot
 answer it. That replaces #311's narrower rule of passing such a host over inside the candidate walk, which
 kept it in the set and skipped it only where an answer would cost a load or a warm-up probe. A
 `native-read` inference is the one verdict routing ignores (#317's tier rule, kept by #330). The chat
 floor, `/v1/messages` and realtime have no rows, so nothing is proven about them. Everything else about
-dispatch is still #233's in-process :mod:`llm_router.proxy.route_gaps` memory, which stays the authority
+dispatch is still #233's in-process :mod:`buncha_ai.proxy.route_gaps` memory, which stays the authority
 for what an engine answered on a real request and outranks a stored verdict; ranking candidates on a
 verdict is a separate ticket. The card is the matrix's read-only view.
 """
@@ -661,7 +661,7 @@ def _blob(raw: str | None) -> dict[str, Any]:
 def stored_matrix(raw: str | None) -> dict[str, str]:
     """What is *known* about one server's routed surfaces, with no fallback: `{}` means never probed.
 
-    :func:`llm_router.proxy.protocols.stored_protocols` is the precedent this copies — a read surface
+    :func:`buncha_ai.proxy.protocols.stored_protocols` is the precedent this copies — a read surface
     must not invent a verdict for a server nobody asked. A server with no verdict rows — one written
     before #197, or one whose battery has not run since #332 moved the storage to rows — leaves every
     route simply unknown.
@@ -941,7 +941,7 @@ def route_absence_source(raw: str | None, path: str) -> str | None:
 
     This is a reader and nothing else. What acts on it is #327 (maintainer's answer, reversing #305's
     boundary) together with **#330** (maintainer's answer of 2026-11-04, giving the shipped table routing
-    authority): :func:`llm_router.proxy.eligibility.route_absent_servers` uses it to drop the host from the
+    authority): :func:`buncha_ai.proxy.eligibility.route_absent_servers` uses it to drop the host from the
     candidate set for that surface, so the request goes to a server that mounts the route rather than being
     dispatched onto one that cannot answer it. #311's narrower rule — keep the host in the walk and pass it
     over only where an answer would cost a model load or a warm-up probe — went away with #327, which is why
@@ -970,12 +970,12 @@ def route_absence_source(raw: str | None, path: str) -> str | None:
     origin answering a known path some other way is never called absent). A keyed engine that refuses the
     probe is untouched by this: it answers 401, which is undecidable, so it stores no verdict for routing
     to act on. A shipped verdict's equivalent discipline is its band: ``since == until``, measured on a
-    named host on a named date (:mod:`llm_router.proxy.engines`), because an assumption about a build the
+    named host on a named date (:mod:`buncha_ai.proxy.engines`), because an assumption about a build the
     fleet never asked must not cost that build its traffic.
 
     Note what this deliberately does **not** consult: #233's in-process memory of refusals seen on real
     requests. That table stays the authority for what an engine actually answered, and the caller defers to
-    it — :func:`llm_router.proxy.eligibility.route_absent_servers` forgives a path that has since answered
+    it — :func:`buncha_ai.proxy.eligibility.route_absent_servers` forgives a path that has since answered
     on a live request, so a verdict that went stale, or a shipped claim that was simply wrong, cannot keep
     a working host out of routing for longer than one answered request or one refresh.
     """

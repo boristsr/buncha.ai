@@ -18,19 +18,19 @@ from html import unescape as html_unescape
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.admin.snippets import (
+from buncha_ai import models
+from buncha_ai.admin.snippets import (
     MODEL_PLACEHOLDER,
     ClientModel,
     client_base_url,
     render_snippets,
     validated_base_override,
 )
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import Settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import Settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     Server,
@@ -40,7 +40,7 @@ from llm_router.models import (
     VirtualProfile,
     utcnow,
 )
-from llm_router.security import hash_password
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -201,14 +201,14 @@ def test_snippets_render_named_tools_with_router_surface():
     by_id = {t["id"]: t for t in tools}
 
     opencode = json.loads(by_id["opencode"]["snippet"])
-    options = opencode["provider"]["llm-router"]["options"]
+    options = opencode["provider"]["buncha-ai"]["options"]
     assert options["baseURL"] == "http://router.test:8000/v1"
     # OpenCode interpolates the env var; the secret itself never lands in the config file.
     assert options["apiKey"] == "{env:BUNCHA_AI_API_KEY}"
 
     # #350: the same provider in the shape OpenCode 2 reads (`providers`/`package`/`settings`).
     v2 = json.loads(by_id["opencode-v2"]["snippet"])
-    provider = v2["providers"]["llm-router"]
+    provider = v2["providers"]["buncha-ai"]
     assert provider["package"] == "@ai-sdk/openai-compatible"
     assert provider["settings"] == options
     assert provider["name"] == "Buncha.AI"
@@ -271,7 +271,7 @@ def test_pinned_params_land_where_tools_support_per_model_options():
     # OpenCode: a models.<id>.options block under the provider — json.loads proves the extra
     # nesting kept the emitted config valid.
     opencode = json.loads(with_pins["opencode"])
-    assert opencode["provider"]["llm-router"]["models"]["cfgsrv-7/llama-3"]["options"] == PINNED
+    assert opencode["provider"]["buncha-ai"]["models"]["cfgsrv-7/llama-3"]["options"] == PINNED
 
     # Codex: only config keys Codex understands become entries; the rest stays a comment
     # because unknown config.toml keys make Codex reject the whole file.
@@ -324,7 +324,7 @@ def test_include_models_writes_every_id_the_key_can_address():
 
     # The v1 card gets the whole catalog, in the listing's order, as one `models` block: the pinned
     # options merge into the baked model's own entry rather than becoming a second block (#350 step 2).
-    models = json.loads(with_models["opencode"])["provider"]["llm-router"]["models"]
+    models = json.loads(with_models["opencode"])["provider"]["buncha-ai"]["models"]
     assert list(models) == [m.public_id for m in CATALOG]
     assert models["gpu1/llama-3:8b"]["options"] == PINNED
     assert models["gpu1/llama-3:8b"]["name"] == "Llama 3 8B"
@@ -341,7 +341,7 @@ def test_include_models_writes_every_id_the_key_can_address():
     assert "limit" not in with_models["opencode"] and "context" not in with_models["opencode"]
 
     # The v2 card says the same facts in that shape's vocabulary, and carries no options slot.
-    v2 = json.loads(with_models["opencode-v2"])["providers"]["llm-router"]["models"]
+    v2 = json.loads(with_models["opencode-v2"])["providers"]["buncha-ai"]["models"]
     assert list(v2) == [m.public_id for m in CATALOG]
     assert v2["alice/fast-chat"]["capabilities"] == {
         "input": ["text", "image", "audio"], "reasoning": {"supported": True}}
@@ -355,17 +355,17 @@ def test_include_models_writes_every_id_the_key_can_address():
     # one-model options block, and the v2 card carries no `models` map at all.
     for tool in ("codex", "claude-code", "openwebui", "openai-compatible"):
         assert with_models[tool] == without[tool]
-    assert json.loads(without["opencode"])["provider"]["llm-router"]["models"] == {
+    assert json.loads(without["opencode"])["provider"]["buncha-ai"]["models"] == {
         "gpu1/llama-3:8b": {"options": PINNED}}
-    assert "models" not in json.loads(without["opencode-v2"])["providers"]["llm-router"]
+    assert "models" not in json.loads(without["opencode-v2"])["providers"]["buncha-ai"]
 
 
 def test_include_models_on_a_key_that_routes_nothing_still_renders_the_other_tools():
     with_models = {t["id"]: t["snippet"] for t in
                    render_snippets("http://r.test", "gpu1/gone", None, [])}
     plain = {t["id"]: t["snippet"] for t in render_snippets("http://r.test", "gpu1/gone")}
-    assert json.loads(with_models["opencode"])["provider"]["llm-router"]["models"] == {}
-    assert json.loads(with_models["opencode-v2"])["providers"]["llm-router"]["models"] == {}
+    assert json.loads(with_models["opencode"])["provider"]["buncha-ai"]["models"] == {}
+    assert json.loads(with_models["opencode-v2"])["providers"]["buncha-ai"]["models"] == {}
     # No pins and no catalog → no `models` key at all, which is what #123 wrote.
     assert "models" not in plain["opencode"] and "models" not in plain["opencode-v2"]
     for tool in ("codex", "claude-code", "openwebui", "openai-compatible"):
@@ -464,7 +464,7 @@ def test_snippets_rest_include_params_injects_pinned_store():
         # Option off by default: a pinned model still renders the plain #123 snippets.
         assert "temperature" not in plain["opencode"] and "Pinned" not in plain["codex"]
         # On: OpenCode options + Codex native keys + the example body.
-        options = json.loads(injected["opencode"])["provider"]["llm-router"]["models"][model]["options"]
+        options = json.loads(injected["opencode"])["provider"]["buncha-ai"]["models"][model]["options"]
         assert options == pinned
         assert 'model_reasoning_effort = "high"' in injected["codex"]
         assert "model_max_output_tokens = 64" in injected["codex"]
@@ -514,13 +514,13 @@ def test_snippets_rest_include_models_lists_the_ids_the_key_can_address():
 
         # The admin's own key routes its own server only: the concrete id, with the engine's name
         # and the router's capability flags, and no window OpenCode would reject.
-        listed = json.loads(on["opencode"])["provider"]["llm-router"]["models"]
+        listed = json.loads(on["opencode"])["provider"]["buncha-ai"]["models"]
         assert list(listed) == [model]
         assert listed[model] == {"name": "Llama 3 8B", "tool_call": True, "reasoning": False}
         assert "limit" not in on["opencode"]
         # Off is byte-identical to #123, and only the two OpenCode cards ever change.
-        assert "models" not in json.loads(off["opencode"])["provider"]["llm-router"]
-        assert "models" not in json.loads(off["opencode-v2"])["providers"]["llm-router"]
+        assert "models" not in json.loads(off["opencode"])["provider"]["buncha-ai"]
+        assert "models" not in json.loads(off["opencode-v2"])["providers"]["buncha-ai"]
         for tool in ("codex", "claude-code", "openwebui", "openai-compatible"):
             assert on[tool] == off[tool]
 
@@ -530,14 +530,14 @@ def test_snippets_rest_include_models_lists_the_ids_the_key_can_address():
         user = TestClient(app)
         _login_as(user, str(fx["username"]), "passw0rd123")
         theirs = snippets(user, fx["user_key_id"], include_models=True)
-        assert list(json.loads(theirs["opencode"])["provider"]["llm-router"]["models"]) == [
+        assert list(json.loads(theirs["opencode"])["provider"]["buncha-ai"]["models"]) == [
             model, profile_id]
         # A pool is named as the pool: its rows are members, and a member's engine name would be
         # the wrong label for the id a client pastes. Its flags are the members' (#64's merge), the
         # same verdict the listing gives for the pool.
-        assert json.loads(theirs["opencode"])["provider"]["llm-router"]["models"][profile_id] == {
+        assert json.loads(theirs["opencode"])["provider"]["buncha-ai"]["models"][profile_id] == {
             "name": fx["profile_name"], "tool_call": True, "reasoning": False}
-        assert json.loads(theirs["opencode-v2"])["providers"]["llm-router"]["models"][profile_id] == {
+        assert json.loads(theirs["opencode-v2"])["providers"]["buncha-ai"]["models"][profile_id] == {
             "name": fx["profile_name"],
             "capabilities": {"tools": True, "reasoning": {"supported": False}}}
 
@@ -545,16 +545,16 @@ def test_snippets_rest_include_models_lists_the_ids_the_key_can_address():
         # route, so its pinned defaults are injected rather than silently dropped (#350). Without
         # `include_models` this is still #151's block — options only.
         with_pins = snippets(user, fx["user_key_id"], model=model, include_params=True)
-        assert json.loads(with_pins["opencode"])["provider"]["llm-router"]["models"] == {
+        assert json.loads(with_pins["opencode"])["provider"]["buncha-ai"]["models"] == {
             model: {"options": pinned}}
 
         # A private key stays inside its owner's servers (§6.5), so the shared server contributes
         # nothing — and its own profile still shows, because that is what GET /v1/models answers for
         # the same credential (#238: the config and the wire give one answer).
         private = snippets(user, fx["private_key_id"], include_models=True)
-        assert json.loads(private["opencode"])["provider"]["llm-router"]["models"] == {
+        assert json.loads(private["opencode"])["provider"]["buncha-ai"]["models"] == {
             profile_id: {"name": fx["profile_name"]}}
-        assert json.loads(private["opencode-v2"])["providers"]["llm-router"]["models"] == {
+        assert json.loads(private["opencode-v2"])["providers"]["buncha-ai"]["models"] == {
             profile_id: {"name": fx["profile_name"]}}
 
 
@@ -711,8 +711,8 @@ def test_key_config_page_include_models_toggle():
         merged = c.get(f"/keys/{fx['user_key_id']}/config",
                        params={"include_models": "1", "include_params": "1"}).text
         assert merged.count("&#34;models&#34;") == 2  # one per OpenCode card
-        entry = json.loads(_pre_snippet(merged, "opencode"))["provider"]["llm-router"]["models"][model]
+        entry = json.loads(_pre_snippet(merged, "opencode"))["provider"]["buncha-ai"]["models"][model]
         assert entry == {"name": f"cfgmodel-{tag}", "tool_call": True, "options": pinned}
         # The v2 card has no options slot to put them in, so it stays definitions-only.
-        assert json.loads(_pre_snippet(merged, "opencode-v2"))["providers"]["llm-router"]["models"] == {
+        assert json.loads(_pre_snippet(merged, "opencode-v2"))["providers"]["buncha-ai"]["models"] == {
             model: {"name": f"cfgmodel-{tag}", "capabilities": {"tools": True}}}

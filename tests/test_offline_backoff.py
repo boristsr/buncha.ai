@@ -21,12 +21,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router.auth.keys import KeyPrincipal, clear_key_cache
-from llm_router.auth.tokens import generate_client_key, hash_token, key_prefix
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal, clear_key_cache
+from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -37,9 +37,9 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.proxy.backoff import backoff_delay, record_probe_failure, retry_after_seconds
-from llm_router.proxy.eligibility import resolve_candidates_full
-from llm_router.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.backoff import backoff_delay, record_probe_failure, retry_after_seconds
+from buncha_ai.proxy.eligibility import resolve_candidates_full
+from buncha_ai.proxy.errors import OpenAIAPIError
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 DEAD_ENGINE = "http://127.0.0.1:59999"

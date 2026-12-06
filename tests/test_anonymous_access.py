@@ -36,14 +36,14 @@ from sqlalchemy.schema import CreateTable
 from sqlmodel import select
 from structlog.testing import capture_logs
 
-from llm_router import models
-from llm_router.admin.config_io import _apply_settings, import_result
-from llm_router.auth.keys import KeyPrincipal, anonymous_principal, clear_key_cache
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.admin.config_io import _apply_settings, import_result
+from buncha_ai.auth.keys import KeyPrincipal, anonymous_principal, clear_key_cache
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     AUTH_SOURCE_ANONYMOUS,
     AUTH_SOURCE_KEY,
     ClientKey,
@@ -61,19 +61,19 @@ from llm_router.models import (
     VirtualStrategy,
     utcnow,
 )
-from llm_router.monitor import analytics
-from llm_router.proxy import ratelimit
-from llm_router.proxy import realtime as realtime_module
-from llm_router.proxy import router as router_module
-from llm_router.proxy.eligibility import authorized_servers, resolve_candidates_full
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.routing import sticky
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.pins import pin_table
-from llm_router.routing.priority import ANONYMOUS_RANK, priority_rank
-from llm_router.routing.scheduler import QueueEntry, ServerScheduler
-from llm_router.security import hash_password
-from llm_router.settings_runtime import (
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy import ratelimit
+from buncha_ai.proxy import realtime as realtime_module
+from buncha_ai.proxy import router as router_module
+from buncha_ai.proxy.eligibility import authorized_servers, resolve_candidates_full
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.routing import sticky
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.pins import pin_table
+from buncha_ai.routing.priority import ANONYMOUS_RANK, priority_rank
+from buncha_ai.routing.scheduler import QueueEntry, ServerScheduler
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import (
     ANON_GUARD_KEY,
     ANON_KEY,
     RUNTIME_SETTINGS,

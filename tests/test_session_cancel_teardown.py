@@ -34,8 +34,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory, session_scope
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory, session_scope
 
 # Long set (#354): 11.6 s measured — measured cost, see the durations table on #354.
 pytestmark = pytest.mark.slow

@@ -7,7 +7,7 @@ self-serve. These tests lock the schema contract.
 """
 from __future__ import annotations
 
-from llm_router.main import app
+from buncha_ai.main import app
 
 
 def _schema() -> dict:

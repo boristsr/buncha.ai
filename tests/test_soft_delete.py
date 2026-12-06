@@ -14,11 +14,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.auth.keys import KeyPrincipal, authenticate_client_key, clear_key_cache
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai import models
+from buncha_ai.auth.keys import KeyPrincipal, authenticate_client_key, clear_key_cache
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -30,8 +30,8 @@ from llm_router.models import (
     User,
     VirtualProfile,
 )
-from llm_router.proxy.eligibility import accessible_profiles, authorized_servers
-from llm_router.security import hash_password, sha256_hex
+from buncha_ai.proxy.eligibility import accessible_profiles, authorized_servers
+from buncha_ai.security import hash_password, sha256_hex
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

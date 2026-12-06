@@ -32,27 +32,27 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 from structlog.testing import capture_logs
 
-from llm_router import models
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.logging_config import configure_logging
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.notify import (
+from buncha_ai import models
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.logging_config import configure_logging
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.notify import (
     NotificationManager,
     ServerStatusChanged,
     TrafficSpike,
     UserRegistrationPending,
 )
-from llm_router.notify.providers import (
+from buncha_ai.notify.providers import (
     GotifyProvider,
     gotify_setup,
     gotify_url_problems,
     maybe_register_gotify,
     reset_gotify_skip_log,
 )
-from llm_router.security import hash_password
-from llm_router.settings_runtime import (
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import (
     MASK_SENTINEL,
     RUNTIME_SETTINGS,
     reset_runtime_settings,
@@ -100,7 +100,7 @@ class FutureEvent:
 def _fresh_bus(monkeypatch) -> NotificationManager:
     """A fresh bus, wired as the process bus so module-level emit() feeds it."""
     manager = NotificationManager()
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", manager)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", manager)
     return manager
 
 

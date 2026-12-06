@@ -34,10 +34,10 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from sqlmodel import SQLModel, select
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.models import ConnectMode, Server, ShareScope, User
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.protocols import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.models import ConnectMode, Server, ShareScope, User
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.protocols import (
     ANTHROPIC,
     OPENAI,
     detect_protocols,
@@ -399,8 +399,8 @@ def test_rest_api_reports_protocols_and_refuses_to_set_them():
     untouched by any of it."""
     from fastapi.testclient import TestClient
 
-    from llm_router.main import app
-    from llm_router.security import hash_password
+    from buncha_ai.main import app
+    from buncha_ai.security import hash_password
 
     owner_name = f"protoapi-owner-{uuid.uuid4().hex[:8]}"
     owner_pass = "ownerpass123"
@@ -468,7 +468,7 @@ def test_config_export_drops_protocols_and_a_stale_import_key_is_ignored(capfd):
     seeding a dialect the engine was never asked about."""
     from fastapi.testclient import TestClient
 
-    from llm_router.main import app
+    from buncha_ai.main import app
 
     async def _seed() -> tuple[int, str]:
         engine = get_engine()
@@ -527,8 +527,8 @@ def test_web_settings_form_reports_protocols_and_never_writes_them():
     form parameter, so it cannot reach the column either — the probe's answer survives a save."""
     from fastapi.testclient import TestClient
 
-    from llm_router.main import app
-    from llm_router.security import hash_password
+    from buncha_ai.main import app
+    from buncha_ai.security import hash_password
 
     owner_name = f"protoweb-owner-{uuid.uuid4().hex[:8]}"
     owner_pass = "ownerpass123"

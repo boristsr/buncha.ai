@@ -5,7 +5,7 @@
 // `data-min-password-len` beside the `minlength` the browser enforces, and both are written from the
 // same template variable, so the message this script prints cannot drift from the constraint the form
 // actually applies. That is the reason for the attribute rather than a second number in a JS file —
-// the length is a setting (`MIN_PASSWORD_LEN` in `llm_router.security`), and a script written once
+// the length is a setting (`MIN_PASSWORD_LEN` in `buncha_ai.security`), and a script written once
 // would freeze it.
 //
 // Enhancement only: the form has `minlength` and a server-side check, so a browser without this

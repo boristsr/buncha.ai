@@ -27,17 +27,17 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 from structlog.testing import capture_logs
 
-from llm_router import models
-from llm_router.admin.config_io import CONFIG_VERSION
-from llm_router.config import Settings, get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.engine_key_migration import key_usage, pending_count, reencrypt_stored_keys
-from llm_router.engine_keys import reset_decrypt_failure_log
-from llm_router.main import app
-from llm_router.models import Setting, User
-from llm_router.notify.providers import GotifyProvider, reset_gotify_skip_log
-from llm_router.security import hash_password
-from llm_router.settings_runtime import (
+from buncha_ai import models
+from buncha_ai.admin.config_io import CONFIG_VERSION
+from buncha_ai.config import Settings, get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.engine_key_migration import key_usage, pending_count, reencrypt_stored_keys
+from buncha_ai.engine_keys import reset_decrypt_failure_log
+from buncha_ai.main import app
+from buncha_ai.models import Setting, User
+from buncha_ai.notify.providers import GotifyProvider, reset_gotify_skip_log
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import (
     MASK_SENTINEL,
     NOTIFY_URL_MAX_CHARS,
     SECRET_VALUE_MAX_CHARS,
@@ -458,7 +458,7 @@ def test_the_first_boot_seed_may_name_the_credential_and_encrypts_it():
     applies it, and the router keeps only the envelope afterwards — so a deployment that declares its
     token in the seed file still has a row the rotation census can see.
     """
-    from llm_router.admin.config_io import seed_config_from_yaml
+    from buncha_ai.admin.config_io import seed_config_from_yaml
 
     _ensure_admin()
     _reset_all()
@@ -481,7 +481,7 @@ def test_the_first_boot_seed_may_name_the_credential_and_encrypts_it():
 
 def models_event():
     """Any catalog event: this file is about the credential, not about event shapes."""
-    from llm_router.notify import ServerStatusChanged
+    from buncha_ai.notify import ServerStatusChanged
 
     return ServerStatusChanged(server_id=1, server_name="alpha", old_status="online",
                                new_status="degraded")

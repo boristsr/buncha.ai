@@ -51,12 +51,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
-from llm_router import settings_catalog
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai import settings_catalog
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     EngineType,
@@ -68,15 +68,15 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.monitor import analytics
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.router import _pin_has_capacity
-from llm_router.routing import warmth
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
-from llm_router.routing.startability import START_HELD, START_QUIET, START_RESIDENT
-from llm_router.security import hash_password
-from llm_router.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.monitor import analytics
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.router import _pin_has_capacity
+from buncha_ai.routing import warmth
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
+from buncha_ai.routing.startability import START_HELD, START_QUIET, START_RESIDENT
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 # Long set (#354): 34.6 s measured — each test pays real argon2 hashes and waits on real router timers.
 pytestmark = pytest.mark.slow
@@ -1022,7 +1022,7 @@ def test_the_patience_ladder_is_ordered_within_the_warm_gate():
     #410. Asserted on the class default, because the test suite overrides these knobs to fractions of
     a second.
     """
-    from llm_router.config import Settings
+    from buncha_ai.config import Settings
 
     defaults = {k: f.default for k, f in Settings.model_fields.items()}
     assert defaults["warm_wait_timeout_s"] == 120.0
@@ -1160,7 +1160,7 @@ def test_warm_gate_scope_is_completion_and_embedding_paths():
     gate probes via the Messages generation route, since a count never loads a model
     itself). Capability fan-out paths (images/audio/moderations) select servers by
     capability and are covered by their own failover, so they stay out of scope."""
-    from llm_router.proxy import router as proxy_router
+    from buncha_ai.proxy import router as proxy_router
 
     assert frozenset(
         {"/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/messages",

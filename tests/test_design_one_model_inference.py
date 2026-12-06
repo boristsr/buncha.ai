@@ -53,9 +53,9 @@ import asyncio
 import pytest
 from sqlmodel import select
 
-from llm_router.db import get_session_factory
-from llm_router.models import EDIT_SOURCE_INFERENCE, Server, ServerEdit, utcnow
-from llm_router.proxy.discovery import discover_server
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import EDIT_SOURCE_INFERENCE, Server, ServerEdit, utcnow
+from buncha_ai.proxy.discovery import discover_server
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 pytestmark = pytest.mark.slow

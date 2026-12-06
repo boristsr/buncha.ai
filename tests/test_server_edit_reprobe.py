@@ -37,10 +37,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.testclient import TestClient
 
-from llm_router.admin import servers as servers_api
-from llm_router.admin import web as web_pages
-from llm_router.main import app
-from llm_router.proxy.route_matrix import ROUTES, SUPPORTED, UNMEASURED
+from buncha_ai.admin import servers as servers_api
+from buncha_ai.admin import web as web_pages
+from buncha_ai.main import app
+from buncha_ai.proxy.route_matrix import ROUTES, SUPPORTED, UNMEASURED
 
 ADMIN_USER = "admin"
 ADMIN_PASS = "admin-pass-123"

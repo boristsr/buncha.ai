@@ -55,12 +55,12 @@ import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
-from llm_router.admin.server_authority import reduction_refusal
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.main import app as router_app
-from llm_router.models import (
+from buncha_ai.admin.server_authority import reduction_refusal
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app as router_app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -69,10 +69,10 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy.discovery import discover_server
-from llm_router.routing.conversation import ConvIdentity
-from llm_router.routing.log_writer import flush_logs
-from llm_router.routing.residency import (
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.routing.conversation import ConvIdentity
+from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.residency import (
     DECLINED_BY,
     DECLINED_BY_LEGACY,
     HOLD_BOUND_CAP,
@@ -92,7 +92,7 @@ from llm_router.routing.residency import (
     ResidencyHold,
     residency_planner,
 )
-from llm_router.routing.scheduler import scheduler_registry
+from buncha_ai.routing.scheduler import scheduler_registry
 from sim_fleet import admin_id, bare_server, drop_waiters, park_waiter, wait_scheduler
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -292,7 +292,7 @@ async def _rows(model: str) -> list[RequestLog]:
 # --------------------------------------------------------------------------- off is zero work
 
 def test_enforcement_knobs_are_runtime_tunable():
-    from llm_router.settings_runtime import RUNTIME_SETTINGS
+    from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
     assert {"conv_residency_enabled", "conv_residency_enforce_ratio",
             "conv_residency_credit_turns", "conv_residency_slice_replies",
@@ -927,7 +927,7 @@ def test_a_new_owner_starts_its_own_slice_rather_than_inheriting_the_last_one_s(
 # --------------------------------------------------------------------------- the hold's clock
 
 def test_a_hold_abandons_when_the_caller_leaves():
-    from llm_router.proxy.router import _await_residency_hold
+    from buncha_ai.proxy.router import _await_residency_hold
 
     async def _already_gone() -> bool:
         return True
@@ -953,7 +953,7 @@ def test_a_hold_measures_what_it_actually_waited():
     re-asks in slices, so an early release is early — and the number written down is the time the
     caller really waited.
     """
-    from llm_router.proxy.router import _await_residency_hold
+    from buncha_ai.proxy.router import _await_residency_hold
 
     asks = {"n": 0}
 
@@ -987,7 +987,7 @@ def test_a_hold_that_runs_out_its_ceiling_says_so():
     a measured clock standing in for a decision that was never written down. Here the loop says which
     way it ended, and the guard can read it.
     """
-    from llm_router.proxy.router import _await_residency_hold
+    from buncha_ai.proxy.router import _await_residency_hold
 
     async def _go():
         return await _await_residency_hold(

@@ -32,10 +32,10 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from llm_router.config import Settings, normalize_security_contact
-from llm_router.main import SECURITY_TXT_PATH, app, security_txt_body
-from llm_router.security_headers import CSP_STRICT
-from llm_router.settings_runtime import (
+from buncha_ai.config import Settings, normalize_security_contact
+from buncha_ai.main import SECURITY_TXT_PATH, app, security_txt_body
+from buncha_ai.security_headers import CSP_STRICT
+from buncha_ai.settings_runtime import (
     clear_runtime_setting,
     get_runtime_overrides,
     set_runtime_setting,

@@ -1,7 +1,7 @@
 """Seam A — the engine-adapter registry (#192, docs/extensibility.md §6).
 
 The fingerprint/enrich/load-state chains are now priority-ordered loops over
-``llm_router.proxy.engines``. These tests pin the registry to the contract the hand-written
+``buncha_ai.proxy.engines``. These tests pin the registry to the contract the hand-written
 chains had — native probe-chain order, ``owned_by`` hint order, which families enrich
 (the old ``_ENRICH_ENGINES``), which publish load state (the old ``_ENGINES_WITH_STATE``) —
 so the refactor is provably behavior-preserving next to ``test_engine_fingerprint.py`` and
@@ -19,10 +19,10 @@ import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import SQLModel, select
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.models import ConnectMode, EngineType, Server, ShareScope, User
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.engines import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.models import ConnectMode, EngineType, Server, ShareScope, User
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.engines import (
     EngineAdapter,
     Match,
     adapter_for,
@@ -122,7 +122,7 @@ def test_primary_adapter_wins_for_a_family_with_a_secondary_claim():
 
 
 def test_load_state_hooks_match_the_published_families():
-    from llm_router.proxy.engines import state_adapter_for
+    from buncha_ai.proxy.engines import state_adapter_for
 
     assert state_adapter_for(EngineType.lmstudio.value) is not None
     assert state_adapter_for(EngineType.ollama.value) is not None

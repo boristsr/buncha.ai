@@ -43,16 +43,16 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlmodel import select
 
-from llm_router.auth.account_state import (
+from buncha_ai.auth.account_state import (
     DISABLED_ACCOUNT_REFUSAL,
     DISABLED_ADMIN_REFUSAL,
     account_may_route,
 )
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.config import Settings
-from llm_router.db import get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.config import Settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ACCOUNT_EDIT_KIND_DISABLED,
     ACCOUNT_EDIT_KIND_ENABLED,
     ACCOUNT_EDIT_KIND_REVOCATION,
@@ -70,20 +70,20 @@ from llm_router.models import (
     account_edit_kind_label,
     utcnow,
 )
-from llm_router.monitor.health import health_check_cycle
-from llm_router.notify import AccountDisabled, AccountEnabled
-from llm_router.notify.manager import _EVENT_FLAGS, NotificationManager
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.eligibility import (
+from buncha_ai.monitor.health import health_check_cycle
+from buncha_ai.notify import AccountDisabled, AccountEnabled
+from buncha_ai.notify.manager import _EVENT_FLAGS, NotificationManager
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.eligibility import (
     OWNER_DISABLED,
     authorized_servers,
     inactive_owner_ids,
     resolve_candidates_full,
 )
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.security import sha256_hex
-from llm_router.settings_runtime import RUNTIME_SETTINGS
-from llm_router.tunnel.endpoint import _lookup_server
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.security import sha256_hex
+from buncha_ai.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.tunnel.endpoint import _lookup_server
 
 # Long set (#354): 13.3 s measured — each test pays real argon2 hashing for accounts and sign-ins.
 pytestmark = pytest.mark.slow
@@ -324,7 +324,7 @@ def notify_bus(monkeypatch):
 
     bus = NotificationManager()
     bus.register(Capture())  # type: ignore[arg-type]
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
 
     class Bus:
         events = captured

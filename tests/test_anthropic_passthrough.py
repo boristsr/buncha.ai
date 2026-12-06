@@ -78,16 +78,16 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
-from llm_router.auth.keys import KeyPrincipal
-from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.db import get_session_factory
-from llm_router.engine_keys import encrypt_engine_key
-from llm_router.main import app as router_app
-from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User, VirtualProfile
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI
-from llm_router.proxy.route_gaps import route_gaps
-from llm_router.proxy.router import (
+from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.db import get_session_factory
+from buncha_ai.engine_keys import encrypt_engine_key
+from buncha_ai.main import app as router_app
+from buncha_ai.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User, VirtualProfile
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI
+from buncha_ai.proxy.route_gaps import route_gaps
+from buncha_ai.proxy.router import (
     _COUNT_TOKENS,
     _DROP_REQUEST_HEADERS,
     _ENDPOINTS,
@@ -99,8 +99,8 @@ from llm_router.proxy.router import (
     _usage_pair,
     protocol_for_path,
 )
-from llm_router.proxy.transport import build_client
-from llm_router.proxy.wire import (
+from buncha_ai.proxy.transport import build_client
+from buncha_ai.proxy.wire import (
     WIRES,
     AnthropicWireAdapter,
     OpenAIWireAdapter,
@@ -109,7 +109,7 @@ from llm_router.proxy.wire import (
     _scan_anthropic_sse_usage,
     wire_for,
 )
-from llm_router.routing.log_writer import flush_logs
+from buncha_ai.routing.log_writer import flush_logs
 
 # Long set (#354): 10.2 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

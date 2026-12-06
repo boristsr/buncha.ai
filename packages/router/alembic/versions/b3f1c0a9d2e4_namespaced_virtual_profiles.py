@@ -16,7 +16,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 import sqlmodel
 
-from llm_router.schema_migrations import (
+from buncha_ai.schema_migrations import (
     add_column_if_missing,
     create_foreign_key_if_missing,
     create_index_if_missing,

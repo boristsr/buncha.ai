@@ -34,16 +34,16 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router import settings_catalog
-from llm_router.admin.config_io import _apply_settings, import_result, seed_config_from_yaml
-from llm_router.config import get_settings
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import User
-from llm_router.notify import ConfigPostureChanged
-from llm_router.notify.manager import NotificationManager
-from llm_router.security import hash_password
-from llm_router.settings_runtime import (
+from buncha_ai import settings_catalog
+from buncha_ai.admin.config_io import _apply_settings, import_result, seed_config_from_yaml
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import User
+from buncha_ai.notify import ConfigPostureChanged
+from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import (
     POSTURE_RULE,
     POSTURE_SETTINGS,
     RUNTIME_SETTINGS,
@@ -78,7 +78,7 @@ def notify_bus(monkeypatch):
 
     bus = NotificationManager()
     bus.register(Capture())  # type: ignore[arg-type]
-    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    monkeypatch.setattr("buncha_ai.notify.manager._MANAGER", bus)
 
     class Bus:
         events = captured
@@ -415,7 +415,7 @@ def test_a_refused_move_notifies_nothing(notify_bus):
 
 def test_the_event_is_not_gated_by_a_per_type_switch():
     """The operator forced the move, so no per-event switch could honestly silence it (#290's shape)."""
-    from llm_router.notify.manager import _EVENT_FLAGS
+    from buncha_ai.notify.manager import _EVENT_FLAGS
 
     assert "config_posture_changed" not in _EVENT_FLAGS
 

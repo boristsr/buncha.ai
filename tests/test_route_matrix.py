@@ -65,13 +65,13 @@ from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
 import test_nested_router as nr  # #139's router-shaped upstream mock is the contract here
-from llm_router.db import get_engine, get_session_factory
-from llm_router.engine_keys import encrypt_engine_key
-from llm_router.main import app as router_app
-from llm_router.models import ConnectMode, EngineType, RouteVerdict, Server, ShareScope, User
-from llm_router.proxy.engines import KnownBand, RouteClaim
-from llm_router.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
-from llm_router.proxy.route_matrix import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.engine_keys import encrypt_engine_key
+from buncha_ai.main import app as router_app
+from buncha_ai.models import ConnectMode, EngineType, RouteVerdict, Server, ShareScope, User
+from buncha_ai.proxy.engines import KnownBand, RouteClaim
+from buncha_ai.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
+from buncha_ai.proxy.route_matrix import (
     GENERATION_FIELDS,
     MATRIX_VERDICTS,
     PROBE_MODEL_FIELD,
@@ -108,8 +108,8 @@ from llm_router.proxy.route_matrix import (
     store_matrix,
     stored_matrix,
 )
-from llm_router.proxy.transport import build_client
-from llm_router.security import hash_password
+from buncha_ai.proxy.transport import build_client
+from buncha_ai.security import hash_password
 
 # Long set (#354): 7.3 s measured — each test pays real argon2 hashes and waits on real router timers.
 pytestmark = pytest.mark.slow
@@ -559,7 +559,7 @@ def test_discovery_names_a_loaded_model_and_never_a_cold_one():
     Studio loads whatever a request names. The body therefore carries an id only when the engine's
     own load-state read reports it loaded, and #197's empty body otherwise.
     """
-    from llm_router.proxy.discovery import discover_server
+    from buncha_ai.proxy.discovery import discover_server
 
     async def _run():
         seen: list[tuple[str, dict]] = []
@@ -1435,7 +1435,7 @@ def test_the_revision_is_safe_on_a_database_that_never_held_the_column(tmp_path)
 def test_discovery_proves_the_matrix_without_touching_a_model():
     """The whole battery on a real fingerprint cycle: every route answered, one request per probe path,
     and `/v1/chat/completions` never posted to (#192's inference-free rule, one dimension wider)."""
-    from llm_router.proxy.discovery import discover_server
+    from buncha_ai.proxy.discovery import discover_server
 
     async def _run():
         seen: list[tuple[str, dict]] = []
@@ -1481,7 +1481,7 @@ def test_discovery_proves_the_matrix_without_touching_a_model():
 def test_an_ordinary_health_cycle_leaves_the_matrix_alone():
     """The cadence contract, copied from #192: the battery rides the fingerprint gate, so a steady
     server keeps its verdicts and no badge flickers between two health cycles. No TTL is involved."""
-    from llm_router.proxy.discovery import discover_server
+    from buncha_ai.proxy.discovery import discover_server
 
     async def _run():
         server, task, sid, calls = await _serve(_validating_origin())
@@ -1521,7 +1521,7 @@ def test_a_nested_router_is_never_probed_for_routes():
     The upstream is #139's own mock, imported rather than re-approximated: the fingerprint signals are
     the contract between the two tests, and a second hand-written router shape would drift.
     """
-    from llm_router.proxy.discovery import discover_server
+    from buncha_ai.proxy.discovery import discover_server
 
     async def _run():
         server, task, sid, calls = await _serve(nr._router_upstream_app())
@@ -1794,11 +1794,11 @@ def test_the_matrix_keeps_one_writer_now_that_routing_reads_it():
 
     writers = sorted(
         str(path.relative_to(REPO))
-        for path in (REPO / "packages" / "router" / "src" / "llm_router").rglob("*.py")
+        for path in (REPO / "packages" / "router" / "src" / "buncha_ai").rglob("*.py")
         if constructs(path)
     )
-    assert writers == ["packages/router/src/llm_router/proxy/route_matrix.py"], writers
-    cascade = (REPO / "packages" / "router" / "src" / "llm_router" / "admin" / "cascade.py").read_text()
+    assert writers == ["packages/router/src/buncha_ai/proxy/route_matrix.py"], writers
+    cascade = (REPO / "packages" / "router" / "src" / "buncha_ai" / "admin" / "cascade.py").read_text()
     assert "RouteVerdict" in cascade, "a deleted server must keep no verdict rows (#299, #292)"
 
 

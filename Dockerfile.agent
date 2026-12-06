@@ -20,7 +20,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY packages ./packages
 
-RUN uv sync --frozen --no-dev --no-editable --package llm-agent
+RUN uv sync --frozen --no-dev --no-editable --package buncha-ai-agent
 
 FROM python:3.14-slim AS runtime
 
@@ -39,4 +39,4 @@ USER agent
 
 # `run` is the single CLI subcommand; it reads ROUTER_URL / TUNNEL_TOKEN / ENGINE_URL
 # from the environment, so the generated `docker run` command needs no arguments.
-CMD ["llm-agent", "run"]
+CMD ["buncha-ai-agent", "run"]

@@ -19,9 +19,9 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ConnectMode,
     EngineType,
     ModelStatus,
@@ -32,7 +32,7 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.security import hash_password
+from buncha_ai.security import hash_password
 
 
 async def _ensure_tables() -> None:
@@ -159,7 +159,7 @@ def test_model_browser_surfaces_engine_and_capabilities():
 def test_engine_label_filter_maps_the_full_vocabulary():
     """The filter rewrites only the generic floor and passes every other family through
     unchanged, so a genuinely-detected engine is never relabelled (#91)."""
-    from llm_router.admin.web import _engine_label
+    from buncha_ai.admin.web import _engine_label
 
     assert _engine_label(EngineType.openai.value) == "OpenAI-compatible"
     for family in (EngineType.vllm, EngineType.ollama, EngineType.llama_cpp, EngineType.lmstudio,

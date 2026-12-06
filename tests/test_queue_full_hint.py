@@ -29,12 +29,12 @@ from sqlmodel import select
 
 import test_refusal_log as rl
 import test_start_now_admission as sta
-from llm_router.config import get_settings
-from llm_router.db import get_session_factory
-from llm_router.models import ConnectMode, Server, ServerModel
-from llm_router.proxy.errors import OpenAIAPIError
-from llm_router.routing.metrics import metrics_registry
-from llm_router.routing.scheduler import acquire_slot, queue_full_retry_after, scheduler_registry
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_session_factory
+from buncha_ai.models import ConnectMode, Server, ServerModel
+from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.routing.metrics import metrics_registry
+from buncha_ai.routing.scheduler import acquire_slot, queue_full_retry_after, scheduler_registry
 
 # Long set (#354): 15.6 s measured — the tests wait on real router timers and stub-engine latency, and the
 # fleet-wide rig (#547) pays two extra engine turns to put a served-time sample on each candidate.

@@ -32,12 +32,12 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from llm_router.admin.model_capacity import _group_by_model
-from llm_router.auth.keys import clear_key_cache
-from llm_router.auth.tokens import generate_client_key, hash_token, key_prefix
-from llm_router.db import get_engine, get_session_factory
-from llm_router.main import app
-from llm_router.models import (
+from buncha_ai.admin.model_capacity import _group_by_model
+from buncha_ai.auth.keys import clear_key_cache
+from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -50,16 +50,16 @@ from llm_router.models import (
     VirtualProfile,
     VirtualStrategy,
 )
-from llm_router.names import public_id
-from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.eligibility import (
+from buncha_ai.names import public_id
+from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.eligibility import (
     candidates_for_model,
     model_is_available,
     selected_model_ids,
 )
-from llm_router.security import hash_password
-from llm_router_mcp.client import RouterClient
-from llm_router_mcp.server import build_server
+from buncha_ai.security import hash_password
+from buncha_ai_mcp.client import RouterClient
+from buncha_ai_mcp.server import build_server
 
 DEAD_ENGINE = "http://127.0.0.1:59998"
 
