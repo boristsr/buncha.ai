@@ -54,12 +54,11 @@ source with **unknown names ignored** (`Settings.model_config`). A misspelled va
 fails a boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one.
 `.env.example` is the annotated list of the variables an operator normally touches.
 
-One exception, for one deploy: the prefix this product used before the rename (#579) is still read,
-ranked below every name of this build, so an instance that has not been renamed yet boots on the values
-its operator tuned instead of on defaults. Startup logs one line per leftover name, each naming its
-replacement and whether it sits in the environment or in `.env`; renaming ends when those lines stop
-appearing, and the retired spelling is deleted afterwards, after which a leftover name is ignored like
-any other unknown one.
+One footnote of history: this product had a different prefix before the rename (#579), and for the one
+deploy that landed the rename the old spelling was still read, ranked below every name of this build, so
+an instance that had not been renamed yet booted on the values its operator tuned instead of on
+defaults. #584 deleted that bridge once the swap had been proven on the live deployments; a leftover
+old-prefixed name is now ignored like any other unknown one.
 
 Of the 139 settings fields, 115 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
@@ -859,18 +858,24 @@ set `BUNCHA_AI_ENGINE_SECRET` if you have not, and the startup drain re-encrypts
 — until that has run, a stored key is still coupled to the session secret, so rotating the session
 secret first would orphan it.
 
-**Upgrading onto the renamed build (#580)** moves one file and signs browsers out once. On the first
-boot of a `buncha-ai` build, `get_settings()` renames `llm_router.db` to `buncha_ai.db` in the data
-directory, carries its `-wal` / `-shm` / `-journal` sidecars with it, and logs one `database_file_moved`
-warning line naming what moved. It happens inside `get_settings()` rather than in app startup because
-the entrypoint's `alembic upgrade head` resolves the database URL through that same call: a move the
-app performed later would let alembic migrate the empty file it had just created. A leftover
-`-wal` beside the renamed file is the same diagnosis in a quieter form — the main file moved and its
-un-applied history did not — so **any `llm_router.db*` name beside `buncha_ai.db` is a refusal, not a
-choice**: a manual `cp`, a restore dropped in beside the live file, or a half-finished attempt all
-mean two candidate histories, and the router will not pick one. The refusal names both files and
-deletes nothing, so the operator decides with everything still readable. The move runs on one boot
-and never again, and #584 deletes the code once no deployment needs it.
+**The renamed build (#580) and its database file.** A `buncha-ai` build opens `buncha_ai.db` in the
+data directory. Until #584, the first boot of a renamed build renamed `llm_router.db` to
+`buncha_ai.db`, carried its `-wal` / `-shm` / `-journal` sidecars with it, and logged one
+`database_file_moved` warning line naming what moved — inside `get_settings()` rather than in app
+startup, because the entrypoint's `alembic upgrade head` resolves the database URL through that same
+call and a move the app performed later would have let alembic migrate the empty file it had just
+created. #581 proved the swap on the live deployments and #584 deleted the move, which leaves you in one
+of two states:
+
+* *The instance has already booted a renamed build* — nothing to do. `buncha_ai.db` is the database,
+  and any leftover `llm_router.db*` file is inert debris: nothing reads it, nothing moves it, and
+  nothing deletes it. Remove it with your own `rm` once you are sure it is not a history you want.
+* *The instance still has only `llm_router.db` and you are upgrading across the rename to a build that
+  includes #584* — no code will move the file for you any more. Stop the router, rename the file and
+  its sidecars yourself (`mv llm_router.db buncha_ai.db`, plus any `-wal` / `-shm` that exist), then
+  start. Skipping that boots on a fresh empty schema while your history sits in a file nothing reads —
+  the quietly-wrong-boot the move existed to prevent. Upgrading onto an intermediate build (after
+  #580, before #584) still renames automatically on first boot.
 
 Separately, a cookie's salt is part of what its signature covers, and #580 renamed all three
 (`buncha-ai.session`, `.flash`, `.csrf`), so the first boot of the renamed build invalidates every

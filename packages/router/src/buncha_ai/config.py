@@ -1,15 +1,12 @@
 """Application settings (pydantic-settings): environment variables + optional data/config.yaml seed."""
 from __future__ import annotations
 
-import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
-from dotenv import dotenv_values
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, DotEnvSettingsSource, EnvSettingsSource, SettingsConfigDict
-from pydantic_settings.sources import PydanticBaseSettingsSource
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .i18n import validate_locale
 
@@ -25,30 +22,12 @@ REPO_URL = "https://github.com/boristsr/buncha.ai"
 # hard-coding the prefix a second time.
 ENV_PREFIX = "BUNCHA_AI_"
 
-# The prefix this product used until the rename (#579). It is not a supported spelling: no document,
-# not `.env.example`, no snippet, and no Settings-page hint spells it out — deployment.md says the
-# retired prefix is read for one deploy without naming it, which is all an operator needs to act on.
-# This constant, the two sources in
-# ``Settings.settings_customise_sources``, and the startup notice in `main.log_env_prefix_retired` are
-# the whole compatibility path. They exist because pydantic-settings silently ignores an environment
-# variable no field reads, so a rename of the *prefix* would otherwise drop every value an operator
-# ever tuned at once — the same silent loss #478 and #247 guard against for single renamed fields, at
-# full scale. #584 deletes this constant, those sources, `retired_env_names()`, its log line, and flips
-# `tests/test_env_prefix_shim.py` from "the retired names are still read" to "they are inert".
-LEGACY_ENV_PREFIX = "LLM_ROUTER_"
-
-# The SQLite filename, and the one this product used until the rename (#580, ruled on #586). Like the
-# env prefix, the old name is not a supported spelling — it is read exactly once, on the boot that
-# first runs the renamed build, and then it is gone because the file it names no longer exists.
-# `DB_NAME` is the single place the filename is written: `Settings.database_url` and
-# `restore_preflight.DB_NAME` both read it, so the file the app opens and the file the restore check
-# names cannot disagree.
+# The SQLite filename. `DB_NAME` is the single place the filename is written: `Settings.database_url`
+# and `restore_preflight.DB_NAME` both read it, so the file the app opens and the file the restore check
+# names cannot disagree. #580 renamed it from `llm_router.db` and shipped a one-boot move for existing
+# deployments; #584 deleted the move and the name it read once #581's swap had proven the live
+# deployments renamed — `tests/test_database_file_move.py` keeps a leftover move a red test.
 DB_NAME = "buncha_ai.db"
-LEGACY_DB_NAME = "llm_router.db"
-# The SQLite sidecars that belong to the main file. A WAL is un-applied committed history: moving the
-# database without its `-wal` silently drops the last transactions, so every one of these travels with
-# it or the move does not happen at all.
-DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
 
 # --------------------------------------------------------------------------- deletion vault (#293)
@@ -128,48 +107,6 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
-
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Rank the retired prefix (#579) below every live source, and above the defaults.
-
-        Both added sources are pydantic-settings' own reader with only `env_prefix` swapped, so a
-        retired name is parsed — scalar, compound, list, duration — exactly as its live spelling would
-        be, and a value that parses under one name cannot behave differently under the other.
-        `settings_customise_sources` is the only hook that covers every construction: `get_settings`
-        and the bare `Settings()` calls in `settings_runtime` (which ask what a fresh instance would
-        carry, so a deployment half on each spelling must not make the two disagree).
-
-        The order is the substance. pydantic-settings applies sources left to right and keeps the first
-        value it finds, so a live `BUNCHA_AI_*` — from the environment or from `.env` — beats
-        `LLM_ROUTER_*` from either. That is what makes moving one variable at a time safe, and what
-        stops the bridge from overriding a value someone has already moved. A Docker secret outranks a
-        retired name as well: a secret is an explicit act, a retired name is a leftover label.
-
-        The retired dotenv source is given the *live* source's `env_file` rather than reading
-        `model_config` again, so the two always point at the same file. `conftest` blanks
-        `env_file` to keep the suite hermetic, callers can pass `_env_file=`, and a bridge that read a
-        different file from the one it is bridging would fail differently in every one of those cases.
-        """
-        return (
-            init_settings,
-            env_settings,
-            dotenv_settings,
-            file_secret_settings,
-            EnvSettingsSource(settings_cls, env_prefix=LEGACY_ENV_PREFIX),
-            DotEnvSettingsSource(
-                settings_cls,
-                env_file=getattr(dotenv_settings, "env_file", None),
-                env_prefix=LEGACY_ENV_PREFIX,
-            ),
-        )
 
     app_name: str = "buncha-ai"
     log_level: str = "INFO"
@@ -974,143 +911,10 @@ class Settings(BaseSettings):
         return self.data_dir / "config.yaml"
 
 
-class RetiredEnvName(NamedTuple):
-    """One retired-prefix name (#579) an instance still has set, and where it is set."""
-
-    name: str
-    renamed_to: str
-    # Which source carries it: "environment", "env file", or "both". The runbook (#581) needs the
-    # difference, because the fix for a name in Coolify's Environment Variables and the fix for a line
-    # in a `.env` file are done by different hands in different places.
-    source: str
-
-
-def retired_env_names() -> tuple[RetiredEnvName, ...]:
-    """Every retired-prefix name (#579) this instance still has set, sorted by name.
-
-    Reports the *names present*, not the values the shim folded, and that distinction is the point: a
-    `LLM_ROUTER_*` line still sitting in `.env` is a swap half-finished even when its `BUNCHA_AI_*`
-    spelling shadows it, and the swap (#581) is proven by this list being empty. Under-reporting is the
-    failure this function must not have, so it reads both places a name can come from — the process
-    environment and the same `.env` file `Settings` reads — and asks nothing about fields: a name this
-    build does not read (`BUNCHA_AI_BASE_URL`, the loadtest and MCP tools' own variable) is still a name
-    the operator has to move.
-    """
-    in_env = {name for name in os.environ if name.startswith(LEGACY_ENV_PREFIX)}
-    in_file: set[str] = set()
-    env_file = Settings.model_config.get("env_file")
-    candidates = [env_file] if isinstance(env_file, (str, Path)) else list(env_file or [])
-    for path in candidates:
-        if not path or not Path(path).is_file():
-            continue
-        for name in dotenv_values(path):
-            if name.startswith(LEGACY_ENV_PREFIX):
-                in_file.add(name)
-    out: list[RetiredEnvName] = []
-    for name in sorted(in_env | in_file):
-        source = "both" if name in in_env and name in in_file else ("environment" if name in in_env else "env file")
-        out.append(RetiredEnvName(name, ENV_PREFIX + name.removeprefix(LEGACY_ENV_PREFIX), source))
-    return tuple(out)
-
-
-class DatabaseFileMove(NamedTuple):
-    """What the one-shot filename move did on this boot (#580's #586 ruling 1)."""
-
-    from_name: str
-    to_name: str
-    # The sidecar names that travelled with the main file, in the order they were moved.
-    sidecars: tuple[str, ...]
-
-
-# What `migrate_legacy_database_file` did on the boot that built the cached Settings, or None when it
-# had nothing to do. Recorded rather than returned because `get_settings` is the only caller and its
-# return value is the Settings; `main.log_database_file_moved` reads this to write the one line the
-# operator is owed, and a test asserts the wording without booting the app.
-_DATABASE_FILE_MOVE: DatabaseFileMove | None = None
-
-
-def database_file_move() -> DatabaseFileMove | None:
-    """The filename move this process performed, or None when there was nothing to move."""
-    return _DATABASE_FILE_MOVE
-
-
-def migrate_legacy_database_file(data_dir: Path) -> DatabaseFileMove | None:
-    """Move `llm_router.db` to `buncha_ai.db` on the boot that first runs the renamed build.
-
-    Four outcomes, and the middle one is the whole reason this is code rather than a line in a
-    runbook:
-
-    * nothing named `llm_router.db*` in the directory — a fresh instance: nothing to do, returns None;
-    * new file absent, old file present — move it and its sidecars, and return what moved;
-    * **the new file present and any old-named file still beside it** — refuse, loudly. Two files of
-      that name is a half-finished move (a manual `cp`, a restore dropped in beside the live file, a
-      rollback of the previous attempt), and the app picking one of them is how a deployment boots on
-      the wrong history while looking healthy. A leftover `llm_router.db-wal` beside the renamed
-      database is the same diagnosis in a quieter form: the main file moved and its un-applied history
-      did not, so that WAL belongs to a database this app is no longer opening. Refusing is also the
-      safer failure for the *other* file: nothing here deletes, so a refusal leaves everything exactly
-      where it was and the operator decides.
-    * an old-named sidecar with **no** old main file and no new main file either is a stray file, not a
-      half-finished move: there is no database to move, SQLite ignores a WAL whose main file is absent,
-      and this returns None rather than refusing to start over debris.
-
-    The sidecars are moved with the main file, never after it is opened: an SQLite database in WAL
-    mode keeps committed transactions in `-wal` until it checkpoints, so moving only the main file
-    silently drops the most recent writes. A move is `os.replace`, which is atomic per file and does
-    not copy — an instance with a large ledger is renamed in one syscall rather than held up by a
-    multi-gigabyte copy.
-
-    This runs before anything in the process has opened a connection, so a router still running the
-    *old* build on the same `data_dir` is the one case this cannot make safe. #581's runbook stops it;
-    the file moves are only ever correct from a stopped instance.
-
-    #584 deletes this function, its call in `get_settings`, `database_file_move()`, the startup line
-    in `main.py`, and flips `tests/test_database_file_move.py` from "the move happens" to "it no longer
-    does", so a leftover move becomes a red test instead of a permanent oddity.
-    """
-    target = data_dir / DB_NAME
-    legacy = data_dir / LEGACY_DB_NAME
-    # Every old-named file, main first. `any()` over names rather than the main file alone: a leftover
-    # `-wal` beside the renamed database is the same half-finished move, just one the operator is less
-    # likely to notice, and the repair (decide which history to keep) is identical.
-    legacy_names = (LEGACY_DB_NAME, *(LEGACY_DB_NAME + suffix for suffix in DB_SIDECAR_SUFFIXES))
-    stale = [name for name in legacy_names if (data_dir / name).exists()]
-    if target.exists() and stale:
-        raise RuntimeError(
-            f"{data_dir} contains {DB_NAME} beside {', '.join(stale)}. This is a half-finished "
-            "database-file rename (#580), and the router will not guess which one is the live "
-            f"database. Keep one: move or delete the other, then start again. Nothing here writes "
-            f"either file, so {LEGACY_DB_NAME} is intact if you need to read it back."
-        )
-    if target.exists() or not legacy.exists():
-        return None
-
-    # Main file first, then the sidecars: a `-wal` whose database has already been renamed would be
-    # picked up by any process that opens the new name mid-move, and this order keeps that window empty.
-    os.replace(legacy, target)
-    moved: list[str] = []
-    for suffix in DB_SIDECAR_SUFFIXES:
-        source = data_dir / f"{LEGACY_DB_NAME}{suffix}"
-        if not source.exists():
-            continue
-        os.replace(source, data_dir / f"{DB_NAME}{suffix}")
-        moved.append(suffix.removeprefix("-"))
-    return DatabaseFileMove(from_name=LEGACY_DB_NAME, to_name=DB_NAME, sidecars=tuple(moved))
-
-
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    # The one-shot filename move (#580's #586 ruling 1) happens here rather than in `lifespan`
-    # because this is the first thing every consumer of the database does. The container's
-    # entrypoint runs `alembic upgrade head` before the app boots, and `alembic/env.py` resolves the
-    # URL through `get_settings()`; a move written in the startup path would therefore have alembic
-    # create an empty `buncha_ai.db` first and migrate *that*, leaving the real database sitting
-    # beside it looking like the one the router is using. Scripts (`queue_guard`, `thrash_report`)
-    # open the same URL without ever entering `lifespan`, and get the same answer from here.
-    global _DATABASE_FILE_MOVE
-    _DATABASE_FILE_MOVE = migrate_legacy_database_file(settings.data_dir)
     if settings.model_swap_quiet_period_s is not None and (
         "model_lease_idle_release_s" not in settings.model_fields_set
     ):

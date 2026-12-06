@@ -50,10 +50,10 @@ from .schema_gate import (
 from .security import InvalidToken, decrypt_secret, key_id, unwrap_key
 
 # The file a restore replaces comes from `config.DB_NAME`, so the runbook, the dispatcher's usage line,
-# this report and the file the app actually opens are one name and not two. The sidecars are listed here
-# rather than sharing `config.DB_SIDECAR_SUFFIXES` because this list is what a *backup* is checked
-# against, and a snapshot taken off a quiet database carries no `-journal`; `config`'s list is what the
-# one-shot move carries, and it moves whatever it finds.
+# this report and the file the app actually opens are one name and not two. The sidecars are what a
+# *backup* is checked against, so `-journal` is not in the list: a snapshot taken off a quiet database
+# carries none. #584 deleted the one-shot filename move (#580) that used to carry the full sidecar list,
+# so this list is the backup rule itself, not a narrower variant of one elsewhere.
 SIDECAR_SUFFIXES = ("-wal", "-shm")
 
 # The variable a key id this box cannot read has to be added to (#247). Spelled out in the report because

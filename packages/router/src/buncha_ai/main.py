@@ -31,7 +31,7 @@ from .admin import web as admin_web
 from .admin.config_io import seed_config_from_yaml
 from .auth.session_epoch import ensure_session_epoch
 from .bootstrap import bootstrap_admin
-from .config import Settings, database_file_move, get_settings, retired_env_names
+from .config import Settings, get_settings
 from .db import dispose_engine, get_engine, get_session_factory
 from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
@@ -107,53 +107,6 @@ def log_secret_config(settings: Settings, log: Any) -> None:
         )
 
 
-def log_env_prefix_retired(log: Any) -> None:
-    """One startup line per retired env name still set (#579) — the swap is proven by their absence.
-
-    A separate helper for the same reason `log_secret_config` is one: a test asserts the wording without
-    restarting the app. It is `info`, not `warning`: the instance is running on the values its operator
-    tuned, which is the shim doing its job rather than a fault. What makes the swap (#581) checkable is
-    that this list goes to zero, so each line names the one file the name has to be moved in — a name in
-    Coolify's Environment Variables and a line in a `.env` file are fixed by different hands.
-    """
-    for one in retired_env_names():
-        log.info(
-            "env_name_retired",
-            name=one.name,
-            renamed_to=one.renamed_to,
-            source=one.source,
-            note=(
-                f"rename {one.name} to {one.renamed_to} in the {one.source}; the retired spelling is "
-                "read only for the one deploy that lands the rename (#579), and is deleted by #584"
-            ),
-        )
-
-
-def log_database_file_moved(log: Any) -> None:
-    """One startup line when this boot renamed the SQLite file (#580's #586 ruling 1).
-
-    Same shape as `log_env_prefix_retired`, for the same reason: it is the proof the swap happened, in
-    the operator's own log rather than in a document they have to trust. `warning` and not `info`
-    because it names a file the operator may have a backup of, and because it happens exactly once —
-    a line that appears on every boot is noise, a line that appears once and says *your database moved*
-    is the thing to read. #584 deletes this with the move itself.
-    """
-    moved = database_file_move()
-    if moved is None:
-        return
-    log.warning(
-        "database_file_moved",
-        from_name=moved.from_name,
-        to_name=moved.to_name,
-        sidecars=list(moved.sidecars),
-        note=(
-            f"{moved.from_name} was renamed to {moved.to_name} in this instance's data directory on "
-            "first boot (#580). Any path, backup job, or cron that named the old file has to name the "
-            "new one; nothing was copied and nothing was deleted."
-        ),
-    )
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -161,8 +114,6 @@ async def lifespan(app: FastAPI):
     log = get_logger("lifespan")
 
     log_secret_config(settings, log)
-    log_env_prefix_retired(log)
-    log_database_file_moved(log)
 
     if settings.cors_allow_origins:
         # Loud on purpose: CORS grants were enabled (#118), so an operator who flips the
