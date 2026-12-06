@@ -1339,6 +1339,13 @@ answers `restore_skipped` — see §6a)
   and a private key stays inside its owner's servers (§6.5). With neither option the snippets are
   byte-identical to #123's. Page equivalent: the **Config** link on each active key row (#123), whose
   Options card offers a model dropdown over that catalog and names an id printed outside it.
+- **The provider label is derived (#580, ruled on #586):** all four OpenCode/Codex cards name their
+  provider `buncha-ai-<instance name>`, built from `server_name` by a transform stricter than the repo slug
+  rule (`names.SLUG_RE` allows a dot; a TOML bare key may not, because `[model_providers.buncha.ai-router.example]`
+  is table nesting to Codex rather than one provider, so dots and every other character outside
+  `A-Za-z0-9_-` become hyphens, runs collapse, and the ends are trimmed). A blank `server_name` yields the
+  bare `buncha-ai`, and nothing rewrites a config someone already pasted in: `model_provider = "llm-router"`
+  in an existing `~/.codex/config.toml` keeps working, because no wire contract moved.
 
 ### Virtual profiles (`/virtual`)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.

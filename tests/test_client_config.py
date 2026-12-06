@@ -15,19 +15,23 @@ import re
 import uuid
 from html import unescape as html_unescape
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from buncha_ai import models
 from buncha_ai.admin.snippets import (
     MODEL_PLACEHOLDER,
+    PROVIDER_LABEL_BASE,
+    PROVIDER_LABEL_MAX_LEN,
     ClientModel,
     client_base_url,
+    provider_label,
     render_snippets,
     validated_base_override,
 )
 from buncha_ai.auth.tokens import generate_client_key, hash_token
-from buncha_ai.config import Settings
+from buncha_ai.config import Settings, get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import (
@@ -46,6 +50,23 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 TOOL_IDS = ["opencode", "opencode-v2", "codex", "claude-code", "openwebui", "openai-compatible"]
+
+
+@pytest.fixture(autouse=True)
+def _unnamed_instance():
+    """Pin the instance name for this file, because #580 made the provider label derive from it.
+
+    `get_settings()` is process-cached and `server_name` is runtime-editable, so a file that ran earlier
+    decides what this one's snippets carry — `test_anonymous_access` imports settings naming itself
+    "imported", and every assertion below then looked for a provider called `buncha-ai-imported`. The
+    literal `buncha-ai` in the assertions is the blank-name case;
+    `test_a_named_instance_renames_the_provider_it_generates` covers the other one.
+    """
+    settings = get_settings()
+    original = settings.server_name
+    settings.server_name = ""
+    yield
+    settings.server_name = original
 
 
 # --------------------------------------------------------------------------- helpers
@@ -247,10 +268,179 @@ def test_snippets_render_named_tools_with_router_surface():
 def test_snippets_use_placeholder_when_no_model_named():
     joined = "\n".join(t["snippet"] for t in render_snippets("http://router.test", None))
     assert MODEL_PLACEHOLDER in joined
-    # Token replacement leaves no unsubstituted template tokens behind (#151's and #350's included).
-    for token in ("{base}", "{model}", "{key_export}", "{models_block}", "{models_v2_block}",
+    # Token replacement leaves no unsubstituted template tokens behind (#151's, #350's and #580's included).
+    for token in ("{base}", "{model}", "{provider}", "{key_export}", "{models_block}", "{models_v2_block}",
                   "{codex_params}", "{example_body}"):
         assert token not in joined
+
+
+# --------------------------------------------------------------------------- the provider label (#580)
+# #586 ruling 4: one derived label, `buncha-ai-<instance name>`, at every snippet site. It is the one
+# name in a generated config the user has to read and, when it is wrong, type by hand — so the tests here
+# are about what the label can *be*, not only about where it is printed.
+
+def test_a_blank_instance_name_yields_the_bare_label():
+    """An instance with no name of its own has nothing to append, and `buncha-ai` is what existing
+    deployments already have pasted into their configs."""
+    assert provider_label("") == PROVIDER_LABEL_BASE
+    assert provider_label(None) == PROVIDER_LABEL_BASE
+    assert provider_label("   ") == PROVIDER_LABEL_BASE
+
+
+def test_the_instance_name_is_appended_to_the_label():
+    assert provider_label("router.example") == "buncha-ai-router.example"
+
+
+def test_every_character_a_toml_bare_key_cannot_hold_becomes_a_hyphen():
+    """`server_name` is free text (#346 made it branding), and the label is a TOML bare key.
+
+    A space in `model_providers.Studio Mac` breaks Codex's parser outright. Runs collapse to one hyphen
+    and the ends are trimmed, so padding in the name cannot produce `-My-Box-`.
+    """
+    assert provider_label("Studio Mac.") == "buncha-ai-Studio-Mac"
+    assert provider_label("  My  Box  ") == "buncha-ai-My-Box"
+    assert provider_label("Mi×box") == "buncha-ai-Mi-box"
+    assert provider_label("gpu/edge 2") == "buncha-ai-gpu-edge-2"
+
+
+def test_a_dot_in_the_instance_name_cannot_nest_the_toml_table():
+    """The one case a slug rule would have let through, and the reason this transform is stricter.
+
+    `names.SLUG_RE` allows a dot. TOML reads `[model_providers.buncha.ai-router.example]` as table nesting — a
+    table `buncha` containing `ai-router.example` — so Codex sees no provider and no error, only a config that
+    does not exist. Dots therefore become hyphens, and the test checks what the parser actually built
+    rather than what the string looks like.
+    """
+    label = provider_label("buncha.ai-router.example")
+    assert label == "buncha-ai-buncha-ai-router.example", label
+
+    codex = _codex_toml(_snippets(provider=label)["codex"])
+    assert list(codex["model_providers"]) == [label], "one provider table, not a nested pair"
+    assert codex["model_providers"][label]["base_url"] == "http://router.test:8000/v1"
+
+
+def test_a_name_with_nothing_typeable_left_falls_back_to_the_bare_label():
+    """A name that survives no ASCII at all gets the base label rather than a name nobody can type.
+
+    A TOML bare key is `[A-Za-z0-9_-]+`, so `日本` has no legal rendering. Choosing the fallback here is
+    what makes it a decision rather than something a reader discovers when a branded instance's config
+    comes back shorter than expected.
+    """
+    assert provider_label("日本") == PROVIDER_LABEL_BASE
+    assert provider_label("...") == PROVIDER_LABEL_BASE
+
+
+def test_a_long_instance_name_is_cut_at_a_length_a_person_can_use():
+    """`server_name` has no length limit; a config key is something you read and retype."""
+    label = provider_label("n" * 200)
+    assert label == f"{PROVIDER_LABEL_BASE}-{'n' * PROVIDER_LABEL_MAX_LEN}"
+    assert len(label) == len(PROVIDER_LABEL_BASE) + 1 + PROVIDER_LABEL_MAX_LEN
+    # Truncation happens on the name, not on the whole label, so the brand prefix is never cut off.
+    assert label.startswith(f"{PROVIDER_LABEL_BASE}-")
+
+
+def test_the_generated_codex_block_parses_as_toml_with_one_provider():
+    """The snippet is pasted into a real `config.toml`, so 'looks right' is not the check.
+
+    `model_provider` and `[model_providers.<x>]` are two spellings of one name: if they disagree Codex
+    resolves nothing and says only that the provider is missing.
+    """
+    label = provider_label("Cfg Node")
+    codex = _codex_toml(_snippets(provider=label)["codex"])
+    assert codex["model_provider"] == label
+    assert list(codex["model_providers"]) == [label]
+    assert codex["model_providers"][label]["env_key"] == "BUNCHA_AI_API_KEY"
+
+
+def test_all_four_snippet_sites_name_the_same_provider():
+    """Four templates, one label: the OpenCode card, the v2 card, and the two Codex lines."""
+    label = provider_label("Cfg Node")
+    by_id = _snippets(provider=label)
+    assert list(json.loads(by_id["opencode"])["provider"]) == [label]
+    assert list(json.loads(by_id["opencode-v2"])["providers"]) == [label]
+    codex = _codex_toml(by_id["codex"])
+    assert codex["model_provider"] == label
+    assert list(codex["model_providers"]) == [label]
+
+
+def test_the_label_defaults_to_this_instances_name_when_not_passed():
+    """`render_snippets` derives from `server_name` when the caller does not name a label, so the SSR
+    page and the REST endpoint cannot print a different provider from each other."""
+    by_id = _snippets(provider="buncha-ai-Passed")
+    assert list(json.loads(by_id["opencode"])["provider"]) == ["buncha-ai-Passed"]
+
+    assert provider_label(Settings(server_name="Page Box").server_name) == "buncha-ai-Page-Box"
+
+
+def test_a_named_instance_renames_the_provider_it_generates():
+    """The wiring the four snippet sites share: `server_name` → `provider_label` → every card.
+
+    The unit tests above pass a label explicitly; this one passes none and lets the app derive it, which
+    is what the Config page and `GET /admin/api/v1/keys/{id}/snippets` really do. The space in the name is
+    deliberate: the label an operator reads has to be the label their config parses.
+    """
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    fx = _seed_fixture(tag)
+    label = "buncha-ai-Page-Box"
+
+    settings = get_settings()
+    original = settings.server_name
+    settings.server_name = "Page Box"
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            tools = {t["id"]: t["snippet"] for t in
+                     c.get(f"/admin/api/v1/keys/{fx['admin_key_id']}/snippets").json()["tools"]}
+            assert list(json.loads(tools["opencode"])["provider"]) == [label]
+            assert list(json.loads(tools["opencode-v2"])["providers"]) == [label]
+            codex = _codex_toml(tools["codex"])
+            assert codex["model_provider"] == label
+            assert list(codex["model_providers"]) == [label]
+
+            # The page is what an operator copies, so it is checked in the same breath as the API.
+            page = c.get(f"/keys/{fx['admin_key_id']}/config").text
+            assert list(json.loads(_pre_snippet(page, "opencode"))["provider"]) == [label]
+            assert list(json.loads(_pre_snippet(page, "opencode-v2"))["providers"]) == [label]
+    finally:
+        settings.server_name = original
+
+
+def _snippets(model: str = "cfgsrv-7/llama-3", provider: str | None = None) -> dict[str, str]:
+    """Rendered snippets as `id -> snippet`, which is what most of these tests actually index into."""
+    return {t["id"]: t["snippet"] for t in render_snippets("http://router.test:8000", model, provider=provider)}
+
+
+def _codex_toml(snippet: str) -> dict:
+    """Parse the Codex snippet's TOML body.
+
+    The snippet starts with a shell `export` line and then the `~/.codex/config.toml` body, so the TOML
+    part is everything after that first line — which is what `tomllib` is asked to read, comment lines and
+    all. A failure here is a snippet a user cannot paste, so letting `tomllib.loads` raise is the point.
+
+    The last line is dropped because of **#590**: the template closes with the tool id glued to its closing
+    delimiter, so the snippet ends with a bare `codex` that TOML rejects. That stray line is #580's scope no
+    more than the template typo is, so this strips it, and
+    `test_the_stray_tool_id_tail_is_still_there_for_590` keeps the strip honest and deletes itself when
+    #590 lands.
+    """
+    import tomllib
+
+    body = snippet.split("\n", 1)[1].rstrip("\n")
+    if body.split("\n")[-1].strip() == "codex":
+        body = "\n".join(body.split("\n")[:-1])
+    return tomllib.loads(body)
+
+
+def test_the_stray_tool_id_tail_is_still_there_for_590():
+    """Pins a defect #580 found but does not fix, so it cannot be silently carried forward.
+
+    #590 removes the trailing `codex` / `claude` lines from the two templates. When it does, this test
+    fails and gets deleted — at which point `_codex_toml`'s strip becomes a no-op and should come out too.
+    """
+    by_id = _snippets()
+    assert by_id["codex"].rstrip("\n").split("\n")[-1] == "codex"
+    assert by_id["claude-code"].rstrip("\n").split("\n")[-1] == "claude"
 
 
 # #151: the pinned-params injection templates

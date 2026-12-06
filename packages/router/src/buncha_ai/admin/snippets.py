@@ -6,7 +6,7 @@ secret of a key is shown once at creation and never recoverable, so every snippe
 the key through one environment variable (``BUNCHA_AI_API_KEY``) instead of embedding it:
 paste the ``export`` line once and every tool authenticates.
 
-Each template carries ``{base}``/``{model}``/``{key_export}`` tokens substituted by
+Each template carries ``{base}``/``{model}``/``{provider}``/``{key_export}`` tokens substituted by
 :func:`render_snippets`. Token replacement (not ``str.format``) keeps the literal ``{…}`` of
 JSON bodies and OpenCode's ``{env:VAR}`` interpolation intact.
 
@@ -38,6 +38,7 @@ things follow from that and all three are held here rather than in a template:
 from __future__ import annotations
 
 import json
+import re
 import textwrap
 from dataclasses import dataclass
 from typing import Any
@@ -48,7 +49,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import KeyPrincipal
-from ..config import Settings
+from ..config import Settings, get_settings
 from ..genparams import stored_params
 from ..models import ClientKey, Server, ServerModel, User
 from ..proxy.advertised import advertised_entries, advertised_view, servers_at_door
@@ -60,6 +61,52 @@ from ..proxy.protocols import OPENAI
 MODEL_PLACEHOLDER = "MODEL_ID"
 
 _KEY_EXPORT = 'export BUNCHA_AI_API_KEY="<paste the key secret shown once at creation>"'
+
+# The provider label, spelled the way every identifier in this project is spelled (#580's #586
+# ruling 4). It is the prefix of the derived label `provider_label` builds.
+PROVIDER_LABEL_BASE = "buncha-ai"
+
+# What a TOML bare key may contain. `bare_key = / [A-Za-z0-9_-]+ /` in the TOML 1.0 grammar, and
+# `model_providers.<label>` is written as a bare key in the Codex snippet.
+_TOML_BARE_KEY_KEEP = re.compile(r"[^A-Za-z0-9_-]+")
+
+# Longest label this build will emit. `server_name` is free-text branding with no length limit, and
+# the label is a config key the user has to read and, when it goes wrong, type. A name that long is
+# a label nobody can use, so the tail comes off rather than the whole snippet.
+PROVIDER_LABEL_MAX_LEN = 64
+
+
+def provider_label(server_name: str | None) -> str:
+    """The provider key every generated snippet names: ``buncha-ai-<instance name>``.
+
+    Derived rather than literal because the instance already has a name an operator chose
+    (``server_name``, Settings → Branding), and a config whose provider is named after the box it
+    points at is readable when the operator runs more than one. Four snippet sites share this one
+    function so the OpenCode card, the v2 card and the two Codex lines cannot name three providers.
+
+    The transform is **stricter than the repo slug rule** (`names.SLUG_RE`), and the difference is the
+    point: a slug may contain a dot, a TOML bare key may not. `[model_providers.buncha.ai-router.example]` is
+    not one provider named ``buncha.ai-router.example`` — TOML reads the dot as table nesting and defines a
+    table ``buncha`` containing ``ai-router.example``, so Codex silently sees no provider at all. Dots therefore
+    become hyphens, and so does anything else outside ``[A-Za-z0-9_-]``: ``server_name`` is free text
+    with no slug check at all (#346 made it a label), so ``Studio Mac`` has to arrive here as
+    ``Studio-Mac``. Runs collapse to one hyphen and the ends are trimmed, so ``My Box.`` is
+    ``My-Box`` and not ``-My-Box-``.
+
+    A blank name yields the bare ``buncha-ai``: an instance with no name of its own has nothing to
+    append, and the old literal label is what those deployments already have.
+
+    Nothing rewrites a config that is already pasted in. This decides what a *fresh* snippet says;
+    ``model_provider = "llm-router"`` in someone's ``~/.codex/config.toml`` keeps working because
+    nothing about the wire contract moved (#586 ruling 4), and #582's notice frames the rename as
+    tidiness rather than a required edit.
+    """
+    slug = _TOML_BARE_KEY_KEEP.sub("-", (server_name or "").strip())
+    slug = slug.strip("-")
+    if not slug:
+        return PROVIDER_LABEL_BASE
+    return f"{PROVIDER_LABEL_BASE}-{slug[:PROVIDER_LABEL_MAX_LEN].strip('-')}"
+
 
 _TOOLS: list[dict[str, str]] = [
     {
@@ -76,7 +123,7 @@ _TOOLS: list[dict[str, str]] = [
         "snippet": """{
   "$schema": "https://opencode.ai/config.json",
   "provider": {
-    "buncha-ai": {
+    "{provider}": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Buncha.AI",
       "options": {
@@ -99,7 +146,7 @@ _TOOLS: list[dict[str, str]] = [
         "snippet": """{
   "$schema": "https://opencode.ai/config.json",
   "providers": {
-    "buncha-ai": {
+    "{provider}": {
       "package": "@ai-sdk/openai-compatible",
       "name": "Buncha.AI",
       "settings": {
@@ -120,10 +167,10 @@ _TOOLS: list[dict[str, str]] = [
         "snippet": """{key_export}
 
 # ~/.codex/config.toml
-model_provider = "buncha-ai"
+model_provider = "{provider}"
 model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $BUNCHA_AI_API_KEY"{codex_params}
 
-[model_providers.buncha-ai]
+[model_providers.{provider}]
 name = "Buncha.AI"
 base_url = "{base}/v1"
 env_key = "BUNCHA_AI_API_KEY"
@@ -456,16 +503,24 @@ def render_snippets(
     model: str | None,
     params: dict[str, Any] | None = None,
     models: list[ClientModel] | None = None,
+    provider: str | None = None,
 ) -> list[dict[str, str]]:
     """Render every tool snippet against a base URL, an (optional) concrete model id,
-    (#151) that model's pinned generation params and (#350) the key's catalog definitions.
+    (#151) that model's pinned generation params, (#350) the key's catalog definitions, and
+    (#580) the provider label this instance's snippets use.
 
     Snippets support per-model generation options only for OpenCode/Codex/the generic curl example;
     with no params (or none pinned) the new tokens render empty and output is byte-identical to
     #123. ``models=None`` means "no definitions asked for"; ``include_models`` on a key that can
-    route nothing renders the same snippets with an empty `models` map on the two OpenCode cards."""
+    route nothing renders the same snippets with an empty `models` map on the two OpenCode cards.
+
+    ``provider`` is the derived label from :func:`provider_label`; omitted, it is derived from this
+    instance's ``server_name``. It is a parameter rather than read from settings inside the template
+    loop because the tests render against a named instance without building one.
+    """
     chosen_model = model or MODEL_PLACEHOLDER
     pinned = params or {}
+    label = provider if provider is not None else provider_label(get_settings().server_name)
     return [
         {
             "id": tool["id"],
@@ -475,6 +530,7 @@ def render_snippets(
                 tool["snippet"]
                 .replace("{base}", base_url)
                 .replace("{model}", chosen_model)
+                .replace("{provider}", label)
                 .replace("{key_export}", _KEY_EXPORT)
                 .replace("{models_block}", _opencode_models_block(models, chosen_model, pinned))
                 .replace("{models_v2_block}", _opencode_v2_block(models))
