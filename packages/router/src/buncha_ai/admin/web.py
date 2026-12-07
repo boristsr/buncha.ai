@@ -137,7 +137,13 @@ from ..settings_runtime import (
 )
 from ..tunnel.registry import registry
 from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
-from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
+from .body_guard import (
+    MAX_ADMIN_BODY_BYTES,
+    PublicFormTooLarge,
+    announced_body_too_large,
+    human_body_limit,
+    read_public_form,
+)
 from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
 from .digest import digest_text, human_ms
@@ -612,9 +618,6 @@ async def login_form(request: Request, user: User | None = Depends(get_current_u
 @router.post("/login")
 async def login_submit(
     request: Request,
-    username: str = Form(...),
-    password: str = Form(...),
-    csrf_token: str = Form(...),
     db: AsyncSession = Depends(session_scope),
 ):
     """Credential check, wrapped in the failed-sign-in guard (#244).
@@ -629,6 +632,12 @@ async def login_submit(
        *before* the lookup, so the penalty costs an attacker wall-clock time rather than only
        delaying the answer. It grows and ages out; it never locks an account, and a correct
        sign-in clears it.
+    3. a **body bound on the form itself** (`read_public_form`, #448) is applied *before* anything else,
+       because this is the route an anonymous visitor posts to: without it the only ceiling is Starlette's
+       parser defaults (`max_fields=1000` × `max_part_size=1 MiB` ≈ 1 GB of peak RAM per request), and the
+       memory is spent before the CSRF check or the address bucket is consulted. That is why the three
+       fields are read from the form here rather than declared as `Form(...)` parameters — a declared
+       parameter makes FastAPI buffer the body first, which would put the bound below the thing it bounds.
 
     The response stays the generic one on a mismatch: neither the delay nor the wording says
     whether the username exists, so the guard adds no enumeration signal. The credential check is
@@ -637,8 +646,16 @@ async def login_submit(
     per-address cap now (#290), reusing this module's bucket; what stays open there is answering
     identically for a username that already exists, which #290 records rather than assumes.
     """
-    validate_csrf(request, csrf_token)
-    username = username.strip()
+    # #448: the body bound runs first, ahead of the CSRF check and the address bucket, because the bytes
+    # are what the guard is protecting against and this route has no session in front of it.
+    try:
+        form = await read_public_form(request)
+    except PublicFormTooLarge as exc:
+        return render(request, "login.html", error=str(exc), status_code=413,
+                      allow_public_signup=get_settings().allow_public_signup)
+    validate_csrf(request, str(form.get("csrf_token") or ""))
+    username = str(form.get("username") or "").strip()
+    password = str(form.get("password") or "")
     settings = get_settings()
     # Same trust-configurable address resolution as /v1's allow list and rate caps (#212).
     ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
@@ -692,8 +709,15 @@ async def login_submit(
 
 
 @router.post("/logout")
-async def logout_submit(request: Request, csrf_token: str = Form(...)):
-    validate_csrf(request, csrf_token)
+async def logout_submit(request: Request):
+    # #448: a one-field form, and reachable without a session, so it carries the public bound too. The
+    # refusal is a flash rather than a page: this route is chrome, and the page it came from is the
+    # answer the viewer needs back.
+    try:
+        form = await read_public_form(request)
+    except PublicFormTooLarge as exc:
+        return await _redirect(request, "/login", category="error", message=str(exc))
+    validate_csrf(request, str(form.get("csrf_token") or ""))
     response = await _redirect(request, "/login", category="info", message="Signed out.")
     clear_session_cookie(response)
     return response
@@ -703,13 +727,6 @@ async def logout_submit(request: Request, csrf_token: str = Form(...)):
 @router.post("/locale")
 async def switch_locale(
     request: Request,
-    # Empty is the viewer saying "none of mine": it clears this browser's cookie and, for a signed-in
-    # account, its stored preference too, so the browser's header and the deployment default speak
-    # again rather than a choice nobody can undo.
-    locale: str = Form(default=""),
-    # The page the control was pressed on, so changing the words does not move anyone elsewhere.
-    return_to: str = Form(default=""),
-    csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -727,7 +744,20 @@ async def switch_locale(
     The value is validated rather than trusted, because the vocabulary is the catalogs this build
     ships: storing `de` would make every page fall back to English while the account claimed German.
     """
-    validate_csrf(request, csrf_token)
+    # #448: the language control is page chrome, so this route is reachable without an account like
+    # `/login` is, and it carries the same body bound. On a refusal the viewer still lands back on the
+    # page they pressed the control on.
+    try:
+        form = await read_public_form(request)
+    except PublicFormTooLarge as exc:
+        return await _redirect(request, _locale_return_path(request, ""), category="error", message=str(exc))
+    # Empty is the viewer saying "none of mine": it clears this browser's cookie and, for a signed-in
+    # account, its stored preference too, so the browser's header and the deployment default speak
+    # again rather than a choice nobody can undo.
+    locale = str(form.get("locale") or "")
+    # The page the control was pressed on, so changing the words does not move anyone elsewhere.
+    return_to = str(form.get("return_to") or "")
+    validate_csrf(request, str(form.get("csrf_token") or ""))
     back = _locale_return_path(request, return_to)
     wanted = locale.strip()
     if wanted:
@@ -773,11 +803,6 @@ async def signup_form(request: Request, user: User | None = Depends(get_current_
 @router.post("/signup")
 async def signup_submit(
     request: Request,
-    username: str = Form(...),
-    password: str = Form(...),
-    email: str = Form(default=""),
-    code: str = Form(default=""),
-    csrf_token: str = Form(...),
     db: AsyncSession = Depends(session_scope),
 ):
     """Sign-up, bounded per source address (#290).
@@ -797,11 +822,24 @@ async def signup_submit(
     form indistinguishable is a separate change with a UX cost — an applicant who typos their own name
     would get a vaguer error — so it stays an open question on #290 rather than being assumed here.
     """
-    validate_csrf(request, csrf_token)
-    username = username.strip()
-    email_raw = (email or "").strip()
-    code = code.strip()
+    # #448: like `/login`, this is an unauthenticated write path, and the bound runs before the address
+    # bucket is charged — a submission refused for size did no work, so it costs no token (#290's rule is
+    # that refusals which cost nothing must not spend the bucket).
     settings = get_settings()
+    try:
+        form = await read_public_form(request)
+    except PublicFormTooLarge as exc:
+        return render(request, "signup.html", errors=[str(exc)], field_errors={},
+                      username="", email="", code="",
+                      erase_consequence=SELF_DELETE_CONSEQUENCE,
+                      allow_public_signup=settings.allow_public_signup,
+                      signup_auto_approve=settings.signup_auto_approve,
+                      status_code=413)
+    username = str(form.get("username") or "").strip()
+    email_raw = str(form.get("email") or "").strip()
+    code = str(form.get("code") or "").strip()
+    password = str(form.get("password") or "")
+    validate_csrf(request, str(form.get("csrf_token") or ""))
     allow_public = settings.allow_public_signup
     auto_approve = settings.signup_auto_approve
 

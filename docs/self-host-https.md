@@ -124,13 +124,20 @@ The real test of the proxy path is not a `curl`. Register a server ([`tunnel-age
 connect one agent from another machine: a tunnel agent dials `wss://router.example.com/tunnel`, so its
 `welcome` line is proof that TLS, the WebSocket upgrade and the long-lived connection all survive nginx.
 
-## 5. Two sizes worth knowing about
+## 5. Sizes worth knowing about
 
 The template sets `client_max_body_size 32m;`. The router itself accepts request bodies to
 `BUNCHA_AI_MAX_REQUEST_BODY_BYTES`, default **64 MiB**. So behind this profile, anything over 32 MB is refused
 by nginx with `413` before the router ever sees it. Raise the template's value, or lower the router's, so the
 two agree — and know which one refused you, because a `413` from nginx does not carry the router's error
 envelope.
+
+The third size is not a setting: the public sign-in and sign-up forms are bounded by the product at
+**512 KB per submission** (`admin/body_guard.py`, #448), with no file part and at most 8 fields. Those two
+routes are the only pages an anonymous visitor may POST to, and the bound is what stops a body from being
+buffered before the CSRF check and the per-address sign-in cap are consulted. It sits far below both figures
+above, so a proxy ceiling never has to cover it, and a `413` from the router on `/login` is this limit, not
+the proxy's.
 
 ## 6. Renewals, and what to watch
 
