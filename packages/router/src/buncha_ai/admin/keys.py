@@ -13,7 +13,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_active_account, require_admin, require_user
-from ..auth.keys import clear_key_cache
+from ..auth.keys import evict_client_key
 from ..auth.tokens import generate_client_key, hash_token, key_prefix
 from ..config import get_settings
 from ..db import session_scope
@@ -118,9 +118,10 @@ async def update_key(
     Admin-only by the same argument as at minting: a bound an account can lift for its own keys protects
     nothing. Somebody else's key answers 404 to a non-admin as usual — but a non-admin never reaches the
     body at all, because `require_admin` answers 403 first, which is the honest answer here: the field is
-    not theirs to ask for. The auth cache is flushed after the write, so a lift takes effect on the key's
-    next call instead of after the 60 s lookup cache ages out — the bound is read from the cached
-    principal, so a change that waited for the TTL would look like it did not take.
+    not theirs to ask for. The key's own cache entry is dropped after the write, so a lift takes effect on
+    the key's next call instead of after the 60 s lookup cache ages out — the bound is read from the cached
+    principal, so a change that waited for the TTL would look like it did not take. Only this key's entry:
+    a write about one credential has no business discarding every other account's (#449).
     """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
@@ -129,7 +130,7 @@ async def update_key(
         record.waiting_bound = payload.waiting_bound
         db.add(record)
         await db.commit()
-        clear_key_cache()
+        evict_client_key(record.key_hash)
         await db.refresh(record)
     return _to_out(record)
 
@@ -237,10 +238,11 @@ async def revoke_key(
 
     A revocation rather than a deletion: the row survives with `revoked_at` stamped, so the request
     history attributed to that key keeps its attribution (§16.8) and the key stays visible in the list.
-    Owner-or-admin — somebody else's key answers 404 to a non-admin, as does an unknown id. The process's
-    key cache is flushed here, so the cut takes effect on the next call instead of after the lookup cache
-    ages out; the snippets for a revoked key still render, with `revoked` set, and will not authenticate
-    (#123).
+    Owner-or-admin — somebody else's key answers 404 to a non-admin, as does an unknown id. This key's own
+    entry is dropped from the process's lookup cache here, so the cut takes effect on the next call instead
+    of after the cache ages out; the other accounts' entries stay, because revoking your own key is not a
+    reason to make every other caller re-read theirs (#449). The snippets for a revoked key still render,
+    with `revoked` set, and will not authenticate (#123).
     """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
@@ -248,5 +250,5 @@ async def revoke_key(
     record.revoked_at = utcnow()
     db.add(record)
     await db.commit()
-    clear_key_cache()
+    evict_client_key(record.key_hash)
     return Response(status_code=204)

@@ -33,7 +33,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.keys import clear_key_cache
+from ..auth.keys import evict_user_keys
 from ..models import (
     ACCOUNT_EDIT_KIND_DELETED,
     ACCOUNT_EDIT_KIND_DISABLED,
@@ -144,9 +144,11 @@ async def set_account_active(
 
     Three things happen besides the flag, and each belongs to a different ticket:
 
-    - `clear_key_cache()` on a suspension, so the account's inference keys stop on this worker
-      instead of aging out (#168 gap 4 — other workers stay bounded by the ≤60 s lookup TTL, §13).
-      A reactivation needs no flush: a refused key is never cached, so the next lookup is already
+    - `evict_user_keys(target.id)` on a suspension, so the account's inference keys stop on this worker
+      instead of aging out (#168 gap 4 — other workers stay bounded by the ≤60 s lookup TTL, §13). Only
+      this account's cached principals are dropped: an administrator acting on one account has no reason to
+      make every other caller re-read its keys (#449).
+      A reactivation needs no eviction: a refused key is never cached, so the next lookup is already
       honest.
     - `clear_owner_gate_cache()` on **both** directions (#395). The parked-owner set the routing
       gate consults is cached on the same ≤60 s window, and unlike a key it stores the negative
@@ -167,7 +169,7 @@ async def set_account_active(
     db.add(target)
     await db.commit()
     if not active:
-        clear_key_cache()
+        evict_user_keys(target.id)
     clear_owner_gate_cache()  # #395: both directions, see the docstring
 
     announced = actor.id is not None and actor.id != target.id

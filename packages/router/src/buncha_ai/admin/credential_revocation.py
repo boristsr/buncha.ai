@@ -32,7 +32,7 @@ from sqlalchemy import func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.keys import clear_key_cache
+from ..auth.keys import evict_user_keys
 from ..logging_config import get_logger
 from ..models import (
     ACCOUNT_EDIT_KIND_REVOCATION,
@@ -88,11 +88,13 @@ async def invalidate_credentials(
     change, not a standalone revocation — and pass `actor` when an administrator is acting, so a
     foreign revocation can be recorded and announced.
 
-    `clear_key_cache()` is what makes the change immediate on the acting worker: client keys resolve
-    through a 60-second cache (`auth/keys.py`), so without the flush a ticked box would keep serving
-    an inference client until its entry aged out. Other workers of a multi-worker deployment stay
-    bounded by that TTL, the same note #168 keeps honest for the disable path. The admin-token half
-    needs no flush: `auth/deps.py` reads that table on every request.
+    `evict_user_keys()` is what makes the change immediate on the acting worker: client keys resolve
+    through a 60-second cache (`auth/keys.py`), so without the eviction a ticked box would keep serving
+    an inference client until its entry aged out. It names this account's cached principals rather than
+    discarding the whole cache — a password change is a self-service act, and a flush here is a way for
+    any account to make every other caller re-read its keys (#449). Other workers of a multi-worker
+    deployment stay bounded by that TTL, the same note #168 keeps honest for the disable path. The
+    admin-token half needs no eviction: `auth/deps.py` reads that table on every request.
     """
     stamp = utcnow()
     user.credentials_invalidated_at = stamp
@@ -100,7 +102,7 @@ async def invalidate_credentials(
     await db.commit()
 
     tokens, keys = await count_retired_credentials(db, user.id, stamp)
-    clear_key_cache()
+    evict_user_keys(user.id)
     log.info(
         "credentials_invalidated",
         user_id=user.id,

@@ -100,8 +100,9 @@ def is_live(server: Server, *, owner_active: bool) -> bool:
 # immediately: `clear_owner_gate_cache` is called by both of the two write paths that can change an
 # account's live state (`admin/account_lifecycle.set_account_active`, `admin/cascade.anonymize_user`),
 # and a hand-edited or future-state row is bounded by the TTL. Flushing on **both** directions is
-# not the same discipline as the key cache: `clear_key_cache` can skip a reactivation because a
-# refused key is never stored, while this cache stores the parked ids, so leaving the entry after a
+# not the same discipline as the key cache: the key cache's eviction (`auth/keys.evict_user_keys`,
+# #449) can skip a reactivation because a refused key is never stored, while this cache stores the
+# parked ids, so leaving the entry after a
 # reactivation would keep an account's whole fleet out of routing for up to a minute after an
 # administrator said it may serve again.
 def _scalar_id(row: Any) -> int:

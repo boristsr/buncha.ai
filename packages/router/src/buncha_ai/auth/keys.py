@@ -75,7 +75,40 @@ def anonymous_principal(client_ip: str | None) -> KeyPrincipal:
 
 
 def clear_key_cache() -> None:
+    """Discard every cached principal. No self-service path calls this any more (#449): each of them now
+    names the key or the account it changed. It remains for a change that genuinely is fleet-wide, and for
+    test isolation, where "start from an empty cache" is the thing being asked for.
+    """
     _cache.clear()
+
+
+def evict_client_key(key_hash: str) -> bool:
+    """Drop one credential from the cache and report whether anything was cached for it (#449).
+
+    This is the eviction a single-key act deserves. A whole-cache flush from a route any active
+    account may call — revoking one of your own keys — discards every other tenant's cached principal
+    too, and each of those callers then pays a database read and is charged to the shared
+    unauthenticated address bucket for the rest of the TTL. Mint-then-revoke is a loop every
+    registration hands out, so the flush is amplification a normal account can drive. The revocation
+    still takes effect on this worker immediately: it is the *other* accounts' entries that stop being
+    collateral.
+    """
+    return _cache.pop(key_hash, None) is not None
+
+
+def evict_user_keys(user_id: int) -> int:
+    """Drop every cached principal belonging to one account; returns how many were cached (#449).
+
+    The account-scoped half of the same finding: a password change with *revoke my credentials* ticked,
+    an account deletion, an administrator suspending an account — each changes one account's keys and
+    each used the whole-cache flush to do it. The cache is bounded at 4,096 entries and stores
+    `user_id` on every principal it holds, so naming the account is a scan of that bound rather than a
+    discard of it. Other accounts keep the read they already paid for.
+    """
+    stale = [h for h, (_until, principal) in _cache.items() if principal.user_id == user_id]
+    for h in stale:
+        _cache.pop(h, None)
+    return len(stale)
 
 
 def cached_client_key(raw: str) -> KeyPrincipal | None:

@@ -26,7 +26,7 @@ from ..auth.account_state import (
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
-from ..auth.keys import KeyPrincipal, clear_key_cache
+from ..auth.keys import KeyPrincipal, evict_client_key
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.sessions import clear_session_cookie, set_session_cookie
 from ..auth.tokens import (
@@ -2956,7 +2956,9 @@ async def keys_revoke(
         record.revoked_at = utcnow()
         db.add(record)
         await db.commit()
-    clear_key_cache()
+    # Only this key's cached principal is dropped: the page lets any account revoke its own key, and a
+    # whole-cache flush there makes every other caller pay a database read for the rest of the TTL (#449).
+    evict_client_key(record.key_hash)
     return await _redirect(request, "/keys", category="success", message="Key revoked.")
 
 

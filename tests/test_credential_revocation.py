@@ -336,8 +336,13 @@ def test_nothing_is_deleted_the_rows_survive_for_statistics():
         assert [k for k in listed if k["id"] == rows[0].id], "a retired key vanished from the list"
 
 
-def test_the_key_cache_is_flushed_so_the_acting_worker_stops_at_once():
+def test_the_key_cache_is_evicted_so_the_acting_worker_stops_at_once():
     """A key resolves through a ≤60 s cache (#168's pattern): a ticked box must not keep serving it.
+
+    #449 changed the shape of the eviction, not this promise: the path drops *this account's* cached
+    principals instead of discarding the cache, so the acting worker still stops on the next call while
+    another account's cached key keeps the database read it already paid for.
+    `tests/test_key_cache_scope.py` is the witness for the other half.
 
     The key is used first so it is definitely cached, then the reset happens, then it is used again in
     the same process — with the flush the refusal is immediate rather than up to a minute later.
@@ -800,7 +805,7 @@ def test_the_documented_rules_match_the_code():
     assert "credentials_invalidated_at" in section
     assert "Require all clients to log in again" in section
     assert "auth/deps.py" in section and "auth/keys.py" in section
-    assert "clear_key_cache" in section
+    assert "evict_user_keys" in section  # #449: the eviction names the account, not the whole cache
     assert "accountedit" in section
     assert "GET /admin/api/v1/users/{id}/edits" in section
     assert "BUNCHA_AI_SESSION_EPOCH" in section  # the deliberate absence of a boot-time equivalent

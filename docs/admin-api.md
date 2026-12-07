@@ -1314,10 +1314,13 @@ answers `restore_skipped` — see §6a)
   `anonymous` is #208's keyless queue tier, so minting it onto a key would hand that key the queue
   position its credential exists to avoid. Nothing else in the model or the UI can produce it either.
 - `GET /keys` → list (with derived `last_used_at`); `?deleted=active|deleted|all`, default `all`.
-- `DELETE /keys/{id}` (204) **revokes**: it sets `revoked_at` instead of deleting the row, and clears
-  the process-local key cache so the key stops authenticating on the acting worker at once
-  (`admin/keys.py:141-154`). `RequestLog` rows keep their attribution, which is why per-key analytics
-  survive — the same FK is why `scripts/loadtest/mint_key` revokes rather than deletes.
+- `DELETE /keys/{id}` (204) **revokes**: it sets `revoked_at` instead of deleting the row, and drops that
+  key's own entry from the process-local key cache so it stops authenticating on the acting worker at once
+  (`admin/keys.py`). Only that entry: revoking your own key is a route every active account may call, and a
+  whole-cache flush there makes every other caller pay a database read, and a charge to the shared
+  unauthenticated address bucket, for the rest of the TTL (#449). `RequestLog` rows keep their attribution,
+  which is why per-key analytics survive — the same FK is why `scripts/loadtest/mint_key` revokes rather
+  than deletes.
 - `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode (both its `provider` shape
   and OpenCode 2's `providers`/`package`/`settings` shape), Codex, Claude Code, Open WebUI and a
   generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
@@ -1571,8 +1574,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
 - **Account disable / delete semantics — answer of record (#142, re-shaped by #292).**
   *Disable* suspends an account from **producing** work; it writes nothing to the account's servers.
-  Client keys stop authenticating on the acting worker immediately (both disable paths flush the
-  process-local key cache, #168 gap 4; other workers of a multi-worker deployment are bounded by its
+  Client keys stop authenticating on the acting worker immediately (both disable paths evict that
+  account's cached principals — `evict_user_keys`, not a whole-cache flush, #449 — #168 gap 4; other
+  workers of a multi-worker deployment are bounded by its
   ≤60 s TTL), every server the account owns leaves routing candidacy through a gate on the owner's
   live state (`proxy/eligibility.inactive_owner_ids`, one query per request), its engines stop being
   probed by the health cycle and by `POST /servers/{id}/refresh`, and its administrative authority is
@@ -1626,8 +1630,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
     because the token hash is wiped;
   - **virtual profiles are tombstoned with their grant rows wiped** (`cascade.tombstone_profile`), so
     a shared pool cannot outlive its owner and keep routing their servers;
-  - **the key cache is flushed on disable** (`admin/account_lifecycle.set_account_active`, called
-    from both the REST PATCH and the panel toggle) — see the disable paragraph above, where the same
+  - **that account's cached keys are evicted on disable** (`admin/account_lifecycle.set_account_active`,
+    called from both the REST PATCH and the panel toggle, via `evict_user_keys` — #449: an administrator
+    acting on one account does not discard any other account's cached principal) — see the disable
+    paragraph above, where the same
     note about other workers' ≤60 s TTL still holds;
   - **share targets are validated before any grant row is written** (`admin/sharing.py`): a REST body
     naming an unknown, tombstoned or inactive user is refused with `422` and the existing grants are
@@ -1681,7 +1687,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   attribution survive. The response reports `tokens_invalidated` and `keys_invalidated` (null on every
   other read of `UserOut`), which is the difference between "I ticked it" and "here is what stopped".
   Sent without `password` it is `422`: a caller that asked for reauthentication must not get a 200 that
-  revoked nothing. The acting worker's key cache is flushed, so the stop is immediate there; other
+  revoked nothing. The acting worker's key cache is evicted for that account only (`evict_user_keys`,
+  #449), so the stop is immediate there; other
   workers of a multi-worker deployment stay bounded by the key lookup's ≤60 s TTL, the same note #168
   keeps honest for the disable path. The Profile page carries the same option as a checkbox, and browsers
   are signed out either way (#276).

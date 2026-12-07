@@ -189,8 +189,11 @@ account created **before** that stamp is refused at its resolution point — `au
 minted (#347); a key answers the usual `401 invalid_api_key`, because a door that announces "this key
 was revoked" to whoever presents it is a revocation oracle.
 
-Client keys resolve through a 60-second cache, so the change path calls `clear_key_cache()` and the
-acting worker stops serving a retired key immediately — the same #168 pattern as the disable path. Other
+Client keys resolve through a 60-second cache, so the change path calls `evict_user_keys(user_id)` and the
+acting worker stops serving a retired key immediately — the same #168 pattern as the disable path. It
+evicts **that account's** cached principals rather than flushing the cache: a password change is something
+any account may do to itself, and a whole-cache flush there is a way for any account to make every other
+caller pay a database read for the rest of the window (#449). Other
 workers of a multi-worker deployment stay bounded by that TTL. Admin tokens are read from the database
 per request, so they die on the next request.
 
@@ -315,9 +318,10 @@ socket, and "deleted" would come to mean two things. What that cascade does:
 - **Client keys are revoked, not deleted**, and **servers and virtual profiles are tombstoned, not
   removed**, so `ServerMetrics` and `RequestLog` keep their attribution and the §9 foreign keys are never
   orphaned. Grant rows (`ServerUser`, `ProfileUser`) go, and the live tunnel sockets close (#168 gap 1) —
-  an erased account's agent cannot reconnect, unlike a suspended one. The cascade flushes the process-local
-  key cache, so the keys stop on the worker that performed the erasure at once; other workers of a
-  multi-worker deployment stay bounded by the ≤60 s lookup TTL below.
+  an erased account's agent cannot reconnect, unlike a suspended one. The cascade drops that account's
+  entries from the process-local key cache (`evict_user_keys`), so the keys stop on the worker that
+  performed the erasure at once without discarding any other account's cached principal (#449); other
+  workers of a multi-worker deployment stay bounded by the ≤60 s lookup TTL below.
 - **What happens to work in progress is the tombstone's semantics, not #124's drain.** Tombstoning is a
   *disappearance* event: a tunnel server's running and queued requests end with its socket, because the
   endpoint fails them on disconnect (`fail_all`, then `fail_server`). A direct server's in-flight request is

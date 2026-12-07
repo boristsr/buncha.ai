@@ -25,7 +25,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.account_state import account_may_route
-from ..auth.keys import clear_key_cache
+from ..auth.keys import evict_user_keys
 from ..models import (
     ClientKey,
     ConnectionPin,
@@ -158,7 +158,7 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
         key.revoked_at = now
         db.add(key)
     if keys:
-        clear_key_cache()
+        evict_user_keys(user_id)
     # #395: the parked-owner flush is deliberately *not* here. This function does not commit — its
     # caller does (`account_lifecycle.delete_account`), so a flush here would land while the tombstone
     # is still uncommitted and a concurrent reader could repopulate the cache with the pre-deletion
