@@ -445,6 +445,11 @@ async def test_an_engine_that_cannot_be_reached_is_reported_without_saying_where
         await fleet.bring_down("guestbox")
         refused = await fleet.chat("alice", "m1", chain="after-down")
         assert refused.status_code == 502, refused.text
+        # docs/api.md §7 lists `upstream_error` in the **code** column, so the envelope has to fill it:
+        # until #554 this refusal carried the transport word in `type` and left `code` null, which meant a
+        # client written against the table was switching on a field the router never wrote.
+        assert _code(refused) == "upstream_error", refused.text
+        assert refused.json()["error"]["type"] == "upstream_error", refused.text
         leaked = _names_a_machine(fleet, refused.text)
         assert leaked == [], f"SPEC-R4: the transport refusal carried a machine's identity: {leaked} in {refused.text}"
         assert "127.0.0.1" not in refused.text, refused.text

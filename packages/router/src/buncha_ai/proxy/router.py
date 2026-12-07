@@ -3951,7 +3951,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # Nothing reached an engine and the only fault was #247's: say which server's stored key
         # cannot be read and what to do, instead of `Upstream request failed: None`.
         raise misconfigured_error(unreadable_servers)
-    raise OpenAIAPIError(502, f"Upstream request failed: {last_error}", "upstream_error")
+    # The code is the one docs/api.md §7 lists for this condition (#554): the transport word rides in
+    # `type` *and* in `code`, so a client switching on the documented column has something to switch on.
+    raise OpenAIAPIError(502, f"Upstream request failed: {last_error}", "upstream_error",
+                          code="upstream_error")
 
 
 # --------------------------------------------------------------------------- endpoints
@@ -4326,7 +4329,8 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
     except httpx.HTTPError as exc:
         await client.aclose()
-        raise OpenAIAPIError(502, f"Upstream request failed: {exc}", "upstream_error") from exc
+        raise OpenAIAPIError(502, f"Upstream request failed: {exc}", "upstream_error",
+                             code="upstream_error") from exc
     try:
         status = resp.status_code
         return _passthrough_json(resp, resolved_model)
