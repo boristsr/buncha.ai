@@ -322,7 +322,7 @@ class WaitQueue:
             if entry.cancelled or entry.future.done() or not where(entry):
                 continue
             candidate = key(entry)
-            if best is None or candidate < best_key:  # type: ignore[operator]
+            if best is None or candidate < best_key:
                 best, best_key = entry, candidate
         if best is not None:
             self.discard(best)
@@ -468,7 +468,7 @@ class ServerScheduler:
             if busy and entry.model not in self.active_by_model:
                 continue
             key = self._ladder_order(entry)
-            if best is None or key < best_key:  # type: ignore[operator]
+            if best is None or key < best_key:
                 best, best_key = entry, key
         if best is None or best.stand is None:
             return None
@@ -935,9 +935,11 @@ class ServerScheduler:
             if not self._may_award(entry) or self._stand_owed(entry):
                 continue
             key = self._ladder_order(entry)
-            if worst is None or key > worst_key:  # type: ignore[operator]
+            if worst is None or key > worst_key:
                 worst, worst_key = entry, key
-        if worst is None or worst_key[:3] <= mine:  # type: ignore[index]
+        if worst is None or worst_key is None or worst_key[:3] <= mine:
+            # The two are always assigned together below, so the middle test is never what stops this;
+            # it is what lets either type checker know the subscript on the right is a tuple (#422).
             # `mine` must be **strictly** better on the rung comparison to take a place. `worst_key` is
             # the largest (lowest-priority) key in the line, so `worst_key[:3] <= mine` is the arrival
             # failing to outrank even that one — and comparing only the first three fields is what makes

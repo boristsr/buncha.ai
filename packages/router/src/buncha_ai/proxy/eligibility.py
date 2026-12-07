@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from typing import Any
 
 from sqlalchemy import or_
 from sqlmodel import select
@@ -103,6 +104,22 @@ def is_live(server: Server, *, owner_active: bool) -> bool:
 # refused key is never stored, while this cache stores the parked ids, so leaving the entry after a
 # reactivation would keep an account's whole fleet out of routing for up to a minute after an
 # administrator said it may serve again.
+def _scalar_id(row: Any) -> int:
+    """One id out of a single-column `select(...)`, whatever shape the driver handed the row back.
+
+    SQLModel's `exec()` scalars a one-column select, so the rows here are plain ints; the `Row` shape is
+    what the same select answers through `execute()`, and both have appeared in this file's history. The
+    inline form of this test used to read `row[0] if isinstance(row, tuple) else row` *inside* a comprehension
+    over a sequence mypy already knew holds ints, which it correctly called impossible: a value cannot be
+    both an `int` and a `tuple`, so the defensive branch was a claim the types say no expression can satisfy
+    (#422). Named here, with the tolerance kept and the impossible claim gone — `Any` is the honest type for
+    a value whose shape the driver chooses, and the conversion below is what actually narrows it.
+    """
+    if isinstance(row, tuple):
+        return int(row[0])
+    return int(row)
+
+
 _OWNER_GATE_TTL_S = 60.0
 _owner_gate: tuple[float, frozenset[int]] | None = None  # (monotonic deadline, parked ids)
 
@@ -140,9 +157,7 @@ async def inactive_owner_ids(db: AsyncSession) -> set[int]:
             )
         )
     ).all()
-    parked = frozenset(
-        int(row[0] if isinstance(row, tuple) else row) for row in rows
-    )
+    parked = frozenset(_scalar_id(row) for row in rows)
     _owner_gate = (now + _OWNER_GATE_TTL_S, parked)
     return set(parked)
 
@@ -290,7 +305,7 @@ async def authorized_servers(
     granted: set[int] = set()
     if not principal.is_anonymous and principal.user_id is not None:
         granted = {
-            int(row[0] if isinstance(row, tuple) else row)
+            _scalar_id(row)
             for row in (
                 await db.exec(
                     select(ServerUser.server_id).where(

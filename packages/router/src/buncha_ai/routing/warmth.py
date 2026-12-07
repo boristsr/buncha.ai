@@ -106,7 +106,7 @@ import time
 
 import httpx
 
-from ..config import get_settings
+from ..config import Settings, get_settings
 from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
 from ..models import ModelStatus, Server
@@ -756,8 +756,8 @@ def invalidate_server(server_id: int) -> None:
     mirror = scheduler_registry.load_states
     for model, until in holds.items():
         mirror.note(server_id, model, START_HELD, until=until)
-    for model, until in quiet.items():
-        mirror.note(server_id, model, START_QUIET, until=until)
+    for model, quiet_until in quiet.items():   # `quiet_claims` may carry an unbounded claim (#422)
+        mirror.note(server_id, model, START_QUIET, until=quiet_until)
     if warm or cooldown or failed or native is not None or residency is not None:
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
                  dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
@@ -948,7 +948,8 @@ def _is_asked_for(server_id: int, model: str) -> bool:
     return sched.wait_facts(model)[0] > 0
 
 
-def _starvation_floor(server_id: int, resident: str, bound: str, left_s: float, settings) -> float:
+def _starvation_floor(server_id: int, resident: str, bound: str, left_s: float,
+                      settings: Settings) -> float:
     """How long a waiter has to have waited before a claim must give way to it (#400, read for #478).
 
     #400's sentence is *"the hold releases early when a waiter has already waited as long as the hold has

@@ -1211,7 +1211,7 @@ async def median_warm_gate_ms(
 SPEED_MIN_TEXT_TOKENS = 8
 
 
-def _uncached_prompt(prompt_tokens, cached_tokens) -> int | None:
+def _uncached_prompt(prompt_tokens: int | None, cached_tokens: int | None) -> int | None:
     """#486: the prompt tokens an engine actually had to compute, for any prefill rate.
 
     ``prompt_tokens`` is the engine's own count of the prompt, which **includes everything it

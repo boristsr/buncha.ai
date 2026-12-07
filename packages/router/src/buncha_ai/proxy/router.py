@@ -1756,7 +1756,10 @@ def _shadow_warm_wait(ctx: _Ctx, choices: list[Choice], engine_path: str | None)
     for ch, ok in zip(choices, flags, strict=True):
         if ok or ch.sm is None or ch.sm.status != ModelStatus.ready:
             continue
-        sched = scheduler_registry.peek(ch.server.id)
+        server_id = ch.server.id
+        if server_id is None:
+            continue  # an unsaved candidate row: nothing to time and nothing to record (#422)
+        sched = scheduler_registry.peek(server_id)
         if sched is None:
             # No scheduler means no queue and no slots held, which makes such a candidate startable
             # anyway; it cannot be the machine the order passed over, so there is nothing to time.
@@ -1769,7 +1772,7 @@ def _shadow_warm_wait(ctx: _Ctx, choices: list[Choice], engine_path: str | None)
         hint_s, measured = queue_full_hint(sched)
         wait_ms = hint_s * 1000
         if spared is None or wait_ms < spared[1]:
-            spared = (ch.server.id, wait_ms, measured)
+            spared = (server_id, wait_ms, measured)
     if spared is None:
         return
     obs = warm_wait.observe(
@@ -2555,9 +2558,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 code="previous_response_id_not_found", param="previous_response_id",
             )
         if await _chain_matches(db, principal, requested, state):
+            # The one candidate this branch hard-routes to, named here rather than re-derived from
+            # `choices` below. `choices` is declared optional because the non-chained path fills it in
+            # later; this branch is the one where the call already succeeded, and the local is what says
+            # so to a reader and to the type checker without a cast (#422).
+            sticky_choice: Choice | None = None
             try:
                 choices = await _sticky_choices(db, state, principal, requirements,
                                                 endpoint.protocol, trace=trace)
+                sticky_choice = choices[0]  # `_sticky_choices` returns exactly the holder
             except OpenAIAPIError as exc:
                 reason = _chain_rehome_forced(payload, exc, requested)
                 if reason is None:
@@ -2592,16 +2601,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # the new engine never produced it, and sending it would only earn a rejection.
                 chain_rehome = ChainRehome(state.server_id, reason)
                 ignore_prev = True
-            if chain_rehome is None:
+            if sticky_choice is not None:
                 sticky_route = True
                 # #355: the same three facts on the row of a chain turn that was *not* refused, taken
                 # before the walk costs anything, and priced from the body in hand rather than from
                 # `conv_chain_chars` — the conversation registry reads `messages`, which a
                 # `/v1/responses` body does not have, so a chained turn has never had a chain size.
                 chain_verdict = await _shadow_chain(
-                    db, principal, payload, choices[0].model, endpoint.protocol,
-                    server_id=choices[0].server.id,
-                    startable_now=_can_start_now(choices[0].server, choices[0].sm, choices[0].model),
+                    db, principal, payload, sticky_choice.model, endpoint.protocol,
+                    server_id=sticky_choice.server.id,
+                    startable_now=_can_start_now(sticky_choice.server, sticky_choice.sm,
+                                                  sticky_choice.model),
                     requirements=requirements)
             else:
                 # The re-homed turn's three facts are read against the machine it **left**, not the one

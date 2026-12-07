@@ -421,7 +421,9 @@ class RouterClient:
 
         Owner-or-admin — another account's key answers `404` to a normal account, as does an unknown id.
         """
-        return await self._call("DELETE", f"{KEYS_PATH}/{key_id}")
+        # No body to hand back: the route answers 204. Returning `_call`'s value here is what made a
+        # function declared `-> None` return `Any` (#422).
+        await self._call("DELETE", f"{KEYS_PATH}/{key_id}")
 
     async def client_key_snippets(self, key_id: int, base_url: str | None = None,
                                   model: str | None = None, include_params: bool = False,
@@ -540,7 +542,7 @@ class RouterClient:
         is released, so the name can be created again. Re-deleting answers 204 again, where `PATCH` on the
         same id answers `410`.
         """
-        return await self._call("DELETE", f"{VIRTUAL_PATH}/{profile_id}")
+        await self._call("DELETE", f"{VIRTUAL_PATH}/{profile_id}")
 
     # ---- whole-config document (#297) ------------------------------------------------------
     async def export_config(self, fmt: str = "json") -> Any:
