@@ -168,6 +168,31 @@ def test_the_phone_breakpoint_is_untouched():
     assert ".stat { min-width: 45%; }" in css
 
 
+def test_a_checkbox_label_row_wraps_instead_of_squeezing_its_words():
+    """#566: a Chinese checkbox label collapsed to one glyph per line because the row could only shrink.
+
+    `label.checkbox` is one flex line — the box, the label's words, and its hint. A line that cannot
+    wrap answers the shortage by shrinking, and the item that can shrink furthest wins: a run of Han
+    text has no space to stop at, so its minimum content width is a single character. The hint's long
+    sentence therefore pushed the label's own words down to seven line boxes of 14 px, where the same
+    row in English stopped at word boundaries and used three. `flex-wrap` breaks the wide hint onto a
+    line of its own at its base size, before any shrink is applied to anything.
+
+    This pins the stylesheet contract, not a rendering — the kind of check this file already writes for
+    the width bands, and the reason #566 was invisible to the suite: nothing here measures a browser, and
+    the defect only appears in a locale whose copy has no word boundaries.
+    """
+    css = _css(TestClient(app))
+    rule = [line for line in css.splitlines() if line.startswith("label.checkbox {")]
+    assert rule, "no label.checkbox rule to check"
+    assert "flex-wrap: wrap" in rule[0], "the checkbox row can only shrink again"
+    # The fix is the wrap, not a looser word-break rule. The three mid-token breaking sites are for
+    # machine-named ids — a model id in the picker, a pool id, a long value cell — where breaking a long
+    # id is the point, and none of them is the checkbox row.
+    assert css.count("overflow-wrap: anywhere") == 3, "a word-break rule was loosened instead"
+    assert all("label.checkbox" not in line for line in css.splitlines() if "overflow-wrap" in line)
+
+
 # --------------------------------------------------------------------------- #219 commit 3: the keep-list
 # The maintainer's decision on this ticket (comment 7480): the columns a tablet reader glances at,
 # five behind a tap-to-expand row, in the order they sit in the table. Pinned as the exact labels the

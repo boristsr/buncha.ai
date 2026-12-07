@@ -440,7 +440,15 @@ select, textarea {
   font: inherit;
 }
 textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-label.checkbox { flex-direction: row; align-items: center; gap: 0.4rem; }
+/* The checkbox row is one flex line: box, the label's words, and its hint. Without `wrap` the line
+   shrinks instead of breaking, and shrinking goes to the item that can shrink furthest — a run of CJK
+   text, whose minimum content width is one character, because Han has no space to stop at. So the
+   explanatory hint pushed the label's own words down to one glyph per line (#566 measured seven line
+   boxes of 14 px for a seven-character Chinese label, where the same row in English wrapped at word
+   boundaries into three). With
+   `wrap` the wide hint simply starts its own line and nothing shrinks: a wrapping flex container breaks
+   lines at each item's base size before it applies any shrink. */
+label.checkbox { flex-direction: row; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 button.link.danger { color: var(--error); }
 .card.wide, .server-card { max-width: 720px; }
 .server-card { gap: 1rem; margin-bottom: 1.25rem; }
