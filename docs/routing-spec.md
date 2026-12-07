@@ -1138,10 +1138,12 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 
 - `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-Q3, SPEC-R1
 - `tests/test_design_inflight.py` — SPEC-Q4
+- `tests/test_design_start_now.py` — SPEC-Q2
 - `tests/test_design_residency_facts.py` — SPEC-E4
 - `tests/test_design_priority.py` — SPEC-P1, SPEC-P2, SPEC-P3
 - `tests/test_design_thrash.py` — SPEC-M1, SPEC-M4, SPEC-C1
 - `tests/test_design_fairness.py` — SPEC-F1, SPEC-F2, SPEC-F3, SPEC-F4
+- `tests/test_design_displacement.py` — SPEC-F4, SPEC-F2, SPEC-P1
 - `tests/test_design_residency_award_release.py` — SPEC-H4, SPEC-F2
 - `tests/test_design_load_failure.py` — SPEC-R2
 - `tests/test_design_departure.py` — SPEC-R3
@@ -1159,9 +1161,10 @@ mechanism still works.
 
 **Live guards.** `scripts/queue_guard.py` answers the same questions from a running router's ledger, on
 demand — not on a schedule, because "has the pattern changed in practice" is asked less often than a test is
-run. Twenty-six checks over thirteen ids — several ids are read twice, because the same rule is asked from
-two sides — sharing their ids: `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H3`,
-`SPEC-F1`, `SPEC-F3`, `SPEC-F2`, `SPEC-R1`, `SPEC-S1`.
+run. Fifteen checks, one per ruled id — sharing their ids: `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
+`SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F4`, `SPEC-R1`, `SPEC-S1`. Two of them read a neighbouring rule from
+the side rather than their own: `SPEC-M1`'s check also measures `SPEC-M4`'s ping-pong, and `SPEC-F3`'s
+measures the boundary `SPEC-F1` rules.
 
 ```bash
 python -m scripts.queue_guard --data-dir ~/router-data                    # last 24 h, text
@@ -1183,18 +1186,19 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 30 rules.** Twenty-five ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
-`SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
-`SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); fourteen are read by a live guard check — the ids
+**Coverage of the 30 rules.** Twenty-six ids have a design-corpus test (`SPEC-Q1`–`Q4`, `SPEC-P1`–`P3`,
+`SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
+`SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); fifteen are read by a live guard check — the ids
 `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
-`SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and ten have both.
-The five with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
+`SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F4`, `SPEC-R1` and `SPEC-S1` — and twelve have both.
+The four with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
 witness tests named in its entry — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design
 is met and whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that
-does not exist yet. The other four are read live and not by a rig: `SPEC-Q2`, and `SPEC-H1`–`H3` — the last
-three because what they rule on is what a hold costs under real traffic, which a simulated fleet cannot say.
-(`SPEC-H4` sat in that list until #572 wrote its design tests; #587 added the witnesses for the two shapes the
-design tests did not reach — a hold the award moves twice, and the never-asked hop that leaves no column behind.)
+does not exist yet. The other three are read live and not by a rig: `SPEC-H1`–`H3`, because what they rule on is
+what a hold costs under real traffic, which a simulated fleet cannot say. Two ids left that list as their rigs
+landed: `SPEC-Q2` when #522 wrote `tests/test_design_start_now.py`, and `SPEC-H4` when #572 wrote its design
+tests; #587 added the witnesses for the two `SPEC-H4` shapes those tests did not reach — a hold the award moves
+twice, and the never-asked hop that leaves no column behind.
 No id is without a proof of some kind:
 `SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
 `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.

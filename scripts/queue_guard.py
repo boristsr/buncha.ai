@@ -21,7 +21,7 @@ message-catalog package `scripts/locale` (#353, #498) resolves as the standard l
 run dies on the first line of `main()` with a traceback that names argparse rather than the shadow (#527).
 `python -m scripts.locale` is how that package's own examples run, for the same reason.
 
-Fourteen checks, one per ruled behaviour, sharing their ids with the corpus and with
+Fifteen checks, one per ruled behaviour, sharing their ids with the corpus and with
 `docs/routing-spec.md` so a ticket, a test and a live number all name the same thing:
 
   SPEC-Q1  one global queue feeding the machines as slots free up
@@ -34,6 +34,8 @@ Fourteen checks, one per ruled behaviour, sharing their ids with the corpus and 
            the wait and how many others were standing for that pair (#446)
   SPEC-H2  a declined hold names the arrival's own reason
   SPEC-H3  the price gate sees the holds it exists to price
+  SPEC-H4  the machine that serves is the machine the residency question is asked of, including when
+           the fleet award moves the request to another one (#531, #532; the live count #541)
   SPEC-F1  fairness: conversations wanting one warm machine take it in bounded slices (the unit of a
            slice is ruled — #480 — and this check says which half of it bound a run first)
   SPEC-F3  whether that ruled unit can bind at all on a machine whose replies are longer than the

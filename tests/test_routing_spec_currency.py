@@ -93,6 +93,93 @@ def proven_ids() -> set[str]:
     return found
 
 
+# Prose names a run of ids as `SPEC-H1`–`H4`: the facet letter is carried from the id on the left, so a
+# range is a set of ids, not one id. Counting the literal `SPEC-*` matches instead would report a
+# document that names fifteen checks as naming two.
+RANGE_RE = re.compile(r"SPEC-([A-Z])\d+`?\s*(?:\u2013|-)\s*`?(?:SPEC-)?(?:[A-Z])?(\d+)")
+# The corpus index: one bullet per rig file, naming the ids that file's tests carry.
+CORPUS_INDEX_RE = re.compile(r"^- `(tests/test_design_\w+\.py)` \u2014 (.+)$", re.MULTILINE)
+# The coverage paragraph, which claims three counts and names the id sets behind them.
+COVERAGE_RE = re.compile(
+    r"\*\*Coverage of the (\w+) rules\.\*\*\s*(\w[\w-]*) ids have a design-corpus test\s*\((.*?)\)\s*;\s*"
+    r"(\w[\w-]*) are read by a live guard check\b.*?declares with `spec=`, which is\s*(.*?)\s*\u2014 and\s*"
+    r"(\w[\w-]*)\s+have both",
+    re.DOTALL,
+)
+CARDINALS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+             "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+             "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+             "nineteen": 19, "twenty": 20, "twenty-one": 21, "twenty-two": 22, "twenty-three": 23,
+             "twenty-four": 24, "twenty-five": 25, "twenty-six": 26, "twenty-seven": 27,
+             "twenty-eight": 28, "twenty-nine": 29, "thirty": 30, "thirty-one": 31}
+
+
+def _ids_named(text: str) -> set[str]:
+    """Every id a piece of prose names, ranges included."""
+    ids: set[str] = set()
+    for letter, last in RANGE_RE.findall(text):
+        if letter in FACETS:
+            ids |= {f"SPEC-{letter}{n}" for n in range(1, int(last) + 1)}
+    return ids | set(ID_RE.findall(text))
+
+
+def guard_declared_ids(src: str | None = None) -> set[str]:
+    """The ids `scripts/queue_guard.py` actually builds a check for."""
+    return set(re.findall(r'spec="(SPEC-[' + FACETS + r']\d+)"', _text(GUARD) if src is None else src))
+
+
+def guard_table_ids(src: str | None = None) -> set[str]:
+    """The ids the guard's own docstring table lists, one per ruled behaviour."""
+    return set(re.findall(r"^  (SPEC-[" + FACETS + r"]\d+)  ", _text(GUARD) if src is None else src,
+                          re.MULTILINE))
+
+
+def corpus_index(doc: str | None = None) -> dict[str, set[str]]:
+    """The spec's rig index: rig file -> the ids its bullet claims for it."""
+    return {name: _ids_named(tail) for name, tail in CORPUS_INDEX_RE.findall(_text(SPEC) if doc is None else doc)}
+
+
+def coverage_drift(doc: str | None = None, guard_src: str | None = None) -> list[str]:
+    """Every way the documents' counts disagree with the rigs and checks that exist (#597)."""
+    doc = _text(SPEC) if doc is None else doc
+    guard_src = _text(GUARD) if guard_src is None else guard_src
+    out: list[str] = []
+
+    declared, table = guard_declared_ids(guard_src), guard_table_ids(guard_src)
+    if table != declared:
+        out.append(f"the guard's docstring table and its `spec=` checks disagree: "
+                   f"table-only {sorted(table - declared)}, check-only {sorted(declared - table)}")
+
+    index = corpus_index(doc)
+    on_disk = {f"tests/{p.name}" for p in CORPUS}
+    out += [f"{name} is in the corpus index but no such file exists" for name in index if name not in on_disk]
+    out += [f"{name} exists but the corpus index does not list it" for name in sorted(on_disk - set(index))]
+
+    match = COVERAGE_RE.search(doc)
+    if match is None:
+        return out + ["the coverage paragraph no longer states its three counts and the id sets behind them"]
+    total, corpus_word, corpus_claim, guard_word, guard_claim, both_word = match.groups()
+    claimed_corpus, claimed_guard = _ids_named(corpus_claim), _ids_named(guard_claim)
+    indexed = set().union(*index.values()) if index else set()
+
+    for label, word, want in (("rules", total, len(principle_entries())),
+                              ("corpus-proven", corpus_word, len(claimed_corpus)),
+                              ("guard-read", guard_word, len(declared)),
+                              ("both", both_word, len(claimed_corpus & declared))):
+        got = int(word) if word.isdigit() else CARDINALS.get(word.lower())
+        if got is None:
+            out.append(f"coverage paragraph counts {label} as {word!r}, which is not a cardinal this test reads")
+        elif got != want:
+            out.append(f"coverage paragraph says {word} {label}, and it is {want}")
+    if claimed_corpus != indexed:
+        out.append(f"the corpus list and the corpus index name different rigs: "
+                   f"list-only {sorted(claimed_corpus - indexed)}, index-only {sorted(indexed - claimed_corpus)}")
+    if claimed_guard != declared:
+        out.append(f"the guard list in the coverage paragraph and the guard's own checks differ: "
+                   f"list-only {sorted(claimed_guard - declared)}, check-only {sorted(declared - claimed_guard)}")
+    return out
+
+
 # --------------------------------------------------------------------------- the guards
 def test_both_contract_files_exist_and_declare_their_relation() -> None:
     """#467: the intent contract lives in git, next to the current-state one; #474 split it in two.
@@ -278,6 +365,23 @@ def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
     # code actually enacts it.)
 
 
+# --------------------------------------------------------------------------- the counts (#597)
+def test_the_documents_count_the_rigs_and_checks_that_exist() -> None:
+    """The guard reads fifteen checks; its docstring table said fourteen, and the spec said thirteen.
+
+    A reader who counts checks in `docs/routing-spec.md` decides which rules have a live number and goes
+    looking, or does not. When the counts are prose the documents drift from the code silently — `SPEC-H4`'s
+    check landed in #541 and `SPEC-F4`'s in #513, and neither reached the two places that enumerate them,
+    which is also why `SPEC-Q2`'s rig (#522) left the coverage paragraph claiming it had none. The shared-id
+    contract (#467, #474, #469) is only worth anything if the count of proofs behind an id is derivable from
+    the proofs themselves, so the three counts the coverage paragraph makes, the guard's own table, and the
+    rig index are all checked against what is on disk. Same job `tests/test_docs_currency.py` does for
+    routes and settings.
+    """
+    drift = coverage_drift()
+    assert drift == [], f"the design documents' proof counts drifted from the code: {drift}"
+
+
 # --------------------------------------------------------------------------- non-vacuity (#291)
 def test_the_guards_fail_on_a_split_that_drifted() -> None:
     """One edit each, three reports: an id dropped from the rules, a status made up, a witness invented.
@@ -342,3 +446,24 @@ def test_the_guards_fail_on_a_split_that_drifted() -> None:
         f"removing {lost.group(0)} from §11 left {len(unnamed)} unnamed policies, not one more than the "
         "declared exempt set"
     )
+
+    # 5. a check the guard builds, removed from its own docstring table: the drift #597 was filed for.
+    # `SPEC-H4`'s check landed in #541 and `SPEC-F4`'s in #513, and neither reached the table or the spec's
+    # enumeration, so three documents counted proofs that existed as proofs that did not.
+    assert coverage_drift() == [], "the coverage guard is not green today, so this probe proves nothing"
+    victim_check = next(iter(sorted(guard_declared_ids())))
+    facet_tail = victim_check.split("-", 1)[1]
+    assert f"  {victim_check}  " in _text(GUARD), f"the guard's table does not list {victim_check} on its own line"
+    assert f"`SPEC-{facet_tail}`" in _text(SPEC), f"the coverage paragraph does not name {victim_check}"
+    dropped_table = _text(GUARD).replace(f"  {victim_check}  ", "  (an id the table forgot)  ", 1)
+    assert dropped_table != _text(GUARD), "the probe could not remove an id from the guard's table"
+    assert coverage_drift(guard_src=dropped_table), f"the guard missed {victim_check} leaving its own table"
+    dropped_list_doc = _text(SPEC)
+    cov = COVERAGE_RE.search(dropped_list_doc)
+    assert cov, "no coverage paragraph to probe"
+    enum = cov.group(5)
+    assert f"`SPEC-{facet_tail}`" in enum, f"the coverage paragraph's guard list does not name {victim_check}"
+    broken_enum = enum.replace(f"`SPEC-{facet_tail}`", "", 1)
+    assert broken_enum != enum, "the probe could not remove the id from the guard list"
+    dropped_list = dropped_list_doc[:cov.start(5)] + broken_enum + dropped_list_doc[cov.end(5):]
+    assert coverage_drift(doc=dropped_list), f"the guard missed {victim_check} leaving the coverage paragraph"
