@@ -209,6 +209,8 @@ class RouterClient:
         because "which rows are unpriced" is a fleet reporting question, while the right to write a row
         stays the server's owner alone. A normal account is answered its own servers' rows. A server
         *shared with you* contributes nothing here (#206) — sharing is routing, not administration.
+        `owned_by_caller` says which side of that line a row is on (#435): false on the rows an admin can
+        read and must not price.
         """
         params: dict[str, Any] | None = {"include_tombstoned": True} if include_tombstoned else None
         data: list[dict[str, Any]] = await self._call("GET", MODEL_COSTS_PATH, params=params)
@@ -291,7 +293,9 @@ class RouterClient:
         administrator every server's, and a server merely shared with you contributes nothing (#206).
         Rows on a *disabled* or currently unreachable server are listed — this is the editing surface,
         unlike `model_capacity`, which counts only live ones. Tombstoned models and deleted servers are
-        excluded.
+        excluded. Each row says whose it is in `owned_by_caller` (#435): the flag is false only for an
+        administrator reading a machine that is not theirs, and it is what an announced foreign write has
+        to be reported against.
         """
         data: list[dict[str, Any]] = await self._call("GET", MODEL_PARAMS_PATH)
         return data

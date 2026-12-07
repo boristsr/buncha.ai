@@ -1369,6 +1369,11 @@ answers `restore_skipped` — see §6a)
   `?include_tombstoned=true` is the audit query: it adds those dead rows back, with `deleted_at` naming
   the dead model and `server_deleted_at` the dead server, so a price that outlived a model can be found.
   Both are null on every row the default listing returns. Nothing is deleted — a dead row keeps its price.
+  Every row also carries `owned_by_caller` (#435): true when the hosting server belongs to the account
+  making the call, false on the rows only an administrator can see. Because the listing is already
+  ownership-scoped, a normal account never sees a false row — the flag exists to tell an admin which
+  rows are other people's machines, which is the question a price refusal (`403`, #243) and an announced
+  foreign edit (#243 D) both turn on.
 - `PATCH /models/{row_id}` `{cost_in_per_mtok, cost_cached_in_per_mtok, cost_out_per_mtok}` (routing
   tie-breaker only; the cached price #162 discounts the cached prompt tokens — the uncached premium is
   `in − cached`). **The server's owner only** (#243): an administrator gets no pricing rights on a
@@ -1392,8 +1397,11 @@ answers `restore_skipped` — see §6a)
   a foreign group is labelled read-only and posts to it are refused with the same sentence.
 
 ### Model generation params (`/model-params`) (#150, #152)
-- `GET /model-params` → `ModelParamsOut` rows `{id, server_id, model, params}`: every live model on
-  servers you own (all servers for an admin). `params` is the JSON object the proxy injects
+- `GET /model-params` → `ModelParamsOut` rows `{id, server_id, model, params, owned_by_caller}`: every
+  live model on servers you own (all servers for an admin), each row saying whose it is (#435). Rights
+  here are owner-**or**-admin, so an admin does write the rows flagged false — and such a write is
+  recorded on that server's edit history and announced to its owner (#243 D), which is what the flag lets
+  a caller say out loud before it makes the change. `params` is the JSON object the proxy injects
   into chat completions / completions / responses bodies **only where the request left that field
   unset** — request values always win. An absent key is a no-op: nothing is injected for it.
 - `GET /model-params/fields` → `ModelParamFieldOut` list (#152): the known sampling knobs the web
@@ -1508,7 +1516,10 @@ that *applies* a capability entry naming it (#243's strict answer vs #273's) —
   observation > floor) and the hosting server's `engine_type` (#87). Each row also carries a speed
   profile (#86) — `prefill_tps` / `decode_tps` / `output_tps` / `ewma_tps` over `window` (default
   `24h`) with the `samples` behind each rate — so an agent can rank models by speed from the same
-  call it uses to discover them.
+  call it uses to discover them. `owned_by_caller` (#435) separates the two halves of an admin's view —
+  a model on your own machine from a model on somebody else's machine you are allowed to edit because you
+  are an admin — which matters because the overlay and default writes this page feeds are recorded on the
+  hosting server and announced to its owner (#243 D).
 - `GET /model-catalog?capabilities=tools,vision` searches that capability intelligence (#64), and
   `?protocol=anthropic` evaluates it on one wire (#192). A row is kept when its
   `effective_capabilities` reports **every** listed flag as `true`, and with a protocol given only

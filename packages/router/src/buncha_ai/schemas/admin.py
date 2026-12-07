@@ -579,6 +579,12 @@ class ModelCatalogOut(BaseModel):
     decode_samples: int = 0
     output_samples: int = 0
     window: str = "24h"
+    # Whose server this model sits on, for the caller (#435). The catalog is the administrative view, so
+    # it never lists a server shared to the caller at all; what it does list, an administrator sees across
+    # the whole fleet. This flag is what separates "my machine" from "somebody else's machine I may edit
+    # because I am an admin" on those rows — the same distinction the price and params rows carry, and the
+    # one a capability overlay or a generation default written on a foreign row has to be honest about.
+    owned_by_caller: bool
 
 
 class ModelCapacityServer(BaseModel):
@@ -1004,6 +1010,14 @@ class ModelCostOut(BaseModel):
     # priced — `PATCH` answers 410.
     deleted_at: datetime | None = None
     server_deleted_at: datetime | None = None
+    # Whose row this is, for the caller who is reading it (#435). True when the server hosting the row
+    # belongs to the account making the call. The listings are already ownership-scoped, so a normal
+    # account never sees a row where this is false — only an administrator can, on the machines that are
+    # not theirs. That is exactly the case #243 D's announcement rule needs: an accepted write to a row
+    # carrying false is recorded on that server's edit history and announced to its owner. Required, for
+    # the reason `owner_active` is: a response that never looked at the account must not claim the row is
+    # the caller's.
+    owned_by_caller: bool
 
 
 class ModelCostUpdate(BaseModel):
@@ -1018,6 +1032,11 @@ class ModelParamsOut(BaseModel):
     server_id: int
     model: str
     params: dict[str, Any] = Field(default_factory=dict)
+    # Whose row this is, for the caller (#435) — same rule as on `ModelCostOut`. Rights here are
+    # owner-**or**-admin (#150), so an admin may write a row this flags false, and that is the write
+    # #243 D records on the owner's server and announces to them. Before this field the caller could not
+    # tell the two cases apart from any response, so an agent had to assume the announcement happened.
+    owned_by_caller: bool
 
 
 class ModelParamsUpdate(BaseModel):

@@ -688,8 +688,10 @@ async def test_an_admin_may_write_generation_defaults_on_a_foreign_row():
     the write lands here and answers `403` there. An agent that has learned one rule and not the other
     otherwise reasons from the price refusal to a default refusal that does not exist.
 
-    What the accepted write does behind the route is outside what any response says: it is recorded on
-    that server's edit history and announced to its owner (#243 D).
+    What the accepted write does behind the route is now stated by the row itself: `owned_by_caller` is
+    false on it (#435), which is the case that gets recorded on that server's edit history and announced to
+    its owner (#243 D). Before that field the tool could only tell an agent to assume the announcement —
+    the assertion here is that the answer carries the fact the caveat used to guess at.
     """
     async with admin_client() as rc:
         owner_id = await _add_foreign_owner(f"mcp-params-owner-{uuid.uuid4().hex[:8]}")
@@ -698,6 +700,8 @@ async def test_an_admin_may_write_generation_defaults_on_a_foreign_row():
         written = await rc.set_model_params(foreign.id, "alpha", {"temperature": 0.1})
         assert written["params"] == {"temperature": 0.1}, (
             "#150's answer: an admin may set defaults on any server, unlike a price")
+        assert written["owned_by_caller"] is False, (
+            "#435: the write answer names the row as foreign, so the announcement is a fact to report")
 
         with pytest.raises(RouterAPIError) as caught:
             await rc.set_model_cost(foreign.id, "alpha", cost_in_per_mtok=9.99)
@@ -759,7 +763,10 @@ async def test_the_params_tools_carry_the_rules_the_routes_enforce():
     `set_model_params` is the one tool in this server whose failure is *silent success*: send one knob
     and the others are gone. So the replace-not-merge rule, the explicit-`{}`-clears rule, the `400`-not-
     `422` shape and the admin-on-a-foreign-row announcement are all asserted in the schema text, because
-    nothing in the response says them.
+    the blob itself does not say them. #435 changed the last of those from a guess into a field: the
+    description now has to point at `owned_by_caller` rather than tell the agent to assume the
+    announcement happened, which is the difference between an agent that warns its operator first and one
+    that explains itself afterwards.
     """
     mcp = build_server(RouterClient(httpx.AsyncClient()))
     tools = {t.name: t for t in await mcp.list_tools()}
@@ -780,10 +787,14 @@ async def test_the_params_tools_carry_the_rules_the_routes_enforce():
     assert "400" in setting and "422" in setting, "the refusal shape is the caller's only clue"
     assert "8192" in setting, "the blob cap is a rule no other part of the surface states"
     assert "404" in setting and "shared" in setting, "#206 and #150 arrive in the same sentence"
+    assert "owned_by_caller" in setting and "announced" in setting, (
+        "#435: the tool names the field that answers whose row this is, not a caveat that guesses")
 
     applied = tools["apply_model_params_to_server"].description
     assert "updated" in applied, "the answer is what tells you how much of a fleet you changed"
     assert "clears" in applied, "applying from an empty row is a machine-wide clear, not a no-op"
+    assert "owned_by_caller" in applied, (
+        "the widest defaults write in the API is the one an admin should not make blind on a foreign box")
 
 
 # --------------------------------------------------------------------------- client keys (#430)

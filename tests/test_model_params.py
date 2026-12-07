@@ -526,6 +526,48 @@ async def test_rest_mirror_scopes_lists_and_drives_patch_copy_apply():
         await _shutdown(engine, router)
 
 
+async def test_an_admin_editing_a_foreign_row_is_told_it_is_foreign():
+    """#435: params rights are owner-**or**-admin, so an admin writes rows that are not theirs — and those
+    are precisely the writes #243 D records on the owner's server and announces to them. The row now says
+    which case it is, on the listing and on the write answer, so an agent can say "this will be announced"
+    before it makes the change instead of guessing after. A normal account never sees a false row: the flag
+    and the scoping have to agree with each other."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(app, router_port)
+    try:
+        admin_id = await _admin_id()
+        owner_id, _username, _password = await _seed_owner()
+        admin_srv, _aname = await _create_server(admin_id, engine_port)
+        foreign_srv, _fname = await _create_server(owner_id, engine_port)
+        mine = await _model_row(admin_srv, f"chat-{engine_port}")
+        theirs = await _model_row(foreign_srv, f"chat-{engine_port}")
+
+        api = "/admin/api/v1/model-params"
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+            admin_h = {"Authorization": f"Bearer {await _mint_admin_token(admin_id)}"}
+            listed = {item["id"]: item for item in (await client.get(api, headers=admin_h)).json()}
+            assert listed[mine.id]["owned_by_caller"] is True
+            assert listed[theirs.id]["owned_by_caller"] is False, \
+                "the admin's fleet-wide listing must name the rows that are not its own"
+
+            written = await client.patch(f"{api}/{theirs.id}", headers=admin_h,
+                                         json={"params": {"temperature": 0.3}})
+            assert written.status_code == 200, written.text
+            assert written.json()["owned_by_caller"] is False, \
+                "the write answer repeats the flag: no second request to work out whose row was changed"
+
+            owner_h = {"Authorization": f"Bearer {await _mint_admin_token(owner_id)}"}
+            own = (await client.get(api, headers=owner_h)).json()
+            assert theirs.id in {item["id"] for item in own}
+            assert all(item["server_id"] == foreign_srv for item in own), \
+                "the owner's listing is their machine only, not the fleet"
+            assert all(item["owned_by_caller"] for item in own), \
+                "an owner is never told its own row is somebody else's"
+    finally:
+        await _shutdown(engine, router)
+
+
 # --------------------------------------------------------------------------- admin surfaces (SSR + REST)
 async def _seed_params_server(owner_id: int) -> tuple[int, str, dict[str, int]]:
     """A dead-engine server (rows survive: tombstones only happen on re-online) with three

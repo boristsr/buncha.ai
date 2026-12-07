@@ -52,9 +52,14 @@ async def _visible_row(db: AsyncSession, user: User, row_id: int) -> tuple[Serve
     return row, server
 
 
-def _to_out(row: ServerModel) -> ModelParamsOut:
+def _to_out(row: ServerModel, server: Server, *, user: User) -> ModelParamsOut:
+    """The REST shape of one defaults row. The server travels with it because the row's rights, and the
+    announcement an accepted foreign write produces, both belong to the server (#243 D) — and because the
+    caller can only act on that honestly if the row says whose it is (#435).
+    """
     return ModelParamsOut(
         id=row.id, server_id=row.server_id, model=row.model_id, params=stored_params(row),
+        owned_by_caller=server.owner_id == user.id,
     )
 
 
@@ -72,14 +77,14 @@ async def list_model_params(
     without it rather than failing the whole listing.
     """
     stmt = (
-        select(ServerModel)
+        select(ServerModel, Server)
         .join(Server, Server.id == ServerModel.server_id)
         .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
     )
     if not user.is_admin:
         stmt = stmt.where(Server.owner_id == user.id)
     rows = (await db.exec(stmt.order_by(Server.name, ServerModel.model_id))).all()
-    return [_to_out(row) for row in rows]
+    return [_to_out(row, server, user=user) for row, server in rows]
 
 
 @router.get("/fields", response_model=list[ModelParamFieldOut])
@@ -136,7 +141,7 @@ async def update_model_params(
         describe_param_changes(before, stored_params(row), model=row.model_id),
         source=EDIT_SOURCE_REST,
     )
-    return _to_out(row)
+    return _to_out(row, server, user=user)
 
 
 @router.post("/{row_id}/copy", response_model=ModelParamsOut)
@@ -171,7 +176,7 @@ async def copy_model_params(
         action=f"copied the defaults of '{source.model_id}' on '{source_server.name}' onto "
                f"model '{target.model_id}'",
     )
-    return _to_out(target)
+    return _to_out(target, target_server, user=user)
 
 
 @router.post("/{row_id}/apply-to-server")

@@ -198,6 +198,10 @@ async def list_models(
                 decode_samples=sp["decode_samples"] if sp else 0,
                 output_samples=sp["output_samples"] if sp else 0,
                 window=window,
+                # An admin's catalog spans the whole fleet, so this is the only place a normal account
+                # cannot be the owner of a row it is shown — and the flag is what lets a write on such a
+                # row be described honestly before it is made, not after (#435).
+                owned_by_caller=server_by_id[sm.server_id].owner_id == user.id,
             )
         )
     out.sort(key=lambda c: c.public_id)

@@ -24,8 +24,6 @@ here: a price on a dead row stays in the database and is visible through
 """
 from __future__ import annotations
 
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -39,17 +37,25 @@ from .server_authority import PRICE_RULE
 router = APIRouter(prefix="/admin/api/v1/models", tags=["admin-models"])
 
 
-def _to_out(row: ServerModel, server_deleted_at: datetime | None) -> ModelCostOut:
+def _to_out(row: ServerModel, server: Server, *, user: User) -> ModelCostOut:
+    """The REST shape of one price row, including whose row it is for this caller (#435).
+
+    The hosting server travels with the row because two of the five fields come from it — the server's
+    tombstone (`server_deleted_at`, #229) and the ownership this caller needs to know before it writes.
+    Both are computed from what was loaded rather than assumed: a row whose server was never looked at
+    must not be reported as the caller's own.
+    """
     return ModelCostOut(
         id=row.id, server_id=row.server_id, model=row.model_id,
         cost_in_per_mtok=row.cost_in_per_mtok,
         cost_cached_in_per_mtok=row.cost_cached_in_per_mtok,
         cost_out_per_mtok=row.cost_out_per_mtok,
-        deleted_at=row.deleted_at, server_deleted_at=server_deleted_at,
+        deleted_at=row.deleted_at, server_deleted_at=server.deleted_at,
+        owned_by_caller=server.owner_id == user.id,
     )
 
 
-async def _priceable_row(db: AsyncSession, row_id: int, user: User) -> ServerModel:
+async def _priceable_row(db: AsyncSession, row_id: int, user: User) -> tuple[ServerModel, Server]:
     """Load a row this caller may price, or refuse it with the code that says why (#229, #243).
 
     404 for an id that never existed and 410 for one that exists but is dead — #168's split for
@@ -78,7 +84,7 @@ async def _priceable_row(db: AsyncSession, row_id: int, user: User) -> ServerMod
         raise HTTPException(status_code=410, detail="Model row belongs to a deleted server")
     if server.owner_id != user.id:
         raise HTTPException(status_code=403, detail=PRICE_RULE)
-    return row
+    return row, server
 
 
 @router.get("", response_model=list[ModelCostOut])
@@ -111,7 +117,7 @@ async def list_costs(
     server); both are null on every row the default listing returns.
     """
     stmt = (
-        select(ServerModel, Server.deleted_at)
+        select(ServerModel, Server)
         .join(Server, Server.id == ServerModel.server_id)
         .order_by(ServerModel.model_id)
     )
@@ -119,7 +125,7 @@ async def list_costs(
         stmt = stmt.where(Server.owner_id == user.id)
     if not include_tombstoned:
         stmt = stmt.where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
-    return [_to_out(row, server_deleted_at) for row, server_deleted_at in (await db.exec(stmt)).all()]
+    return [_to_out(row, server, user=user) for row, server in (await db.exec(stmt)).all()]
 
 
 @router.patch("/{row_id}", response_model=ModelCostOut)
@@ -152,7 +158,7 @@ async def set_cost(
     the refusal says who may change it. Any other caller gets `404`, which is how the servers surface
     hides an object that is not theirs.
     """
-    row = await _priceable_row(db, row_id, user)
+    row, server = await _priceable_row(db, row_id, user)
     if payload.cost_in_per_mtok is not None:
         row.cost_in_per_mtok = payload.cost_in_per_mtok
     if payload.cost_cached_in_per_mtok is not None:
@@ -162,7 +168,7 @@ async def set_cost(
     db.add(row)
     await db.commit()
     await db.refresh(row)
-    return _to_out(row, None)
+    return _to_out(row, server, user=user)
 
 
 @router.delete("/{row_id}/cost", response_model=ModelCostOut)
@@ -185,11 +191,11 @@ async def clear_cost(
     while pretending to clear it would be worse than refusing. Unpricing somebody else's model is
     refused the same way pricing it is (#243).
     """
-    row = await _priceable_row(db, row_id, user)
+    row, server = await _priceable_row(db, row_id, user)
     row.cost_in_per_mtok = None
     row.cost_cached_in_per_mtok = None
     row.cost_out_per_mtok = None
     db.add(row)
     await db.commit()
     await db.refresh(row)
-    return _to_out(row, None)
+    return _to_out(row, server, user=user)

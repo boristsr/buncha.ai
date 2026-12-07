@@ -368,6 +368,52 @@ def test_an_admin_reads_every_price_but_prices_only_their_own():
     asyncio.run(_drop())
 
 
+def test_every_price_row_says_whose_row_it_is():
+    """#435: this listing is deliberately wider than the write, so an admin is shown rows it may not
+    price — and nothing in the payload used to say which those were. An agent scripting a fleet therefore
+    could not tell a routine edit from one that notifies a person, which is the difference #243 D's
+    announcement rule turns on. The flag is the pre-call half of that honesty: the same question the `403`
+    answers only after you tried."""
+    tag = uuid.uuid4().hex[:8]
+    admin_srv, admin_row = _seed(f"cost-flag-adm-{tag}", f"flag-adm-model-{tag}")
+    user_name = f"cost-flag-owner-{tag}"
+    with TestClient(app) as c:
+        _login(c)
+        owner_id = _create_user(c, user_name)
+    foreign_srv, foreign_row = _seed_for(owner_id, f"cost-flag-fgn-{tag}", f"flag-fgn-model-{tag}")
+
+    with TestClient(app) as c:
+        _login(c)
+        rows = {r["id"]: r for r in c.get("/admin/api/v1/models").json()}
+        assert rows[admin_row]["owned_by_caller"] is True
+        assert rows[foreign_row]["owned_by_caller"] is False, \
+            "the fleet-wide read has to name the rows that are not the caller's"
+
+        written = c.patch(f"/admin/api/v1/models/{admin_row}", json={"cost_in_per_mtok": 1.0})
+        assert written.status_code == 200 and written.json()["owned_by_caller"] is True, \
+            "a write answer repeats the flag, so the caller never has to re-derive it"
+
+        # The flag and the scoping must agree: a normal account is never told its own row is foreign, and
+        # never sees a foreign row at all.
+        _login_as(c, user_name)
+        mine = c.get("/admin/api/v1/models").json()
+        assert {r["id"] for r in mine} == {foreign_row}
+        assert all(r["owned_by_caller"] for r in mine), "an owner's own rows are never flagged foreign"
+
+        # The audit query flags the dead half the same way: it is a wider view of *your* rows, not a
+        # fleet-wide one, so a tombstoned row of the caller's still reads true.
+        c.patch(f"/admin/api/v1/models/{foreign_row}", json={"cost_in_per_mtok": 2.0})
+        _tombstone_model(foreign_row)
+        audited = c.get("/admin/api/v1/models?include_tombstoned=true").json()
+        dead = {r["id"]: r for r in audited if r["id"] == foreign_row}
+        assert dead and dead[foreign_row]["owned_by_caller"] is True, \
+            "tombstoning a model does not move who owns the row"
+
+        _login(c)
+        c.delete("/admin/api/v1/servers/" + str(admin_srv))
+        c.delete("/admin/api/v1/servers/" + str(foreign_srv))
+
+
 def test_a_shared_server_contributes_no_prices_to_the_grantee():
     """#206's rule applied to money: sharing a server makes its models routable for someone else, not
     priceable or even visible as an editing surface."""

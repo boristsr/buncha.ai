@@ -325,7 +325,9 @@ def build_server(client: RouterClient) -> MCPServer:
         one stays the server's owner alone. A normal account is answered its own servers' rows. A server
         merely shared with you contributes no rows at all: sharing is routing, not administration, so a
         model you were told to price may simply not be in this list, and that is the answer, not a
-        search failure. Unpriced rows report `null`, not `0` — the two mean different things.
+        search failure. Unpriced rows report `null`, not `0` — the two mean different things. Each row
+        also says whose it is in `owned_by_caller` (#435), which is false exactly on the rows an
+        administrator is reading but may not price.
 
         `include_tombstoned=true` is the audit query: it adds rows whose model stopped being advertised
         (#88) or whose server was deleted, naming which half is gone in `deleted_at` /
@@ -404,12 +406,15 @@ def build_server(client: RouterClient) -> MCPServer:
     async def list_model_params() -> list[dict[str, Any]]:
         """Every model row this token may edit, and the generation defaults stored on it (#150).
 
-        Rows are `id`, `server_id`, `model` (the bare engine id) and `params`, ordered by server name
-        then model. **Scope is ownership** (#141, #206): a normal account is answered its own servers'
-        rows, an administrator every server's, and a server merely *shared* with you contributes nothing.
-        Rows on a disabled or currently unreachable server are included — this is an editing surface, so
-        only deletion hides a row, unlike `model_capacity`, which counts live servers only. Tombstoned
-        models and deleted servers are excluded.
+        Rows are `id`, `server_id`, `model` (the bare engine id), `params`, and `owned_by_caller` (#435),
+        ordered by server name then model. **Scope is ownership** (#141, #206): a normal account is
+        answered its own servers' rows, an administrator every server's, and a server merely *shared* with
+        you contributes nothing. That flag is where the two halves of the admin listing differ: true is a
+        row you own, false is somebody else's machine you may edit because you are an admin, and a write
+        landing on a false row is recorded on it and announced to its owner (#243 D). Rows on a disabled
+        or currently unreachable server are included — this is an editing surface, so only deletion hides a
+        row, unlike `model_capacity`, which counts live servers only. Tombstoned models and deleted servers
+        are excluded.
 
         A row with no defaults reports `params: {}`, which is the same shape a row you just cleared
         reports: "never set" and "cleared" are indistinguishable here, and routing treats them alike.
@@ -454,11 +459,12 @@ def build_server(client: RouterClient) -> MCPServer:
           answer you get for a deleted model, a deleted server, or a model on a server merely *shared*
           with you (#206: sharing is routing, not administration, so a grantee edits none of its rows).
 
-        **If you are an admin changing a model on somebody else's machine, say so to your operator.**
+        **Read `owned_by_caller` on the row before you write it** (#435). It is false exactly when the
+        server hosting that model belongs to another account and you are reaching it as an administrator.
         An accepted write by a non-owner is recorded in that server's edit history and announced to its
-        owner (#243 D), naming the model and every value that moved. The response does not tell you which
-        case you are in — no row in this API names a model row's owner — so if you hold an admin token and
-        the server is not yours, treat the announcement as having happened.
+        owner (#243 D), naming the model and every value that moved — so a row flagged false is one to
+        mention to your operator **before** the write, not to apologise for afterwards. A row you own
+        answers true and notifies nobody.
         """
         return await client.set_model_params(server_id, model, params)
 
@@ -474,8 +480,9 @@ def build_server(client: RouterClient) -> MCPServer:
 
         Both addresses are resolved here, so the call names two models rather than two row ids. Copying
         a row onto itself is `400`; a source you cannot see is `404` rather than `403`, for the same
-        reason a target you cannot touch is. Same admin caveat as `set_model_params`: a write onto a
-        model you do not own is recorded and announced to its owner (#243 D).
+        reason a target you cannot touch is. The same rule as `set_model_params` applies to the answer's
+        `owned_by_caller`: false means the target is somebody else's model and the write is announced to
+        its owner (#243 D), whichever machine the defaults came from.
         """
         return await client.copy_model_params(server_id, model, source_server_id, source_model)
 
@@ -491,8 +498,10 @@ def build_server(client: RouterClient) -> MCPServer:
 
         So check the source first (`get_model_params`) and read the answer rather than trusting the call:
         it reports `{model, server_id, updated}`, and `updated: 0` means this was the server's only row.
-        An admin running this on a server they do not own overwrites somebody else's whole machine at
-        once, which is recorded as one line naming the models that actually moved, and announced (#243 D).
+        The row you resolved carries `owned_by_caller` (#435): false means this is somebody else's machine
+        and you are acting on it as an administrator, which overwrites every model's defaults on it at
+        once, records one line naming the models that actually moved, and is announced to its owner (#243
+        D). Say that to your operator before making the call.
         """
         return await client.apply_model_params_to_server(server_id, model)
 
