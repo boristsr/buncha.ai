@@ -1554,7 +1554,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `warm_instant_failure_ms` | `150` | §7 — what separates a swap signature from a failed load |
 | `model_swap_cooldown_s` | `60` | §7 — #333's ping-pong hold |
 | `model_swap_cooldown_window_s` | `300` | §7 — #333's rate window |
-| `model_swap_cooldown_max_swaps` | `12` | §7 — #333's router-caused swaps per window, now the pathological-churn backstop (#400) |
+| `model_swap_cooldown_max_swaps` | `12` | §7 — #333's router-caused swaps per window, now the pathological-churn backstop (#400); `0` turns the cap off (#407) |
 | `model_lease_idle_release_s` | `60` | §7 — the idle grace before a resident model is yielded; `0` off (#400, renamed by #478) |
 | `model_lease_s` | `180` | §7 — how long a loaded model is loaded *for*: the bound the grace never had (#478); `0` leaves the grace as the only bound |
 | `lease_shadow_enabled` | `true` | §7 — #381 Phase 1's rotation-lease verdict, record-only, and the only shadow that defaults on: the intervals a future ceiling is chosen from have to be produced by the fleet that is running, not by an operator who remembered to click (§12) |

@@ -45,7 +45,8 @@ remaining window — a wait that can actually end — instead of "warming, retry
 The fourth cooldown is the model-thrash axis (#333), and it is the only one of the four that bounds a
 swap the router *causes* rather than an engine that is failing. A machine that has just been made to
 evict a model is not made to load it back for `model_swap_cooldown_s`, and no machine may make more
-than `model_swap_cooldown_max_swaps` router-caused swaps per `model_swap_cooldown_window_s`. Both
+than `model_swap_cooldown_max_swaps` router-caused swaps per `model_swap_cooldown_window_s`; 0 turns
+the rate cap off (#407), leaving the ping-pong hold and the model lease as the only swap bounds. Both
 bind only where a load requires eviction, so an idle engine bringing up its first model and a host
 that genuinely holds several models pay nothing. A candidate passed over by either guard is skipped
 before its slot, exactly like the load-failure memory above, and the refusal is 503
@@ -1184,7 +1185,12 @@ def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
     # last rather than first on purpose: a pair already refused on its cooldown keeps the reason, the
     # hint and the refusal shape it had before this rule existed, and the quiet period only ever defers
     # a swap that #333 would have allowed. Nothing here is softer than what was already binding.
-    if len(times) < max(1, settings.model_swap_cooldown_max_swaps):
+    if settings.model_swap_cooldown_max_swaps <= 0:
+        # #407: the cap switched off. The swaps are still counted (the queue view and #381's rotation
+        # clock read them), and the two guards that were never this one — the ping-pong hold above and
+        # the lease below — keep their say.
+        return _quiet_verdict(server, model, now)
+    if len(times) < settings.model_swap_cooldown_max_swaps:
         return _quiet_verdict(server, model, now)
     if now - _last_service.get(server.id, 0.0) >= window:
         # The rate guard's starvation floor: this machine has done nothing for a whole window, so

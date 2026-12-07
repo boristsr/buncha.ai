@@ -178,7 +178,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # the swap-rate cap are both live-judged, so a Settings edit applies to the next request.
     "model_swap_cooldown_s": (float, 0.0, 3600.0),
     "model_swap_cooldown_window_s": (float, 1.0, 3600.0),
-    "model_swap_cooldown_max_swaps": (int, 1, 1000),
+    # #407: the cap's lower bound was 1, which made it the one guard in this group with no off value
+    # while both arms beside it (`model_swap_cooldown_s`, the lease pair) switch off at 0. 0 now means
+    # "no rate cap": the ping-pong hold and the model lease still bind. The default is unchanged, so
+    # nothing moves for anyone who does not set it.
+    "model_swap_cooldown_max_swaps": (int, 0, 1000),
     # #400 / #478: the idle release half of the model lease — how long a machine must have served
     # nothing of a model before that model's claim on it can be yielded. Read per admission and per
     # serve like the two above, so a Settings edit applies to the next request; 0 turns the rule off.

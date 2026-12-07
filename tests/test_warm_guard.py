@@ -1572,6 +1572,40 @@ def test_the_swap_rate_cap_bites_only_past_the_limit():
         scheduler_registry.clear()
 
 
+def test_the_swap_rate_cap_has_an_off_value():
+    """#407: `model_swap_cooldown_max_swaps=0` is the cap off, not a cap of one. The cap was the one
+    guard in this group nobody could switch off — its runtime minimum was 1 while both arms beside it
+    (`model_swap_cooldown_s`, the lease pair) had 0 — and the maintainer's #382 ruling says this guard
+    is a backstop meant to be retireable."""
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(1142)
+    try:
+        # The same shape the test above refuses on the third swap: cap off, so none of them is refused,
+        # and the swaps are still booked, because the queue view and #381's rotation clock read them.
+        with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=0,
+                       model_swap_cooldown_window_s=300.0, model_lease_idle_release_s=0.0):
+            warmth._warm[(server.id, "m1")] = time.monotonic() + 120
+            for nxt in ("m2", "m3", "m4", "m5"):
+                assert warmth.swap_guard_holds(server, nxt) == ("", 0), \
+                    "0 per window is the cap off; the guard above refused this same fourth swap"
+                warmth._confirm(server.id, nxt, True)
+            assert warmth.swap_counters(server.id)["swaps_in_window"] == 4, \
+                "switching the cap off does not switch the counting off"
+        # The other arm is untouched by this: with the cap still off, a model the router itself just
+        # evicted is still held off that machine for its ping-pong cooldown.
+        with _settings(model_swap_cooldown_s=60.0, model_swap_cooldown_max_swaps=0,
+                       model_lease_idle_release_s=10.0):
+            other = _thrash_server(1143)
+            warmth._warm[(other.id, "m1")] = time.monotonic() + 120
+            warmth._confirm(other.id, "m2", True)            # m1 pushed out
+            assert warmth.swap_guard_holds(other, "m1")[0] == "ping_pong", \
+                "the cap's off value is the cap alone"
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
 def test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for():
     """The rate guard's starvation floor: a machine that has served nothing for a window may swap."""
     warmth.reset()
