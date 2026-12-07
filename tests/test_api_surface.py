@@ -85,6 +85,7 @@ async def _models(request: Request):
         {"id": f"tts-{port}", "object": "model", "owned_by": "mock"},
         {"id": f"img-{port}", "object": "model", "owned_by": "mock"},
         {"id": f"reject-{port}", "object": "model", "owned_by": "mock"},
+        {"id": f"reason-{port}", "object": "model", "owned_by": "mock"},
     ]}
 
 
@@ -104,6 +105,17 @@ async def _chat(request: Request):
             yield 'data: {"choices":[{"delta":{"content":" world"}}]}\n\n'
             yield "data: [DONE]\n\n"
         return StreamingResponse(_sse(), media_type="text/event-stream")
+    if model.startswith("reason-"):
+        # #427: the reasoning engine that spends the whole budget thinking. `reasoning_content` is not a
+        # field this router knows about — it exists only because the relay is byte-for-byte — and the
+        # answer is a real 200 with nothing in `content`.
+        return {
+            "id": "chatcmpl-reason", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": None,
+                                                  "reasoning_content": "thinking about the request"},
+                         "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
     return {
         "id": "chatcmpl-1", "object": "chat.completion", "model": model,
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
@@ -669,6 +681,52 @@ async def test_stream_upstream_rejection_answers_json_before_any_delta():
         rt = metrics_registry.peek(server_id)
         assert rt is not None and not rt.outcomes  # latency sampled, no verdict — as on the JSON path
         assert pin_table.get(key_id, model) is None
+    finally:
+        if server_id is not None:
+            metrics_registry.drop(server_id)
+            pin_table.invalidate_server(server_id)
+        await _shutdown(engine, router)
+
+
+async def test_a_reasoning_answer_with_null_content_relays_untouched():
+    """#427: an engine that spends the whole token budget thinking answers 200 with `content: null`,
+    `finish_reason: "length"`, and its thinking in a field this router has no name for.
+
+    Nothing here is a router behaviour: the relay is byte-for-byte, so `reasoning_content` reaches the
+    caller only because the router refuses to parse the answer. What the witness pins is that the router
+    neither rewrites the null into an empty string nor books the request as a failure — a caller that ran
+    out of budget is not an engine that broke.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    server_id = None
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, name="direct")
+        metrics_registry.drop(server_id)
+        model = f"direct/reason-{engine_port}"
+
+        async with _client(router_port, key) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "pong?"}],
+                      "max_tokens": 16},
+            )
+            assert resp.status_code == 200, resp.text
+            choice = resp.json()["choices"][0]
+            assert choice["message"]["content"] is None  # not replaced with ""
+            assert choice["message"]["reasoning_content"] == "thinking about the request"
+            assert choice["finish_reason"] == "length"
+
+        rows = await _log_rows(model)
+        assert len(rows) == 1, rows
+        row = rows[0]
+        assert row.status == 200 and row.error_class is None, (row.status, row.error_class)
+        assert row.completion_tokens == 1  # the thinking tokens are still counted
+        rt = metrics_registry.peek(server_id)
+        assert rt is not None and rt.window_counts() == (1, 0), rt.window_counts()  # served, not failed
     finally:
         if server_id is not None:
             metrics_registry.drop(server_id)

@@ -319,6 +319,26 @@ on a stream, `content-length`, and the `Retry-After` on a router-generated refus
 also what keeps a hop-by-hop header the tunnel's `HOP_BY_HOP` set misses from slipping through, which
 a deny-list of names could not.
 
+### What a reasoning engine's answer looks like
+
+`reasoning_content` is not a field this router reads, writes, or knows the name of. It reaches a caller
+only because the answer body is relayed as it arrived: an engine that separates its thinking from its
+answer puts the thinking there, on the OpenAI door, and the same channel on the Messages door arrives as
+`thinking` content blocks and `thinking_delta` stream events ([`docs/anthropic.md`](anthropic.md) §5, §6).
+
+The shape a caller meets first is a 200 whose `content` is **`null`** with `finish_reason: "length"`
+(#427). That is the engine having spent the whole `max_tokens` budget producing reasoning tokens, so no
+answer tokens were produced and `length` names what ran out. Nothing was dropped or rewritten on the way
+through: the usage block still counts the tokens, the request is booked as served and not as a failure,
+and the `null` is the engine's own field rather than a truncation. The same request with room left
+answers `content: "…"` with `finish_reason: "stop"`; raising `max_tokens`, or turning thinking off on the
+engine, is what changes it. Both cases reach the router identically, which is why the pair is worth
+measuring before suspecting the thing standing in front of the engine.
+
+It is not a size limit either. §3's request-body cap and this section's `response_too_large` ceiling both
+**refuse** an oversized body instead of trimming an answer, so a `null` in the middle of a served 200 is
+not what either of them produces.
+
 If every candidate reports a capability gap, the client gets:
 
 ```json
