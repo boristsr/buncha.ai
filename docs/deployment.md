@@ -688,12 +688,18 @@ the renamed packages started empty, so the tags they have are the ones this work
 a tag from the old package's history is how `manifest unknown` comes back. The command above is how you avoid
 both, and it is the only check that answers, for the same reason #423 gives.
 
-The shipped default is the published reference, so a default install already generates a command that
-pulls:
+The shipped default names this project's published repository, so a default install generates the command
+below. Whether it *pulls* is a separate question, and today the answer is not yet:
 
 ```
 ghcr.io/boristsr/buncha-ai-agent:latest
 ```
+
+`latest` is published only by the release half of this workflow, from a `v*` tag (#525), and the renamed
+packages started empty (#582) — so until the first release under this name they carry `dev` and `dev-<sha>`
+alone, and the shipped default resolves to `manifest unknown` after a successful login. The tag safe to put
+in *Settings → Tunnel command & deployment* before that release is `:dev`; the default becomes truthful on
+its own when #585 cuts `v0.2.0` (#594).
 
 `latest` there is a decision about *other people's machines*, not an oversight. This string is pasted onto
 an inference host by someone who does not own the router and is not going to maintain a version pin they

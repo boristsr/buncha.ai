@@ -109,8 +109,12 @@ After creating, the page shows two things **once**: the `tunnel_token` (`tun-…
 * **Check the image in that command before pasting it anywhere.** The router prints whatever its
   `agent_image` setting holds at the time you ask, and an instance that has not been upgraded since that
   default changed prints a reference that cannot resolve. It should read
-  `ghcr.io/OWNER/buncha-ai-agent:<something you can pull>` — `latest` is the shipped default and is
-  always a real tag. Edit only that string; nothing else in the command changes.
+  `ghcr.io/OWNER/buncha-ai-agent:<something you can pull>`. `latest` is the shipped default, and it is a
+  real tag only once a release has published one: a `v*` tag is what publishes `latest`, and the renamed
+  packages started empty because GHCR has no rename (#582), so until the first release under this name
+  they carry `dev` and `dev-<sha>` only, and `latest` answers `manifest unknown` **after** a successful
+  registry login — which reads as a broken image rather than as a tag that was never published (#594).
+  Before that release, use `:dev`. Edit only that string; nothing else in the command changes.
 
 ---
 
