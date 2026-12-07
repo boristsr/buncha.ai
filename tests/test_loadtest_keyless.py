@@ -28,7 +28,6 @@ No router, no sockets: the `httpx.MockTransport` technique of `test_loadtest_cor
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import pathlib
 import sys

@@ -434,8 +434,8 @@ def test_the_uncached_prompt_is_one_rule_for_every_prefill_figure():
     assert analytics._uncached_prompt(0, 0) is None
 
     def derived(**over):
-        base = dict(latency_ms=1200, ttft_ms=250, queue_wait_ms=0,
-                    prompt_tokens=10_000, completion_tokens=500)
+        base = {"latency_ms": 1200, "ttft_ms": 250, "queue_wait_ms": 0,
+                "prompt_tokens": 10_000, "completion_tokens": 500}
         return analytics._derived(**{**base, **over})
 
     assert derived(cached_tokens=9_500)["prefill_tps"] == 2000.0

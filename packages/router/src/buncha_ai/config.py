@@ -359,7 +359,7 @@ class Settings(BaseSettings):
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
     # SPEC-R1 (ruled 2026-11-27, #393 comment 14939) retired `queue_per_server_factor`: the
-    # per-machine waiting cap (`factor × max_concurrent` → `503 queue_full`) stopped making sense
+    # per-machine waiting cap (`factor x max_concurrent` -> `503 queue_full`) stopped making sense
     # once one queue feeds the machines (#497), where a waiter is no longer *this machine's* waiter.
     # A deployment that saved a value under the old name gets it read at boot, told out loud as
     # `setting_retired`, and dropped — `settings_runtime.py`, the way #494 treats
@@ -474,7 +474,7 @@ class Settings(BaseSettings):
     # because the measurement says the economics are per-machine and no global value is right: a
     # controlled interleaving run measured the avoidable cost of interleaving at ~10 ms per 1,000
     # canonical characters on one box (that engine retains no prefix, so a hold defends nothing)
-    # against a 1.97× interruption penalty on another that retains and loses one (#438's run). The
+    # against a 1.97x interruption penalty on another that retains and loses one (#438's run). The
     # global switch is the operator's handbrake under load; the per-server flag is the decision.
     conv_residency_enabled: bool = False
     # How much a hold must save to be allowed (#439). Zero — the default — means eligibility alone

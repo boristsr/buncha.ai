@@ -856,7 +856,7 @@ class RequestLog(SQLModel, table=True):
     # ahead without the turn already in flight, so it is optimistic about waiting. `warm_wait_cost_ms` is
     # #165's prefill rate over the chain this request carries — the same figure the residency,
     # displacement and chain shadows quote — and it is optimistic the other way: #438 measured that rate
-    # 4.7× too cheap for one box. The two errors run opposite, which is what makes this pair evidence of
+    # 4.7x too cheap for one box. The two errors run opposite, which is what makes this pair evidence of
     # a direction rather than a price. `warm_wait_drain_measured` says which kind of figure the wait is:
     # True when it was that machine's queue depth times its measured mean served time, False when it is
     # #362's one-second floor — the answer a machine with nobody queued ahead of it, or one that has never

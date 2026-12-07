@@ -217,7 +217,7 @@ async def test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached():
     admin = await admin_id()
     server = await bare_server(admin, f"specr1-{uid}", max_concurrent=1)
     sched = scheduler_registry.get(server)
-    # Deeper than the retired cap ever allowed on this machine (it was 10 × 1), and shallower than the
+    # Deeper than the retired cap ever allowed on this machine (it was 10 x 1), and shallower than the
     # fleet's 256, so the only thing that could refuse these is a per-machine gate.
     past_old_cap = 12
 

@@ -61,10 +61,8 @@ from buncha_ai import i18n
 from scripts.docwriter import gemma
 from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded
 
-from . import briefs
+from . import briefs, page_gaps, terminology
 from . import extract as extract_mod
-from . import page_gaps
-from . import terminology
 
 REPO = Path(__file__).resolve().parents[2]
 # The translation cache. `.cache` is git-ignored, which is the right home for build state that is not a
@@ -689,8 +687,8 @@ _TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "sev
          "ninety": 90}
 _MAGNITUDES = {"hundred": 100, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
 _NUMBER_WORDS = {**_UNITS, **_TENS, **_MAGNITUDES}
-_NUMBER_RUN_RE = re.compile(
-    r"\b(?:%(words)s)(?:[ -]+(?:%(words)s))*\b" % {"words": "|".join(sorted(_NUMBER_WORDS))}, re.I)
+_NUMBER_WORD_ALT = "|".join(sorted(_NUMBER_WORDS))
+_NUMBER_RUN_RE = re.compile(rf"\b(?:{_NUMBER_WORD_ALT})(?:[ -]+(?:{_NUMBER_WORD_ALT}))*\b", re.I)
 
 
 def _run_value(run: str) -> str | None:

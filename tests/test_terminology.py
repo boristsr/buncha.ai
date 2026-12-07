@@ -587,7 +587,7 @@ def test_the_shipped_catalog_uses_no_banned_word() -> None:
         if not po.exists():
             pytest.skip(f"{code} has no committed catalog yet (#538's guide precedes its author pass)")
         catalog = read_po(po.open("rb"))
-        banned = {word: why for word, why in guide.never}
+        banned = dict(guide.never)
         hits = []
         for msg in catalog:
             if not msg.id or not msg.string:

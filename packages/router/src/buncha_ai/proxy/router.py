@@ -76,7 +76,11 @@ from ..names import public_id, split_prefixed
 from ..routing import chain_shadow, displacement, lease, sticky, warm_wait, warmth
 from ..routing.chain_shadow import ChainShadow
 from ..routing.conversation import (
-    ConvIdentity, IdentityResolution, chain_from_body, conversation_registry, resolve_identity,
+    ConvIdentity,
+    IdentityResolution,
+    chain_from_body,
+    conversation_registry,
+    resolve_identity,
 )
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
@@ -84,9 +88,9 @@ from ..routing.metrics import metrics_registry
 from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import (
-    EvictionDecision,
     HOLD_DECLINED_AWARD_ELSEWHERE,
     HOLD_DECLINED_HOLD_CAP,
+    EvictionDecision,
     ResidencyHold,
     residency_planner,
 )
@@ -3120,7 +3124,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # so a freed slot does not go to lower-ranked traffic while the best-ranked candidate for
                     # it is mid-hold on this machine. Before this, the hold was awaited here and the queue was
                     # joined afterwards, which is how a High caller re-entered behind the medium turns it
-                    # outranks (#472's window: 7–11 conversations served on the pair first, on all ten of the
+                    # outranks (#472's window: 7-11 conversations served on the pair first, on all ten of the
                     # 300 s holds).
                     stand = ResidencyStand(
                         server_id=asked.server.id,

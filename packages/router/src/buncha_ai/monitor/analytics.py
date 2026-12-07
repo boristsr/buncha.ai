@@ -47,17 +47,19 @@ from ..routing.lease import (
 )
 from ..routing.metrics import metrics_registry
 from ..routing.residency import _EVICT_ENFORCE_RATIO, EVICT_VERDICTS, VERDICT_COSTLY, VERDICT_EVICT
+from ..routing.scheduler import scheduler_registry
+from ..routing.shared_backlog import (
+    VERDICT_CROSS_SERVER,
+    VERDICT_IDLE_FILL,
+)
 
 # #408's digest counts both shadow vocabularies in one dict, and both modules call theirs `VERDICTS`.
 # Aliasing here is what keeps that from being a silent bug: displacement's five names and the shared
 # backlog's six are different questions, and a digest that read one list against the other's column
 # would report real rows under the wrong heading.
 from ..routing.shared_backlog import (
-    VERDICT_CROSS_SERVER,
-    VERDICT_IDLE_FILL,
     VERDICTS as BACKLOG_VERDICTS,
 )
-from ..routing.scheduler import scheduler_registry
 from ..routing.warm_wait import VERDICTS as WARM_WAIT_VERDICTS
 from ..routing.warmth import swap_counters as _swap_counters
 
@@ -1919,10 +1921,12 @@ async def _distribution(
         "max_ms": int(row[2]) if row[2] is not None else None,
     }
     for q in quantiles:
-        key = f"p{int(round(q * 100))}_ms"
+        # `round()` with one argument already returns an int, so the outer `int()` #421 flagged was
+        # restating a fact the expression above it guarantees.
+        key = f"p{round(q * 100)}_ms"
         value = None
         if n:
-            index = min(n - 1, max(0, int(round(q * (n - 1)))))
+            index = min(n - 1, max(0, round(q * (n - 1))))
             value = (
                 await db.exec(select(column).where(*where).order_by(column).limit(1).offset(index))
             ).one_or_none()

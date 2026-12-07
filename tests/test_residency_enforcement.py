@@ -78,7 +78,6 @@ from buncha_ai.routing.residency import (
     HOLD_BOUND_CAP,
     HOLD_BOUND_GRACE,
     HOLD_BOUND_TURN,
-    HOLD_BOUND_WINDOW,
     HOLD_DECLINED_BELOW_FLOOR,
     HOLD_DECLINED_CAP_SPENT,
     HOLD_DECLINED_CAPACITY,
@@ -88,7 +87,6 @@ from buncha_ai.routing.residency import (
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
     HOLD_DECLINED_WINDOW,
-    HOLD_WAIT_BOUNDS,
     ResidencyHold,
     residency_planner,
 )
@@ -367,7 +365,7 @@ def test_the_floor_verdict_measures_the_pair_never_the_caller():
 
 
 def test_over_the_engine_s_reported_window_declines_by_name():
-    # 40,000 canonical characters at 4 chars/token is 10,000 tokens, past even the 1.25× margin on a
+    # 40,000 canonical characters at 4 chars/token is 10,000 tokens, past even the 1.25x margin on a
     # 4,096-token window. Defending it would hold a machine for a KV state that cannot exist.
     with _planner(**_enforce()):
         residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
@@ -415,7 +413,7 @@ def test_an_elapsed_window_declines_and_fair_interleaving_resumes():
 def test_the_price_gate_refuses_only_when_it_is_asked_to():
     # 40,000 characters prices at 10,000 ms of avoided prefill. The horizon is 10 s from the resident's
     # last completion, so at t+1 s of that the hold is 9,000 ms left plus the resident's 1,000 ms
-    # in-flight turn = 10,000 ms of wait. Ratio 2.0 demands 10,000 >= 2 × 10,000, and that fails.
+    # in-flight turn = 10,000 ms of wait. Ratio 2.0 demands 10,000 >= 2 x 10,000, and that fails.
     overrides = _enforce(conv_residency_enforce_ratio=2.0, conv_residency_window_s=10)
     with _planner(**overrides):
         residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_000.0)
@@ -1025,7 +1023,7 @@ def test_a_held_caller_pays_nothing_toward_the_queue():
         try:
             admin_id = await _admin_id()
             key = await _create_key(admin_id)
-            server_id = await _create_direct_server(
+            await _create_direct_server(
                 admin_id, engine_port, name=f"enf-a-{port}", residency_enabled=True)
             model = f"slow-{engine_port}"
             with _settings(**_enforce(conv_residency_window_s=4)):

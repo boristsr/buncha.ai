@@ -79,14 +79,14 @@ async def _turn(fleet, chain: str, turn: int) -> int:
     return resp.status_code
 
 
-async def _wait_for_engine_turn(engine, chain: str, n: int, timeout: float = 5.0) -> dict:
+async def _wait_for_engine_turn(engine, chain: str, n: int, deadline_s: float = 5.0) -> dict:
     """Block until the chain's `n`th turn has reached the engine and is still generating.
 
     Polling the engine's own timeline instead of sleeping a guessed fraction of a turn: the premise
     of this test is "the arrival came while the engine was generating", so the test has to know that
     it did, and a blind sleep would make a slower CI box silently change what is being measured.
     """
-    deadline = asyncio.get_running_loop().time() + timeout
+    deadline = asyncio.get_running_loop().time() + deadline_s
     while True:
         entries = [e for e in engine.timeline if e["chain"] == chain]
         if len(entries) >= n and entries[n - 1]["end"] is None:

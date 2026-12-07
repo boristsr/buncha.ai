@@ -717,8 +717,7 @@ def test_digest_text_distinguishes_a_quiet_fleet_from_a_switch_off():
     # A shadow that judged nothing but had traffic gets the other sentence, and the switch states are
     # printed beside it so "0" cannot be read as a verdict.
     blank = copy.deepcopy(_digest())
-    blank["verdicts"]["evict"] = {"evaluated": 0, "verdicts": {k: 0 for k in
-                                                               blank["verdicts"]["evict"]["verdicts"]}}
+    blank["verdicts"]["evict"] = {"evaluated": 0, "verdicts": dict.fromkeys(blank["verdicts"]["evict"]["verdicts"], 0)}
     rendered = digest_text(blank, period="in the last 24 hours",
                            switches={"shared backlog #315": True, "pin displacement #352": False,
                                      "eviction #344": False})

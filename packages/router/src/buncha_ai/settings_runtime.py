@@ -911,7 +911,7 @@ QUIET_NAME_LIVE = "model_lease_idle_release_s"
 RETIRED_QUEUE_SWITCH = "fleet_wide_queue_enabled"
 
 # SPEC-R1 (#393 comment 14939, ruled 2026-11-27) retired `queue_per_server_factor` — the per-machine
-# waiting cap that refused `503 queue_full` once a server held `factor × max_concurrent` waiters. #497
+# waiting cap that refused `503 queue_full` once a server held `factor x max_concurrent` waiters. #497
 # made a waiter any machine's to award, so "how deep is this machine's line" stopped being a fact about
 # the request: it became an artifact of which box the caller happened to walk up to, and a one-slot
 # machine turned callers away at 10 waiting while the fleet's line still had 246 places free. There is

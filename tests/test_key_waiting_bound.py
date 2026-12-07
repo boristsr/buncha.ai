@@ -172,7 +172,7 @@ async def test_the_bound_is_one_credentials_whole_line_not_one_machines_share():
             assert scheduler_registry.key_waiting(23) == 2, (
                 "the fleet count is not fleet-wide: it read one machine's share")
 
-            # Neither machine is anywhere near its own share (10 × 1) or the fleet's 256, so the only
+            # Neither machine is anywhere near its own share (10 x 1) or the fleet's 256, so the only
             # thing left that can answer this caller is the per-key bound.
             refused = await park_waiter(a, user_id=admin, rank=5, model="m",
                                         key_id=23, tag="one-too-many")
@@ -336,7 +336,7 @@ async def test_the_bound_refusal_is_the_queue_full_refusal_with_its_drain_hint()
             assert "this key" in exc.message, (
                 "the refusal should say whose line is full, since the code does not: " + exc.message)
 
-            # The machine's own share (10 × 1) and the fleet's 256 both still had room here, so this
+            # The machine's own share (10 x 1) and the fleet's 256 both still had room here, so this
             # refusal came from the key's line and nothing else — which is the one thing a caller can
             # only tell from the message, and why #393 comment 13475 wants the cause in the row.
             sched = scheduler_registry.peek(server.id)

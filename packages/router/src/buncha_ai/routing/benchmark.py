@@ -74,7 +74,7 @@ CHAT_PATH = "/v1/chat/completions"
 
 # The fixed prompt is a passage of known size, repeated and then cut to the configured length so
 # `prompt_chars` is exact. It is deliberately *not* engine text and never a caller's: a prompt traffic
-# would not produce is the point — its prefix is cold, which is the half of (1) − (2) that #381 wants.
+# would not produce is the point - its prefix is cold, which is the half of (1) - (2) that #381 wants.
 _BENCH_UNIT = (
     "The router is measuring this engine and needs a prompt of known size, so this sentence repeats "
     "until the prompt is long enough for prefill to be worth timing rather than lost inside the "

@@ -40,8 +40,6 @@ import pytest
 from sqlmodel import select
 
 import test_refusal_log as rl
-from sim_fleet import wait_scheduler
-
 from buncha_ai.auth.keys import KeyPrincipal
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -88,6 +86,7 @@ from buncha_ai.proxy.route_matrix import (
 from buncha_ai.routing import warmth
 from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.scheduler import scheduler_registry
+from sim_fleet import wait_scheduler
 
 # Long set (#354): 5.4 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

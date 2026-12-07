@@ -93,7 +93,7 @@ def proven_ids() -> set[str]:
     return found
 
 
-# Prose names a run of ids as `SPEC-H1`–`H4`: the facet letter is carried from the id on the left, so a
+# Prose names a run of ids as `SPEC-H1`-`H4`: the facet letter is carried from the id on the left, so a
 # range is a set of ids, not one id. Counting the literal `SPEC-*` matches instead would report a
 # document that names fifteen checks as naming two.
 RANGE_RE = re.compile(r"SPEC-([A-Z])\d+`?\s*(?:\u2013|-)\s*`?(?:SPEC-)?(?:[A-Z])?(\d+)")
@@ -157,7 +157,7 @@ def coverage_drift(doc: str | None = None, guard_src: str | None = None) -> list
 
     match = COVERAGE_RE.search(doc)
     if match is None:
-        return out + ["the coverage paragraph no longer states its three counts and the id sets behind them"]
+        return [*out, "the coverage paragraph no longer states its three counts and the id sets behind them"]
     total, corpus_word, corpus_claim, guard_word, guard_claim, both_word = match.groups()
     claimed_corpus, claimed_guard = _ids_named(corpus_claim), _ids_named(guard_claim)
     indexed = set().union(*index.values()) if index else set()
@@ -409,7 +409,7 @@ def test_the_guards_fail_on_a_split_that_drifted() -> None:
     assert first_status is not None, "no declared status line in docs/routing-spec.md: nothing to probe"
     # Which entry that line belongs to, by heading offset — the wording repeats across entries, so
     # matching on the string would name the wrong one.
-    victim_head = max((h.start() for h in HEADING_RE.finditer(spec_text) if h.start() < first_status.start()))
+    victim_head = max(h.start() for h in HEADING_RE.finditer(spec_text) if h.start() < first_status.start())
     victim = ENTRY_RE.match(spec_text[victim_head:]).group(1)
     made_up = (spec_text[:first_status.start()] + "**Status:** mostly there.**"
                + spec_text[first_status.end():])

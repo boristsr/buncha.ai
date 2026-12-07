@@ -932,7 +932,7 @@ def test_the_quick_and_long_sets_the_docs_promise_are_the_configured_ones() -> N
 PATH_FORM_INVOCATION = re.compile(
     r"""(?:[A-Za-z0-9_./-]*/)?python[0-9.]*\s+(?:-\S+\s+)*scripts/[A-Za-z0-9_./-]+\.py"""
 )
-DOC_PAGES = sorted((REPO / "docs").glob("*.md")) + [AGENTS]
+DOC_PAGES = [*sorted((REPO / "docs").glob("*.md")), AGENTS]
 
 
 def _path_form_invocations(text: str) -> list[str]:

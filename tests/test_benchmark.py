@@ -95,7 +95,7 @@ BASE = {
 # milliseconds with `int((perf_counter() - start) * 1000)`, and a fake clock that accumulates `0.9` and
 # `0.3` gives back 299 for a 300 ms ask — the binary fraction drift that `int()` truncates downward. A
 # multiple of 125 ms is an exact multiple of a power of two in seconds (⅛ s, ¼ s, ⅝ s), so every sum,
-# every difference and every ×1000 below is exact, and a duration of 299 would be a bug rather than
+# every difference and every multiplication by 1000 below is exact, and a duration of 299 would be a bug
 # arithmetic. The unit costs nothing: 125 is a perfectly ordinary time for an engine to take.
 COLD_MS = 1000
 WARM_MS = 250
@@ -385,11 +385,11 @@ async def test_figures_are_the_differences_of_the_three_answers() -> None:
         COLD_MS, WARM_MS, GEN_MS)
 
     facts = benchmark.derived(row)
-    # first − second: the load and the cold prefix the second ask found already paid for.
+    # first - second: the load and the cold prefix the second ask found already paid for.
     assert facts["discarded_prefill_ms"] == COLD_MS - WARM_MS
     # first over the prompt's size, in the unit #381 and #411 both price a lost prefix in.
     assert facts["prefill_ms_per_kchar"] == round(COLD_MS / (PROMPT_CHARS / 1000.0), 1)
-    # third − second is the generation window; over the tokens the engine reports, its rate.
+    # third - second is the generation window; over the tokens the engine reports, its rate.
     assert facts["decode_ms"] == DECODE_MS
     assert facts["decode_tps"] == DECODE_TPS
     assert (row.prompt_tokens, row.completion_tokens) == (1000, OUT_TOKENS)

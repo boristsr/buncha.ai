@@ -49,8 +49,6 @@ from buncha_ai.models import (
 from buncha_ai.monitor import analytics
 from buncha_ai.security import hash_password
 
-from fastapi.testclient import TestClient
-
 ADMIN_USER = "admin"
 ADMIN_PASS = "admin-pass-123"
 

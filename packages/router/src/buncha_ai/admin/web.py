@@ -1550,7 +1550,7 @@ async def analytics_page(
     flips = await analytics.flip_report(db, since=since, until=until, user_id=scope)
     # #387: #344's eviction shadow, for the same reason and over the same period. It has had an
     # aggregate route since #368 and a card never, so the one number that ticket's acting commit
-    # chooses its threshold from — `worth_it_rate` against the 2× floor — was readable only by
+    # chooses its threshold from - `worth_it_rate` against the 2x floor - was readable only by
     # `curl`. Both shadows are counterfactuals about spending someone's cache, and the operator who
     # decides whether to spend it reads both on one page.
     evictions = await analytics.evict_report(db, since=since, until=until, user_id=scope)
