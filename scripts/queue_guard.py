@@ -529,6 +529,10 @@ _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency
           "conv_residency_slice_replies", "conv_residency_slice_floor_replies",
           "queue_global_depth", "queue_per_key_depth",
           "queue_wait_timeout_s", "backlog_shadow_enabled",
+          # #513's displacement switch. SPEC-F4's `nodata` verdict has to say whether the mechanism is
+          # off or the fleet simply never answered at the depth, and those are different readings of the
+          # same empty count (#528) — which only the router itself can answer.
+          "queue_displacement_enabled",
           "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_cooldown_s",
           # #478's lease: the ceiling, and the grace that is now bounded by it. Both are settings, so a
           # router an operator has tuned is measured against what it actually enforces rather than
@@ -934,7 +938,24 @@ def _row_rank(row: Row) -> int:
     return priority_rank(key, requested)
 
 
-def check_displacement(rows: list[Row]) -> Check:
+def _displacement_switch(knobs: dict[str, Any]) -> tuple[bool | None, str]:
+    """Whether #513's displacement mechanism is switched on, and **where that answer came from** (#528).
+
+    SPEC-F4's no-data verdict is three different situations wearing one face, and only the router says
+    which: an older build writes none of the columns, a build with the switch off records nothing, and a
+    build with the switch on records nothing only because no arrival reached the depth against a waiter it
+    outranked. The first two mean the mechanism is not running, the third means it is running and idle —
+    and the hint that used to be printed for all three told the reader the switch was off. Same shape as
+    `_slice_knobs` and `_lease_knobs`: ask the router, and name where the number came from. `None` is the
+    honest answer when the read does not carry the setting.
+    """
+    raw = knobs.get("queue_displacement_enabled")
+    if raw is None:
+        return None, "`queue_displacement_enabled` is not on this read (a router older than #513)"
+    return bool(raw), "the router's own `queue_displacement_enabled`"
+
+
+def check_displacement(rows: list[Row], knobs: dict[str, Any]) -> Check:
     """SPEC-F4: a full queue refuses the *weakest*, and who is displaced keeps waiting.
 
     Ruled 2026-11-29 (#513): at `queue_global_depth`, an arrival that strictly outranks the weakest
@@ -953,12 +974,36 @@ def check_displacement(rows: list[Row]) -> Check:
     ownership relation at the instant of the push is not on the row (`caller_is_owner` names the
     relation to the row's *resolved* server, and under #497 a waiter can be granted elsewhere), so the
     guard does not claim what it cannot see.
+
+    The switch state is read from the router (#528) because an empty count has three causes and the
+    ledger cannot tell them apart: a build older than #513 that writes none of the columns, a build with
+    `queue_displacement_enabled` off, and a build with it on whose fleet never reached the depth bound
+    against a waiter it outranked. The first two are a mechanism that is not running; the third is the
+    mechanism idle. Saying the wrong one invites the reader to switch a knob that is already switched on.
     """
+    enabled, switch_source = _displacement_switch(knobs)
     carrying = [r for r in rows if r.queue_displacements is not None
                 or r.queue_times_displaced is not None]
     if not carrying:
         refused_at_depth = sum(1 for r in rows
                                if r.status >= 400 and r.error_class == "queue_full")
+        hints = ["a router older than #513 writes none of these columns, so this is also what an "
+                 "older build looks like"]
+        if enabled is None:
+            hints.append(
+                f"{switch_source}: this run cannot tell a disabled mechanism from an idle fleet, so "
+                "read the setting on the router before acting on this verdict (#528)")
+        elif enabled:
+            hints.append(
+                "`queue_displacement_enabled` is **on** here: with the columns being written and no row "
+                "carrying a count, this fleet never answered at the depth bound against a waiter it "
+                "outranked — the mechanism is idle, not disabled (#528)")
+        else:
+            hints.append(
+                "`queue_displacement_enabled` is **off** here: the mechanism records nothing, so an "
+                "empty count is the switch rather than an idle fleet")
+        hints.append("the bound is only reached under load — run a `scripts/loadtest stress` pass above "
+                     "the fleet's summed `max_concurrent` to make the fleet answer at the depth")
         return Check(
             spec="SPEC-F4", title="a full queue refuses the weakest, who keeps waiting",
             ruling="a higher-ranked arrival displaces the lowest-ranked waiter in its line; the "
@@ -971,12 +1016,8 @@ def check_displacement(rows: list[Row]) -> Check:
             summary=("no row in this window carries a displacement count"
                      + (f", and {refused_at_depth} refusal(s) did reach the depth bound"
                         if refused_at_depth else ", and no refusal reached the depth bound either")),
-            hints=["a router older than #513 writes none of these columns, so this is also what an "
-                   "older build looks like",
-                   "with `queue_displacement_enabled` off the mechanism records nothing: the switch "
-                   "is off rather than the fleet being idle",
-                   "the bound is only reached under load — run a `scripts/loadtest stress` pass above "
-                   "the fleet's summed `max_concurrent` to make the fleet answer at the depth"],
+            metrics={"displacement_enabled": enabled, "switch_source": switch_source},
+            hints=hints,
         )
 
     pushed = [r for r in rows if (r.queue_times_displaced or 0) > 0]
@@ -1016,6 +1057,7 @@ def check_displacement(rows: list[Row]) -> Check:
             lambda r: r.waited_ms),
         "violations_low_tier_pushing_upper_band": len(band_crossings),
         "violations_displaced_then_refused_queue_full": len(refused_out_of_the_queue),
+        "displacement_enabled": enabled, "switch_source": switch_source,
     }
     if band_crossings or refused_out_of_the_queue:
         return Check(
@@ -1049,8 +1091,12 @@ def check_displacement(rows: list[Row]) -> Check:
                      "window arrived at the depth bound against a waiter it outranked"),
             metrics=metrics,
             hints=["NULL on every row means 'not asked', not 'asked and refused nobody' (#66)",
-                   "to make the fleet answer at the bound, drive `scripts/loadtest stress` above its "
-                   "summed `max_concurrent` with `queue_displacement_enabled` on"],
+                   (f"the switch is on here ({switch_source}), so the fleet has simply never been "
+                    "driven to the bound: drive `scripts/loadtest stress` above its summed "
+                    "`max_concurrent` to make the fleet answer at it"
+                    if enabled else
+                    "to make the fleet answer at the bound, drive `scripts/loadtest stress` above its "
+                    "summed `max_concurrent` with `queue_displacement_enabled` on")],
         )
     return Check(
         spec="SPEC-F4", title="a full queue refuses the weakest, who keeps waiting",
@@ -2875,7 +2921,7 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                              slice_s=args.slice_seconds, floor_replies=args.slice_floor_replies),
         check_priority_holds(rows, args.knobs),
         check_refusals(rows),
-        check_displacement(rows),
+        check_displacement(rows, args.knobs),
         check_score_persistence(rows, gap_s=args.restart_gap_s, boots=boots),
     ]
     wanted = {s.upper() for s in args.spec} if args.spec else None

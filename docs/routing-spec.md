@@ -764,7 +764,10 @@ exclusions the ruling names, and
 `tests/test_design_displacement.py::test_a_waiter_pushed_repeatedly_ends_in_a_visible_timeout_carrying_its_counts`
 is the bound that keeps a pushed caller from living in the line forever.
 Live: `scripts/queue_guard.py` SPEC-F4 reads the three columns for the two shapes the rule forbids — a
-push from a lower band than the waiter it pushed, and a displaced waiter that ends refused. The open
+push from a lower band than the waiter it pushed, and a displaced waiter that ends refused. Its no-data
+verdict also reads `queue_displacement_enabled` from the router and says which of the three causes an
+empty count has here — an older build, the switch off, or a mechanism that is on and idle (#528) — because
+the hint that asserted the switch was off did so on a fleet reporting it on. The open
 cap question keeps its own red test:
 `tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
 — **xfail (SPEC-F4)**, and it is asking the deferred half, not the one just built.
