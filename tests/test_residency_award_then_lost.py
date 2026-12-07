@@ -262,11 +262,16 @@ async def test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_
         assert row.residency_wait_ms and row.residency_wait_ms > 0, (
             f"nothing was paid at the residency box (wait={row.residency_wait_ms}, "
             f"declined_by={row.residency_declined_by}), so there is no moved hold here to measure")
-        # The hold's own figure is the 3 s grace; `drift` frees ~1.8 s into it, so a wait near the grace is
-        # the caller paying the hold out for a machine it had already been granted.
+        # Supporting bound only, and deliberately loose. The release is pinned by two facts below — the row
+        # reads `award-elsewhere`, and `residency_hold_released_for_award` fires with the same wait figure —
+        # so a world without #572 is caught there, not here. This line's job is narrower: a caller that paid
+        # a hold *out* for a slot it had already been granted would read ≈ the full grace. It cannot be
+        # tightened: measured on this rig the release lands ~2,680 ms into the 3,000 ms grace, so any
+        # fraction of the grace above ~0.85 sits inside the jitter and any value below it fails a correct
+        # build. The two together say "the wait was not paid out" without pretending to measure the release.
         assert row.residency_wait_ms < int(KNOBS["conv_residency_grace_s"] * 1000), (
             f"the caller paid {row.residency_wait_ms} ms of a {KNOBS['conv_residency_grace_s']} s grace "
-            "for a slot another box had already granted it: #572's release is not reaching the second hop")
+            "for a slot another box had already granted it: it is paying a hold out, not being released")
         assert row.residency_declined_by == "award-elsewhere", (
             f"the row reads {row.residency_declined_by!r}, so the ledger cannot tell this hold from one "
             "that bought the warm turn it was waiting for")
