@@ -12,8 +12,9 @@ half-finished rename ships a panel that tells you to run an image the workflow n
 
 The second is a **regression**: an old name creeping back into a pull command. `git grep` and the audit
 in #582 catch that today, but an audit is a document, and the suite is what runs on every change. The
-last test therefore pins the *remaining* occurrences of the retired spelling to an explicit list of
-historical records with counts, so a new one anywhere in the tree is a red test naming the line, and an
+last two tests therefore pin the *remaining* occurrences of the retired spelling to explicit lists of
+historical records with counts — one ledger for the hyphenated image name, one for each other brand spelling
+the rename produced (#596) — so a new occurrence anywhere in the tree is a red test naming the line, and an
 exception that legitimately goes away (the env shim #584 deletes, the legacy database file) goes red
 until the list is edited down.
 """
@@ -147,3 +148,91 @@ def test_the_retired_image_name_remains_only_where_it_is_a_record():
     extra = {name: count for name, count in found.items() if name not in HISTORY}
     assert not missing, f"historical exception changed or vanished: {missing}"
     assert not extra, f"the retired image name is back in live text: {extra}"
+
+
+# ------------------------------------- the retired product name, in its brand shapes --
+
+# The list above covers the hyphenated *image* name. #596 found that the other spellings the old name
+# produced were on no ledger at all — three internal identifiers (`/tmp/opencode/llm_router_tests`,
+# the locale context var, one test's name) carried the product name and nothing looked for them, which is
+# exactly how a cosmetic leftover survives a sweep that only greps for the brand's title-case form.
+#
+# `llm_router` on its own is deliberately **not** a shape here. It is the stored engine-type value (#139)
+# naming an upstream engine that is itself a router — a fact about somebody else's software — and renaming
+# it was ruled out with the #586 literals. Likewise the lowercase `llm router` in `packages/router/`
+# `pyproject.toml`'s description and in the nested-router comments describes what this software does; #579's
+# ruling left functional wording alone, so a guard that matched it would be matching the wrong thing.
+#
+# What is matched is each identifier the old product name produced. A shape with no entry below must be
+# absent from the tree: those are the ones #596 renamed, and the guard is what keeps them renamed. The
+# `repo name` counts are the last live use of the old name (`config.REPO_URL` and the paths the docs tell
+# someone to clone) — #583 open, so that ledger is the list of what has to change, and it drops to zero
+# when the repository rename lands.
+BRAND_SHAPES: dict[str, re.Pattern[str]] = {
+    "title-case brand": re.compile(r"(?<![A-Za-z])LLM Router(?![A-Za-z])"),
+    "repo name": re.compile(r"llm_router_next"),
+    "retired database file": re.compile(r"llm_router\.db"),
+    "retired Gotify extras key": re.compile(r"llm_router_event"),
+    "retired test-data directory": re.compile(r"llm_router_tests"),
+    "retired locale context var": re.compile(r"llm_router_ui_locale"),
+}
+
+BRAND_HISTORY: dict[str, dict[str, int]] = {
+    "title-case brand": {
+        # The rename notice in the README: it exists precisely to tell a reader that older text says the old
+        # name and means this product.
+        "README.md": 2,
+        # An obsolete (`#~`) catalog entry — the record of a string that no longer renders, which the catalog
+        # parser skips the way `msgfmt` skips it.
+        "packages/router/src/buncha_ai/locale/zh-Hans/messages.po": 1,
+    },
+    "repo name": {
+        # `config.REPO_URL`, and the clone/issue URLs the docs and the bundled skill print. #583.
+        "packages/router/src/buncha_ai/config.py": 1,
+        "docs/mcp.md": 2,
+        "docs/routing-spec.md": 2,
+        "docs/routing-principles.md": 1,
+        "docs/development.md": 1,
+        ".opencode/skills/buncha-ai-configure/SKILL.md": 1,
+        # #586 ruling 5 again: the measurement record, verbatim.
+        "throughput test.md": 1,
+    },
+    "retired database file": {
+        # §5 and §8 of the deployment guide, and `config.py`'s DB_NAME comment, all name the old file to say
+        # what an operator must `mv` by hand now that #584 deleted the automatic move.
+        "docs/deployment.md": 4,
+        "packages/router/src/buncha_ai/config.py": 1,
+        # The flipped guard itself: it writes the old filename in order to prove it is left untouched.
+        "tests/test_database_file_move.py": 3,
+        "throughput test.md": 2,
+    },
+    "retired Gotify extras key": {
+        # Each one tells a Gotify user that a filter matching the older `extras` key has to be retyped.
+        "docs/deployment.md": 1,
+        "docs/settings.md": 1,
+        "packages/router/src/buncha_ai/settings_catalog.py": 1,
+    },
+    "retired test-data directory": {},   # #596: `conftest.BASE_TEST_DIR` is `/tmp/opencode/buncha_ai_tests`
+    "retired locale context var": {},    # #596: `i18n.current_locale` is named `buncha_ai_ui_locale`
+}
+
+
+def test_the_retired_product_name_survives_only_where_it_is_recorded():
+    """Every brand spelling of the old product name is pinned to a file and a count, per shape.
+
+    The shape-per-shape form matters: a single regex over the whole tree would either match the engine-type
+    value (correct, thousands of lines) or be narrowed until it matched nothing. Each shape here is one
+    identifier the rename produced, so a red test names the identifier that came back.
+    """
+    texts = tracked_texts()
+    for shape, pattern in BRAND_SHAPES.items():
+        found: dict[str, int] = {}
+        for path, text in texts:
+            hits = sum(1 for line in text.splitlines() if pattern.search(line))
+            if hits:
+                found[str(path.relative_to(REPO))] = hits
+        allowed = BRAND_HISTORY.get(shape, {})
+        missing = {name: count for name, count in allowed.items() if found.get(name) != count}
+        extra = {name: count for name, count in found.items() if name not in allowed}
+        assert not missing, f"{shape}: recorded exception changed or vanished: {missing}"
+        assert not extra, f"{shape}: the retired product name is back in live text: {extra}"

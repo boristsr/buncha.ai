@@ -120,7 +120,7 @@ SUPPORTED_PLURAL_COUNTS = (1, 2)
 # own copied context: `render()` sets it and the template reads it through the gettext callables
 # installed by `install_jinja`, so two concurrent requests in different languages cannot see each
 # other's locale.
-current_locale: ContextVar[str] = ContextVar("llm_router_ui_locale", default=SOURCE_LOCALE)
+current_locale: ContextVar[str] = ContextVar("buncha_ai_ui_locale", default=SOURCE_LOCALE)
 
 
 @dataclass(frozen=True)

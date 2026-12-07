@@ -13,7 +13,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-BASE_TEST_DIR = "/tmp/opencode/llm_router_tests"
+BASE_TEST_DIR = "/tmp/opencode/buncha_ai_tests"
 
 
 def _data_dir() -> str:

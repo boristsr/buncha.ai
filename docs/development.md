@@ -293,7 +293,7 @@ the split starts to feel wrong, re-measure with `uv run pytest -q --durations=0`
 table; the numbers above are from the 2026-11-06 run recorded on #354.
 
 - **`conftest.py` sets the environment before the app is imported**: an isolated temp data dir
-  (`/tmp/opencode/llm_router_tests/<checkout-slug>-<8-hex>`, one per checkout — override with
+  (`/tmp/opencode/buncha_ai_tests/<checkout-slug>-<8-hex>`, one per checkout — override with
   `BUNCHA_AI_TEST_DATA_DIR`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
   a fixed secret key, disabled email deliverability, a short keep-alive, and `env_file` disabled so a
   developer's real `.env` cannot leak in. It also tombstones leftover active servers after each test

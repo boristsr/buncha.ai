@@ -375,7 +375,7 @@ def test_a_missing_file_is_reported_without_being_created(tmp_path, monkeypatch)
 
 
 # --------------------------------------------------------------------------- the dispatcher keeps `buncha-ai` meaning "serve"
-def test_a_bare_llm_router_still_starts_the_server_with_the_same_settings(monkeypatch):
+def test_a_bare_buncha_ai_command_still_starts_the_server_with_the_same_settings(monkeypatch):
     """`CMD ["buncha-ai"]`, the entrypoint's `exec "$@"` and the compose healthcheck all depend on this."""
     started = _capture_uvicorn(monkeypatch)
     settings = get_settings()
