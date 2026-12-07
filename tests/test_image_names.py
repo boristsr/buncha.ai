@@ -159,9 +159,11 @@ def test_the_retired_image_name_remains_only_where_it_is_a_record():
 #
 # `llm_router` on its own is deliberately **not** a shape here. It is the stored engine-type value (#139)
 # naming an upstream engine that is itself a router — a fact about somebody else's software — and renaming
-# it was ruled out with the #586 literals. Likewise the lowercase `llm router` in `packages/router/`
-# `pyproject.toml`'s description and in the nested-router comments describes what this software does; #579's
-# ruling left functional wording alone, so a guard that matched it would be matching the wrong thing.
+# it was ruled out with the #586 literals, which named `EngineType.llm_router`'s stored value as a kept
+# historical artifact. Likewise the lowercase `llm router` in `packages/router/pyproject.toml`'s description
+# and in the nested-router comments describes what this software does: #574's spelling map changes "only the
+# noun that *names* the product" and tells the sweep not to rename descriptive prose, so a guard that matched
+# this would be matching the wrong thing.
 #
 # What is matched is each identifier the old product name produced. A shape with no entry below must be
 # absent from the tree: those are the ones #596 renamed, and the guard is what keeps them renamed. The
