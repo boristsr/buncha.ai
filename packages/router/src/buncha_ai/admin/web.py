@@ -180,6 +180,7 @@ from .server_authority import (
 )
 from .sharing import sharing_widen_check
 from .snippets import (
+    base_netloc,
     client_base_url,
     key_config_view,
     pinned_params,
@@ -3014,7 +3015,9 @@ async def keys_config(
     """Per-key ready-to-paste client configs for common tools (#123): OpenCode, Codex, Claude
     Code, Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only as
     ``$BUNCHA_AI_API_KEY`` — the secret was shown once at creation and is never re-read here.
-    ``?base_url=`` overrides the public base the snippets print; invalid values are ignored.
+    ``?base_url=`` overrides the public base the snippets print, within the limit #450 puts on it: the
+    host has to be the one this router would print anyway, and a refused value is named on the page
+    rather than quietly dropped.
     ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151).
     ``?model=`` picks which model the snippets bake, from the ids this key can address (#350);
     ``?include_models=1`` writes those ids into OpenCode's ``models`` block, which is the only way
@@ -3024,11 +3027,17 @@ async def keys_config(
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
+    own_base = client_base_url(get_settings(), request)
+    base_refusal: str | None = None
+    override: str | None = None
     try:
-        override = validated_base_override(base_url)
-    except ValueError:
-        override = None
-    base = override or client_base_url(get_settings(), request)
+        override = validated_base_override(base_url, allowed_netloc=base_netloc(own_base))
+    except ValueError as exc:
+        # Refused, and said: silently falling back left the operator reading snippets they believed
+        # were built from the host they typed (#450). The page keeps its other query params live by
+        # re-rendering here instead of redirecting.
+        override, base_refusal = None, str(exc)
+    base = override or own_base
     # The catalog is the key's, not the viewer's: these snippets are for a credential, and the ids
     # it can route are what eligibility resolves for it (#350).
     principal, catalog = await key_config_view(db, record)
@@ -3051,6 +3060,7 @@ async def keys_config(
         include_params=include_params,
         include_models=include_models,
         params_injected=bool(params),
+        base_refusal=base_refusal,
         tools=render_snippets(base, chosen, params, catalog if include_models else None),
     )
 

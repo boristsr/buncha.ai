@@ -582,10 +582,13 @@ def build_server(client: RouterClient) -> MCPServer:
 
         Four query knobs, sent to the route only when you name them:
 
-        * `base_url` replaces the base clients call `/v1` on. Without it the router uses its
-          `public_url` setting, then this request's own host, then a localhost fallback — which on a
-          remote deployment is a snippet that points at the wrong machine, so pass the URL your client
-          will actually reach. A value that is not an absolute http(s) URL is `422`, not used as typed.
+        * `base_url` replaces the base clients call `/v1` on, within the host pin #450 puts on it: the
+          host it names has to be the one this router would print anyway — its `public_url` setting,
+          then this request's own host, then a localhost fallback. Changing the scheme or the path is
+          accepted (that is a TLS-terminating proxy or a mounted subpath); naming a *different*
+          machine is `422`, because these snippets are pasted with a key in them and this route does
+          not vouch for a host it does not serve. Point clients elsewhere by setting `public_url`.
+          A value that is not an absolute http(s) URL is `422` as well, never used as typed.
         * `model` bakes a concrete `<server>/<model>` id in instead of the `MODEL_ID` placeholder.
         * `include_params` embeds that model's pinned generation defaults (#150) in the three renderings
           that carry per-model options: OpenCode's `models.<id>.options`, Codex's two keys it

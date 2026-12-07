@@ -1324,7 +1324,11 @@ answers `restore_skipped` — see §6a)
 - `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode (both its `provider` shape
   and OpenCode 2's `providers`/`package`/`settings` shape), Codex, Claude Code, Open WebUI and a
   generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
-  snippets reference the key only as `$BUNCHA_AI_API_KEY`, never the secret. `?include_params=1`
+  snippets reference the key only as `$BUNCHA_AI_API_KEY`, never the secret. `?base_url=` may name
+  only the host this router would print itself (`public_url`, else the request's host): a scheme or
+  path change is accepted, a different machine is `422`, because a snippet is pasted with a key in it
+  and this route does not vouch for a host it does not serve (#450) — the page equivalent shows the
+  refusal instead of falling back silently. `?include_params=1`
   (#151) also embeds the baked model's pinned generation params (#150 store) where the tool
   carries per-model options — OpenCode `models.<id>.options`, Codex `model_max_output_tokens` /
   `model_reasoning_effort` (other params as a comment, since unknown config.toml keys break

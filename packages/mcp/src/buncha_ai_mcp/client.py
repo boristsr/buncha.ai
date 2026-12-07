@@ -437,7 +437,9 @@ class RouterClient:
         The snippets refer to the key only through `BUNCHA_AI_API_KEY`, so this works long after the
         one-time reveal, and a revoked key still renders them with `revoked: true` while they will not
         authenticate. Query parameters are sent only when you name them: `base_url` overrides the base
-        clients call `/v1` on (a non-absolute or non-http(s) value is `422`, not used as typed),
+        clients call `/v1` on, within the host pin #450 puts on it — the host has to be this router's
+        own, so a scheme or path change is accepted and a different machine is `422` (a non-absolute or
+        non-http(s) value is `422` too, never used as typed),
         `model` bakes a concrete `<server>/<model>` id in place of the `MODEL_ID` placeholder,
         `include_params` embeds that model's pinned generation defaults in the renderings that carry
         per-model options (#150), and `include_models` writes every id this **key** can address into

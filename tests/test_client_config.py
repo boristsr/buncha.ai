@@ -25,6 +25,7 @@ from buncha_ai.admin.snippets import (
     PROVIDER_LABEL_BASE,
     PROVIDER_LABEL_MAX_LEN,
     ClientModel,
+    base_netloc,
     client_base_url,
     provider_label,
     render_snippets,
@@ -577,6 +578,9 @@ def test_base_url_derivation_and_override_validation():
     assert client_base_url(Settings(public_url="https://omni.example/")) == "https://omni.example"
     # …then the localhost fallback when neither setting nor request is available.
     assert client_base_url(Settings(public_url=None, port=8123)) == "http://localhost:8123"
+    # The host a base names is what an override has to match, and a port is part of that host.
+    assert base_netloc("https://omni.example") == "omni.example"
+    assert base_netloc("http://localhost:8123") == "localhost:8123"
 
     assert validated_base_override(None) is None
     assert validated_base_override("  https://x.example/ ") == "https://x.example"
@@ -586,6 +590,44 @@ def test_base_url_derivation_and_override_validation():
         except ValueError:
             continue
         raise AssertionError(f"expected ValueError for {bad!r}")
+
+
+def test_a_base_url_override_may_not_name_another_machine():
+    """#450: shape alone was not enough — the host an override names has to be this router's own.
+
+    The snippets are copy-pasted *with a key in them*, so an override naming any host turned a link
+    (``/keys/12?base_url=https://attacker.example``) into this router vouching for a snippet that
+    ships that key to the author of the link. What an operator legitimately needs — naming the scheme
+    and path clients should reach this host through, which a TLS-terminating proxy or a mounted
+    subpath does need — stays. Naming a different machine is refused, and the refusal says where that
+    belongs instead of leaving it as a query string.
+    """
+    own = "router.example"  # a netloc, which is what base_netloc answers and the routes pass
+
+    # Same host, different scheme or path: accepted.
+    assert validated_base_override("https://router.example/edge/", allowed_netloc=own) == \
+        "https://router.example/edge"
+    assert validated_base_override("http://router.example", allowed_netloc=own) == "http://router.example"
+    # Hosts compare case-insensitively; a port is part of the host, not a detail of it.
+    assert validated_base_override("https://ROUTER.example", allowed_netloc=own) == "https://ROUTER.example"
+    try:
+        validated_base_override("https://router.example:8443", allowed_netloc=own)
+        raise AssertionError("a different port is a different endpoint, not the same host")
+    except ValueError as exc:
+        assert "router.example" in str(exc)
+
+    for foreign in ("https://attacker.example", "https://router.example.evil.test",
+                    "https://evil.test/?u=https://router.example", "http://localhost:8123"):
+        try:
+            validated_base_override(foreign, allowed_netloc=own)
+        except ValueError as exc:
+            # The reason names the host it wants, so the operator can fix the value rather than guess.
+            assert own in str(exc) and "public_url" in str(exc)
+            continue
+        raise AssertionError(f"expected a refusal for the foreign host {foreign!r}")
+
+    # Pinned is what the routes pass; the shape-only rule is the unit's own no-context default.
+    assert validated_base_override("https://attacker.example") == "https://attacker.example"
 
 
 # --------------------------------------------------------------------------- REST endpoint
@@ -611,14 +653,28 @@ def test_snippets_rest_endpoint():
 
         over = c.get(
             snippet_url.format(id=fx["admin_key_id"]),
-            params={"base_url": "https://router.example.com/", "model": "cfgsrv-x/llama"},
+            params={"base_url": "https://testserver/edge/", "model": "cfgsrv-x/llama"},
         )
         assert over.status_code == 200
-        assert over.json()["base_url"] == "https://router.example.com"  # trailing slash normalized
+        assert over.json()["base_url"] == "https://testserver/edge"  # trailing slash normalized
         codex_snippet = ({t["id"]: t["snippet"] for t in over.json()["tools"]})["codex"]
-        assert 'base_url = "https://router.example.com/v1"' in codex_snippet
+        assert 'base_url = "https://testserver/edge/v1"' in codex_snippet
         assert 'model = "cfgsrv-x/llama"' in codex_snippet
         assert c.get(snippet_url.format(id=fx["admin_key_id"]), params={"base_url": "garbage"}).status_code == 422
+
+        # #450: an override naming somebody else's machine is refused rather than printed. The snippets
+        # carry a key, so this route may not vouch for a host it does not serve; the detail names the
+        # host it wants and the setting that is the right place to name another one.
+        foreign = c.get(snippet_url.format(id=fx["admin_key_id"]),
+                        params={"base_url": "https://attacker.example"})
+        assert foreign.status_code == 422
+        detail = foreign.json()["detail"]
+        assert "testserver" in detail and "public_url" in detail
+        # A *subdomain* of the printed host is a different host, and so is a lookalike that only
+        # starts with it; both read as the same machine to a person skimming the value.
+        for lookalike in ("https://testserver.evil.test", "https://evil.test/?b=http://testserver"):
+            late = c.get(snippet_url.format(id=fx["admin_key_id"]), params={"base_url": lookalike})
+            assert late.status_code == 422, f"{lookalike} is not this router's host"
 
         assert c.get(snippet_url.format(id=999999)).status_code == 404
         assert TestClient(app).get(snippet_url.format(id=fx["admin_key_id"])).status_code == 401
@@ -778,11 +834,21 @@ def test_key_config_page():
         keys_html = c.get("/keys").text
         assert f'href="/keys/{fx["user_key_id"]}/config">Config</a>' in keys_html
 
-        # ?base_url= rewrites the page; an invalid override falls back to the derived base.
-        over = c.get(f"/keys/{fx['user_key_id']}/config", params={"base_url": "https://alt.example"}).text
-        assert "https://alt.example/v1" in over
+        # ?base_url= rewrites the page within the host pin #450 puts on it, and a refused value is
+        # named on the page instead of vanishing: an operator must not read snippets they believe
+        # carry the host they typed.
+        over = c.get(f"/keys/{fx['user_key_id']}/config", params={"base_url": "https://testserver/edge"}).text
+        assert "https://testserver/edge/v1" in over
+        assert "Base URL override" in over  # the field itself is still there to edit
+
+        hijack = c.get(f"/keys/{fx['user_key_id']}/config", params={"base_url": "https://attacker.example"})
+        assert hijack.status_code == 200
+        assert "https://attacker.example/v1" not in hijack.text, "the refused host must not reach a snippet"
+        assert "attacker.example" in hijack.text  # named, so the reader sees what was refused and why
+        assert "http://testserver/v1" in hijack.text  # the base actually printed is this router's own
         fallback = c.get(f"/keys/{fx['user_key_id']}/config", params={"base_url": "not a url"}).text
         assert "http://testserver/v1" in fallback
+        assert "absolute http(s) URL" in fallback  # malformed is refused out loud too
 
         # A revoked key's page warns that its snippets will not authenticate.
         revoked_page = c.get(f"/keys/{fx['revoked_key_id']}/config").text
@@ -819,13 +885,15 @@ def test_key_config_page_params_toggle():
         assert "&#34;models&#34;" in injected  # OpenCode options block (autoescaped in the page)
         assert "and its pinned generation params" in injected  # intro states what happened
 
-        # The checkbox reflects the applied state, and the base_url override survives alongside it.
+        # The checkbox reflects the applied state, and the base_url override survives alongside it —
+        # within the host pin #450 puts on that override, so the override here names this router's own
+        # host with a path, not somebody else's host.
         checkbox = re.compile(r'name="include_params" value="1"\s+checked')
         assert not checkbox.search(plain)
         assert checkbox.search(injected)
         both = c.get(f"/keys/{fx['admin_key_id']}/config",
-                     params={"include_params": "1", "base_url": "https://alt.example"}).text
-        assert "https://alt.example/v1" in both and "model_max_output_tokens = 64" in both
+                     params={"include_params": "1", "base_url": "https://testserver/edge"}).text
+        assert "https://testserver/edge/v1" in both and "model_max_output_tokens = 64" in both
 
 
 # --------------------------------------------------------------------------- #350: the selector and the model list

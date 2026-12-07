@@ -19,7 +19,14 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import ClientKey, RequestLog, User, utcnow
 from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut, KeyUpdate
-from .snippets import client_base_url, key_config_view, pinned_params, render_snippets, validated_base_override
+from .snippets import (
+    base_netloc,
+    client_base_url,
+    key_config_view,
+    pinned_params,
+    render_snippets,
+    validated_base_override,
+)
 
 router = APIRouter(prefix="/admin/api/v1/keys", tags=["admin-keys"])
 
@@ -191,8 +198,10 @@ async def key_snippets(
     ``BUNCHA_AI_API_KEY`` — the secret was shown once at creation and is never re-read here, so a
     revoked key still renders its snippets (with ``revoked`` set) and they will not authenticate.
     ``?base_url=`` replaces the base clients call /v1 on; otherwise it is the ``public_url``
-    setting, this request's own host, or a localhost fallback, and a value that is not an absolute
-    http(s) URL is 422 rather than used as typed. ``?model=`` bakes a concrete ``server/model`` id
+    setting, this request's own host, or a localhost fallback. A value that is not an absolute
+    http(s) URL, or that names a host other than the one this router would print, is 422 rather than
+    used as typed: the snippets are copy-pasted with a key in them, so the router refuses to vouch for
+    somebody else's machine (#450). ``?model=`` bakes a concrete ``server/model`` id
     into the snippets — with no model the config prints the ``MODEL_ID`` placeholder.
     ``include_params`` additionally embeds that model's pinned generation params (#150) in the three
     renderings that carry per-model options: OpenCode's ``models.<id>.options``, Codex's two keys it
@@ -209,11 +218,12 @@ async def key_snippets(
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Key not found")
+    own_base = client_base_url(get_settings(), request)
     try:
-        override = validated_base_override(base_url)
+        override = validated_base_override(base_url, allowed_netloc=base_netloc(own_base))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    base = override or client_base_url(get_settings(), request)
+    base = override or own_base
     # Resolved from the key row, not the caller: a config describes the credential it is generated
     # for, so an admin browsing someone else's key sees what *that key* can route to (#350).
     principal, catalog = await key_config_view(db, record)

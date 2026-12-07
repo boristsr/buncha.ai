@@ -385,14 +385,38 @@ def client_base_url(settings: Settings, request: Request | None = None) -> str:
     return base.rstrip("/")
 
 
-def validated_base_override(raw: str | None) -> str | None:
-    """Normalize an optional ``?base_url=`` override: None when absent, ValueError if malformed."""
+def base_netloc(base: str) -> str:
+    """The host a base URL names: what a ``?base_url=`` override has to match (#450)."""
+    return urlparse(base).netloc
+
+
+def validated_base_override(raw: str | None, *, allowed_netloc: str | None = None) -> str | None:
+    """Normalize an optional ``?base_url=`` override: None when absent, ValueError if malformed.
+
+    ``allowed_netloc`` is this deployment's own host — what :func:`client_base_url` would have
+    printed — and #450 pins the override to it. Shape alone was not enough: with any absolute URL
+    accepted, a link like ``/keys/12?base_url=https://attacker.example`` showed a signed-in key owner
+    working sample code whose ``base_url`` named the link author's host, and copy-paste shipped the
+    key there. The markup is autoescaped, so the attack was never in the rendering; it is in what the
+    snippet says, and the thing vouching for it is this router's own origin.
+
+    Pinning the host keeps the part an operator actually needs — naming the scheme and path clients
+    should reach this same host through, which a TLS-terminating proxy or a mounted subpath does need —
+    and moves the part that was the hole to where it belongs: pointing clients at a *different*
+    machine is a ``public_url`` edit, a decision the account takes deliberately and not a query
+    string a stranger supplies.
+    """
     if raw is None or not raw.strip():
         return None
     cleaned = raw.strip().rstrip("/")
     parsed = urlparse(cleaned)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("base_url must be an absolute http(s) URL")
+    if allowed_netloc and parsed.netloc.casefold() != allowed_netloc.casefold():
+        raise ValueError(
+            f"base_url must name this router's own host ({allowed_netloc}); to print snippets for "
+            "another machine, set the public_url setting to it"
+        )
     return cleaned
 
 
