@@ -545,7 +545,7 @@ Coolify front it.
    Either way, first: add the registry under **Deploy → Private Container Registry** — username = the
    GitHub account that owns the package, password = a **classic** personal access token with the
    `read:packages` scope and nothing else — and name the image with an **explicit version tag**
-   (`ghcr.io/OWNER/ghcr.io/OWNER/buncha-ai:v0.2.0`) rather than `latest`, so a redeploy cannot silently change build —
+   (`ghcr.io/OWNER/buncha-ai:v0.2.0`) rather than `latest`, so a redeploy cannot silently change build —
    and name a tag the registry has, which §5 shows how to check.
    Pulling a private package with a token that cannot see it answers `unauthorized`, and since that happens
    before the container exists it surfaces as a deploy that never starts rather than as an application error.

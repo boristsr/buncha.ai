@@ -54,7 +54,7 @@ Paste the content of `deploy/compose.ghcr.yml`, and change two things:
 ```yaml
 services:
   router:
-    image: ghcr.io/OWNER/ghcr.io/OWNER/buncha-ai:v0.2.0
+    image: ghcr.io/OWNER/buncha-ai:v0.2.0
 ```
 
 * `OWNER` → the GitHub account that publishes the images.

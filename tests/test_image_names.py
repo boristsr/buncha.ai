@@ -238,3 +238,31 @@ def test_the_retired_product_name_survives_only_where_it_is_recorded():
         extra = {name: count for name, count in found.items() if name not in allowed}
         assert not missing, f"{shape}: recorded exception changed or vanished: {missing}"
         assert not extra, f"{shape}: the retired product name is back in live text: {extra}"
+
+
+# ------------------------------------- the references themselves are well-formed ---------
+
+REGISTRY_REF_RE = re.compile(r"ghcr\.io/\S+")
+
+
+def test_no_documented_image_reference_repeats_the_registry_host() -> None:
+    """A rename substitution that pasted a whole image name where only the package name belonged (#598).
+
+    "Change two things" in the Coolify guide and the pull sentence in the deployment guide both read
+    `ghcr.io/OWNER/ghcr.io/OWNER/buncha-ai:v0.2.0` after #582 renamed the package: the sweep replaced the
+    package name with the full reference, so the host and the owner appear twice. The guides disagree with
+    the file the Coolify walkthrough tells you to paste, which is correct — the failure is invisible until
+    somebody deploys it, and what they then see is `manifest unknown` on a package they can log in to, which
+    #594 shows reads as a permissions problem.
+
+    Malformed rather than retired: this is not the historical-name ledger above, so it has no allowlist. A
+    doubled host, an empty segment, or a leading slash is a broken reference wherever it appears.
+    """
+    bad = []
+    for path, text in tracked_texts():
+        for n, line in enumerate(text.splitlines(), 1):
+            for ref in REGISTRY_REF_RE.findall(line):
+                body = ref[len("ghcr.io/"):]
+                if "ghcr.io/" in body or body.startswith("/") or not body.split("/")[0]:
+                    bad.append(f"{path.relative_to(REPO)}:{n} {ref}")
+    assert bad == [], f"image references with a doubled or empty registry path: {bad}"
