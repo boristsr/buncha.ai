@@ -174,9 +174,7 @@ model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Be
 name = "Buncha.AI"
 base_url = "{base}/v1"
 env_key = "BUNCHA_AI_API_KEY"
-wire_api = "responses"  # router-native /v1/responses; use "chat" for older Codex
-
-codex""",
+wire_api = "responses"  # router-native /v1/responses; use "chat" for older Codex""",
     },
     {
         "id": "claude-code",
@@ -194,8 +192,7 @@ codex""",
 export ANTHROPIC_BASE_URL={base}
 export ANTHROPIC_API_KEY="$BUNCHA_AI_API_KEY"
 export ANTHROPIC_MODEL="{model}"
-export ANTHROPIC_SMALL_FAST_MODEL="{model}"  # or a profile-alias name for Claude Code's haiku-tier picks
-claude""",
+export ANTHROPIC_SMALL_FAST_MODEL="{model}"  # or a profile-alias name for Claude Code's haiku-tier picks""",
     },
     {
         "id": "openwebui",

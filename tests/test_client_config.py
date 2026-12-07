@@ -412,35 +412,36 @@ def _snippets(model: str = "cfgsrv-7/llama-3", provider: str | None = None) -> d
 
 
 def _codex_toml(snippet: str) -> dict:
-    """Parse the Codex snippet's TOML body.
+    """Parse the Codex snippet's TOML body exactly as pasted.
 
     The snippet starts with a shell `export` line and then the `~/.codex/config.toml` body, so the TOML
     part is everything after that first line — which is what `tomllib` is asked to read, comment lines and
-    all. A failure here is a snippet a user cannot paste, so letting `tomllib.loads` raise is the point.
-
-    The last line is dropped because of **#590**: the template closes with the tool id glued to its closing
-    delimiter, so the snippet ends with a bare `codex` that TOML rejects. That stray line is #580's scope no
-    more than the template typo is, so this strips it, and
-    `test_the_stray_tool_id_tail_is_still_there_for_590` keeps the strip honest and deletes itself when
-    #590 lands.
+    all. Nothing is stripped first: a snippet whose last line is not valid TOML is a config a user cannot
+    paste, so letting `tomllib.loads` raise on it is the point (#590 removed the stray `codex` line that
+    used to make this raise, and `test_no_snippet_ends_with_its_own_tool_id` is what keeps it from coming
+    back).
     """
     import tomllib
 
-    body = snippet.split("\n", 1)[1].rstrip("\n")
-    if body.split("\n")[-1].strip() == "codex":
-        body = "\n".join(body.split("\n")[:-1])
-    return tomllib.loads(body)
+    return tomllib.loads(snippet.split("\n", 1)[1].rstrip("\n"))
 
 
-def test_the_stray_tool_id_tail_is_still_there_for_590():
-    """Pins a defect #580 found but does not fix, so it cannot be silently carried forward.
+def test_no_snippet_ends_with_its_own_tool_id():
+    """The typo #590 fixed, guarded rather than re-asserted.
 
-    #590 removes the trailing `codex` / `claude` lines from the two templates. When it does, this test
-    fails and gets deleted — at which point `_codex_toml`'s strip becomes a no-op and should come out too.
+    Both templates closed their triple-quoted string with the tool id glued to the delimiter, which reads
+    as a stray `codex` / `claude` line: for Codex that is not a cosmetic problem, because a bare word is
+    not valid TOML and `~/.codex/config.toml` is rejected whole. The Codex block is parsed as TOML by
+    every other test here, so the real guard is that the tail is gone from every snippet, including the
+    shell-shaped ones where a stray line would be a stray command.
     """
-    by_id = _snippets()
-    assert by_id["codex"].rstrip("\n").split("\n")[-1] == "codex"
-    assert by_id["claude-code"].rstrip("\n").split("\n")[-1] == "claude"
+    for tool_id, snippet in _snippets().items():
+        tail = snippet.rstrip("\n").split("\n")[-1].strip()
+        assert tail not in (tool_id, tool_id.split("-")[0]), (
+            f"the {tool_id} snippet ends with {tail!r}: the tool id glued to the closing delimiter "
+            "lands in the file the user pastes"
+        )
+        assert tail, f"the {tool_id} snippet ends with a blank line"
 
 
 # #151: the pinned-params injection templates
