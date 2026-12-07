@@ -79,6 +79,7 @@ import json
 import os
 import statistics
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -468,7 +469,13 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
 
 
 async def _api_server_meta(base: str, token: str) -> dict[int, dict[str, Any]]:
-    """`single_model_mode` per server, for the model-thrash check's denominator."""
+    """`single_model_mode` and `residency_enabled` per server.
+
+    The first is the model-thrash check's denominator; the second is SPEC-H4's population (#541): the
+    rule is about the machine that **serves** being the machine that is asked, and the only place that
+    says which machines can be asked at all is the server's own residency checkbox. Reading it from the
+    ledger is not possible — a row records whether it was asked, not whether it could have been.
+    """
     import httpx
 
     async with httpx.AsyncClient(timeout=60.0) as client:
@@ -477,7 +484,8 @@ async def _api_server_meta(base: str, token: str) -> dict[int, dict[str, Any]]:
         r.raise_for_status()
         data = r.json()
     items = data if isinstance(data, list) else data.get("servers", [])
-    return {int(s["id"]): {"name": s.get("name"), "single_model_mode": bool(s.get("single_model_mode"))}
+    return {int(s["id"]): {"name": s.get("name"), "single_model_mode": bool(s.get("single_model_mode")),
+                           "residency_enabled": bool(s.get("residency_enabled"))}
             for s in items if s.get("id") is not None}
 
 
@@ -568,7 +576,8 @@ async def _db_server_meta(server_ids: Iterable[int]) -> dict[int, dict[str, Any]
         for sid in set(server_ids):
             row = (await session.exec(select(Server).where(Server.id == sid))).first()
             if row is not None:
-                out[sid] = {"name": row.name, "single_model_mode": bool(row.single_model_mode)}
+                out[sid] = {"name": row.name, "single_model_mode": bool(row.single_model_mode),
+                            "residency_enabled": bool(row.residency_enabled)}
     return out
 
 
@@ -1937,6 +1946,149 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     return [h1, h2, h3]
 
 
+# --------------------------------------------------------------------------- SPEC-H4
+def check_residency_asked(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
+    """SPEC-H4: the machine that serves is the machine the residency question is asked of (#541).
+
+    #531 made the acting gate ask twice — once of the machine the candidate walk queued against, once of
+    the machine SPEC-Q1's fleet award actually granted the slot from — and #532 put the two answers on
+    the row as `residency_asked_server_id` and `residency_reask_server_id`. Every other SPEC id is
+    checked both by a simulated-fleet test and by this script; SPEC-H4 had only the test, and #531 itself
+    was found by reading a ledger by hand. This is the read that stops the next regression in that path
+    needing the same discovery.
+
+    **What the columns mean, because the check is nothing but their arithmetic.** `_residency_hold_for`
+    writes an id wherever the gate **answered** about that machine, including the answers that owed no
+    wait — a continuation of the resident, a chain below the floor, the grace already spent. So both ids
+    NULL with no `residency_declined_by` means the gate never answered, which on a residency-enabled
+    machine that served the request is the rule's own contradiction. Three things stop that reading from
+    being the whole check, and each is counted rather than assumed away:
+
+    - **No conversation identity.** The gate's first guard is `conv is None`: with nothing to keep warm
+      there is no question to ask, and a router's own pre-warm turns (#334) land here by design.
+    - **The caller's hold ceiling, already spent.** #439's cap is per request, not per ask, so a moved
+      caller whose first ask consumed it is admitted by ruling and the second ask records nothing. This
+      is the population `moved_without_second_ask` counts, and it is reported as information beside the
+      re-ask count rather than as a gap — the ledger and the log line disagree in only one direction,
+      which is why it cannot be a verdict on its own.
+    - **A router older than #532,** where every row answers NULL for all three columns. That reads as an
+      unasked fleet when it is only an unread one, so the check reports `nodata` for it, and that branch
+      is asked before the gap: a build that writes none of the columns cannot be told apart from a fleet
+      that asked nothing.
+
+    A `gap` here means: this machine has residency switched on, served a request with a conversation
+    behind it, and the ledger says the gate never spoke about it. `docs/routing-spec.md` SPEC-H4's live
+    signal was "NULL `residency_wait_ms` on a row whose server is residency-enabled"; #541's own read of
+    2026-12-05 showed that crude form over-reports by roughly 1,889 times, because a gate that **was**
+    asked and declined also writes no wait.
+    """
+    res_ids = {sid for sid, m in meta.items() if m.get("residency_enabled")}
+    res_names = {sid: meta[sid].get("name") for sid in res_ids}
+
+    def consulted(row: Row) -> bool:
+        return (row.residency_wait_ms is not None or row.residency_declined_by is not None
+                or row.residency_asked_server_id is not None
+                or row.residency_reask_server_id is not None)
+
+    # The router's own housekeeping is not a request the gate could have been asked about, and it never
+    # carries a conversation id; it is named in `no_identity` rather than dropped, so a read that leans
+    # on this check can see how much of that bucket is pre-warm.
+    served_here = [r for r in rows if r.served and r.server_id in res_ids and not r.router_work]
+    held = [r for r in served_here if (r.residency_wait_ms or 0) > 0]
+    asked_no_hold = [r for r in served_here
+                     if not (r.residency_wait_ms or 0) > 0 and consulted(r)]
+    no_identity = [r for r in served_here if not r.conversation_id and not consulted(r)]
+    never_asked = [r for r in served_here if r.conversation_id and not consulted(r)]
+    reasked = [r for r in rows if r.residency_reask_server_id is not None]
+    # Served on a residency box, first ask about a different box, and no answer from the box that served:
+    # #531's original signature. Not a verdict — a caller whose ceiling the first ask consumed is ruled
+    # to be admitted without a second one, and the one hop with no ask left logs
+    # `fleet_award_residency_unasked` — but the count is what makes that explanation checkable.
+    moved_unreasked = [r for r in served_here
+                       if r.residency_asked_server_id is not None
+                       and r.residency_asked_server_id != r.server_id
+                       and r.residency_reask_server_id is None]
+    # Any residency answer anywhere in the window. None of them means the columns are not being written,
+    # which is a different finding from a fleet that never needed them.
+    any_answer = any(consulted(r) for r in rows)
+
+    metrics = {
+        "residency_enabled_machines": len(res_ids),
+        "residency_enabled_names": sorted(str(v) for v in res_names.values() if v),
+        "served_on_residency_machines": len(served_here),
+        "asked_and_held": len(held),
+        "asked_no_hold": len(asked_no_hold),
+        "never_asked": len(never_asked),
+        "never_asked_by_machine": dict(Counter(r.server_id for r in never_asked)),
+        "no_conversation_identity": len(no_identity),
+        "reask_rows": len(reasked),
+        "moved_without_second_ask": len(moved_unreasked),
+        "residency_columns_written_in_window": any_answer,
+        "hold_wait_ms_here": sum(r.residency_wait_ms or 0 for r in held),
+    }
+
+    if not res_ids:
+        verdict, summary = NODATA, ("no machine in the window has residency switched on, so the rule "
+                                    "nothing asks about cannot be measured — read the server list's "
+                                    "`residency_enabled` before reading this as compliance")
+    elif not served_here:
+        verdict, summary = NODATA, ("no traffic served on a residency-enabled machine in this window "
+                                    f"({len(res_ids)} machine(s) switched on: "
+                                    f"{', '.join(sorted(str(v) for v in res_names.values()) or ['none'])})")
+    elif not any_answer:
+        verdict, summary = NODATA, (f"{len(served_here)} row(s) served on the residency machine(s) and "
+                                    "not one of them carries a residency answer, an id or a decline "
+                                    "reason: this router predates #532's columns, so 'never asked' and "
+                                    "'the reader cannot see the ask' are the same word here")
+    elif never_asked:
+        verdict = GAP
+        machines = ", ".join(f"{sid} ({res_names.get(sid)})"
+                             for sid in sorted({r.server_id for r in never_asked}))
+        summary = (f"{len(never_asked)} of {len(served_here)} row(s) served on a residency-enabled "
+                   f"machine with a conversation behind them record no residency answer at all "
+                   f"(machines: {machines}) — the gate was never asked about the box that served")
+    else:
+        verdict = MATCH
+        summary = (f"all {len(served_here)} row(s) served on the residency machine(s) were consulted: "
+                   f"{len(held)} paid a hold, {len(asked_no_hold)} were asked and owed nothing, and "
+                   f"{len(reasked)} row(s) carry #531's second ask")
+
+    hints = []
+    if never_asked:
+        hints += [
+            "the ruled paths to an unasked serve are the one hop with no re-ask left (it logs "
+            "`fleet_award_residency_unasked`) and a planner exception, which records nothing — both "
+            "name themselves in the log, so reconcile the counts before treating this as a regression",
+            "a row with a NULL first id and a set re-ask id is not in this bucket: a first hop onto a "
+            "box with residency off is never asked, and its whole wait belongs to the re-ask box "
+            "(`_defended_by`)",
+        ]
+    if moved_unreasked:
+        hints.append(
+            f"{len(moved_unreasked)} row(s) were served on a residency box after an ask about another "
+            "box, with no answer recorded from the box that served — that is #531's signature, and the "
+            "ruled explanations are a caller whose `conv_residency_hold_cap_s` the first ask consumed "
+            "(#439's ceiling is per request, not per ask, so it is admitted without a second one) and "
+            "the one hop with no re-ask left, which logs `fleet_award_residency_unasked`")
+    if not never_asked and not moved_unreasked and served_here:
+        hints.append(
+            "the never-asked half being 0 is what `docs/routing-spec.md` SPEC-H4 asked to see; the "
+            "crude signal it named — NULL `residency_wait_ms` on a residency machine — counts "
+            f"{len(asked_no_hold)} rows here that were asked and owed nothing, which is #541's 1,889x "
+            "over-report on the same fleet")
+    hints.append("a non-admin token has `residency_asked_server_id` and `residency_reask_server_id` "
+                 "withheld (#206), which empties this check's evidence: read it with an admin token")
+
+    return Check(
+        spec="SPEC-H4", title="the machine that serves is the machine residency is asked of",
+        ruling="The residency gate is asked of the machine that will serve, including when SPEC-Q1's "
+               "fleet award moves the request to another one (#531; the record half #532).",
+        how="served rows on each machine with `residency_enabled`, split by whether the gate answered "
+            "at all, then reconciled with the rows carrying #531's second ask",
+        verdict=verdict, summary=summary, metrics=metrics, hints=hints,
+    )
+
+
 # --------------------------------------------------------------------------- SPEC-F1 / SPEC-F2
 def _pair_turns(rows: list[Row]) -> dict[tuple[int, str | None], list[Row]]:
     """Served turns grouped by the thing a slice is about: one machine, one model."""
@@ -2710,6 +2862,7 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                            lease_s=args.model_lease_s, release_s=args.model_lease_release_s),
         check_prefill_thrash(rows, cold_resume_ms=args.cold_resume_ms),
         *check_residency_rules(rows, args.knobs),
+        check_residency_asked(rows, meta),
         check_fairness(rows, meta, args.knobs, slice_replies=args.slice_replies,
                        slice_s=args.slice_seconds, floor_replies=args.slice_floor_replies),
         check_slice_boundary(rows, meta, args.knobs, slice_replies=args.slice_replies,

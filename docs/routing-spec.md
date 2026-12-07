@@ -556,12 +556,17 @@ boxes and records the shape #532 exists to count: the caller is held at the box 
 a slot elsewhere, and the row names both boxes so the wasted half is countable instead of invisible. All four are
 witnesses, not design reads: they prove the moved dispatch is asked and recorded, not what a hold moved twice is
 worth under real traffic.
-`scripts/queue_guard.py` carries no standalone SPEC-H4 check (#541), but SPEC-H1's metrics now do the counting:
+`scripts/queue_guard.py`'s **SPEC-H4** check (#541) counts the never-asked half directly: it takes the
+served rows on each machine whose `residency_enabled` is on and splits them by whether the gate answered
+at all — asked and held, asked and owed nothing, no conversation identity for the gate to ask about, and
+**never asked**, the only shape it calls a gap. The reading it exists to get right is the second of those:
+`residency_wait_ms` being NULL on a residency machine was the signal this entry first named, and on
+`router.example`'s 24 h read it matched 1,992 rows against 1 genuine breach, because a gate that was asked and
+declined writes no wait either. SPEC-H1's metrics carry the other half — the wasted wait — with
 `holds_served_a_different_machine`, `hold_wait_ms_on_a_machine_that_did_not_serve` and
-`holds_served_a_different_machine_named` hold a row when **neither** of its residency ids is the machine that
+`holds_served_a_different_machine_named`: they hold a row when **neither** of its residency ids is the machine that
 served — and a NULL first id is not a missing fact, because a hop onto a residency-off box is never asked at
-all, so such a row's whole wait belongs to its re-ask box. The live signal for the never-asked half stays
-`residency_wait_ms` being NULL on rows whose `server_id` is a residency-enabled machine. The measured cost of
+all, so such a row's whole wait belongs to its re-ask box. The measured cost of
 the half #531's correction cannot remove — a hold paid for a box the request never served — was 63 of 136 held
 rows and 3,209 s of 6,490 s of hold, 49 % of the window, on `router.example`'s 24 h read of 2026-12-05. Since #572 the
 movable part of that names itself on the row rather than by a join: `residency_declined_by` `award-elsewhere`
@@ -1177,9 +1182,9 @@ one the engine never taught the router about).
 
 **Coverage of the 30 rules.** Twenty-five ids have a design-corpus test (`SPEC-Q1`, `SPEC-Q3`, `SPEC-Q4`,
 `SPEC-P1`–`P3`, `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
-`SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); thirteen are read by a live guard check — the ids
+`SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); fourteen are read by a live guard check — the ids
 `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
-`SPEC-C1`, `SPEC-H1`–`H3`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and nine have both.
+`SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F3`, `SPEC-R1` and `SPEC-S1` — and ten have both.
 The five with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
 witness tests named in its entry — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design
 is met and whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that
