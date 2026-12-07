@@ -58,8 +58,12 @@ services:
 ```
 
 * `OWNER` → the GitHub account that publishes the images.
-* The tag → one the registry really has. Ask the registry rather than trusting the git tag, because the first
-  two releases published `v`-less (`0.1.0`, `0.1.1`) while the documents named `v0.1.0` (#423):
+* The tag → the one the registry actually has. A `v*` release publishes the same spelling as the git tag —
+  `v0.2.0`, `v0.2`, and `latest` — so the line above and the git tag match from `0.2.0` on. They did not match
+  before: the first two releases published without `v` (`0.1.0`, `0.1.1`) because the workflow asked for
+  `vX.Y.Z` with an attribute `type=semver` silently ignores (#423), and `0.1.1` was never published under
+  *this* package's name at all, because the rename created the package instead of moving it (#582). So ask the
+  registry instead of trusting either spelling:
 
   ```bash
   curl -s -H "Authorization: Bearer <classic read:packages token>" \

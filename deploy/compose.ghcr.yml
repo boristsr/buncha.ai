@@ -33,7 +33,9 @@ services:
     #
     # The spelling has to be one the registry actually has, which is what #423 is about: the workflow asked
     # for `vX.Y.Z` using an attribute `type=semver` ignores, so `v0.1.0` and `v0.1.1` published `0.1.0` and
-    # `0.1.1`.
+    # `0.1.1`. From the next release the two spellings are the same thing again: a `v*` tag publishes
+    # `vX.Y.Z`, `vX.Y` and `latest`, so the tag below is what the release tag is called. The `v`-less tags
+    # are history, not the pattern.
     #
     # This package also started **empty**: renaming the images with the product (#582) created it rather than
     # moving the old one, because GHCR has no rename operation. `0.1.1` was never published under this name, so
