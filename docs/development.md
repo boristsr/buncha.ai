@@ -755,7 +755,12 @@ this:
    (`… models …, yarrr` / `… models …, arrr` passes every per-line check and still prints `1 models`). A
    failure that survives the retries **leaves the entry as it was and is reported**, and the command
    exits non-zero: a locale missing one string is a smaller bug than a page with a re-worded
-   interpolation on it.
+   interpolation on it. The report names **what the model wrote** beside the reason — in the log
+   (`refused '<id>': <why>` then `wrote '<candidate>'`) and in the `--report` table's `refused_wrote`
+   / `refused_why` columns (#562). A reason that quotes a word — "the guide rules a different word:
+   均值 (say 平均)" — cannot be read without the answer it quotes, and #558's fix turned on whether the
+   model wrote 均值 or 平均值; reconstructing that cost a probe and four more model calls. An entry the
+   endpoint never answered (a 503, a timeout) is reported with no candidate rather than an invented one.
 6. **Cache** in `.cache/locale-author/<locale>.json`, keyed on (model, brief fingerprint, the version of
    the checks, English source) and saved after every batch, so an interrupted run resumes and a re-run
    pays only for what changed. A change to a brief reopens every entry by design — an answer obtained

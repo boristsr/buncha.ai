@@ -1236,6 +1236,21 @@ def translate_lines(
     return parse_answer(answer, len(lines))
 
 
+def _candidate(line: Line, answer: str) -> str:
+    """The text to *record* for one model answer (#562).
+
+    Restored where the restore is possible, because that is the string a person can read and compare
+    against the guide's ruling; the raw answer where it is not, because a line that came back without
+    its markers has no restored form and the raw text is the only honest record of what happened.
+    Recording the raw answer everywhere would bury every real refusal under `[[P0]]` markers, which is
+    the shape the 31 均值 refusals had to be reconstructed from by hand.
+    """
+    try:
+        return line.guarded.restore(_drop_legend(answer, line))
+    except ValueError:
+        return answer
+
+
 def author_lines(
     lines: Sequence[Line],
     *,
@@ -1246,17 +1261,22 @@ def author_lines(
     timeout: float,
     client: httpx.Client | None = None,
     attempts: int = ATTEMPTS,
-) -> tuple[list[str | None], list[tuple[str, ...]], int]:
+) -> tuple[list[str | None], list[tuple[str, ...]], list[str | None], int]:
     """Translate a batch and check every answer.
 
     Returns one entry per line — the translation, or None where nothing the model gave passed — the
-    reasons a line was refused, empty for the lines that passed, and the number of completions the
-    batch asked for. That third number is what the run reports as its cost: a batch that failed once
-    and settled on the retry is two calls, and a reader budgeting against a loaded endpoint has to see
-    the two, not the batch.
+    reasons a line was refused, empty for the lines that passed, **what the model wrote** for each line
+    that the checks saw (#562), and the number of completions the batch asked for. The third value is
+    what makes a refusal readable after the run: a reason alone cannot tell 均值 from 平均值, and
+    #558's fix turned on that difference. It is the *last* answer the line got, accepted or not — a
+    plural pair refused for its two forms is a refusal of both, and only the two texts together say why.
+    None where the endpoint never answered (a 503, a timeout): no text was written, so none is claimed.
+    That fourth number is what the run reports as its cost: a batch that failed once and settled on the
+    retry is two calls, and a reader budgeting against a loaded endpoint has to see the two, not the batch.
     """
     accepted: list[str | None] = [None] * len(lines)
     reasons: dict[int, tuple[str, ...]] = {}
+    tried: dict[int, str] = {}
     asked = 0
     for _attempt in range(attempts):
         pending = [index for index, text in enumerate(accepted) if text is None]
@@ -1281,15 +1301,21 @@ def author_lines(
             continue
         for index, line, answer in zip(pending, ask, answers, strict=True):
             verdict = validate(line, answer, brief)
+            # Recorded whether or not this answer passed: the last thing the model wrote is what a
+            # refusal has to quote, and a plural pair can be un-accepted after both forms passed.
+            tried[index] = _candidate(line, answer)
             if verdict.ok:
                 accepted[index] = line.guarded.restore(_drop_legend(answer, line))
             else:
                 reasons[index] = verdict.reasons
         _drop_mismatched_plurals(lines, accepted, reasons)
     # The reasons a line gathered on the way to being accepted are not a property of the result: a caller
-    # reading them would report a refusal for an entry that is in the catalog.
+    # reading them would report a refusal for an entry that is in the catalog. The text follows the same
+    # rule — a line that is in the catalog has nothing for a report to say about it.
     return (accepted,
             [reasons.get(index, ()) if accepted[index] is None else ()
+             for index in range(len(lines))],
+            [tried.get(index) if accepted[index] is None else None
              for index in range(len(lines))],
             asked)
 
@@ -1517,6 +1543,42 @@ def units_to_author(
     return units
 
 
+def _tsv(text: str) -> str:
+    """One field for the report table: no tab, no newline, so a row stays one row.
+
+    A model answer *can* come back over several lines — that is one of the shapes `parse_answer` has to
+    untangle — and a candidate is written into the table verbatim, so the field is flattened rather than
+    the row risked. The catalog is not affected: only the report table passes through here.
+    """
+    return " ".join(text.split())
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One entry a run refused: its id, why, and what the model actually wrote (#562).
+
+    The third field is the reason this ticket exists. A reason alone says "the guide rules a different
+    word for what this line says: 均值 (say 平均)" without saying whether the model wrote 均值 or wrote
+    平均值 and was caught by a substring — and #558's fix turned on that difference, so answering it took
+    a probe that spent model calls to reconstruct one string. Keeping the candidate costs nothing the
+    run did not already have in hand.
+
+    Empty ``tried`` is a real state, not a missing one: it means the endpoint never answered (a 503 from
+    a loaded router, a timeout), so there is no text to quote and none is invented.
+    """
+
+    msgid: str
+    reasons: tuple[str, ...]
+    tried: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        """The log line for this refusal: the id, the reasons, then each rejected candidate."""
+        head = f"  refused  {self.msgid[:70]!r}: {'; '.join(self.reasons)}"
+        if not self.tried:
+            return head + "\n         wrote  (nothing: the endpoint did not answer)"
+        return head + "\n" + "\n".join(f"         wrote  {one!r}" for one in self.tried)
+
+
 @dataclass
 class Report:
     """What one run did, and everything it refused."""
@@ -1531,7 +1593,7 @@ class Report:
     # translated count is not always the model doing more work.
     from_guide: int = 0
     translated: int = 0
-    refused: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
+    refused: list[Refusal] = field(default_factory=list)
     # Completions the run actually asked for, retries included, not the number of batches: a batch that
     # needed two goes is two calls to the endpoint, and that is the number a loaded fleet is measured on.
     calls: int = 0
@@ -1579,8 +1641,8 @@ class Report:
         print(f"        {self._clock()}")
         for english, translated in self.preview:
             print(f"     {english[:48]!r} → {translated[:90]!r}")
-        for key, reasons in self.refused:
-            print(f"  refused  {key[:70]!r}: {'; '.join(reasons)}", file=sys.stderr)
+        for refusal in self.refused:
+            print(refusal.describe(), file=sys.stderr)
 
 
 def _ruled_answer(
@@ -1684,10 +1746,10 @@ def author_catalog(
     if report_path is not None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_file = report_path.open("w", encoding="utf-8")
-        report_file.write("english\ttranslation\n")
+        report_file.write("english\ttranslation\trefused_wrote\trefused_why\n")
     try:
         for lines in pack(todo, count=batch, chars=chars):
-            accepted, reasons, asked = author_lines(
+            accepted, reasons, tried, asked = author_lines(
                 lines, brief=brief, base_url=base_url, api_key=api_key, model=model,
                 timeout=timeout, client=client,
             )
@@ -1696,7 +1758,14 @@ def author_catalog(
             for index, (line, text) in enumerate(zip(lines, accepted, strict=True)):
                 by_unit.setdefault(line.unit, []).append((index, line, text))
                 if report_file is not None:
-                    report_file.write(f"{line.raw}\t{text or ''}\n")
+                    # Four columns, because a run that only lists what it wrote cannot be read for what
+                    # it refused: the candidate and the reason are the two things that make a refusal
+                    # reviewable without spending model calls to reconstruct it (#562).
+                    report_file.write("\t".join((
+                        _tsv(line.raw), _tsv(text or ""),
+                        _tsv("" if text is not None else (tried[index] or "")),
+                        _tsv("" if text is not None else "; ".join(reasons[index])),
+                    )) + "\n")
             for key, triples in by_unit.items():
                 unit = unit_by_key[key]
                 forms = [text for _index, _line, text in triples]
@@ -1714,7 +1783,13 @@ def author_catalog(
                         if text is None
                         for reason in reasons[index]
                     )
-                    report.refused.append((key, why or ("no answer passed the checks",)))
+                    said = tuple(
+                        one
+                        for index, _line, text in triples
+                        if text is None
+                        for one in ((tried[index],) if tried[index] else ())
+                    )
+                    report.refused.append(Refusal(key, why or ("no answer passed the checks",), said))
             if report_file is not None:
                 report_file.flush()
             if write:
@@ -1826,7 +1901,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true",
                         help="translate and report, but write neither catalog nor cache")
     parser.add_argument("--report", default=None, metavar="PATH",
-                        help="also write an english/translation table here, for reading the run over")
+                        help="also write an english/translation/refused table here, for reading the run over")
     args = parser.parse_args(argv)
 
     api_key = args.api_key

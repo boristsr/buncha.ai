@@ -885,7 +885,7 @@ def test_a_batch_refused_on_the_first_ask_is_asked_again_with_the_reason():
         "1. Servers\n2. Keys",  # both came back as their own English
         "1. Ye Olde Servers\n2. Yer keys",
     ])
-    accepted, reasons, _asked = author.author_lines(
+    accepted, reasons, _tried, _asked = author.author_lines(
         _batch("Servers", "Keys"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
         model="gemma-test", timeout=5.0, client=endpoint,
     )
@@ -899,7 +899,7 @@ def test_a_batch_refused_on_the_first_ask_is_asked_again_with_the_reason():
 def test_the_retry_asks_only_for_the_lines_that_failed():
     """A batch of sixteen must not re-translate fifteen good lines because one came back wrong."""
     endpoint = _Endpoint(["1. Servers\n2. Yer keys", "1. Ye Olde Servers"])
-    accepted, _reasons, _asked = author.author_lines(
+    accepted, _reasons, _tried, _asked = author.author_lines(
         _batch("Servers", "Keys"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
         model="gemma-test", timeout=5.0, client=endpoint,
     )
@@ -913,7 +913,7 @@ def test_the_retry_asks_only_for_the_lines_that_failed():
 def test_a_line_that_fails_every_attempt_is_left_out_rather_than_written_anyway():
     """A refused entry costs a locale one blank string; a bad one costs a page."""
     endpoint = _Endpoint(["1. Servers"] * author.ATTEMPTS)
-    accepted, reasons, _asked = author.author_lines(
+    accepted, reasons, _tried, _asked = author.author_lines(
         _batch("Servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
         model="gemma-test", timeout=5.0, client=endpoint,
     )
@@ -932,7 +932,7 @@ def test_a_retry_asks_the_refused_line_again_at_a_warmer_sampler():
     refused = "1. Servers, arrr"
     settled = "1. Ye Olde Servers"
     endpoint = _Endpoint([refused, settled])
-    accepted, _reasons, asked = author.author_lines(
+    accepted, _reasons, _tried, asked = author.author_lines(
         _batch("Servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
         model="gemma-test", timeout=5.0, client=endpoint,
     )
@@ -945,12 +945,76 @@ def test_a_retry_asks_the_refused_line_again_at_a_warmer_sampler():
 def test_a_refusal_from_the_endpoint_is_retried_and_then_reported():
     """A 503 from a loaded router is an ordinary part of a run, not a crash and not a written entry."""
     endpoint = _Endpoint([_Response(503, text="queue_full") for _ in range(author.ATTEMPTS)])
-    accepted, reasons, _asked = author.author_lines(
+    accepted, reasons, _tried, _asked = author.author_lines(
         _batch("Servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
         model="gemma-test", timeout=5.0, client=endpoint,
     )
     assert accepted == [None]
     assert "503" in reasons[0][0]
+    assert _tried == [None], "the endpoint answered nothing, so there is no text to record for it"
+
+
+def test_a_refusal_records_the_text_the_model_actually_wrote():
+    """#562: a reason that quotes a word is unreadable without the answer it quotes.
+
+    The real case is `均值` against `平均值`: 31 refusals said "the guide rules a different word for what
+    this line says: 均值 (say 平均)", and only the candidate says whether the model wrote the ruled-out
+    word or was caught by a substring of it. That difference decided whether #558's fix belonged in
+    `scripts/locale/terminology.py` or in `docs/terminology.md`, and answering it cost a probe run
+    because nothing the original run produced carried the string.
+    """
+    endpoint = _Endpoint(["1. Servers"] * author.ATTEMPTS)
+    accepted, reasons, tried, _asked = author.author_lines(
+        _batch("Servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=endpoint,
+    )
+    assert accepted == [None] and reasons[0]
+    assert tried == ["Servers"], "the refusal has to carry the rejected answer itself"
+
+
+def test_a_plural_pair_refused_as_a_pair_records_both_forms():
+    """The two checks that need both forms at once refuse a *pair*, so both texts are the evidence.
+
+    The candidate is the last answer a line got, accepted or not: this pair passes every per-line check
+    and is un-accepted afterwards for the shape of the pair, which is the one way a refusal could end up
+    quoting nothing while the model wrote two things.
+    """
+    pair = _batch("%(count)s model here.", "%(count)s models here.")
+    identical = "1. [[P0]] hull in these waters\n2. [[P0]] hull in these waters"
+    endpoint = _Endpoint([identical] * author.ATTEMPTS)
+    accepted, reasons, tried, _asked = author.author_lines(
+        pair, brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        timeout=5.0, client=endpoint,
+    )
+    assert accepted[0] is None and accepted[1] is None
+    assert all(reasons[index] for index in (0, 1)), "both forms carry the reason the pair was refused"
+    assert tried == ["%(count)s hull in these waters", "%(count)s hull in these waters"], (
+        "a pair refused for being one sentence twice has to show the two halves"
+    )
+
+
+def test_a_recorded_candidate_carries_the_markers_back_as_text():
+    """The candidate is the restored string, not the marker-shaped answer the model was sent back.
+
+    Quoting `[[P0]] hulls` would make every real refusal unreadable, which is the shape the `zh-Hans`
+    refusals had to be reconstructed from. A line whose markers came back wrong has no restored form, and
+    there the raw answer is recorded instead: it is the only honest record of what happened.
+    """
+    endpoint = _Endpoint(["1. [[P0]] servers"] * author.ATTEMPTS)  # markers carried, wording is English
+    _accepted, reasons, tried, _asked = author.author_lines(
+        _batch("%(n)s servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=endpoint,
+    )
+    assert reasons[0] and _accepted == [None], "the answer is refused, so this is a refusal being recorded"
+    assert tried == ["%(n)s servers"], "the placeholder is back in the recorded text"
+
+    broken = _Endpoint(["1. the hulls in these waters"] * author.ATTEMPTS)  # the marker is gone
+    _accepted, reasons, tried, _asked = author.author_lines(
+        _batch("%(n)s servers"), brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x",
+        model="gemma-test", timeout=5.0, client=broken,
+    )
+    assert any("markers" in one for one in reasons[0])
+    assert tried == ["the hulls in these waters"], "no restore exists, so what was written is quoted"
 
 
 def test_a_plural_pair_whose_singular_wears_the_plural_english_word_is_asked_again():
@@ -968,7 +1032,7 @@ def test_a_plural_pair_whose_singular_wears_the_plural_english_word_is_asked_aga
     decorated = "1. [[P0]] models in these waters, matey\n2. [[P0]] hulls in these waters"
     proper = "1. [[P0]] hull in these waters\n2. [[P0]] hulls in these waters"
     endpoint = _Endpoint([decorated, proper])
-    accepted, reasons, _asked = author.author_lines(
+    accepted, reasons, _tried, _asked = author.author_lines(
         pair, brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
         timeout=5.0, client=endpoint,
     )
@@ -991,7 +1055,7 @@ def test_a_plural_pair_that_came_back_identical_is_asked_again():
     same = "1. [[P0]] model · [[P1]] plunder\n2. [[P0]] model · [[P1]] plunder"
     counted = "1. [[P0]] hull · [[P1]] plunder\n2. [[P0]] hulls · [[P1]] plunder"
     endpoint = _Endpoint([same, counted])
-    accepted, reasons, _asked = author.author_lines(
+    accepted, reasons, _tried, _asked = author.author_lines(
         pair, brief=PIRATE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
         timeout=5.0, client=endpoint,
     )
@@ -1346,13 +1410,63 @@ def test_a_run_that_refused_an_entry_leaves_it_untouched_and_says_so(locale_dir)
         batch=16, timeout=5.0, client=endpoint,
     )
     assert report.translated == 0
-    assert {key for key, _reasons in report.refused} == {"Servers", "Keys", "1 server"}
-    assert all(reasons for _key, reasons in report.refused), "a refusal has to say why"
+    assert {one.msgid for one in report.refused} == {"Servers", "Keys", "1 server"}
+    assert all(one.reasons for one in report.refused), "a refusal has to say why"
     strings = {msg.id: msg.string for msg in _catalog(i18n.PSEUDO_LOCALE) if msg.id}
     assert strings["Servers"] == ""
     assert not author.load_cache(i18n.PSEUDO_LOCALE, model="gemma-test", brief=PIRATE), (
         "a refused entry may not be cached, or the next run would skip it as done"
     )
+
+
+def test_a_refusal_in_the_log_quotes_the_answer_it_refused(locale_dir, capsys):
+    """The log line a run leaves behind has to be enough on its own, with no probe to reconstruct it."""
+    endpoint = _Endpoint([
+        "1. Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls",  # line 1 stays the English
+        "1. Servers",
+        "1. Servers",
+    ])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert len(report.refused) == 1 and report.refused[0].msgid == "Servers"
+    report.show()
+    err = capsys.readouterr().err
+    assert "refused  'Servers'" in err, err
+    assert "wrote  'Servers'" in err, "the reason was printed and the answer that caused it was not"
+
+
+def test_the_report_table_carries_the_refused_candidate_and_its_reason(locale_dir):
+    """`--report` is the file a run is read from, so the refusal has to be in it, not only in the log."""
+    out = locale_dir / "run.tsv"
+    endpoint = _Endpoint([
+        "1. Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls",  # "Servers" stays English
+        "1. Servers",
+        "1. Servers",
+    ])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint, report_path=out,
+    )
+    assert len(report.refused) == 1
+    rows = [one.split("\t") for one in out.read_text(encoding="utf-8").splitlines()]
+    assert rows[0] == ["english", "translation", "refused_wrote", "refused_why"]
+    refused = [row for row in rows[1:] if row[0] == "Servers"]
+    assert refused[0][1] == "", "nothing was written to the catalog for it"
+    assert refused[0][2] == "Servers", "the table names what the model wrote"
+    assert refused[0][3], "and why it was refused"
+    written = [row for row in rows[1:] if row[0] == "Keys"]
+    assert written[0][2] == "" and written[0][3] == "", (
+        "an entry that was accepted carries no refusal columns"
+    )
+
+
+def test_a_refusal_with_no_answer_says_that_instead_of_quoting_nothing(locale_dir):
+    """An endpoint that never answered has no text to quote, and the report says so out loud."""
+    refusal = author.Refusal("Servers", ("the endpoint refused: 503 queue_full",))
+    assert "(nothing: the endpoint did not answer)" in refusal.describe()
+    assert refusal.tried == (), "no candidate is invented for a line the model never wrote"
 
 
 def test_the_clock_line_reads_as_a_duration_and_a_rate():
