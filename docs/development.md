@@ -461,7 +461,8 @@ The shortest path, using **cached vs uncached input tokens (#66)** as the worked
    *implements or contradicts a ruled queueing behaviour* also moves its entry — status, `Today`, and
    what proves it — in [`docs/routing-spec.md`](docs/routing-spec.md), and, if the ruling itself changed,
    the wording in [`docs/routing-principles.md`](docs/routing-principles.md). Both entries carry the same
-   `SPEC-*` id as `tests/test_design_*.py`, `scripts/queue_guard.py` and the policy bullet in
+   `SPEC-*` id as `tests/test_design_*.py`, `scripts/queue_guard.py` (run it as
+   `python -m scripts.queue_guard` — the file form dies on import shadowing, #527) and the policy bullet in
    `docs/routing.md` §11. See the next subsection — the guards notice it when you forget.
 
 For a UI-only feature, the loop is usually: template (`templates/*.html`) → `static/style.css` or a

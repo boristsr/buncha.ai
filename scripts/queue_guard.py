@@ -15,6 +15,12 @@ Run it when you want a number, not on a schedule:
     python -m scripts.queue_guard --baseline out.json                       # what moved since then
     python -m scripts.queue_guard --strict                                  # exit 1 on any gap
 
+Always the module form. Running this file by path puts `scripts/` at the front of `sys.path`, where the
+message-catalog package `scripts/locale` (#353, #498) resolves as the standard library's `locale`; Python
+3.14 removed `locale.normalize`, which `argparse` reaches through `gettext` to build its help text, so the
+run dies on the first line of `main()` with a traceback that names argparse rather than the shadow (#527).
+`python -m scripts.locale` is how that package's own examples run, for the same reason.
+
 Fourteen checks, one per ruled behaviour, sharing their ids with the corpus and with
 `docs/routing-spec.md` so a ticket, a test and a live number all name the same thing:
 

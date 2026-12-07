@@ -918,3 +918,51 @@ def test_the_quick_and_long_sets_the_docs_promise_are_the_configured_ones() -> N
         f"only {len(tagged)} test files carry a `slow` mark — the long set has quietly emptied, "
         "and `-m \"not slow\"` is now the whole suite under a different name"
     )
+
+
+# --------------------------------------------------------------------------- script invocations (#527)
+
+# A document that spells an invocation as `python <path>/script.py` is telling the reader to run a
+# command that does not run. Python puts a script's own directory at the front of `sys.path`, so the
+# message-catalog package `scripts/locale` (#353, #498) resolves as the standard library's `locale`, and
+# on Python 3.14 `argparse` — reaching `locale.normalize` through `gettext` to build its help text —
+# dies on the first line of `main()` with a traceback naming argparse, not the shadow. Measured: #527.
+# `python -m scripts.<name>` puts the repository root on the path instead, and is what every script in
+# `scripts/` documents. The guard keeps the file form from creeping back into an example a reader pastes.
+PATH_FORM_INVOCATION = re.compile(
+    r"""(?:[A-Za-z0-9_./-]*/)?python[0-9.]*\s+(?:-\S+\s+)*scripts/[A-Za-z0-9_./-]+\.py"""
+)
+DOC_PAGES = sorted((REPO / "docs").glob("*.md")) + [AGENTS]
+
+
+def _path_form_invocations(text: str) -> list[str]:
+    """Lines where a document asks the reader to run a repo script by path."""
+    return [line.strip() for line in text.splitlines() if PATH_FORM_INVOCATION.search(line)]
+
+
+def test_no_document_asks_a_reader_to_run_a_repo_script_by_path() -> None:
+    """Every documented script invocation is the module form, which is the form that runs (#527)."""
+    offenders: dict[str, list[str]] = {}
+    for path in DOC_PAGES:
+        hits = _path_form_invocations(path.read_text(encoding="utf-8"))
+        if hits:
+            offenders[path.relative_to(REPO).as_posix()] = hits
+    assert offenders == {}, (
+        f"documents name a script invocation that cannot run: {offenders}"
+    )
+
+
+def test_the_path_form_guard_fails_on_a_quoted_path_invocation() -> None:
+    """The matcher is shown to fail on the form #527 found, so the guard above is not vacuous."""
+    doctored = (
+        "Read a window:\n\n"
+        "    .venv/bin/python scripts/queue_guard.py --base https://router --window 1h\n"
+    )
+    assert _path_form_invocations(doctored), (
+        "the matcher accepted `python scripts/queue_guard.py`, the exact form #527 measures as a crash"
+    )
+    # …and it stays quiet about the forms that do run, including one with a flag before the module name.
+    assert _path_form_invocations(
+        "    python -m scripts.queue_guard --window 1h\n"
+        "    uv run python -m scripts.thrash_report\n"
+    ) == []

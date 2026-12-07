@@ -2057,9 +2057,11 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   answers the ladder's question without naming anyone. Both tiers are `null` where nothing was
   recorded — a keyless caller (#208) or a row an older router wrote — never `low`, and
   `caller_is_owner` is `null` where no machine was resolved: a refusal has no machine to be owned by,
-  which is the same silence `server_id` keeps (#133). `scripts/queue_guard.py` reads these to measure
-  SPEC-P1's wait comparison and SPEC-F2's per-tier wait against a remote router; before #471 both
-  reported `nodata` unless the run had the router's own database directory.
+  which is the same silence `server_id` keeps (#133). `python -m scripts.queue_guard` reads these to
+  measure SPEC-P1's wait comparison and SPEC-F2's per-tier wait against a remote router — the module
+  form, because `python <path>/queue_guard.py` dies before its argument parser finishes: running the
+  file puts `scripts/` on the path, where `scripts/locale` shadows the standard library's `locale`
+  (#527). Before #471 both reported `nodata` unless the run had the router's own database directory.
   A route-gap row in `requests` also carries `gap_reason` (#234) — `never_tried`, `route_answered`
   (its last answer on that path was not a gap, so the route came and went), `forgotten_version` (a
   re-derived engine verdict reported a different engine family or version), `forgotten_refresh` (a forced
