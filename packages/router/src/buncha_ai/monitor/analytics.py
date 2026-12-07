@@ -157,6 +157,45 @@ MAX_PERIOD_HOURS = 24 * 30
 The ledger is read over a window, so an absolute period gets the same ceiling. Past it the web
 surface falls back to its window and says so, and the REST surface answers 422 (#351)."""
 
+WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
+"""The named rolling look-backs every windowed read accepts, in hours.
+
+Spelled once because three surfaces read the same parameter — the analytics API, the model catalog,
+and `python -m scripts.thrash_report` — and a reader moving between them should not have to learn
+that one of them accepts a value the others reject (#463)."""
+
+
+def parse_window_hours(value: str) -> int:
+    """How many hours a rolling `window` names, or a `ValueError` for a value that names none (#463).
+
+    Accepts the four named look-backs in `WINDOW_HOURS` and a bare number of hours between 1 and
+    `MAX_PERIOD_HOURS`; the bare number is what the API has always documented ("a number of hours").
+    Everything else — `2h`, `6h`, `25h`, `abc`, `0`, `1000` — raises, because the alternative is an
+    answer to a different question than the one asked. A silent fallback to 24 h is what cost the
+    #446 measurement a wrong conclusion: a block labelled 3 h carried the 24 h counts, 95 holds and
+    21 declines where the last 3 h held none, and only `window_start` betrayed it (#463 measured).
+
+    Same shape as `parse_period_bound` directly below: this module raises `ValueError` and each caller
+    decides whether that is a 422 (the REST surface), a CLI message, or a note on a page. Out-of-range
+    numbers raise rather than clamp, for the same reason — `window=1000` answering 720 h is the same
+    failure with the ceiling printed on the page.
+    """
+    text = (value or "").strip()
+    hours = WINDOW_HOURS.get(text.lower())
+    if hours is None:
+        try:
+            hours = int(text)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"unsupported window {value!r}: expected one of {'/'.join(WINDOW_HOURS)} "
+                f"or a number of hours from 1 to {MAX_PERIOD_HOURS}"
+            ) from None
+    if not 1 <= hours <= MAX_PERIOD_HOURS:
+        raise ValueError(
+            f"window {value!r} is out of range: from 1 hour to {MAX_PERIOD_HOURS} hours"
+        )
+    return hours
+
 
 def parse_period_bound(value: str) -> datetime:
     """One end of an absolute period (#351), as a UTC-aware instant.

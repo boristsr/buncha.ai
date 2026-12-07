@@ -33,17 +33,19 @@ from ..monitor import analytics, thrash
 
 router = APIRouter(prefix="/admin/api/v1/analytics", tags=["admin-analytics"])
 
-_WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
-
-
 def _since(window: str) -> datetime:
-    hours = _WINDOW_HOURS.get(window)
-    if hours is None:
-        try:
-            hours = int(window)
-        except (TypeError, ValueError):
-            hours = 24
-    hours = max(1, min(hours, 720))
+    """The instant a rolling `window` reaches back to, or a 422 naming the value that names none (#463).
+
+    The grammar lives in `analytics.parse_window_hours` so this route, the model catalog and
+    `python -m scripts.thrash_report` accept the same values. What used to happen here was a fallback:
+    a window the table did not list — `2h`, `6h`, `25h`, `abc` — answered 24 h, and only `window_start`
+    in the response said so. That is the failure mode #351 already forbids a few lines below for
+    `from`/`to`, and it cost the #446 measurement a wrong conclusion in kind, not just in magnitude.
+    """
+    try:
+        hours = analytics.parse_window_hours(window)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return utcnow() - timedelta(hours=hours)
 
 

@@ -33,25 +33,24 @@ from sqlmodel import select
 
 from buncha_ai.db import dispose_engine, get_session_factory
 from buncha_ai.models import Server, utcnow
-from buncha_ai.monitor import thrash
+from buncha_ai.monitor import analytics, thrash
 from buncha_ai.monitor.thrash import thrash_report
-
-_WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
 
 
 def _since(window: str) -> datetime:
-    """Same look-back grammar as the analytics API: named windows or raw hours, clamped.
+    """Same look-back grammar as the analytics API, and the same answer when the value names none.
 
-    Anchored on ``utcnow()`` because RequestLog stamps are naive UTC (#155) — a local-time
-    clock would shift the window by the machine's offset and silently drop recent traffic.
+    The grammar is one function (#463) so that a reader moving between this CLI and
+    ``GET /admin/api/v1/analytics/thrash`` is not learning that one accepts ``--window 6h`` and the
+    other answers 24 h for it. Anchored on ``utcnow()`` because RequestLog stamps are naive UTC
+    (#155) — a local-time clock would shift the window by the machine's offset and silently drop
+    recent traffic.
     """
-    hours = _WINDOW_HOURS.get(window)
-    if hours is None:
-        try:
-            hours = int(window)
-        except (TypeError, ValueError):
-            hours = 24
-    return utcnow() - timedelta(hours=max(1, min(hours, 720)))
+    try:
+        hours = analytics.parse_window_hours(window)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    return utcnow() - timedelta(hours=hours)
 
 
 async def _resolve_servers(names: list[str]) -> list[int]:

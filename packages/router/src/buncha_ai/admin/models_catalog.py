@@ -16,8 +16,6 @@ then apply, so an agent looking for a Messages-door model is not pointed at an O
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -25,7 +23,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_user
 from ..capabilities import parse_flags, parse_overlay, stored_capabilities
 from ..db import session_scope
-from ..models import Server, ServerModel, User, utcnow
+from ..models import Server, ServerModel, User
 from ..monitor import analytics
 from ..names import public_id
 from ..proxy.eligibility import model_is_available
@@ -33,22 +31,9 @@ from ..proxy.engines import CAP_KEYS
 from ..proxy.protocols import KNOWN_PROTOCOLS, parse_protocols
 from ..routing.metrics import metrics_registry
 from ..schemas.admin import ModelCatalogOut
+from .analytics import _since
 
 router = APIRouter(prefix="/admin/api/v1/model-catalog", tags=["admin-models"])
-
-_WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
-
-
-def _since(window: str) -> datetime:
-    hours = _WINDOW_HOURS.get(window)
-    if hours is None:
-        try:
-            hours = int(window)
-        except (TypeError, ValueError):
-            hours = 24
-    hours = max(1, min(hours, 720))
-    return utcnow() - timedelta(hours=hours)
-
 
 def _capabilities(sm: ServerModel) -> dict[str, bool]:
     """The engine-reported floor (#85). The overlay is reported separately, one field below, so a
@@ -107,7 +92,8 @@ def _searchable(caps: dict[str, bool], required: list[str]) -> bool:
 
 @router.get("", response_model=list[ModelCatalogOut])
 async def list_models(
-    window: str = Query("24h", description="Speed look-back: 1h/24h/7d/30d or a number of hours."),
+    window: str = Query("24h", description="Speed look-back: 1h/24h/7d/30d or a number of hours from "
+                                           "1 to 720. Anything else is a 422 naming the value (#463)."),
     capabilities: str | None = Query(
         None,
         description="Keep only rows whose effective view reports every listed capability as true "

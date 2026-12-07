@@ -98,7 +98,11 @@ from buncha_ai.models import KeyPriority, RequestLog, Server, Setting, User, utc
 from buncha_ai.routing.priority import ANONYMOUS_RANK, ladder_band, priority_rank
 
 # Named windows use the same grammar as the analytics API and `thrash_report`, so a reader who
-# switches between the two is not translating.
+# switches between the two is not translating — with one deliberate difference. `6h` is a fetch
+# convenience here, and this tool never sends `window=`: it slices its window into absolute
+# `from`/`to` requests under the route's 500-row cap. The API therefore rejects `window=6h` (#463:
+# it used to answer 24 h for it) while accepting it here. Harmonising the two would cost the 6 h read
+# for a spelling nobody can ask the router for.
 _WINDOWS = {"1h": 1, "6h": 6, "24h": 24, "7d": 168, "30d": 720}
 
 # The API route cuts at 500 rows and has no offset, so a long window is fetched as slices. A slice

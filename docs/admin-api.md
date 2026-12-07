@@ -2004,6 +2004,15 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   because its verdict is mined from conversation telemetry rather than counted over a period a caller
   names. `timeseries` additionally takes `bucket_hours` (`0` is the default): one bar per hour while a
   period is short enough for that, one bar per day past two days, so a week stays readable.
+- **`window=` is validated, not widened** (#463): the four named look-backs (`1h`, `24h`, `7d`, `30d`) and
+  a bare number of hours from 1 to 720 are accepted; anything else — `2h`, `6h`, `25h`, `abc`, `0`, `1000` —
+  answers **422 naming the value**, the same shape as a bad `from`/`to` pair above. It used to fall back to
+  24 h silently: `window=6h` answered a day and only `window_start` betrayed it, which is how a block
+  labelled 3 h came to carry the day's counts and a wrong conclusion during #446's measurement. The grammar
+  is one function (`analytics.parse_window_hours`, beside `parse_period_bound`), so the analytics routes,
+  the model catalog, and `python -m scripts.thrash_report --window` accept exactly the same values. The one
+  place that accepts `6h` is `scripts/queue_guard.py`, which never sends `window=`: it slices its window
+  into absolute `from`/`to` fetches under the route's 500-row cap.
 - **The Analytics and Requests pages take the same bounds, and answer a bad pair differently** (#351):
   a page cannot 422 at an operator, so a range it cannot honour falls back to the rolling window it
   offers as links **and says so** — a visible note names the value that was rejected, which is #229's
