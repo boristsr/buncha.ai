@@ -819,19 +819,25 @@ of the two attempts (`attempts += 1`), though nothing reached an engine, so a **
 the walk with the budget spent on machines that never saw a byte. The attempt clock is reset after the
 gate, so a load never inflates latency, EWMA metrics, or the instant-failure signature.
 
-**A caller that hangs up during that window is its own class (#361).** #322's attempt watch wraps the
+**A caller that hangs up during that window is its own class (#361, #404).** #322's attempt watch wraps the
 two awaits of the dispatched engine call, so the gate's wait has no watcher: on a 2-slot single-model host a
 request whose client gave up at 120 s ran the gate to 180 s and left a `502 warm_probe_failed` charged
 to a machine that had only been warming (`warm_gate_ms` 180 052, sixty seconds after nobody was
 listening). When the wait ends, the router reads the client's disconnect once and records
 `499 client_cancelled` for that attempt instead — keeping `server_id` and the real `warm_gate_ms`, the
-admission capacity the departed caller cost, and keeping it out of `_faults`. **That read covers one
-gate verdict, `probe_failed`**, which is the verdict #361's repro produced: the three other reasons the
-gate holds a candidate out reach the same `slot.release(); attempts += 1; continue` without looking at
-the client, so a caller that gave up during `loading_timeout` (up to 120 s of waiting) or `probe_busy`
-(45 s) still leaves a `503 model_warming` refusal row and no `499`. Logged as #404. **The wait itself is
-untouched**: it still runs to its own bound, because whether the gate should hand the slot back is #360,
-a steering question, and this change holds whichever way that answer goes.
+admission capacity the departed caller cost, and keeping it out of `_faults`. **That read follows the
+wait, not the verdict (#404)**: #361 shipped it inside the `probe_failed` branch, which is the verdict its
+repro produced, so the gate's other two long waits — `loading_timeout`, which polls out a load the engine
+said it was doing for up to `warm_wait_timeout_s` (120 s), and `probe_busy`, queued behind another model's
+probe for up to `warm_probe_wait_s` (45 s) — reached the same `slot.release(); attempts += 1; continue`
+without looking at the client and left a `503 model_warming` refusal with no machine named. `cooldown` is
+deliberately outside the set: it answers instantly from a remembered deadline, so it held nothing for
+nobody and there is no wait a caller could have abandoned. What the widening does **not** touch is the
+memory `loading_timeout` books on the way out — `warmth.record_load_failure` still runs inside `ensure_warm`
+whether or not the caller was there when the wait ended, and whether an abandoned wait should book that
+memory at all is #602. **The wait itself is untouched**: it still runs to its own bound, because whether
+the gate should hand the slot back is #360, a steering question, and this change holds whichever way that
+answer goes.
 
 **When nothing serves, the caller gets one honest refusal**, chosen in this order — each is a different
 promise, and the order is which promise is the truest:
@@ -1049,7 +1055,8 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
   `model_swap_cooldown`, `queue_full`, `queue_timeout`, `server_offline`, `sticky_target_unavailable`,
   `server_misconfigured`, `rate_limit_exceeded`, `response_too_large`, and realtime's
   `realtime_session_limit_exceeded` / `realtime_queue_full`.
-* **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt, #361 inside the warm gate's wait).
+* **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt, #361 inside the warm gate's wait,
+  #404 extended to every gate wait that spent wall time rather than only the failed probe).
 * **The router's own work**: `prewarm_load` (#334).
 
 Analytics reads those groups as three exclusions, each for a different reason:

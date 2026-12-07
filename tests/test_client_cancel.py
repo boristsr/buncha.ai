@@ -26,6 +26,14 @@ callers who had already timed out. So this file also covers:
 - the two switches being independent: with only the queued one off, a vanished waiter is still
   granted its slot and then abandoned a poll later.
 
+**#404** widens that attribution to the other two waits the gate spends — polling out a load the engine
+said it was doing (`loading_timeout`), and queueing behind another model's probe on the same machine
+(`probe_busy`) — because #361's read sat inside the `probe_failed` branch and the other verdicts reached
+the same `continue` without it. The rule the two tests share: the class follows **the wait**, not the
+verdict, and a verdict that spent no time at all (`cooldown`) gets no abandon row because nothing was
+abandoned. What widens the row does not widen the memory: `loading_timeout` still books #312's
+load-failure record, and whether an abandoned wait should book it is #602's question.
+
 **#361** covers the third phase, which neither switch watches: the warm-handoff gate's wait (#103)
 runs *after* the slot grant and *before* the engine call, so #322's poller is not running across it.
 A caller that hangs up during it leaves the row behind — and on 2026-11-05 `2080ti` that row was a
@@ -73,6 +81,7 @@ from buncha_ai.models import (
 from buncha_ai.monitor import analytics
 from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.routing import warmth
 from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.metrics import metrics_registry
 from buncha_ai.routing.scheduler import acquire_slot, scheduler_registry
@@ -251,6 +260,40 @@ def _make_never_engine(model: str, hits: dict[str, int]) -> FastAPI:
         body = await request.json()
         hits["asked"] += 1
         await asyncio.sleep(4.0)
+        return {
+            "id": "chatcmpl-1", "object": "chat.completion", "model": body.get("model"),
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    return app
+
+
+def _make_loading_engine(model: str, hits: dict[str, int]) -> FastAPI:
+    """An LM-Studio-like one-resident-model engine that reports `model` as **loading forever**.
+
+    #404's worse half: an engine that answers a cold model with "loading" and never finishes —
+    #312's own example is LM Studio. The gate reads that native state and polls it out to
+    `warm_wait_timeout_s` without ever probing, so this is a hold-out that touches no engine at all,
+    and the rich `state` object is what makes the fingerprinter classify the mock as LM Studio and
+    Tier 1 read it as native load state.
+    """
+    app = FastAPI(openapi_url=None)
+
+    @app.get("/v1/models")
+    async def _models():
+        return {"object": "list", "data": [{"id": model, "object": "model", "owned_by": "mock"}]}
+
+    @app.get("/api/v0/models")
+    async def _native_models():
+        return {"data": [{"id": model, "type": "llm", "state": "loading", "publisher": "mock",
+                          "max_context_length": 4096}]}
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        body = await request.json()
+        hits["asked"] += 1
         return {
             "id": "chatcmpl-1", "object": "chat.completion", "model": body.get("model"),
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
@@ -653,6 +696,66 @@ async def test_the_gate_row_is_not_governed_by_the_dispatch_switch():
     assert metrics_registry.peek(server_id) is None, (
         "the switch governs the watch, not the attribution: the machine is still not charged")
 
+
+# --------------------------------------------------------------------------- #404: the gate's other waits
+async def test_a_load_wait_the_caller_abandoned_is_the_caller():
+    """#404: #361's read sat inside the `probe_failed` branch, so the gate's longest wait — the one
+    that never touches an engine at all — kept blaming nobody.
+
+    An LM-Studio-like one-model engine that reports the model as `loading` and never finishes it
+    (#312's own example), on a `single_model_mode` server. The gate polls that state out to
+    `warm_wait_timeout_s` and holds the slot for the whole poll, so this is the hold-out with the
+    most wall time and the least engine contact: `hits` must stay 0. The caller hangs up inside the
+    poll. Before #404 the ledger held one row for it — a `503 model_warming` null-server refusal,
+    which tells the operator a model is warming when nothing reached an engine, and names no machine
+    for the slot that poll held. It must now read the caller's own class, on that machine, with the
+    poll's real duration kept, exactly as #361 made the probe verdict read.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"lt-{uid}"
+    hits: dict[str, int] = {"asked": 0}
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_loading_engine(model, hits), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        warmth.reset()
+        admin_id = await _seed_admin()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"lt-srv-{uid}",
+                                         max_concurrent=1, single_model_mode=True)
+        with _settings(warm_wait_timeout_s=1.5, warm_state_cache_s=0.3):
+            sock = _raw_queued_request(router_port, key, model)
+            await _wait_sched(server_id, lambda s: s.active == 1)
+            sock.close()  # the caller vanishes while the gate is polling a load that will not finish
+            await _wait_sched(server_id, lambda s: s.active == 0, max_wait_s=20.0)
+    finally:
+        await _shutdown(engine, router)
+
+    assert hits["asked"] == 0, f"a loading hold-out must not probe the engine: {hits}"
+    rows = await _log_rows(model)
+    assert sorted(_shape(rows)) == [
+        (499, CLIENT_CANCELLED, True), (503, "model_warming", False),
+    ], _shape(rows)
+    cancel = next(r for r in rows if r.status == 499)
+    assert cancel.server_id == server_id, "the machine whose slot the poll held is still named"
+    assert cancel.warm_gate_ms is not None and cancel.warm_gate_ms >= 1_000, (
+        f"the poll is what this caller paid for: {cancel.warm_gate_ms}")
+    assert cancel.latency_ms is not None and cancel.latency_ms >= 1_000, cancel.latency_ms
+    assert not [r for r in rows if r.error_class == "warm_probe_failed"], _shape(rows)
+    assert metrics_registry.peek(server_id) is None, (
+        "no engine was asked anything: no EWMA sample, no outcome, no demotion")
+    # What this ticket deliberately left alone: the wait still books #312's memory. Whether an
+    # abandoned wait should book it at all is #602's question, not this one's.
+    assert warmth.load_failure_retry_after(server_id, model) >= 1, (
+        "the load-failure memory is unchanged by the reclassification (#602 owns it)")
+
+
+# `probe_busy` is covered by the same branch, and it has no full-stack witness on purpose:
+# #180's own test (`tests/test_warm_guard.py::test_second_probe_queued_behind_the_gate_gives_up_as_
+# probe_busy`) records why — the pin-headroom rule (#122) queues a cold arrival behind a busy
+# single-model server *before* its probe can reach the engine gate, so at the HTTP layer the bounded
+# wait is not producible deterministically. Attempting it here produced two ordinary probes and two
+# `probe_failed` rows, which is that rule working, not this change failing.
 
 # --------------------------------------------------------------------------- queue mechanics
 async def test_cancelled_waiter_frees_depth_without_stranding_others():

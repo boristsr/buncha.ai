@@ -223,6 +223,14 @@ _COUNT_TOKENS = "/v1/messages/count_tokens"
 _WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/embeddings",
                               "/v1/messages", _COUNT_TOKENS})  # #192: the gate is warmth, not protocol
 
+# The gate verdicts that **spent wall time** holding the slot (#404). `ensure_warm` holds a candidate out
+# for four reasons, and three of them are waits the caller is sitting through: `probe_failed` spends up to
+# `warm_probe_timeout_s`, `loading_timeout` waits out `warm_wait_timeout_s` polling a load the engine said
+# it was doing, `probe_busy` waits out `warm_probe_wait_s` behind a mid-swap engine. `cooldown` is not a
+# wait — it answers instantly from a remembered deadline — so it is absent here: a verdict that held
+# nothing for nobody cannot be what a departed caller died of.
+_WARM_GATE_WAITS = frozenset({"probe_failed", "loading_timeout", "probe_busy"})
+
 # #231: LM Studio's Anthropic shim answers the count route with **HTTP 200 whose body is an error**
 # (`{"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`) — a route the
 # engine does not have, wearing a success status. `_UNSUPPORTED` cannot see that, so on this route
@@ -3517,7 +3525,25 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 warm_retry_after = max(
                     warm_retry_after, warmth.retry_after(ch.server.id, resolved, warm_reason)
                 )
-                if warm_reason == "probe_failed":
+                if warm_reason in _WARM_GATE_WAITS and await request.is_disconnected():
+                    # #404: #361's read sat inside the `probe_failed` branch, so the gate's two other
+                    # waits — `loading_timeout` (up to `warm_wait_timeout_s`) and `probe_busy` (up to
+                    # `warm_probe_wait_s`) — ended the same way #361's finding did: a caller that hung up
+                    # mid-wait left a `503 model_warming` null-server refusal behind, which tells the
+                    # operator a model is warming when nothing reached an engine, and names no machine
+                    # for the admission capacity that wait cost. The read is now on the **wait**, not on
+                    # the verdict: same class, same `server_id`, same real `warm_gate_ms`, same place out
+                    # of `_faults`. `cooldown` is excluded by `_WARM_GATE_WAITS` because it spent no time
+                    # at all, and there is nothing for a caller to have abandoned.
+                    #
+                    # What this does *not* change is the memory `loading_timeout` leaves behind:
+                    # `warmth.record_load_failure` still runs, inside `ensure_warm`, before the verdict
+                    # comes back, so the machine-and-model pair is still passed over for every other
+                    # caller for `warm_cooldown_s` even when the caller that waited is gone. Whether that
+                    # memory should be a different fact when the wait ended in a hang-up is a policy
+                    # question with more than one defensible answer, and it is #602's, not this commit's.
+                    _record_abandon(ctx, ch, resolved, start)
+                elif warm_reason == "probe_failed":
                     # The probe touched the engine and failed: record the attempt as it
                     # happened. Cooldown/timeout skips left no engine attempt at all — no
                     # attempt row either; the refusal the client gets instead gets the
