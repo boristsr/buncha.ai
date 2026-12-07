@@ -197,7 +197,11 @@ class ServerCreate(BaseModel):
     # status held degraded, health backoff growing); True is the explicit opt-in that makes the
     # nesting a deliberate, routed configuration instead (see ServerUpdate for the flip trigger).
     allow_nested_router: bool = False
-    # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
+    # The upstream engine's API key, encrypted at rest (§11). **Either connect mode** (#429): direct
+    # mode the router presents it to the engine, tunnel mode the router attaches it to the request and
+    # the agent relays it to the local engine, so the agent is never given the key and never stores it.
+    # Reading this as direct-only is what sends people to put the engine key in the agent's environment,
+    # which is the one thing a tunnel host is supposed to avoid.
     upstream_api_key: str | None = None
     # A human-readable label (#207): free text, never a slug, never unique, never an id. `name`
     # above stays the public-id prefix. Blank means no label.

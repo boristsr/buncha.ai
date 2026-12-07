@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -23,6 +24,7 @@ from buncha_ai.proxy.transport import build_client
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
+REPO = Path(__file__).resolve().parents[1]
 # An unused port: discovery probes it and fails fast, with no cross-talk to a real engine.
 DEAD_ENGINE = "http://127.0.0.1:59999"
 
@@ -201,3 +203,50 @@ def test_rotation_applies_without_agent_redeploy():
         c.patch(f"/admin/api/v1/servers/{sid}", json={"upstream_api_key": ""})
 
     assert _load_server(sid).engine_api_key_enc is None
+
+
+# --------------------------------------------------------------------------- documentation claim (#429)
+def test_a_tunnel_server_created_with_a_key_stores_and_attaches_it():
+    """The create path is not direct-mode-only, and that is the case the schema comment used to deny.
+
+    A tunnel server created through the REST API with `upstream_api_key` gets the key stored encrypted
+    and attached to the outbound request, exactly as a direct server does. The agent is still given
+    nothing: the command the operator is told to run never carries `ENGINE_API_KEY`.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        created = c.post(
+            "/admin/api/v1/servers",
+            json={"name": "keyed-tunnel-create", "connect_mode": "tunnel",
+                  "engine_url": DEAD_ENGINE, "upstream_api_key": "sk-tun-create"},
+        )
+        assert created.status_code == 201, created.text
+        body = created.json()
+        sid = body["id"]
+
+    server = _load_server(sid)
+    assert server.connect_mode is ConnectMode.tunnel
+    assert server.engine_api_key_enc and server.engine_api_key_enc != "sk-tun-create"  # encrypted at rest
+    assert _auth_header(server) == "Bearer sk-tun-create"
+    assert body.get("docker_command"), "a tunnel create must still show the command to run"
+    assert "ENGINE_API_KEY" not in body["docker_command"]
+
+
+def test_no_document_of_the_key_field_claims_it_is_direct_mode_only():
+    """#429: the field comment was the only text in the repo contradicting shipped behaviour, and it is
+    the text a client reads first. A tunnel host that believes it puts the engine key in the agent's
+    environment instead, which is the one thing that host exists to avoid.
+
+    Pinned against the two places a caller reads the field from: the schema source (the file
+    `/openapi.json` is generated from) and the admin guide's create table.
+    """
+    schema = (REPO / "packages/router/src/buncha_ai/schemas/admin.py").read_text(encoding="utf-8")
+    guide = (REPO / "docs/admin-api.md").read_text(encoding="utf-8")
+    decl = "    upstream_api_key: str | None = None"
+    at = schema.index(decl)
+    context = schema[max(0, at - 900):at]
+    assert "Either connect mode" in context, "the create comment does not name both connect modes"
+    assert "Direct mode only" not in context, "upstream_api_key is still documented as direct-only"
+    rows = [line for line in guide.splitlines() if line.startswith("| `upstream_api_key`")]
+    assert rows, "the admin guide no longer documents upstream_api_key on create"
+    assert all("Either connect mode" in line for line in rows), rows
