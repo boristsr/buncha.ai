@@ -1902,9 +1902,21 @@ async def _distribution(
     """Count, mean, max and exact quantiles of one millisecond column, all computed by SQLite.
 
     SQLite has no percentile function, so each quantile is read by `OFFSET` from the sorted column at
-    index `round(q * (n - 1))` — exact, not interpolated, and one bounded query each. Three quantiles
-    per column is the whole cost, and a digest never reads more than four columns, so the worst window
-    this function can be pointed at is a handful of index scans rather than the row walk #338 measured.
+    index `round(q * (n - 1))` — exact, not interpolated, and one bounded query each.
+
+    **The bounded read is not a cheap read (#415).** No millisecond column on `requestlog` is indexed —
+    the table has exactly three indexes, `(key_id, ts)`, `(server_id, ts)` and `(ts)` — so the planner
+    has nothing to satisfy `ORDER BY <column>` with and **sorts the whole filtered population to return
+    one row**. Measured on the live ledger (441,712 rows): one such read is 242 ms with no window or
+    scope filter at all, and `count(*)` over the same table is 3 ms, which is the comparison that says
+    the cost is the sort and not the scan. Three quantiles per column, over `queue_wait_ms` (all,
+    served-only, refused-only) and `warm_gate_ms`, is around a dozen full sorts of the window: the
+    digest's 24 h window answers in 0.07 s on a quiet day and its 30-day window in 8.9 s, and the cost
+    grows with **rows in the window**, which is what a storm day is made of (#338: 140,742 rows in an
+    hour). What *was* wrong here is the sentence that used to claim "a handful of index scans" — a claim
+    the schema cannot support, and the reason this function's cost was invisible to the next reader.
+    Which fix the sort gets — index the columns, estimate from `_histogram`'s buckets, or bound the
+    population — is #603's ruling; this comment only states what the code does today.
 
     `extra` narrows the population beyond the shared window and scope (served-only, refusal-only), and
     `rows` reports the population the figures were computed over, so a caller can tell a window in which

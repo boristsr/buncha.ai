@@ -455,6 +455,58 @@ def test_digest_separates_a_gate_that_ran_from_a_load_that_was_paid():
     assert "served" not in buckets["5-15s"]
 
 
+# --------------------------------------------------------------------------- what the quantiles cost
+def test_the_digest_quantiles_are_exact_because_they_sort_and_nothing_indexes_them():
+    """#415: the digest's percentile reads sort the window, and this is the tripwire on the wording
+    that used to claim otherwise.
+
+    `_distribution` reaches a percentile by `ORDER BY <column> LIMIT 1 OFFSET n*q` because SQLite has no
+    percentile function. Its docstring used to say the worst case is "a handful of index scans"; that was
+    measured against the live ledger and is false — `requestlog`'s only three indexes are on `ts`
+    (`(ts)`, `(key_id, ts)`, `(server_id, ts)`) and no millisecond column is indexed, so the planner
+    satisfies `ORDER BY queue_wait_ms` with a sort and returns one row from it. That is the mechanism
+    behind #415's 242 ms for a single percentile read and the digest's 8.95 s over a 30-day window,
+    against `count(*)` on the same table in 3 ms.
+
+    Both halves are asserted as *shape*, not duration: which columns are indexed, and what SQLite's own
+    query plan says it must do to order the result. A duration here would be a benchmark on shared
+    hardware and would fail for the wrong reason. If #603 rules for indexes on these columns, or for
+    estimating from `_histogram` instead, the plan assertion is what forces the docstring, this digest's
+    wording and #411's calibration input to move in the same commit as the ruling.
+    """
+    engine = get_engine()
+
+    async def _go() -> tuple[list[str], list[str]]:
+        async with engine.connect() as conn:
+            def _sync(sync_conn) -> tuple[list[str], list[str]]:
+                indexed = sorted(
+                    column for row in sync_conn.exec_driver_sql("PRAGMA index_list('requestlog')")
+                    for idx in sync_conn.exec_driver_sql(f"PRAGMA index_info('{row[1]}')")
+                    for column in [idx[2]]
+                )
+                plan = [
+                    row[3] for row in sync_conn.exec_driver_sql(
+                        "EXPLAIN QUERY PLAN SELECT queue_wait_ms FROM requestlog "
+                        "WHERE queue_wait_ms IS NOT NULL ORDER BY queue_wait_ms LIMIT 1 OFFSET 3"
+                    )
+                ]
+                return indexed, plan
+
+            return await conn.run_sync(_sync)
+
+    indexed, plan = asyncio.run(_go())
+
+    # Every index on the ledger's busiest table is a `ts` index. Nothing on `queue_wait_ms`,
+    # `warm_gate_ms` or `latency_ms` — which is why the sort below is not an accident of this dataset.
+    assert {"ts"} <= set(indexed)
+    for column in ("queue_wait_ms", "warm_gate_ms", "latency_ms"):
+        assert column not in indexed, f"#{column} gained an index: #603 was answered, update the wording"
+
+    # SQLite says so itself: the window is sorted to reach one row.
+    assert any("TEMP B-TREE FOR ORDER BY" in step for step in plan), plan
+    assert any("SCAN requestlog" in step for step in plan), plan
+
+
 # --------------------------------------------------------------------------- the shadows
 def test_digest_reports_what_a_shadow_actually_judged():
     """`evaluated` is the line that turns a zero verdict into a measurement (#66)."""
