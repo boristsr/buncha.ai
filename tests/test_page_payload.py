@@ -135,7 +135,16 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 244 * KB,  # #446 raised this line 243 → 244 KB, for copy rather than for a control.
+    "/settings": 245 * KB,  # #407 raised this line 244 → 245 KB, for copy again rather than for a control.
+    # `model_swap_cooldown_max_swaps` gained the sentence that says what its off value does — 332 characters
+    # in `settings_catalog.SETTING_MEANINGS`, which renders once per knob as the field's tooltip and lands as
+    # 631 bytes on the page: 250,487 against the 244 KB ceiling of 249,856 this line carried, so #407 left
+    # the page failing its own guard. The off value and the sentence explaining it are what that ticket asked
+    # for; only the ceiling had not been read. 245 KB = 250,880 is the nearest ceiling above what this tree
+    # measures, with 393 bytes of headroom — still the tightest line here, which remains its own signal that
+    # the residency and warm-guard cards carry a lot of prose per knob. Nothing was shortened to fit.
+    #
+    # #446 raised this line 243 → 244 KB, for copy rather than for a control.
     # Nothing new is switchable here: #446 rules contention to *end* a residency claim, and the four
     # meaning lines that explain the ruling are what the page now carries — `conv_residency_window_s`
     # saying the window is what an **uncontested** owner keeps, `conv_residency_slice_floor_replies`
