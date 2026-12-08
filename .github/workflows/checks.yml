@@ -1,0 +1,84 @@
+# Run the three cheap gates on every push to a branch that ships (#599).
+#
+# Why a workflow at all: `make lint`, `make typecheck` and `make tycheck` existed only on a developer
+# machine, so a change ruff would have caught reached `devnext` silently. #422 is the cost measured — four
+# dead `# type: ignore` comments accumulated precisely because nothing read them, each hiding a real
+# annotation lie.
+#
+# Why **here**, on the GitHub mirror, and not in Gitea Actions: GitHub is where CI for this repository
+# demonstrably runs — `images.yml` is the thing that produced the image the live instance is deployed from.
+# The Gitea primary reports no workflow and no run for this repository, and nothing readable through its
+# Actions API says whether the instance has a runner at all, so a workflow written for Gitea today would be
+# a file that never executes. That is #599's open half, not this file's.
+#
+# The consequence of the mirror, stated because it is silent: this run happens when the ref reaches
+# **GitHub**. `git push origin devnext` alone reaches Gitea only, so a gate here is a gate on what the
+# mirror carries — which is also what publishes images. `make mirror` is what moves the ref.
+
+name: checks
+
+on:
+  push:
+    branches:
+      # The same branch families `images.yml` publishes: a branch that ships is a branch worth gating.
+      # GitHub evaluates this from the file on the ref that was pushed, so a run always uses that branch's
+      # own copy.
+      - "devnext"
+      - "dev-prevstable"
+  workflow_dispatch:
+
+# No `pull_request` trigger, deliberately. `images.yml` states the property it wants preserved — a fork's
+# pull request runs nothing here, so the grant in that file is unreachable from outside the repository — and
+# adding a PR trigger to *any* workflow in the repo changes what GitHub's "allow all actions" setting means
+# for the whole repository. That is a decision to make once, with the whole picture, not as a side effect of
+# adding a lint job. Until it is taken, this gates pushes.
+
+# `contents: read` and nothing else: no `packages: write`, no secrets, no artifact uploads. A gate that
+# holds a credential is a gate someone has to audit; this one cannot reach one.
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  # A later push to the same branch supersedes an in-flight gate. For a publish run this would be wrong
+  # (`images.yml` sets `cancel-in-progress: false`), for a check it is the cheap and correct choice.
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The lockfile is the pin (#599's recommendation, and the reason no version number appears in this
+      # file). `--frozen` refuses to re-resolve: a new ruff or mypy rule reaches CI only through a commit
+      # that updates `uv.lock`, which is a change someone made on purpose. A CI job that resolved fresh
+      # would start failing on an upstream release for reasons nothing in this repo chose — and a gate that
+      # fails for reasons nobody chose is a gate that gets switched off.
+      - name: Install the locked toolchain
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-caching: true
+
+      # The Makefile targets, not re-typed commands: the file and the local gate cannot drift, and a flag
+      # added to `make lint` is the same flag CI runs the next time.
+      #
+      # `if: always()` on the two gates after the first so one run reports all three. A failing step still
+      # fails the job — that is what makes it a gate — but a commit carrying both a lint problem and a
+      # typing problem gets both named instead of the first one only.
+      - name: Ruff (# make lint)
+        if: always() && !cancelled()
+        run: make lint
+
+      - name: mypy (# make typecheck)
+        if: always() && !cancelled()
+        run: make typecheck
+
+      - name: ty (# make tycheck)
+        if: always() && !cancelled()
+        run: make tycheck
+
+      # The suite is not here, and that is a cost decision rather than an oversight: `make test-quick` is
+      # 2,429 tests in ~7 minutes on this machine, and part of that is housekeeping (#354's unmarked slow
+      # tests are still in the quick set). The three gates above are seconds each. Whether the suite belongs
+      # in CI, and in which host, stays on #599.
