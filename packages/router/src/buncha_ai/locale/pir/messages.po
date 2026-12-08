@@ -8,12 +8,11 @@
 # a person wrote
 # by hand, because the author refused it nine times, carries a comment saying
 # so.
-#, fuzzy
 msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-09 09:22+1100\n"
+"POT-Creation-Date: 2026-12-09 09:29+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -4369,7 +4368,7 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:53
 msgid "Hopped past"
-msgstr ""
+msgstr "Skips passed"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:55
 msgid ""
@@ -4377,6 +4376,9 @@ msgid ""
 "walked past to the one that served it. The wait shown above is the wait at "
 "the server that answered, so what the hop cost is not on this row."
 msgstr ""
+"Hulls that turned the request away 'cause their decks were full o' bilge, "
+"then let it sail on to the one that served it. The wait shown above be the "
+"wait at the hull that answered, so the cost o' the skip ain't on this row."
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:60
 #: packages/router/src/buncha_ai/templates/requests.html:75
