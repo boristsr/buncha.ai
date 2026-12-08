@@ -48,6 +48,14 @@
         </td>
       </tr>
     {% endif %}
+    {% if row.queue_full_skipped_ids %}
+      <tr>
+        <th>{% trans %}Hopped past{% endtrans %}</th>
+        <td><code>{{ row.queue_full_skipped_ids }}</code>
+          <div class="hint">{% trans trimmed %}Servers this request was refused at because their queue was full, and then walked past to the one that served it. The wait shown above is the wait at the server that answered, so what the hop cost is not on this row.{% endtrans %}</div>
+        </td>
+      </tr>
+    {% endif %}
     <tr>
       <th>{% trans %}Client IP{% endtrans %}</th>
       <td><code>{{ row.client_ip or '—' }}</code></td>

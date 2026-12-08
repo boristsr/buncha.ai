@@ -2140,6 +2140,15 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   predates #341 — never an empty string (#66). Because a refusal carries no `server_id`, it never
   appears in a server-scoped listing, so this note cannot reach a viewer who does not administer the
   fleet. The Requests page shows it beside the refusal class.
+  A **served** row carries `queue_full_skipped_ids` instead (#609): the `server_id`s this request's
+  candidate walk was refused at with `queue_full` and then walked past under #314, in the same order the
+  note uses and bounded the same way. It is what makes the hop countable — how often it saves a request,
+  and which machines callers are being refused at while the fleet serves them elsewhere — and it is written
+  on dispatch rows only, because an out-of-queue refusal already names the same machines inside its
+  `admission_note`. Null means nothing was hopped past, or the row predates #609 (#66). Masked on another
+  account's row like `flip_pinned_server_id` (#206): the machines it names are not that row's server. What
+  it cannot say travels with it: `queue_wait_ms` on the same row is the wait at the machine that **took**
+  the request, so the failed admission at the other one has no price on the row.
   Keyless traffic (#208) is a third kind, not a masked one: `anonymous: true`, `masked: false`,
   `user_id`/`key_id` null and `account_count`/`key_count` `0`. An owner must see it — it ran on
   their engine — and a masked row would claim an account exists when no credential was presented.

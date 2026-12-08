@@ -227,11 +227,36 @@ async def test_a_full_queue_hops_and_the_second_candidate_serves_the_caller() ->
                 f"read server_id={victim.server_id!r}"
             )
 
+            # #609's record half: the row the hop produced names the machine it hopped past. Before this
+            # column the two assertions below were the only way to tell this row apart from a request that
+            # was never tried at `full-first`, which is why the rig needed the engine's own log at all.
+            assert hop_row.queue_full_skipped_ids == str(first), (
+                "a served row is now the record of its own hop: it must name `full-first`, the machine "
+                f"that refused it, and not the one that answered; read "
+                f"queue_full_skipped_ids={hop_row.queue_full_skipped_ids!r} against "
+                f"server_id={hop_row.server_id!r}"
+            )
+            assert first != hop_row.server_id, (
+                "the machine hopped past cannot be the machine that served — #314 walks past the "
+                f"candidate it refused; read {hop_row.server_id!r}"
+            )
+            quiet = [r for r in await fleet.rows()
+                     if r.status < 400 and r.id != hop_row.id and r.queue_full_skipped_ids]
+            assert not quiet, (
+                "every other served row in this run reached its engine without being refused at a full "
+                f"queue first, so the column must stay NULL on them rather than reporting a hop that "
+                f"did not happen (#66); read {[(r.id, r.queue_full_skipped_ids) for r in quiet]}"
+            )
+            assert control.queue_full_skipped_ids is None, (
+                "the out-of-queue refusal already names its full machine in #341's note, and the hop "
+                "column is written on dispatch rows only, so one admission is not counted twice; read "
+                f"{control.queue_full_skipped_ids!r}"
+            )
+
             asked_first = {e["chain"] for e in fleet.engine("full-first").asked_on(CHAT)}
             assert "ask" not in asked_first, (
-                "nothing was spent at the box that refused — the engine's own log is the only place "
-                f"that can be shown, since a served row names no skipped machine; `full-first` was "
-                f"asked {sorted(asked_first)}"
+                "nothing was spent at the box that refused: the engine's own log is the independent "
+                f"witness of that, against the ledger's; `full-first` was asked {sorted(asked_first)}"
             )
 
     await _go()

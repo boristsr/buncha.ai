@@ -86,6 +86,7 @@ import asyncio
 import itertools
 import json
 import os
+import re
 import statistics
 from bisect import bisect_left
 from collections import Counter
@@ -214,6 +215,13 @@ class Row:
     queue_displacements: int | None = None
     queue_times_displaced: int | None = None
     queue_pushed_by_rank: int | None = None
+    # #609: #314's hop, on the row the hop produced — the `server_id`s this request's candidate walk was
+    # refused at with `queue_full` and then walked past, as a bounded space-separated list. Read with the
+    # same defaults as the optional columns above: a router older than #609 answers None, which means "this
+    # build recorded nothing", not "no request hopped". Before this column the hop was the only routing
+    # decision of its size the ledger could not count: the request a hop saved wrote a row identical to one
+    # that never tried the full machine.
+    queue_full_skipped_ids: str | None = None
     # #446: what bounded a residency hold, and how many others were standing for the same pair. Read
     # with defaults like the optional columns above — a router older than #446 answers None, which means
     # "this build recorded nothing", not "nothing bounded it". `residency_wait_bound` is what turns a
@@ -369,6 +377,9 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 queue_displacements=log.queue_displacements,
                 queue_times_displaced=log.queue_times_displaced,
                 queue_pushed_by_rank=log.queue_pushed_by_rank,
+                # #609: the machines a hop walked past. The ledger is again the only reader that sees
+                # them on a served row — the listing view masks them on another account's row (#206).
+                queue_full_skipped_ids=log.queue_full_skipped_ids,
                 # The router's own housekeeping is not traffic: a pre-warm load would otherwise look
                 # like a caller that paid a load and waited for nothing.
                 router_work=log.error_class == "prewarm_load",
@@ -476,6 +487,11 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     queue_displacements=item.get("queue_displacements"),
                     queue_times_displaced=item.get("queue_times_displaced"),
                     queue_pushed_by_rank=item.get("queue_pushed_by_rank"),
+                    # #609: #314's hop. The API masks this on another account's row (the machines named
+                    # are not that row's server), so a guard run as a grantee sees the hops on its own
+                    # rows only — which is why the hop count is read from the ledger path when the guard
+                    # can reach it.
+                    queue_full_skipped_ids=item.get("queue_full_skipped_ids"),
                     # #610's three, read like the rest: a missing key means "this build, or this engine,
                     # reported nothing", which `_work_reading` says plainly instead of counting the
                     # machine's work as zero.
@@ -1165,6 +1181,166 @@ def check_displacement(rows: list[Row], knobs: dict[str, Any]) -> Check:
                "a pushed waiter's patience clock is not restarted, so many pushes on one caller ends "
                "in `queue_timeout`: that is the bound working, not a gap"
                if max_pushes > 1 else "no caller was pushed more than once in this window"],
+    )
+
+
+# #609's truncation tail, as `proxy/admission.AdmissionTrace.ids_for` writes it: `(+4 more)`. Read as a
+# pattern rather than by splitting on spaces, because the tail is two tokens and a reader that walked the
+# list piece-by-piece would report the word `more)` as an unreadable server id.
+_HOP_TAIL_RE = re.compile(r"\(\+(\d+)\s+more\)")
+
+
+def _hop_ids(value: str | None) -> tuple[list[int], int] | None:
+    """Parse #609's `server_id` list into ids, plus how many the bound truncated away.
+
+    ``None`` when the column says nothing at all — which is the column's own "no hop happened, or a
+    router that did not record one" (#66), not an empty list. A leftover piece that is not an id is
+    reported as such by the caller rather than dropped: an id this script cannot read is a gap in the
+    record, not noise.
+    """
+    if not value:
+        return None
+    dropped = sum(int(m) for m in _HOP_TAIL_RE.findall(value))
+    ids: list[int] = []
+    for piece in _HOP_TAIL_RE.sub(" ", value).split():
+        if piece.isdigit():
+            ids.append(int(piece))
+        else:
+            return ([], -1)  # unparseable: the caller reports it as a gap
+    return (ids, dropped)
+
+
+def check_queue_full_hops(rows: list[Row]) -> Check:
+    """SPEC-Q2's fall-through (#314): a request a hop saved, and the machine it hopped past (#609).
+
+    #314 rules that a full queue is a hop rather than an answer, and #341 gave the *refusal* its note. The
+    request the hop **saved** recorded nothing: `proxy/router.py` read `queue_full_skipped` only on the
+    terminal path, and a served row carries no admission note, so its row was identical to one that never
+    tried the full machine. #609 added `requestlog.queue_full_skipped_ids`, and this is the read that
+    column exists for — the hop rate, and which machines callers are being refused at while the fleet
+    serves them elsewhere.
+
+    Three readings, and the first two are not the same fact: a window with no `queue_full` anywhere had a
+    fleet that never filled; a window whose refusals name `queue_full` while no served row does is a router
+    that predates #609, or a fleet whose every hop ended in *every* candidate being full. The column's
+    presence on at least one row is what separates them, so the refusals' own notes are read alongside it.
+
+    What this cannot measure is stated rather than guessed at: `queue_wait_ms` on a hop row is the wait at
+    the machine that **took** the request, so the failed admission at the other machine has no price on the
+    row. Whether a hop costs the caller anything is #609's open half, and no reading here pretends to know.
+    """
+    served = [r for r in rows if r.status < 400 and r.server_id is not None]
+    hop_rows = [r for r in served if r.queue_full_skipped_ids]
+    malformed = [r for r in hop_rows if _hop_ids(r.queue_full_skipped_ids) is None
+                 or _hop_ids(r.queue_full_skipped_ids)[1] < 0]
+    named: dict[int, int] = {}
+    truncations = 0
+    self_named: list[Row] = []
+    for r in hop_rows:
+        parsed = _hop_ids(r.queue_full_skipped_ids)
+        if parsed is None or parsed[1] < 0:
+            continue
+        ids, dropped = parsed
+        truncations += dropped
+        for sid in ids:
+            named[sid] = named.get(sid, 0) + 1
+            if sid == r.server_id:
+                self_named.append(r)
+    all_full = [r for r in rows
+                if r.error_class == "queue_full" and r.admission_note
+                and "queue_full" in r.admission_note]
+    total_hops = sum(named.values()) + truncations
+
+    if malformed:
+        return Check(
+            spec="SPEC-Q2", title="the hop past a full queue is countable",
+            ruling="a `queue_full` at one candidate is a hop to the next, not an answer; the request it "
+                   "saved names the machine it skipped (#314, recorded by #609).",
+            how="parsing `requestlog.queue_full_skipped_ids` on every served row in the window",
+            verdict=GAP,
+            summary=(f"{len(malformed)} served row(s) carry a `queue_full_skipped_ids` value this guard "
+                     "cannot read as `server_id`s — the record itself is broken, so no hop figure below "
+                     "is trustworthy"),
+            metrics={"malformed_rows": len(malformed),
+                     "samples": [{"id": r.id, "value": r.queue_full_skipped_ids}
+                                 for r in malformed[:3]]},
+            hints=["the column is written by `proxy/admission.AdmissionTrace.ids_for`; a value that is "
+                   "neither ids nor the `(+N more)` tail is a bug in the writer, not in this reader"],
+        )
+
+    metrics = {
+        "served_rows": len(served),
+        "hop_rows": len(hop_rows),
+        "hops_total": total_hops,
+        "hops_truncated": truncations,
+        "all_full_refusals": len(all_full),
+        "hop_rate_pct": round(100 * len(hop_rows) / len(served), 2) if served else 0.0,
+        "skipped_by_machine": [{"server_id": sid, "hops": n}
+                               for sid, n in sorted(named.items(), key=lambda kv: (-kv[1], kv[0]))][:10],
+    }
+    ruling = ("a `queue_full` at one candidate is a hop to the next, not an answer; the request it saved "
+              "names the machine it skipped (#314, recorded by #609).")
+    if self_named:
+        return Check(
+            spec="SPEC-Q2", title="the hop past a full queue is countable",
+            ruling=ruling,
+            how="the ids on each hop row, compared with that row's own `server_id`",
+            verdict=GAP,
+            summary=(f"{len(self_named)} row(s) name a machine as hopped past that is also the machine "
+                     "that served them — #314 walks *past* the candidate it refused, so a row cannot "
+                     "honestly say both"),
+            metrics=metrics,
+            hints=[f"read row {r.id}: server_id={r.server_id} skipped={r.queue_full_skipped_ids}"
+                   for r in self_named[:3]],
+        )
+    if not hop_rows and not all_full:
+        return Check(
+            spec="SPEC-Q2", title="the hop past a full queue is countable",
+            ruling=ruling,
+            how="served rows carrying `queue_full_skipped_ids`, and refusal notes naming `queue_full`",
+            verdict=NODATA,
+            summary=("no served row in this window hopped, and no refusal was caused by a full queue "
+                     "either: this fleet never answered `queue_full`, so #314's hop had nothing to do"),
+            metrics=metrics,
+            hints=["a `scripts/loadtest stress` run with `--concurrency` above the fleet's summed "
+                   "`max_concurrent` is what makes a fleet answer at a full queue",
+                   "a router older than #609 writes no such column, so this is also what an older build "
+                   "looks like — read `GET /admin/api/v1/version` (#605) before believing either reading"],
+        )
+    if not hop_rows:
+        return Check(
+            spec="SPEC-Q2", title="the hop past a full queue is countable",
+            ruling=ruling,
+            how="served rows carrying `queue_full_skipped_ids`, and refusal notes naming `queue_full`",
+            verdict=NODATA,
+            summary=(f"{len(all_full)} refusal(s) name a full queue in their admission note, and no "
+                     "served row in this window carries a hop — every full queue this window met ended "
+                     "with every candidate full, or the router predates #609's column"),
+            metrics=metrics,
+            hints=["a refusal whose note names `queue_full` is #314 running out of candidates, which is "
+                   "the same mechanism this column counts on the rows that survived it",
+                   "the two readings are separable only from the build, which `GET /admin/api/v1/version` "
+                   "does not yet identify (#605)"],
+        )
+    busiest = max(named.values()) if named else 0
+    return Check(
+        spec="SPEC-Q2", title="the hop past a full queue is countable",
+        ruling=ruling,
+        how=f"{len(hop_rows)} of {len(served)} served row(s) name a machine they were refused at and "
+            "walked past; the ids are grouped per machine and compared with each row's own `server_id`",
+        verdict=MATCH,
+        summary=(f"{total_hops} hop(s) across {len(hop_rows)} served row(s) — "
+                 f"{metrics['hop_rate_pct']} % of served traffic was refused at one machine and admitted "
+                 f"by another; {len(all_full)} refusal(s) ended with every candidate full"),
+        metrics=metrics,
+        hints=[f"the machine callers are refused at most often is server {max(named, key=lambda s: named[s])} "
+               f"({busiest} hop(s)) — that machine's capacity, not its health, is what the fleet is routing "
+               "around" if named else "no machine named",
+               "a hop row's `queue_wait_ms` is the wait at the machine that **took** the request: what a "
+               "hop costs the caller is still unmeasured (#609)",
+               (f"{truncations} hop(s) were beyond the column's `(+N more)` bound — the machines behind "
+                "them are named only in the router's log line" if truncations else
+                "no hop list in this window hit the column's bound")],
     )
 
 
@@ -3136,6 +3312,7 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
         check_priority_holds(rows, args.knobs),
         check_refusals(rows),
         check_displacement(rows, args.knobs),
+        check_queue_full_hops(rows),
         check_score_persistence(rows, gap_s=args.restart_gap_s, boots=boots),
     ]
     wanted = {s.upper() for s in args.spec} if args.spec else None

@@ -83,6 +83,12 @@ def _rank(reason: str) -> int:
 # stated in the string rather than silently cut, so a reader knows the list went on.
 MAX_NOTE_CHARS = 240
 
+# #609's bound, on the machine-only view (`ids_for`): a hop list is a ledger column, not prose, so it is
+# sized to what a row can carry — server ids are short integers, and a hop past more machines than this
+# says the fleet is far larger than the column needs to name for the question "which machines" to be
+# answerable. Truncation is stated the same way the note states it.
+MAX_ID_LIST_CHARS = 64
+
 
 @dataclass
 class AdmissionTrace:
@@ -126,6 +132,39 @@ class AdmissionTrace:
         check. A code that carried evidence in parentheses reports the code, because which rules
         fired is the question; the note itself keeps the evidence."""
         return sorted({reason.split("(", 1)[0] for _sid, reason in self.entries}, key=_rank)
+
+    def ids_for(self, reason: str) -> str | None:
+        """The ids ruled out for one reason code, in the order `render` puts them, or ``None``.
+
+        #609: the machine-only view of one exclusion, for a column that records a fact a whole-note
+        string would over-describe. #314's hop is the case — `queue_full` exclusions on a row that was
+        then **served** have no refusal to belong to, so the note is not written there, and what the
+        row needs is the list of machines the walk walked past.
+
+        Same render order as the note (reason rank, then id ascending) so one admission writes one
+        string and the Analytics group-by collapses repeated admissions the same way #341's note does.
+        Bounded at `MAX_ID_LIST_CHARS`, with the remainder stated as `(+N more)` rather than silently
+        cut. ``None`` when nothing was excluded for that reason: #66's absent-is-not-a-value, and the
+        difference between "no hop happened" and "a hop past zero machines", which is not a fact.
+        """
+        wanted = [sid for sid, code in sorted(self.entries, key=lambda p: (_rank(p[1]), p[0]))
+                  if code.split("(", 1)[0] == reason]
+        if not wanted:
+            return None
+        parts: list[str] = []
+        for sid in wanted:
+            piece = str(sid)
+            rest = len(wanted) - len(parts) - 1
+            candidate = " ".join([*parts, piece]) + (f" (+{rest} more)" if rest else "")
+            if parts and len(candidate) > MAX_ID_LIST_CHARS:
+                break
+            parts.append(piece)
+        dropped = len(wanted) - len(parts)
+        text = " ".join(parts)
+        if dropped:
+            suffix = f" (+{dropped} more)"
+            text = text[: max(0, MAX_ID_LIST_CHARS - len(suffix))] + suffix
+        return text[:MAX_ID_LIST_CHARS]
 
     def render(self) -> str | None:
         """`server_id:reason` pairs, ordered, or ``None`` when nothing was excluded (#66).

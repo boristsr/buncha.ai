@@ -1016,6 +1016,28 @@ class RequestLog(SQLModel, table=True):
     queue_displacements: int | None = None
     queue_times_displaced: int | None = None
     queue_pushed_by_rank: int | None = None
+    # #314's hop, on the row the hop produced (#609). A full queue is a hop, not an answer: the walk moves
+    # to the next candidate having spent nothing at the box that refused — no slot, no wait — and the
+    # request is usually served there. Until this column the *saved* request was indistinguishable from one
+    # that never tried the full machine: `queue_full_skipped` was read only on the terminal path, to build
+    # the `503` that says every candidate was full, and `admission_note` is NULL here because a served row
+    # has no refusal to explain. That is why #587's hop witness had to prove the hop from the refusing
+    # engine's own log plus a control ask that could not hop (#609 filed it from that rig).
+    #
+    # The value is the `server_id`s this request's walk was refused at with `queue_full` and then walked
+    # past, space-separated in the order #341's note renders them, so one admission writes one string and
+    # the population groups. Its presence answers "how often does the hop save a request"; its contents
+    # answer "which machines are callers being refused at" — the two questions an operator could not ask,
+    # and the reason `scripts/queue_guard.py` had no hop rate to report. NULL means no hop happened, or a
+    # router that did not record one (#66: the two are not separable from the row, and neither is a value
+    # to invent). Ids, never names, with the same masking as `flip_pinned_server_id`: a machine another
+    # account may not see is not this row's to name (#206), and it stays a bare id with no foreign key
+    # because the row outlives the machine.
+    #
+    # What it cannot say, stated here so nobody reads more out of it: `queue_wait_ms` on the same row is
+    # the wait at the machine that **took** the request, so the failed admission at the machine it skipped
+    # has no price on this row. Whether a hop costs the caller anything is still unmeasured.
+    queue_full_skipped_ids: str | None = Field(default=None, max_length=64)
 
 
 class ServerMetrics(SQLModel, table=True):

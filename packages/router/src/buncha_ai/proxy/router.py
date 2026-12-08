@@ -853,6 +853,11 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # pushed back twice by upper-tier traffic. NULL on every request that never reached the depth
         # bound, which is the common case and not a zero (#66).
         **_displacement_fields(ctx.queue_displacement),
+        # #609: #314's hop, named. The machines this request's walk was refused at with `queue_full` and
+        # then walked past. Before this column the request a hop *saved* wrote a row identical to one that
+        # never tried the full machine, because `queue_full_skipped` was read only on the terminal path and
+        # a served row carries no #341 note to hold the fact. NULL when nothing was hopped past (#66).
+        "queue_full_skipped_ids": _hop_ids_of(ctx.trace),
         # #446 (SPEC-H1): what bounded a residency hold, and how many others were standing for the same
         # pair when it was decided. These two are what make a long hold a reading instead of an alarm —
         # `residency_wait_ms` alone cannot tell "the owner's slice was still running" from "nothing
@@ -975,6 +980,18 @@ def _admission_note_of(trace: AdmissionTrace | None) -> str | None:
     which is a different fact from an empty string (#66's absent-is-not-a-value rule).
     """
     return trace.render() if trace is not None else None
+
+
+def _hop_ids_of(trace: AdmissionTrace | None) -> str | None:
+    """#314's hop, on the row the hop produced (#609): the ids of the machines walked past.
+
+    Read from the same trace #341 renders, filtered to `queue_full`, so the ledger's two records of one
+    exclusion cannot disagree about which machines they name. It is written on the rows a dispatch
+    produced — the served row the hop saved, and any engine-attempt row after it — and not on the
+    out-of-queue refusals, where the note already carries the same ids beside their reason: writing them
+    twice would let one admission be counted twice.
+    """
+    return trace.ids_for(QUEUE_FULL) if trace is not None else None
 
 
 def _displacement_fields(displacement: QueueDisplacement | None) -> dict[str, object]:

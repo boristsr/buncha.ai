@@ -2767,6 +2767,13 @@ def _request_row(
         # only ever on a null-server row — a refusal never appears in a server-scoped listing, so
         # a foreign owner cannot read another fleet's exclusion list. Null on a served row.
         "admission_note": log.admission_note,
+        # #609: #314's hop on the row the hop produced — the machines this request's walk was refused at
+        # with `queue_full` and then walked past, which is what a served row could never say before this
+        # column (#341's note belongs to refusals only). Masked like `flip_pinned_server_id` and
+        # `chain_rehome_server_id` (#206): the machines named here are not this row's server, so on a
+        # foreign row they are somebody else's fleet. Null where nothing was hopped past, and on every
+        # row written before #609 (#66: the two are not separable from the row).
+        "queue_full_skipped_ids": None if pinned_masked else log.queue_full_skipped_ids,
         # #352: the displacement shadow's verdict for this attempt, the machine its pin pointed
         # at, and what rebuilding its prompt there would cost. The verdict and its price are
         # facts about the router's own decision, like `error_class`, so they survive masking;
