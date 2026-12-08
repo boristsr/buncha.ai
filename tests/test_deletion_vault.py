@@ -720,4 +720,4 @@ def test_the_revision_chain_stays_linear():
     """
     from buncha_ai.schema_gate import head_revision
 
-    assert head_revision() == "c9d5e7b1a3f6"  # #532
+    assert head_revision() == "fb3c8d2a6e41"  # #609

@@ -216,7 +216,14 @@ MODEL_PROVENANCE_REVISION = "e5b7d3a9c4f2"
 # maintain (#206).
 RESIDENCY_ASKED_REVISION = "c9d5e7b1a3f6"
 RESIDENCY_ASKED_REVISION_FILE = "c9d5e7b1a3f6_residency_asked_server_columns.py"
-HEAD_REVISION = RESIDENCY_ASKED_REVISION
+# #609's `requestlog.queue_full_skipped_ids`: the machine a #314 hop walked past, on the row the hop
+# *saved*. Before it, the hop was the only routing decision of its size this ledger could not count —
+# #587's witness had to prove the hop from the refusing engine's own log, and `scripts/queue_guard.py`
+# could not report a hop rate at all, because a served row carried no trace of the refusal it walked past.
+# Ids, never names, keeping #341's discipline for a string a caller may see.
+QUEUE_FULL_HOP_REVISION = "fb3c8d2a6e41"
+QUEUE_FULL_HOP_REVISION_FILE = "fb3c8d2a6e41_queue_full_hop_ledger_column.py"
+HEAD_REVISION = QUEUE_FULL_HOP_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -385,6 +392,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#523's provenance column did not extend #446's revision"
     assert revisions[RESIDENCY_ASKED_REVISION] == MODEL_PROVENANCE_REVISION, \
         "#532's residency attribution columns did not extend #523's revision"
+    assert revisions[QUEUE_FULL_HOP_REVISION] == RESIDENCY_ASKED_REVISION, \
+        "#609's hop column did not extend #532's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
