@@ -506,21 +506,40 @@ pre-#465 spelling from the current one.
 against; they were written by a build that spelled the verdict `below-floor`, and a window on a build
 that names its subject now reads `match` where the same check read `gap`.
 
-### SPEC-H3 — the price gate must be consulted for the class of hold it exists to stop
+### SPEC-H3 — the price gate must be priced in engine work, not caller patience
 
 **Rule.** [SPEC-H3](routing-principles.md).
 **Status:** contradicted.
-**Today.** The gate is never consulted for the most expensive class of hold. #438 is the companion: the
-shadow charges a hold for three turns and credits one re-prefill, so `conv_residency_enforce_ratio` is
-unreachable on a decode-dominated fleet and a gate calibrated against the shadow can never open.
-`routing/residency.py`; #466, #438 open.
+**Today.** Both sides of the gate are milliseconds, so the gate answers a question about patience and is read
+as an answer about the mechanism. `routing/residency.py` credits a hold with `chain_chars / 1000 ×
+conv_prefill_ms_per_kchar` — time a caller might have avoided — and charges it the caller's wait, so
+`conv_residency_enforce_ratio` compares wait to wait and can never report what residency exists to produce: the
+re-prefill a box does not pay and the output it makes per unit of busy time. Two measured consequences of that
+currency. (i) The gate is never consulted for the most expensive class of hold, and #438 is the companion —
+the shadow charges a hold for three turns and credits one re-prefill, so the ratio is unreachable on a
+decode-dominated fleet. (ii) The constant that turns work into time is not calibrated to the box it prices:
+`conv_prefill_ms_per_kchar` ships at **250 ms per 1,000 characters**, against a measured **8 ms** on
+`box-anon` and **40 ms** on `box-anon` (extra time-to-first-token of cold continuation turns over
+warm ones on the same box, model loads excluded, 2026-12-08 — a difference of whole turns, since #436 is the
+reason there is no independent prefill figure to read instead), while #438's controlled run measured ~10 ms on
+one box and called the constant 4.7× too cheap for another. One fleet-wide number cannot hold both. #610 rules
+the currency engine work; re-basing the gate, this guard check and the card's verdicts onto it is that ticket's
+open half, and until that lands every figure below is a **patience** reading of residency, not a verdict on it.
+`routing/residency.py`; #466, #438, #610 open.
 **Proves it.** `scripts/queue_guard.py` SPEC-H3 compares the wait the window's holds cost against the
 `price` declines recorded, printing `conv_residency_enforce_ratio` beside the verdict so a gate that never
-fires is not read as one that works.
+fires is not read as one that works. Both of its terms are caller milliseconds, so the check proves the gate
+is silent, and cannot yet prove the gate is wrong in its units — #610 adds the work reading beside it.
 **Measured:** **gap** — 101 holds cost **12,584 s** of caller wait and were credited with **4,527 s** of
 re-prefill avoided (the same rows carry both), against **0** `price` declines, with
 `conv_residency_enabled` true and `conv_residency_enforce_ratio` **0.0**: 2.8 s of someone's wait per 1 s of
-prefix saved, under a gate configured never to refuse anything.
+prefix saved, under a gate configured never to refuse anything. The same mechanism read in engine units on
+`router.example`, 2026-12-08 — one box (`box-anon`, one model, one slot), 33 minutes each side of the operator
+clearing its `residency_enabled` flag (#610): residency **on** served **102 turns and 2,531 output
+tokens/min** while re-prefilling **44,419 uncached tokens/min** at **88 %** busy — **18.6 tokens processed per
+token produced**; residency **off** served **35 turns and 1,702 output tokens/min** while re-prefilling
+**49,915** at **73 %** busy — **30.3 per token produced**. The patience reading calls those holds a loss; the
+work reading says taking them away lost more. Which of the two decides is the ruling, and it is #610's.
 
 ### SPEC-H4 — the machine that serves is the machine that is asked
 

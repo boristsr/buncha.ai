@@ -181,11 +181,14 @@ about some other request is a wrong record, not a neutral one.
 **Decides:** a column answering "why was this caller not held?" must be about this caller: `below-floor`
 may only be written when the arrival was below the floor. — #465
 
-### SPEC-H3 — The price gate is consulted for the holds it exists to stop
-A hold is worth what the prefix it protects is worth: charge the wait, credit the re-prefill, and let the
-gate refuse when the trade inverts.
-**Decides:** expensive holds are refused by price rather than absorbed, and a window that spent hours of
-wait under a gate that never fired is a broken gate, not a quiet fleet. — #165, #438, #466
+### SPEC-H3 — A hold is priced in engine work; waiting bounds it, never decides it
+A hold is worth the engine work it avoids: the re-prefill a box does not pay, and the output it produces per
+unit of busy time. Charge only the wait a hold **adds beyond** what the caller would have queued for a free
+slot anyway, and refuse when the work trade inverts. Caller patience bounds a hold and is reported as a cost
+to cap; it is never the denominator of the verdict. Where the two readings disagree, work decides.
+**Decides:** a residency verdict must name its unit — "2.8 s of someone's wait per 1 s of prefix saved" is a
+patience reading, and a 1-slot box that produced half again the output with residency on is a work reading;
+both were measured on one fleet, and only the work reading decides. — #165, #438, #466, #610
 
 ### SPEC-H4 — The machine that serves is the machine that is asked
 A residency hold belongs to the machine that will dispatch, so when the fleet's queue hands a waiter a slot on

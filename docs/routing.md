@@ -1251,6 +1251,19 @@ this section are the tie-breakers those rules trade between.
    dispatch" would have to shrink. Reading only the first id is the trap: a hop onto a residency-off box never
    asks, so its row carries the re-ask id alone and its whole wait belongs to that box. What the two ids deliberately do **not** do is split `residency_wait_ms`
    into its terms: whether the summed wait stays summed is still open on #532.
+* **SPEC-H3 — a residency verdict is priced in engine work, and queue waiting only bounds it (#610, ruled
+  2026-12-08).** What residency is for is the first four objectives at the end of this section, all measured
+  on the machine; what its waiting is for is bounding it — a ceiling, a starvation floor, a number an operator
+  sees. So a hold's cost is only the wait it **adds beyond** what that caller would have queued for a free slot
+  anyway, and `residency_saved_ms` / `residency_wait_ms`, `scripts/queue_guard.py`'s SPEC-H3 ratio and the thrash
+  card's `saved_over_added` are a **patience** reading, which may not be quoted as *the* verdict without naming
+  the unit it is in. The measurement that ruled it: one box (`box-anon`, one model, one slot), 33
+  minutes each side of the operator clearing its `residency_enabled` flag — residency on, **102 turns and 2,531
+  output tokens/min at 18.6 tokens processed per token produced**; off, **35 turns and 1,702 tokens/min at
+  30.3**, with consecutive turns of the same conversation falling from 71 % to none while the box's cache-read
+  rate fell from 81 % to 36 %. Re-basing the acting gate, the guard check and the card's verdicts onto engine
+  work is #610's open half; until it lands, `not-worth-enforcing` means *"does not pay in caller patience"*,
+  which is a different statement from the one a reader takes from it.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26, and #491, 2026-11-28).** Everything a ranking decision is made from is the
   process's knowledge, so a boot re-reads each live server's newest `ServerMetrics` row instead of
@@ -1484,8 +1497,12 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   #438 measured it 4.7× too cheap for one box while #436 shows the only in-repo alternative is
   fabricated from TTFT. `conv_residency_enforce_ratio` defaults to **0** so eligibility alone decides
   — a hold that can never fire because one number is wrong for the hardware would hide that the
-  switch is on. What a hold should be credited, and against which currency, is **#438**'s open
-  decision.
+  switch is on. What a hold should be credited, and against which currency, was **#438**'s open
+  decision until **#610** ruled it on 2026-12-08: engine work — the re-prefill a box does not pay, and
+  the output it produces per unit of busy time — with the waiting callers pay as the bound on the
+  mechanism, never its denominator (§11). Re-basing the acting gate, this module's guard check and the
+  card's verdicts onto that currency is #610's open half; #438 stays open for the per-engine price
+  itself, which the benchmark pass above is how to measure.
 * **#352's flip and #344's eviction are measurement.** Both are record-only; routing is identical either
   way. Their defaults are on, so the columns fill without anyone turning anything, and the verdicts are
   evidence for a decision that has not been made yet.
