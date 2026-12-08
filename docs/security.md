@@ -1309,6 +1309,15 @@ stored one, and a read of it returns only the marker.
   [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
 * Behind a proxy, set `BUNCHA_AI_PUBLIC_URL` so generated agent commands use `wss://` and the
   correct host.
+* **`Strict-Transport-Security` is not the router's header, and no deployment here sends it by
+  default (#444).** It belongs to the front proxy, and the router cannot own it: the same product is
+  deployed on plain HTTP, where a browser ignores the header whatever it says. What that leaves, on a
+  deployment that has TLS but never set it, is the first visit — a typed `http://`, a stale bookmark, or a
+  stripped `Upgrade-Insecure-Requests` — served in the clear, with the session cookie in it.
+  `cookie_secure` guards the cookie on HTTPS requests; it cannot stop that request from happening. The
+  forms, the `includeSubDomains` and `preload` cautions, and why `max-age=0` is an opt-out rather than a
+  weak value are in [`self-host-https.md`](self-host-https.md) §7; `secprobe` reports the header as its own
+  advisory verdict line so a live run can see whether it is there (#444).
 * **The router's own outbound leg to a direct engine is only as private as its URL (#284).** TLS on
   the client-facing side does not encrypt `engine_url`; a `direct` row on plain `http://` to a public
   address sends prompts, answers and the engine key in the clear, and the router badges it as
@@ -1356,7 +1365,10 @@ For a hostile-admin or multi-tenant deployment:
 1. Set a stable `BUNCHA_AI_SESSION_SECRET` **and** a separate `BUNCHA_AI_ENGINE_SECRET` (#247):
    two secrets, one job each, so a rotation of either is one incident with one remedy.
 2. Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false`.
-3. Set `BUNCHA_AI_COOKIE_SECURE=true` and serve only over TLS.
+3. Set `BUNCHA_AI_COOKIE_SECURE=true` and serve only over TLS — **and add
+   `Strict-Transport-Security` at that TLS endpoint** (#444): the router does not send it, nothing here
+   sends it by default, and without it a first visit or a typed `http://` still lands in the clear with
+   the session cookie in it. `secprobe` reports whether it is there.
 4. Seed the bootstrap admin (no generated console password) and require strong passwords.
 5. Set a non-zero `BUNCHA_AI_RATE_LIMIT_PER_KEY_PER_MIN`.
 6. Keep the realtime socket caps on (`BUNCHA_AI_REALTIME_MAX_SESSIONS_PER_KEY`, shipped at 8,

@@ -151,7 +151,65 @@ the proxy's.
   --tail 50`. The three that happen are a certificate path that does not exist (§2's order done backwards), 80
   or 443 already bound, and a DNS name that does not match `BUNCHA_AI_DOMAIN`.
 
-## 7. What you still do not have
+## 7. Strict-Transport-Security: the header this profile does **not** send (#444)
+
+Nothing here sends `Strict-Transport-Security`, and the router never sends it either — it is the front
+proxy's control, and this router is often deployed on plain HTTP, where a browser ignores the header. So a
+deployment built exactly as this page describes answers correctly over HTTPS and still lets a visitor arrive
+over HTTP: a typed `http://`, a stale bookmark, a first visit, or a stripped `Upgrade-Insecure-Requests` gets
+plain HTTP and stays there. `BUNCHA_AI_COOKIE_SECURE=true` protects the cookie on HTTPS requests; it cannot
+stop the first request from happening in the clear.
+
+Add it to the nginx side. In `deploy/nginx/templates/buncha-ai.conf.template`, in the `443 ssl` server block:
+
+```nginx
+add_header Strict-Transport-Security "max-age=31536000" always;
+```
+
+and, if you want the HTTP side to say it too while it redirects (harmless, and it makes the redirect
+self-describing):
+
+```nginx
+add_header Strict-Transport-Security "max-age=31536000" always;
+```
+
+Caddy's equivalent, for a deployment where Caddy is the front end instead of this profile:
+
+```caddyfile
+header Strict-Transport-Security "max-age=31536000"
+```
+
+It is not in the shipped template on purpose, and the two cautions are why:
+
+* `includeSubDomains` commits **every subdomain of that host** to HTTPS for the whole `max-age`. If
+  `router.example.com` has a sibling you reach over plain HTTP on a LAN, that visit breaks for everyone who
+  has visited the router since the header was set. Add it only when you mean the whole domain.
+* `preload` is a different promise: it asks to be listed in the browser preload lists, which needs a long
+  `max-age` (18 weeks), `includeSubDomains` and HTTP→HTTPS redirects on every subdomain, and it is hard to
+  undo — a host is removed from the list on a schedule, not on your next deploy. Do not add it casually to a
+  host you might later want on plain HTTP internally.
+* `max-age=0` is not a weak setting, it is the opt-out: it tells browsers to drop any pin they already
+  recorded for this host. That is the correct value while testing, and the reason to know it exists.
+
+The shipped template starts at `max-age=31536000` with no `includeSubDomains` and no `preload` for that
+reason: one year on one host is the part with no hidden cost, and `includeSubDomains` is your call, not a
+default this repo makes for you.
+
+Then check it with the tool you already run against a live instance. `secprobe` reports this header as its
+own verdict line — `present`, `absent`, `cleared` (`max-age=0`), `inert` (seen over plain HTTP, where
+browsers ignore it) or `not-applicable` (a plain-HTTP run):
+
+```bash
+uv run python -m scripts.loadtest secprobe --base-url https://router.example.com
+#   --- transport hardening: Strict-Transport-Security (#444) ---
+#     present     118 of 118 responses carried the header   scheme: https
+```
+
+It is advisory: it does not change the exit code, because a deployment with no TLS has nothing to send it
+over and the PASS line means "no path served a config file". Before #444 the battery checked the headers the
+router owns and said nothing about this one, which is how a live deployment went months without it.
+
+## 8. What you still do not have
 
 * No certificate authority of your own, and no internal CA to trust — this is Let's Encrypt or nothing.
 * The proxy's `Server` header: the router stops uvicorn's banner, but nginx advertises its own version unless

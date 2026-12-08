@@ -99,7 +99,7 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
-| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report. `--engine-addresses` adds the stored engine-host classification (#289) | **none** — GET/HEAD only, no credential, no inference (`--engine-addresses` wants an admin token for two admin GETs, still no writes) |
+| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report. `--engine-addresses` adds the stored engine-host classification (#289). Reports `Strict-Transport-Security` as its own advisory verdict line (#444) | **none** — GET/HEAD only, no credential, no inference (`--engine-addresses` wants an admin token for two admin GETs, still no writes) |
 
 `probe`, `stress` and `soak` use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -1234,6 +1234,24 @@ Four sections are printed, and every row is a verdict rather than just a status 
 | `control-missing` | `/healthz`, `/static/style.css`, `/openapi.json`, … did not answer as itself |
 | `header-missing` | the response reads correctly but carries none of the browser-facing hardening headers #281 ships, or one with a weakened value — the half only a live run can see, because a proxy answering a path itself decides its own headers. `Content-Security-Policy` is the exception: it is checked for **presence**, not value (see below) |
 | `server-error` / `unexpected-status` / `unreachable` | the router refused with a 5xx, or the request never landed |
+
+**One header is read outside that table** (#444): `Strict-Transport-Security`. It is not in
+`buncha_ai/security_headers.py`, because the router does not send it and a plain-HTTP deployment has nothing
+to send it over — it belongs to nginx, Caddy, or Coolify's Traefik in front. The battery checked the headers
+the app owns and said nothing about this one, which is how a live deployment went months without it, so the
+run now prints its own section and verdict:
+
+| Transport verdict | Means |
+|---|---|
+| `present` | over HTTPS, with the value quoted; a missing `max-age` is called out, because that pins nothing after the browser closes |
+| `absent` | over HTTPS, no front proxy sending it: a typed `http://`, a stale bookmark, or a first visit stays in the clear, cookie included. `docs/self-host-https.md` §7 carries the nginx and Caddy forms |
+| `cleared` | `max-age=0` is there — a deliberate opt-out that drops any pin browsers recorded, not a control |
+| `inert` | seen on a plain-HTTP response, where browsers ignore it; the HTTPS visit is the one this header protects |
+| `not-applicable` | a plain-HTTP run: there is nothing here to read, and that is not a gap |
+
+It is **advisory**: it does not change the exit code, and the counts are printed with it (`n of m responses
+carried the header`) plus a `transport` object in `--json-out`, so a run's artifact cannot hide the reading.
+Failing a run over it would make `RESULT: PASS` mean something other than "no path served a config file".
 
 **One path in the battery is allowed to answer 200.** `/.well-known/security.txt` is RFC 8252's
 disclosure file, and the router publishes it when the operator set `security_contact` (#281). A 404 there

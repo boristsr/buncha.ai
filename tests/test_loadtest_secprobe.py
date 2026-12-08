@@ -45,12 +45,14 @@ from scripts.loadtest.secprobe import (  # noqa: E402
     PUBLIC_PAGES,
     SCRAPER_PATHS,
     STATIC_TRAVERSALS,
+    TRANSPORT_HEADER,
     AddressRow,
     ProbeRow,
     classify,
     classify_engine_address,
     cmd_secprobe,
     headers_missing,
+    hsts_verdict,
 )
 
 # The app's own document, as `base.html` renders it: the marker the probe uses to tell "the app
@@ -358,6 +360,103 @@ def test_static_assets_are_not_flagged_for_cache_control():
     assert headers_missing("/static/style.css", _router_headers("/static/style.css")) == []
     row = classify("GET", "/static/style.css", 200, CSS, _router_headers("/static/style.css"))
     assert row.verdict == "ok", row.detail
+
+
+# --------------------------------------------------------------------------- #444: the transport half
+def test_the_router_does_not_own_the_transport_header():
+    """`Strict-Transport-Security` is the front proxy's, so the app's own list must not claim it.
+
+    #281's rule is that one list owns both passes — but that list is "headers the router sends". This one
+    is not: the router is routinely deployed on plain HTTP, and a browser ignores the header on an insecure
+    response anyway. If it ever moved into `required_headers`, every plain-HTTP deployment would start
+    failing a security pass for a control it cannot usefully have.
+    """
+    names = {name for path in (*PUBLIC_PAGES, *ADMIN_PAGES_UNAUTH, *[p for p, _ in CONTROLS])
+             for name, _ in required_headers(path)}
+    assert TRANSPORT_HEADER not in names
+    assert TRANSPORT_HEADER not in {n for n, _ in required_headers("/")}
+
+
+def test_the_transport_header_is_read_as_itself_on_every_shape():
+    """Four readings, because the same header means four different things depending on how it was seen."""
+    verdict, detail = hsts_verdict({"strict-transport-security": "max-age=31536000; includeSubDomains"},
+                                   secure=True)
+    assert verdict == "present", detail
+    assert "31536000" in detail
+
+    verdict, detail = hsts_verdict({}, secure=True)
+    assert verdict == "absent", detail
+    assert "http://" in detail and "cookie" in detail, "the row has to say what the gap costs"
+
+    verdict, detail = hsts_verdict({"strict-transport-security": "max-age=0"}, secure=True)
+    assert verdict == "cleared", detail
+    assert "opt-out" in detail, "max-age=0 is a directive that removes the pin, not a control"
+
+    verdict, _ = hsts_verdict({}, secure=False)
+    assert verdict == "not-applicable"
+
+    verdict, detail = hsts_verdict({"strict-transport-security": "max-age=600"}, secure=False)
+    assert verdict == "inert", detail
+    assert "browsers ignore it" in detail
+
+    # A header with no `max-age` pins nothing after the browser closes: said, not assumed.
+    verdict, detail = hsts_verdict({"strict-transport-security": "includeSubDomains"}, secure=True)
+    assert verdict == "present" and "no max-age" in detail
+
+
+def _with_hsts(request: httpx.Request) -> httpx.Response:
+    resp = _router_handler(request)
+    resp.headers[TRANSPORT_HEADER] = "max-age=31536000; includeSubDomains"
+    return resp
+
+
+def _run_https(handler, **kwargs: object) -> tuple[int, str]:
+    """The same run over https, which is the only scheme on which this header means anything."""
+    json_out = io.StringIO()
+    code = asyncio.run(cmd_secprobe("https://router.test", transport=httpx.MockTransport(handler),
+                                    json_file=json_out, **kwargs))
+    return code, json_out.getvalue()
+
+
+def test_a_https_deployment_without_hsts_says_so_and_still_passes(capsys):
+    """#444's gap, made visible: the battery reported the headers the app owns and was silent about this one.
+
+    It is an advisory line, not a finding, and the test pins that too. A finding would make every plain
+    deployment and every deployment whose operator has not yet set the header fail a pass that is
+    otherwise clean — which is a different claim from "no path serves a config file", and the PASS line
+    would stop meaning the thing it says.
+    """
+    code, json_text = _run_https(_router_handler, head_pass=False)
+    assert code == 0, json_text
+    report = capsys.readouterr().out
+    assert "--- transport hardening" in report
+    assert "absent" in report and "Strict-Transport-Security" in report
+    assert "RESULT: PASS" in report
+    record = json.loads(json_text)
+    assert record["result"] == "PASS"
+    assert record["transport"]["verdict"] == "absent"
+    assert record["transport"]["carried"] == 0
+    assert record["transport"]["advisory_only"] is True
+    assert record["transport"]["responses"] == record["requests"] + 1  # the gate is one of the samples
+
+
+def test_a_https_deployment_that_sends_hsts_is_recorded_as_present(capsys):
+    code, json_text = _run_https(_with_hsts, head_pass=False)
+    assert code == 0, json_text
+    report = capsys.readouterr().out
+    assert "present" in report and "max-age=31536000" in report
+    record = json.loads(json_text)
+    assert record["transport"]["verdict"] == "present"
+    assert record["transport"]["carried"] == record["transport"]["responses"]
+
+
+def test_a_plain_http_run_reports_the_header_as_not_applicable_instead_of_as_a_gap(capsys):
+    """The false-positive guard: the default deployment is plain HTTP and has nothing to send it over."""
+    code, json_text = _run(_router_handler, head_pass=False)
+    assert code == 0, json_text
+    record = json.loads(json_text)
+    assert record["transport"]["verdict"] == "not-applicable"
+    assert "not-applicable" in capsys.readouterr().out
 
 
 def test_extra_paths_are_probed_and_the_head_pass_can_be_skipped(capsys):

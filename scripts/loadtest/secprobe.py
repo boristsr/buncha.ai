@@ -38,6 +38,13 @@ What a run answers, per path:
 
 Exit codes: 0 clean, 2 findings, 1 the instance could not be reached at all.
 
+One header is read outside those verdicts (#444): `Strict-Transport-Security`. It is not a `header-missing`
+finding, because it is not a header this router sends — it belongs to the front proxy, and a plain-HTTP
+deployment has nothing to send it over. It is reported as its own advisory line with four readings
+(`present` / `absent` / `cleared` / `inert`, plus `not-applicable` on a plain-HTTP run), and it is reported
+at all because the battery used to check the headers the app owns and stay silent about the one an operator
+is supposed to add, which is how a live deployment went months without it.
+
 `--engine-addresses` (#289) adds one more pass, and it is the only part of this mode that needs an
 admin token: the run reads the fleet through `GET /admin/api/v1/servers` plus the switch through
 `GET /admin/api/v1/settings` (both GETs, nothing written) and classifies every **direct** server's
@@ -170,6 +177,58 @@ _APP_PAGE_MARKER = '<html lang="en">'
 # A body is searched whole for text signatures; a large binary upload is searched in its head, where the
 # file-format signatures live.
 _MAX_SCANNED_BYTES = 400_000
+
+# #444: the one header this mode reports that the router does **not** send. `Strict-Transport-Security`
+# is a front-proxy control — nginx, Caddy, Coolify's Traefik — and it is deliberately absent from
+# `buncha_ai/security_headers.py`, because this router is often deployed on plain HTTP and a browser
+# ignores the header over HTTP anyway. So it is not part of `required_headers` and not a `header-missing`
+# finding: a deployment with no TLS has nothing to send it over, and reporting that as a failure would
+# make the battery's PASS line mean something else. It is still reported, because the gap #444 measured
+# was invisible to this tool: the battery checked the headers the app owns and was silent about the one an
+# operator is supposed to add.
+TRANSPORT_HEADER = "strict-transport-security"
+
+_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)")
+
+
+def hsts_verdict(headers: Mapping[str, str], *, secure: bool) -> tuple[str, str]:
+    """The transport-hardening reading for #444, as `(verdict, detail)`.
+
+    Four readings, because the header means four different things depending on how it was reached:
+
+    * ``present`` over HTTPS with a real ``max-age`` — the control is doing its job.
+    * ``absent`` over HTTPS — the gap #444 is about: a visitor who typed ``http://``, or whose first
+      visit this is, is served plain HTTP and keeps it, session cookie included.
+    * ``cleared`` when ``max-age=0`` — the header is there and it *removes* the pin. That is a real
+      directive (it is how an operator opts a host out), so it is named rather than counted as a pass.
+    * ``inert`` / ``not-applicable`` over plain HTTP — a browser ignores the header on an insecure
+      response, so a value seen here proves nothing about the HTTPS visit, and its absence is not a gap.
+
+    The verdict never decides the exit code on its own: see the note on `TRANSPORT_HEADER`.
+    """
+    value = headers.get(TRANSPORT_HEADER)
+    if value is None:
+        if not secure:
+            return ("not-applicable",
+                    "plain HTTP: a browser ignores this header on an insecure response, so there is "
+                    "nothing here to read. Set it at the HTTPS front end if you have one.")
+        return ("absent",
+                "no front proxy on this deployment sends it, so a visitor arriving over http://, or on "
+                "a first visit, stays on plain HTTP — the session cookie crosses in the clear. "
+                "docs/self-host-https.md §7 carries the nginx and Caddy forms (#444).")
+    match = _MAX_AGE_RE.search(value)
+    max_age = int(match.group(1)) if match else None
+    if max_age == 0:
+        return ("cleared", f"{value} — a deliberate opt-out: it tells browsers to drop any pin for "
+                           "this host. Named because it reads like a control being present.")
+    if not secure:
+        return ("inert", f"{value} seen on a plain-HTTP response, where browsers ignore it. The HTTPS "
+                         "visit is the one this header protects; this run did not make it.")
+    detail = f"{value}"
+    if max_age is None:
+        detail += " — no max-age, so the pin expires as soon as the browser closes it"
+    return ("present", detail)
+
 
 # Verdicts that mean the pass did not hold, and therefore decide the exit code.
 FINDING_VERDICTS = frozenset({
@@ -499,6 +558,8 @@ async def cmd_secprobe(
         "the browser-facing hardening headers #281, on every response this run sees — including the "
         "refusals, where a proxy's own 404 page answers with none of them",
         "error envelopes scanned for traceback frames and absolute paths, not only for file contents",
+        "the one header the router does not send and the front proxy must: `Strict-Transport-Security` "
+        "(#444), read from the responses this run already made, reported as its own verdict line",
     ]
     did = [
         "no client key is used and no inference is requested: GET and HEAD only (#195), which is why "
@@ -525,6 +586,19 @@ async def cmd_secprobe(
           f" + {len(controls)} controls" + (f" + {len(extra_paths)} extra" if extra_paths else ""))
 
     rows: list[ProbeRow] = []
+    # #444's transport read rides along on the requests this run already makes: no extra probes, and the
+    # sample is every response the battery saw, not one hand-picked path.
+    secure = urlparse(base_url).scheme == "https"
+    seen = {"responses": 0, "carried": 0, "value": None}
+
+    def _note_transport(headers: Mapping[str, str]) -> None:
+        seen["responses"] += 1
+        value = headers.get(TRANSPORT_HEADER)
+        if value is not None:
+            seen["carried"] += 1
+            if seen["value"] is None:
+                seen["value"] = value
+
     async with httpx.AsyncClient(
         base_url=base_url.rstrip("/"), timeout=request_timeout, verify=verify, follow_redirects=False,
         transport=transport,
@@ -540,12 +614,14 @@ async def cmd_secprobe(
                   "one). The battery's 404s would not mean anything — the pass did not run.")
             print("  RESULT: FAIL — the instance did not identify itself")
             return 1
+        _note_transport(gate.headers)
 
         async def ask(method: str, path: str) -> ProbeRow:
             try:
                 resp = await http.request(method, path)
             except httpx.HTTPError as exc:
                 return ProbeRow(path, method, 0, "unreachable", f"{type(exc).__name__}: {exc}")
+            _note_transport(resp.headers)
             return classify(method, path, resp.status_code, _body_text(resp.content), resp.headers)
 
         print("\n--- scraper battery ---")
@@ -576,6 +652,17 @@ async def cmd_secprobe(
                 rows.append(row)
                 print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
                       f"{_col(path, 40)}  {row.detail}")
+
+        transport_verdict, transport_detail = hsts_verdict(
+            {TRANSPORT_HEADER: seen["value"]} if seen["value"] is not None else {}, secure=secure)
+        print("\n--- transport hardening: Strict-Transport-Security (#444) ---")
+        print(f"  {_col(transport_verdict, 16)}  {seen['carried']} of {seen['responses']} responses "
+              f"carried the header   scheme: {'https' if secure else 'http'}")
+        print(f"    {transport_detail}")
+        print("    Advisory: this line does not change the exit code. The router does not send this "
+              "header at all — it belongs to the front proxy — and a plain-HTTP deployment has nothing "
+              "to send it over, so making it a finding would make the PASS line mean something else. "
+              "It is reported because the gap was invisible to this tool before #444.")
 
         address_rows: list[AddressRow] = []
         address_skip: str | None = None
@@ -609,6 +696,8 @@ async def cmd_secprobe(
     print("\n--- security summary ---")
     print(f"  requests: {len(rows)}   paths: {len({r.path for r in rows})}")
     print("  verdicts: " + "  ".join(f"{v}={n}" for v, n in sorted(by_verdict.items())))
+    print(f"  transport (#444): strict-transport-security={transport_verdict} "
+          f"({seen['carried']} of {seen['responses']} responses)")
     by_address: dict[str, int] = {}
     for row in address_rows:
         by_address[row.verdict] = by_address.get(row.verdict, 0) + 1
@@ -653,6 +742,16 @@ async def cmd_secprobe(
                 for r in findings
             ],
             "result": "PASS" if exit_code == 0 else "FAIL",
+            # Recorded beside the findings, so a run's artifact cannot hide the one hardening gap this
+            # mode now looks for: #444's whole finding was that a missing HSTS was invisible here.
+            "transport": {
+                "header": TRANSPORT_HEADER,
+                "verdict": transport_verdict,
+                "detail": transport_detail,
+                "responses": seen["responses"],
+                "carried": seen["carried"],
+                "advisory_only": True,
+            },
         }
         if engine_addresses:
             # Recorded even when the pass was skipped, with the reason, so an artifact cannot look like

@@ -88,6 +88,51 @@ a port nothing listens on, the container stays perfectly healthy, and the domain
 browser uses. Adding a `ports:` mapping to the compose service would publish one, which puts a second,
 unauthenticated, plain-HTTP path to the panel beside the TLS one.
 
+### Strict-Transport-Security: Coolify's Traefik does not send it (#444)
+
+Neither this service nor Coolify's proxy adds `Strict-Transport-Security`, and the router never adds it —
+it is a front-proxy control. So a deployment on this page's default path has TLS and still answers a typed
+`http://`, a stale bookmark, or a first visit in the clear, session cookie included. Coolify's *Custom
+Labels* is where it goes, on the service, in the same place its other Traefik labels live:
+
+```yaml
+- traefik.http.middlewares.buncha-hsts.headers.stsseconds=31536000
+- traefik.http.middlewares.buncha-hsts.headers.stsincludesubdomains=false
+- traefik.http.routers.<router-name>.middlewares=buncha-hsts
+```
+
+`stsseconds` is the `max-age`; `stsincludesubdomains=true` commits every subdomain of that domain to HTTPS
+for the whole year, which matters if any sibling is reached over plain HTTP on a LAN. `stspreload` is a
+different promise again — see the cautions in [`self-host-https.md`](self-host-https.md) §7 before using it.
+
+The last line is the one that bites: a middleware only applies to the router that names it, and Coolify names
+its routers for you (from the domain and service), so the third label has to carry *that* name. It is not a
+label you can copy from this page. Read it back from Traefik rather than guessing:
+
+```bash
+docker exec coolify-proxy traefik version            # is Traefik the proxy at all
+docker inspect coolify-proxy --format '{{json .Config.Labels}}'
+docker exec coolify-proxy cat /etc/traefik/traefik.yml 2>/dev/null | head -40
+```
+
+and if the router name is not visible there, Coolify's own proxy log is: **Service → Logs**, then look for the
+`HTTP router` line naming your domain. A middleware label attached to a router name that does not exist fails
+quietly — the deploy stays green and the header is simply absent, which is why the check below is part of this
+section rather than a note.
+
+Then prove it, from outside, with the tool the repo already ships (§9's probe run does the whole battery):
+
+```bash
+curl -sI https://router.example.com/healthz | grep -i strict-transport-security
+uv run python -m scripts.loadtest secprobe --base-url https://router.example.com
+#   --- transport hardening: Strict-Transport-Security (#444) ---
+#     present     118 of 118 responses carried the header   scheme: https
+```
+
+`secprobe` reports that header as an advisory verdict line — `present`, `absent`, `cleared`, `inert` or
+`not-applicable` — and does not fail the run over it, because a plain-HTTP deployment has nothing to send it
+over.
+
 ## 4. Environment variables
 
 Do not type these into the Environment Variables page first. The compose you pasted declares them as
