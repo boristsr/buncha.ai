@@ -9,21 +9,36 @@ memory hygiene plus the rule that a bound belongs to the surface rather than to 
 
 The `Content-Length` check is the ordinary path — a browser always announces — but the unannounced one
 is asserted too, because that is the case a hand-written client can produce.
+
+#600 added the rest of the surface: `AdminBodyFloor` bounds every admin-surface body in the ASGI stack,
+before FastAPI parses it, because a route that declares `Form(...)` parameters cannot be guarded from
+inside itself. What that guard must *not* do is as much a part of this ticket as what it does, so the
+control halves are here: an ordinary form post still mints its key, a bodyless post still reports missing
+fields, the inference surface keeps its own much larger ceiling, and the routes that already answered a
+size refusal in their own wording still do.
 """
 from __future__ import annotations
 
+import asyncio
 import os
+import uuid
 
 from fastapi.testclient import TestClient
+from sqlmodel import select
 
 from buncha_ai.admin.body_guard import (
+    ADMIN_BODY_FLOOR_MESSAGE,
     MAX_ADMIN_BODY_BYTES,
     MAX_PUBLIC_FORM_BYTES,
     MAX_PUBLIC_FORM_FIELD_BYTES,
     MAX_PUBLIC_FORM_FIELDS,
     human_body_limit,
 )
+from buncha_ai.auth.keys import clear_key_cache
+from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
+from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
+from buncha_ai.models import ClientKey, KeyPriority, User
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -245,3 +260,138 @@ def test_the_public_bound_is_tighter_than_the_admin_one_and_far_below_the_defaul
     assert MAX_PUBLIC_FORM_BYTES < MAX_ADMIN_BODY_BYTES
     assert MAX_PUBLIC_FORM_BYTES == MAX_PUBLIC_FORM_FIELDS * MAX_PUBLIC_FORM_FIELD_BYTES
     assert MAX_ADMIN_BODY_BYTES * 1000 // MAX_PUBLIC_FORM_BYTES == 4000
+
+
+# --------------------------------------------------------------------------- surface-wide floor (#600)
+def _oversized_form_body() -> bytes:
+    """One byte past the admin ceiling, in the shape a form post takes."""
+    return b"csrf_token=not-a-token&name=over-size&junk=" + b"z" * (MAX_ADMIN_BODY_BYTES + 1)
+
+
+def _admin_user_id() -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            return (await s.exec(select(User).where(User.username == ADMIN_USER))).first().id
+
+    return asyncio.run(_go())
+
+
+def _mint_client_key() -> str:
+    """A real client key: the inference-surface test needs a caller the keyless ceiling does not apply to."""
+    raw = generate_client_key()
+    admin_id = _admin_user_id()  # resolved outside the loop below: this helper runs its own `asyncio.run`
+
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            s.add(ClientKey(user_id=admin_id, name=f"floor-{uuid.uuid4().hex[:6]}",
+                            key_hash=hash_token(raw), key_prefix=key_prefix(raw),
+                            priority=KeyPriority.medium))
+            await s.commit()
+
+    asyncio.run(_go())
+    clear_key_cache()
+    return raw
+
+
+def test_an_unguarded_form_route_refuses_an_announced_oversized_body():
+    """`POST /keys` declares `Form(...)` parameters and had no bound of its own, which is #600's whole
+    finding: FastAPI parses the fields before the handler, the session check and the CSRF check run, so
+    nothing those routes do could sit above the read. The floor is what sits above it."""
+    with TestClient(app) as client:
+        _login(client)
+        before = len(client.get("/admin/api/v1/keys").json())
+        r = client.post("/keys", content=_oversized_form_body(),
+                        headers={"content-type": "application/x-www-form-urlencoded"},
+                        follow_redirects=False)
+        assert r.status_code == 413, r.text
+        assert ADMIN_BODY_FLOOR_MESSAGE in r.text
+        # Nothing was created: a refusal on size is not a key that happens to be large.
+        assert len(client.get("/admin/api/v1/keys").json()) == before
+
+
+def test_an_unguarded_form_route_refuses_a_chunked_oversized_body():
+    """Chunked transfer, no `Content-Length`: the announced check cannot fire, and the framework's own
+    ceiling is 1000 fields at 1 MiB each. Unlike #258's post-read check, the refusal lands *during* the
+    read, so the bytes past the ceiling are never buffered in the process that carries the inference streams."""
+    body = _oversized_form_body()
+    chunks = (body[i:i + 64 * 1024] for i in range(0, len(body), 64 * 1024))
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post("/keys", content=chunks,
+                        headers={"content-type": "application/x-www-form-urlencoded"},
+                        follow_redirects=False)
+        assert r.status_code == 413, r.text
+        assert ADMIN_BODY_FLOOR_MESSAGE in r.text
+
+
+def test_an_admin_api_json_write_is_bounded_before_fastapi_validates_it():
+    """The REST surface reads JSON through FastAPI's validation, which buffers the body first, so it had the
+    same gap as the forms. A 413 is the answer to 'too big'; a body that is merely invalid is still a 422."""
+    with TestClient(app) as client:
+        _login(client)
+        big = {"name": "over-size", "engine_url": "http://127.0.0.1:59999",
+               "description": "y" * (MAX_ADMIN_BODY_BYTES + 1)}
+        r = client.post("/admin/api/v1/servers", json=big)
+        assert r.status_code == 413, r.text
+        assert ADMIN_BODY_FLOOR_MESSAGE in r.text
+        small = client.post("/admin/api/v1/servers", json={"max_concurrent": 0})
+        assert small.status_code == 422, small.text
+
+
+def test_the_floor_leaves_the_inference_surface_to_its_own_ceiling():
+    """A 3 MB prompt is over this floor and under §7's `max_request_body_bytes` (64 MB for a keyed caller).
+    `/v1` bounds itself in `proxy/router.py:_read_body`, at a ceiling that exists precisely because a prompt
+    is a payload and a form is not — so the proxy's own answer is the one that arrives, not the floor's."""
+    raw = _mint_client_key()
+    with TestClient(app) as client:
+        r = client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {raw}"},
+                        json={"model": f"no-such-model-{uuid.uuid4().hex[:6]}",
+                              "messages": [{"role": "user", "content": "x" * (3 * 1024 * 1024)}]})
+        assert r.status_code == 404, r.text
+        assert r.json()["error"]["code"] == "model_not_found"
+
+
+def test_a_route_that_answers_a_size_refusal_in_its_own_wording_still_does():
+    """/login is exempt from the floor on purpose: its own guard is four times tighter and its sentence
+    names the limit the caller broke. The exemption is degradation-safe — a route that ever loses its own
+    guard is still bounded here, at the same ceiling — but the wording is what this pins."""
+    with TestClient(app) as client:
+        client.get("/login")
+        body = ("csrf_token=not-a-token&username=someone&password="
+                + "y" * (MAX_ADMIN_BODY_BYTES + 1)).encode()
+        r = client.post("/login", content=body,
+                        headers={"content-type": "application/x-www-form-urlencoded"},
+                        follow_redirects=False)
+        assert r.status_code == 413, r.text
+        assert "exceeds the 512 KB form limit" in r.text
+        assert ADMIN_BODY_FLOOR_MESSAGE not in r.text
+
+
+def test_an_ordinary_form_post_still_mints_its_key_through_the_floor():
+    """The floor reads the body itself and replays it, which is the risk in this design: the ordinary case
+    must be untouched. The fields arrive, the CSRF cookie still matches, and the key is really created."""
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post("/keys", data={"name": f"floor-{tag}", "priority": "medium",
+                                       "csrf_token": _csrf(client)}, follow_redirects=False)
+        assert r.status_code in (200, 303), r.text
+        assert f"floor-{tag}" in [k["name"] for k in client.get("/admin/api/v1/keys").json()]
+
+
+def test_a_post_with_no_body_still_reports_missing_fields():
+    """Replay fidelity, the half that would otherwise be a silent behaviour change: a request with no body
+    has to come back as the server's own end-of-body message and not as a disconnect, or 'you posted an
+    empty form' becomes a transport error."""
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post("/keys", content=b"",
+                        headers={"content-type": "application/x-www-form-urlencoded"},
+                        follow_redirects=False)
+        assert r.status_code == 422, r.text
+
+
+def test_the_floor_quotes_the_ceiling_the_per_route_guards_use():
+    """One surface, one number: the refusal names the limit in this module, so the floor and the two admin
+    form guards cannot report different bounds to two callers of the same surface."""
+    assert human_body_limit(MAX_ADMIN_BODY_BYTES) in ADMIN_BODY_FLOOR_MESSAGE

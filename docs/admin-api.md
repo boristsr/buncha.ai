@@ -186,7 +186,23 @@ envelope is only for the `/v1` proxy surface):
 
 Common codes: `401` (no/invalid credential), `403` (not admin / not owner), `404`
 (unknown id), `409` (name already taken), `422` (validation, incl. the name-slug
-charset rule).
+charset rule), `413` (body over this surface's bound — see below).
+
+**Every admin write is bounded, and bounded before it is read** (#258, #600). The inference surface has
+§7's `max_request_body_bytes` (64 MB by default); the admin surfaces have a fixed **2 MiB** that is not a
+setting, because nothing an operator would tune lives there. The ceiling is enforced in the ASGI stack
+(`admin/body_guard.py::AdminBodyFloor`), not per route, and that placement is the point: a web route that
+declares its fields as `Form(...)` parameters has them parsed by FastAPI *before* its handler runs, so
+nothing that route does — the CSRF check, the session lookup, a size check — can sit above the read. Until
+#600 three routes had a bound and roughly forty did not. A refusal answers `413` with
+`Request body exceeds the 2 MB limit for this surface.` and no handler runs, so nothing is created and no
+bytes past the ceiling are buffered. A body that announces no `Content-Length` (chunked transfer) is
+refused *during* the read rather than after it. Two things the floor deliberately does not do: it leaves
+`/v1` alone (that surface bounds itself, at a ceiling that exists because a prompt is a payload and a form
+is not), and it leaves the four public forms and the two admin forms and both config imports to the
+refusal each already writes in its own wording — the public forms are four times tighter (512 KB, 8 fields,
+no file part; `docs/self-host-https.md`) and the import names its own limit — every one of which is at or below
+this ceiling, so a route that ever lost its own guard would still be bounded here.
 
 Names (server, username, profile) are restricted to `[A-Za-z0-9_.-]` and must be
 unique among **active** entries; a violation is a `422`/`409`. A username is also at least

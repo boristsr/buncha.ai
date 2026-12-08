@@ -28,6 +28,7 @@ from .admin import servers as admin_servers
 from .admin import users as admin_users
 from .admin import virtual as admin_virtual
 from .admin import web as admin_web
+from .admin.body_guard import AdminBodyFloor
 from .admin.config_io import seed_config_from_yaml
 from .auth.session_epoch import ensure_session_epoch
 from .bootstrap import bootstrap_admin
@@ -240,6 +241,13 @@ def create_app() -> FastAPI:
     # grants covering one CDN and covering two hosts (#281: the exemption narrows to jsdelivr alone).
     app = FastAPI(title=settings.app_name, version="0.1.1", lifespan=lifespan,
                   docs_url="/docs", redoc_url=None)
+
+    # Request-body floor for the admin surfaces (#600): mounted first, so it is the innermost layer and the
+    # last thing a request passes before a route parses its body — and every refusal it answers still leaves
+    # through the CORS, slow-response and hardening layers above it. The inference surface is excluded by the
+    # guard itself: §7's `max_request_body_bytes` in `proxy/router.py:_read_body` is that surface's bound, at
+    # a ceiling an order of magnitude larger because a prompt is a payload and a form is not.
+    app.add_middleware(AdminBodyFloor)
 
     # CORS (#118): deny-all is the default posture — with an empty origin list no CORS
     # middleware is mounted at all and every surface keeps the browser-blocking behavior

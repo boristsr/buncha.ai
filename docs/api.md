@@ -140,7 +140,11 @@ surfaces are separate and bounded separately, by a fixed 2 MiB rather than this 
 document reaches `yaml.safe_load`, and `POST /settings` and `POST /model-params/{row_id}` redirect with
 a flash naming the same limit. Those three sit behind a session, a CSRF token and — for the import — an
 admin, so this is resource hygiene rather than a door an outsider can knock on; the reason it is a
-constant and not a setting is that nothing an operator would tune lives there.
+constant and not a setting is that nothing an operator would tune lives there. **Every other admin write
+is bounded at that same 2 MiB by a guard in the ASGI stack** (#600), which is the only place a bound can
+sit above a route that declares `Form(...)` parameters — FastAPI parses those before the handler runs — so
+the ceiling now covers the surface instead of the three routes that happened to remember it. It does not
+apply to `/v1`: buffering a prompt to measure it would cost exactly what the ceiling above exists to allow.
 
 Tunneled servers carry bodies as a run of 4 MB `req_data` frames (§4), so this setting — not
 the 16 MB tunnel frame cap — is what bounds a request. Before frame chunking, a single
