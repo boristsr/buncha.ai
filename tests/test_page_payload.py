@@ -135,7 +135,24 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 245 * KB,  # #407 raised this line 244 → 245 KB, for copy again rather than for a control.
+    "/settings": 250 * KB,  # #610 raised this line 245 → 250 KB, for copy again rather than for a control.
+    # Residency was specified, instrumented and priced in **caller seconds**, while the thing it is for is
+    # the work a machine does — the maintainer's ruling of 2026-12-08, recorded on #610. Four meaning lines
+    # and the residency card's blurb now carry that distinction: `conv_residency_enabled` says the trade is
+    # output tokens per box-minute and tokens processed per token produced, with waiting as the bound, and
+    # names the machine shape each verdict belongs to; `conv_residency_enforce_ratio` says both of its sides
+    # are milliseconds and is therefore a patience bound rather than the decision; `conv_residency_credit_turns`
+    # says the same of the weighing it scales; `conv_prefill_ms_per_kchar` says it prices time, not work, and
+    # quotes what the reference fleet's engines actually measure (8 ms and 40 ms per 1,000 characters, and
+    # ~10 ms under a controlled run) against the 250 ms that ships; and the card's blurb ends by telling a
+    # reader that the verdicts on this page are priced in waiting until the re-pricing lands. 250,423 bytes
+    # before those lines, 255,403 after (+4,980), against a 245 KB ceiling of 250,880 the copy crossed by
+    # 4,523 — so this page was failing its own guard the moment the wording landed. 250 KB = 256,000 is the
+    # nearest ceiling above what this tree measures, with 4,597 bytes of headroom, and nothing was shortened
+    # to fit: an operator holding a machine's model pair against its other callers' waiting time has to be
+    # able to read, from the knob, which of the two currencies they are being asked about.
+    #
+    # #407 raised this line 244 → 245 KB, for copy again rather than for a control.
     # `model_swap_cooldown_max_swaps` gained the sentence that says what its off value does — 332 characters
     # in `settings_catalog.SETTING_MEANINGS`, which renders once per knob as the field's tooltip and lands as
     # 631 bytes on the page: 250,487 against the 244 KB ceiling of 249,856 this line carried, so #407 left
