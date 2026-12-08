@@ -2767,7 +2767,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     allowed_ids = frozenset(c.server.id for c in choices)
 
     # #395: the request's database work ends here. Everything below this line is the walk — a queue
-    # wait that can last `queue_wait_timeout_s` (60 s by default), then an engine hop that lasts as
+    # wait bounded by `queue_wait_timeout_s` (600 s since #409, deliberately a backstop rather than
+    # a patience the caller is expected to reach), then an engine hop that lasts as
     # long as the model takes to answer, plus the whole stream. Under `NullPool` an idle session is
     # not free: it is a live SQLite connection and its aiosqlite thread, held for all of that, which
     # is #183's lesson read on the proxy side — a connection checked out across a network hop.

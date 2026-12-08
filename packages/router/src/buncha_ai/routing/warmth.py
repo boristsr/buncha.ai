@@ -838,11 +838,15 @@ def _starving(server_id: int, model: str, hold_left_s: float) -> bool:
     waited at least as long as the router still intends to hold it has paid the cooldown's worth of
     waiting, so letting the swap happen is cheaper for that caller than refusing it again.
 
-    Compared against the **remaining** hold rather than the whole `model_swap_cooldown_s` on purpose:
-    a waiter cannot live longer than `queue_wait_timeout_s` (60 s by default), so a floor measured
-    against the full cooldown would be a guard that never fires on the default fleet and only exists
-    in the ticket. Consulted only when a guard is about to bite, so the request path never pays the
-    heap scan.
+    Compared against the **remaining** hold rather than the whole `model_swap_cooldown_s`. That
+    sizing was written when `queue_wait_timeout_s` defaulted to 60 s, so a waiter could not outlive
+    a cooldown and a floor against the full cooldown was a guard that never fired. #409 raised the
+    ceiling to 600 s, and the live fleet waits against it: #478's read (comment 16945) saw served
+    rows at 154, 216, 490 and 517 s and two callers ending at exactly 600.0 s. Both forms now fire,
+    so "sized so it can fire" is no longer a reason to prefer one over the other — whether it should
+    compare against the remaining hold or the whole cooldown is on #478 with #400 and #414, and this
+    code stays as it is until that answer arrives. Consulted only when a guard is about to bite, so
+    the request path never pays the heap scan.
     """
     try:
         rows = scheduler_registry.backlog_by_model()
