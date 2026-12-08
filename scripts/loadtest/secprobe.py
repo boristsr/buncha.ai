@@ -26,7 +26,9 @@ What a run answers, per path:
     disclosure      any response that prints a traceback frame or an absolute filesystem path — an error
                     page that echoes a path is its own leak, whatever its status says
     unexpected-200  a body where the router serves nothing: usually a proxy in front answering the
-                    path itself, which is precisely the failure this mode exists to catch
+                    path itself, which is precisely the failure this mode exists to catch. A 200 with an
+                    empty body is the same verdict with the other wording, because a blank success is what
+                    a scanner books as a hit (#445)
     control-missing a control path (/healthz, /static/style.css, /openapi.json, …) that did not answer
                     as itself, which is how a blanket-404 proxy would fake a clean battery
     header-missing  a response that otherwise reads correctly but carries none of the browser-facing
@@ -45,6 +47,13 @@ deployment has nothing to send it over. It is reported as its own advisory line 
 at all because the battery used to check the headers the app owns and stay silent about the one an operator
 is supposed to add, which is how a live deployment went months without it.
 
+The same run also prints **who answered** (#445): the `server:` and `via:` values it saw, tallied across
+every response. `via:` is what a proxy adds to a request it forwarded, so a response carrying the proxy's
+own `server:` and no `via:` was produced by the proxy rather than by the router — which is how #445's
+blank `200` answers were localised to Caddy and away from the router's ledger. The two headers are printed
+as observed values, not turned into a verdict: nginx forwards no `via:` at all, so absence alone would
+convict a deployment that is doing nothing wrong.
+
 `--engine-addresses` (#289) adds one more pass, and it is the only part of this mode that needs an
 admin token: the run reads the fleet through `GET /admin/api/v1/servers` plus the switch through
 `GET /admin/api/v1/settings` (both GETs, nothing written) and classifies every **direct** server's
@@ -60,6 +69,7 @@ import asyncio
 import json
 import re
 import socket
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -103,6 +113,23 @@ STATIC_TRAVERSALS: tuple[str, ...] = (
     "/static/%2e%2e%2f.env", "/static/%2e%2e%5c.env", "/static/%2e%2e/data/buncha_ai.db",
     "/static/%2e%2e%2fdata/buncha_ai.db", "/static/....//.env", "/static/.env", "/static/%2e",
     "/static/%2e%2e/", "/static/style.css/../../.env",
+)
+
+# The local-file-inclusion shapes: paths that *are* absolute filesystem paths, asked through the URL
+# space (#445). A router never serves these, and nothing here is a file the deployment owns — asking
+# `GET /etc/passwd` is how a scanner looks for a front end that maps a URL onto a local path. This group
+# exists because the live instance answers most of it with an empty `200` from its own reverse proxy: a
+# blank success that (a) reads as a hit to the scanner and the auditor reading the status code, and (b)
+# never reaches the router, so the request log — and anything built on it — cannot see the probe at all.
+# `#445`'s measured set, plus the two classics a scanner asks beside it.
+LOCAL_FILE_PROBES: tuple[str, ...] = (
+    "/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/group",
+    "/proc/self/environ", "/proc/self/cmdline", "/proc/self/fd/0",
+    "/bin/sh", "/bin/bash", "/dev/null", "/dev/stdin",
+    # The encodings that survive a client's normalisation and are what actually reach the server, in the
+    # same reason `STATIC_TRAVERSALS` exists: a literal `../` is removed by httpx before it sends, and a
+    # null byte is only on the wire once it is percent-encoded.
+    "/etc/passwd%00", "/....//....//etc/passwd", "/proc/self/environ%00",
 )
 
 # Every public surface an unauthenticated visitor can reach, plus the admin pages as they answer
@@ -187,6 +214,14 @@ _MAX_SCANNED_BYTES = 400_000
 # was invisible to this tool: the battery checked the headers the app owns and was silent about the one an
 # operator is supposed to add.
 TRANSPORT_HEADER = "strict-transport-security"
+
+# #445: the two headers that say who produced a response. `via:` is added by a proxy to what it
+# forwarded, and `server:` is set by whichever component wrote the response — so a response carrying the
+# front end's `server:` and no `via:` was generated in front of the router. These are printed as observed
+# values and never turned into a verdict, because the signals are not equally strong on every proxy: Caddy
+# adds `via:` and nginx does not add one at all, so "no via" on its own would convict a deployment doing
+# nothing wrong.
+ANSWERED_BY_HEADERS: tuple[str, ...] = ("server", "via")
 
 _MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)")
 
@@ -454,6 +489,36 @@ def _hit(body: str) -> tuple[str, str] | None:
     return None
 
 
+def _nothing_served(body: str) -> str:
+    """The wording for a 200 the router did not produce, split by the thing a reader can see (#445).
+
+    The two shapes are different findings and a scanner reports them differently. A body is at least
+    checkable for content; a **blank** 200 is a status code with nothing in it, which is why #445's
+    battery had to be disproved by hand with byte counts and `Range` before it could be called empty.
+    Both are the same verdict — something in front of the router answered the path — and the detail says
+    which one the operator is looking at.
+    """
+    if not body.strip():
+        return ("no body at all: the response was generated in front of the router, and a blank 200 is "
+                "what a scanner reports as a hit")
+    return "something served a body where the router serves no file"
+
+
+def _answered_by(headers: Mapping[str, str] | None) -> str:
+    """The `server:` and `via:` a response carried, appended to a finding's detail so the row is locatable (#445).
+
+    Printed as values, in the response's own words, rather than as a verdict about who answered: the signal
+    is proxy-specific (`via:` is Caddy's habit, not nginx's), and a security report that guessed would send
+    an operator to fix the wrong component.
+    """
+    if headers is None:
+        return ""
+    return "   answered with " + "  ".join(
+        f"{name}={headers.get(name)}" if headers.get(name) is not None else f"{name}=-"
+        for name in ANSWERED_BY_HEADERS
+    )
+
+
 def classify(method: str, path: str, status: int, body: str,
              headers: dict[str, str] | None = None) -> ProbeRow:
     """The verdict for one response, independent of how it was obtained (so tests can drive it directly).
@@ -483,6 +548,8 @@ def classify(method: str, path: str, status: int, body: str,
         if method == "HEAD" or _is_security_txt(body):
             return _header_verdict(path, method, status, headers, "ok",
                                    "disclosure contact (security.txt)")
+        if not body.strip():
+            return ProbeRow(path, method, status, "unexpected-200", _nothing_served(body) + _answered_by(headers))
         return ProbeRow(path, method, status, "unexpected-200",
                         "this path may only serve a security.txt field line, not a page")
     expected = _expected_status(path)
@@ -492,7 +559,7 @@ def classify(method: str, path: str, status: int, body: str,
         if expected is not None and 200 in expected:
             return _header_verdict(path, method, status, headers, "ok", "expected surface")
         return ProbeRow(path, method, status, "unexpected-200",
-                        "something served a body where the router serves no file")
+                        _nothing_served(body) + _answered_by(headers))
     if expected is not None and status not in expected:
         return ProbeRow(path, method, status, "control-missing",
                         f"this path must answer as itself ({expected}) — otherwise the battery below "
@@ -545,6 +612,7 @@ async def cmd_secprobe(
     `/.env`, which is the failure this mode exists to catch and cannot be produced by the app itself.
     """
     scraper = list(SCRAPER_PATHS) + [p for p in extra_paths if p not in SCRAPER_PATHS]
+    local_files = list(LOCAL_FILE_PROBES)
     pages = list(PUBLIC_PAGES) + list(ADMIN_PAGES_UNAUTH)
     controls = [p for p, _ in CONTROLS]
     features = [
@@ -557,6 +625,10 @@ async def cmd_secprobe(
         "read as a clean pass",
         "the browser-facing hardening headers #281, on every response this run sees — including the "
         "refusals, where a proxy's own 404 page answers with none of them",
+        "the local-file-inclusion shapes: URLs that are absolute filesystem paths (`/etc/passwd`, "
+        "`/proc/self/environ`, `/dev/null`), the set a scanner uses to look for a front end that maps a "
+        "URL onto a local file, and the paths a proxy can answer without the router ever seeing them (#445)",
+        "which component produced each response, from the `server:` and `via:` values the run saw (#445)",
         "error envelopes scanned for traceback frames and absolute paths, not only for file contents",
         "the one header the router does not send and the front proxy must: `Strict-Transport-Security` "
         "(#444), read from the responses this run already made, reported as its own verdict line",
@@ -582,7 +654,8 @@ async def cmd_secprobe(
         )
     _header(f"Security probe — {base_url}", features, did)
     print(f"  base URL: {base_url}")
-    print(f"  paths: {len(scraper)} scraper + {len(STATIC_TRAVERSALS)} traversal + {len(pages)} pages"
+    print(f"  paths: {len(scraper)} scraper + {len(local_files)} local-file shapes"
+          f" + {len(STATIC_TRAVERSALS)} traversal + {len(pages)} pages"
           f" + {len(controls)} controls" + (f" + {len(extra_paths)} extra" if extra_paths else ""))
 
     rows: list[ProbeRow] = []
@@ -590,6 +663,8 @@ async def cmd_secprobe(
     # sample is every response the battery saw, not one hand-picked path.
     secure = urlparse(base_url).scheme == "https"
     seen = {"responses": 0, "carried": 0, "value": None}
+    # #445's read, on the same requests: which component actually produced each answer.
+    answered: dict[str, Counter[str]] = {"server": Counter(), "via": Counter()}
 
     def _note_transport(headers: Mapping[str, str]) -> None:
         seen["responses"] += 1
@@ -598,6 +673,10 @@ async def cmd_secprobe(
             seen["carried"] += 1
             if seen["value"] is None:
                 seen["value"] = value
+        for name in ANSWERED_BY_HEADERS:
+            got = headers.get(name)
+            if got is not None:
+                answered[name][got] += 1
 
     async with httpx.AsyncClient(
         base_url=base_url.rstrip("/"), timeout=request_timeout, verify=verify, follow_redirects=False,
@@ -631,6 +710,13 @@ async def cmd_secprobe(
             print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
                   f"{_col(path, 40)}  {row.detail}")
 
+        print("\n--- local-file shapes: URLs that are absolute filesystem paths (#445) ---")
+        for path in local_files:
+            row = await ask("GET", path)
+            rows.append(row)
+            print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
+                  f"{_col(path, 40)}  {row.detail}")
+
         print("\n--- /static traversal (percent-encoded) ---")
         for path in STATIC_TRAVERSALS:
             row = await ask("GET", path)
@@ -647,7 +733,7 @@ async def cmd_secprobe(
 
         if head_pass:
             print("\n--- HEAD parity on the battery (no body: a proxy serving a file answers 200 here) ---")
-            for path in scraper:
+            for path in scraper + local_files:
                 row = await ask("HEAD", path)
                 rows.append(row)
                 print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
@@ -663,6 +749,19 @@ async def cmd_secprobe(
               "header at all — it belongs to the front proxy — and a plain-HTTP deployment has nothing "
               "to send it over, so making it a finding would make the PASS line mean something else. "
               "It is reported because the gap was invisible to this tool before #444.")
+
+        print("\n--- who answered: the front end and the router (#445) ---")
+        for name in ANSWERED_BY_HEADERS:
+            tally = answered[name]
+            if not tally:
+                print(f"  {_col(name, 7)}  no response in this run carried it")
+                continue
+            print(f"  {_col(name, 7)}  " + "  ".join(
+                f"{value or '(empty)'} x{count}" for value, count in tally.most_common()))
+        print("    These are the values the responses carried, not a conclusion. `via:` is what a proxy adds "
+              "to a request it forwarded, so a row answered with the front end's `server:` and no `via:` was "
+              "written in front of the router and never reached its request log — which is how #445's blank "
+              "200s were localised. nginx forwards no `via:` at all, so the two headers are read together.")
 
         address_rows: list[AddressRow] = []
         address_skip: str | None = None
@@ -698,6 +797,9 @@ async def cmd_secprobe(
     print("  verdicts: " + "  ".join(f"{v}={n}" for v, n in sorted(by_verdict.items())))
     print(f"  transport (#444): strict-transport-security={transport_verdict} "
           f"({seen['carried']} of {seen['responses']} responses)")
+    print("  answered-by (#445): " + "   ".join(
+        f"{name}=" + ("|".join(f"{value}x{count}" for value, count in tally.most_common()) or "-")
+        for name, tally in answered.items()))
     by_address: dict[str, int] = {}
     for row in address_rows:
         by_address[row.verdict] = by_address.get(row.verdict, 0) + 1
@@ -752,6 +854,9 @@ async def cmd_secprobe(
                 "carried": seen["carried"],
                 "advisory_only": True,
             },
+            # #445: the tally of who wrote the responses, kept in the artifact so a later reader can see
+            # that a clean-looking 404 came from the router and not from a front end answering for it.
+            "answered_by": {name: dict(tally) for name, tally in answered.items()},
         }
         if engine_addresses:
             # Recorded even when the pass was skipped, with the reason, so an artifact cannot look like

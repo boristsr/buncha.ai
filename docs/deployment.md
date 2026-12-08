@@ -461,6 +461,31 @@ Verify with `curl -s $BASE/.well-known/security.txt` after any proxy change, and
 `secprobe --base-url "$BASE"` (#195), which asks that path too and reports a page served there as a
 finding.
 
+### A front proxy that answers paths itself hides the probe (#445)
+
+Measured on the live instance: `GET /etc/passwd`, `/etc/hosts`, `/dev/null`, `/proc/self/environ`,
+`/proc/self/cmdline` and `/bin/sh` came back **`200` with no body**, carrying the proxy's own `server:` and
+no `via:`. Nothing was disclosed — every one of those responses is `Content-Length: 0`, and a 225-path battery
+found no file content anywhere — but a blank success is wrong twice over.
+
+- **The probe never reaches the router,** so its request log has no row for it. Everything built on that
+  ledger is blind to exactly the traffic an operator would want to see.
+- **A `200` where a `404` is expected is what a scanner and an audit report record as a hit.** Proving these
+  were empty took byte counts, `Range`, gzip and double-encoding by hand; nobody outside the deployment can
+  tell that from a real local-file inclusion without doing the same work.
+
+The rule is the part that can fail later, not today's behaviour: a front-end handler that can map a URL onto
+a local path (`file_server` / `root` / `try_files` in Caddy, a `location` with a `root` in nginx) answers some
+path it should have forwarded, and a later change to what that root holds decides what it serves. The shipped
+`tls` profile is the example of the one case that is legitimate: its nginx answers
+`/.well-known/acme-challenge/` from `/var/www/certbot` on port 80 for certificate issuance, and everything
+else on both listeners goes to `proxy_pass http://router:8000`. Keep it that way — forward everything, and
+serve files only under a prefix you chose.
+
+`secprobe` now asks this path group as its own section, so the shape shows up in the run's report instead of
+being found by a scanner first: each blank answer is a finding, and the run's `server:` / `via:` tally names
+which component wrote each response. See `scripts/loadtest/README.md` § Security probe.
+
 ### Optional standalone TLS (`tls` profile)
 
 For a VPS with no front proxy, the `tls` profile adds nginx (80/443) + a certbot sidecar.

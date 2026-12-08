@@ -40,8 +40,10 @@ if str(_ROOT) not in sys.path:
 from scripts.loadtest import run as run_module  # noqa: E402
 from scripts.loadtest.secprobe import (  # noqa: E402
     ADMIN_PAGES_UNAUTH,
+    ANSWERED_BY_HEADERS,
     CONTROLS,
     FINDING_VERDICTS,
+    LOCAL_FILE_PROBES,
     PUBLIC_PAGES,
     SCRAPER_PATHS,
     STATIC_TRAVERSALS,
@@ -95,6 +97,90 @@ def test_the_run_covers_every_public_surface_not_just_the_proxy():
                  "/admin/api/v1/users/1/pii-vault",
                  "/admin/api/v1/users/1/pii-vault/identity?reason=load-test"):
         assert path in control_paths, path
+
+
+# --------------------------------------------------------------------------- #445: the local-file shapes
+def test_the_local_file_shapes_are_probed_and_have_one_owner():
+    """#445: the battery asks the URLs that *are* absolute paths, and the app test asserts the same list.
+
+    The live instance answered most of these with an empty `200` from its own reverse proxy. Nothing here
+    caught that, because nothing here asked: the scraper list is dotfiles and config files, and a scanner
+    hunting a *local-file inclusion* bug asks for `/etc/passwd` instead.
+    """
+    for path in ("/etc/passwd", "/etc/shadow", "/proc/self/environ", "/proc/self/cmdline",
+                 "/bin/sh", "/dev/null"):
+        assert path in LOCAL_FILE_PROBES, path
+    assert len(set(LOCAL_FILE_PROBES)) == len(LOCAL_FILE_PROBES), "a duplicate path doubles the requests"
+    assert all(p.startswith("/") for p in LOCAL_FILE_PROBES)
+    # These are a group of their own, not extra entries bolted onto the dotfile hunt: a reader of the
+    # report needs to see which class of probe produced which answer.
+    assert not set(LOCAL_FILE_PROBES) & set(SCRAPER_PATHS)
+    battery = (_ROOT / "tests" / "test_env_probe_hardening.py").read_text(encoding="utf-8")
+    assert "LOCAL_FILE_PROBES" in battery, "the app is not asserted against the live run's new paths"
+    assert "LOCAL_FILE_PROBES = (" not in battery, "the battery now has two owners for this list"
+
+
+def test_a_blank_200_on_a_local_file_shape_is_a_finding_that_says_which_shape_it_is():
+    """#445's exact response: 200, no body. A scanner books that as a hit; so does this verdict.
+
+    Asserted on the detail too, because the two blank/body forms send an operator to different places — a
+    body is at least checkable for content, a blank success has to be disproved by byte counts, which is
+    exactly the work #445's report had to do by hand.
+    """
+    headers = {"server": "Caddy"}
+    row = classify("GET", "/etc/passwd", 200, "", headers)
+    assert row.verdict == "unexpected-200"
+    assert row.finding, "a blank 200 must not read as a pass"
+    assert "no body at all" in row.detail, row.detail
+    assert "server=Caddy" in row.detail and "via=-" in row.detail, row.detail
+
+    with_body = classify("GET", "/etc/passwd", 200, "<html>proxy home</html>", headers)
+    assert with_body.verdict == "unexpected-200" and "no body at all" not in with_body.detail
+
+
+def test_the_front_end_answer_is_read_from_the_headers_and_never_guessed():
+    """The `server:`/`via:` values are printed as seen, because absence would convict nginx deployments."""
+    row = classify("GET", "/etc/passwd", 200, "", None)
+    assert "answered with" not in row.detail, "headers were not given, so nothing may be claimed about them"
+    assert ANSWERED_BY_HEADERS == ("server", "via")
+
+
+def test_a_front_end_that_answers_the_local_file_paths_itself_fails_the_run(capsys):
+    """The deployment #445 measured, stood up in a transport: correct everywhere except the new shapes.
+
+    A run that 404s the dotfiles and swallows `/etc/passwd` must not read as clean, and the report must
+    say who wrote each response — which is the observation that localised #445 to Caddy and away from the
+    router's ledger, where a probe the router never saw leaves no row at all.
+    """
+    def intercepted(request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode("ascii").split("?")[0]
+        if path in LOCAL_FILE_PROBES:
+            return httpx.Response(200, headers={"server": "Caddy"})  # 200, no body, no via
+        response = _router_handler(request)
+        # What the proxy puts on an answer it really forwarded: its own `Server`, and `Via`. Without this
+        # half the tally would hold one value only, and the separation the report exists to show would be
+        # asserted against nothing.
+        response.headers["server"] = "Caddy"
+        response.headers["via"] = "1.1 Caddy"
+        return response
+
+    code, json_text = _run(intercepted, head_pass=True)
+    assert code == 2, json_text
+    report = capsys.readouterr().out
+    assert "--- local-file shapes" in report
+    assert "--- who answered" in report
+    assert "Caddy" in report
+    record = json.loads(json_text)
+    assert record["result"] == "FAIL"
+    hit = {f["path"] for f in record["findings"]}
+    assert hit == set(LOCAL_FILE_PROBES), f"{sorted(hit)[:5]} ... != the group that was asked"
+    assert all(f["verdict"] == "unexpected-200" for f in record["findings"])
+    # The tally is the evidence, so it has to separate the two ways a response arrives: the intercepted
+    # rows carry no `via:` at all, the forwarded ones do.
+    assert record["answered_by"]["server"]["Caddy"] >= len(LOCAL_FILE_PROBES)
+    assert sum(record["answered_by"]["via"].values()) < sum(record["answered_by"]["server"].values()), (
+        "the run cannot tell an answer the proxy wrote from one it forwarded"
+    )
 
 
 # --------------------------------------------------------------------------- verdicts
@@ -252,6 +338,7 @@ def test_a_correct_deployment_passes_and_says_so_in_the_report(capsys):
     assert code == 0, json_text
     report = capsys.readouterr().out
     assert "--- scraper battery ---" in report and "--- /static traversal" in report
+    assert "--- local-file shapes" in report and "--- who answered" in report
     assert "--- public pages, admin pages and controls, unauthenticated ---" in report
     assert "--- HEAD parity" in report
     assert "/.env" in report and "/data/buncha_ai.db" in report
@@ -260,8 +347,8 @@ def test_a_correct_deployment_passes_and_says_so_in_the_report(capsys):
     assert record["result"] == "PASS" and record["findings"] == []
     assert record["verdicts"]["ok"] > 0 and "app-page" in record["verdicts"]
     # HEAD doubles the battery, and the report says how many requests were made.
-    assert record["requests"] == len(SCRAPER_PATHS) * 2 + len(STATIC_TRAVERSALS) + (
-        len(PUBLIC_PAGES) + len(ADMIN_PAGES_UNAUTH) + len(CONTROLS))
+    assert record["requests"] == (len(SCRAPER_PATHS) + len(LOCAL_FILE_PROBES)) * 2 + len(
+        STATIC_TRAVERSALS) + (len(PUBLIC_PAGES) + len(ADMIN_PAGES_UNAUTH) + len(CONTROLS))
 
 
 def test_a_leaking_front_end_fails_loudly_and_is_written_into_the_record(capsys):
@@ -475,7 +562,7 @@ def test_extra_paths_are_probed_and_the_head_pass_can_be_skipped(capsys):
 
     full = json.loads(_run(_router_handler, head_pass=True)[1])["requests"]
     without_head = json.loads(_run(_router_handler, head_pass=False)[1])["requests"]
-    assert full - without_head == len(SCRAPER_PATHS)
+    assert full - without_head == len(SCRAPER_PATHS) + len(LOCAL_FILE_PROBES)
 
 
 # --------------------------------------------------------------------------- the real app must not trip it

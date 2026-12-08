@@ -99,7 +99,7 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
-| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report. `--engine-addresses` adds the stored engine-host classification (#289). Reports `Strict-Transport-Security` as its own advisory verdict line (#444) | **none** — GET/HEAD only, no credential, no inference (`--engine-addresses` wants an admin token for two admin GETs, still no writes) |
+| `secprobe` | Security probe (#195): the scraper's path battery, the local-file-inclusion shapes a scanner asks for (`/etc/passwd`, `/proc/self/environ`) (#445), every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report, with a tally of which `server:`/`via:` values answered the run (#445). `--engine-addresses` adds the stored engine-host classification (#289). Reports `Strict-Transport-Security` as its own advisory verdict line (#444) | **none** — GET/HEAD only, no credential, no inference (`--engine-addresses` wants an admin token for two admin GETs, still no writes) |
 
 `probe`, `stress` and `soak` use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -1222,7 +1222,9 @@ uv run python -m scripts.loadtest secprobe --base-url https://staging.example \
     --path '/server-status' --path '/phpmyadmin/index.php' # your front end's own paths, added
 ```
 
-Four sections are printed, and every row is a verdict rather than just a status code:
+The run prints its sections in order — scraper battery, local-file shapes, `/static` traversal, pages and
+controls, HEAD parity, transport hardening, who answered — and every row is a verdict rather than just a
+status code:
 
 | Verdict | Means |
 |---|---|
@@ -1230,7 +1232,7 @@ Four sections are printed, and every row is a verdict rather than just a status 
 | `app-page` | the app's own HTML page — legitimate on `/` and on `/static/%2e%2e/`, which normalises back to `/` |
 | `config-leak` | a body carrying a file's shape: `SQLite format 3`, `-----BEGIN`, a git config, AWS credentials, `BUNCHA_AI_…=`, `[tool.pytest]` |
 | `disclosure` | a traceback frame or an absolute filesystem path in any response, whatever its status says — an error page that echoes a path is its own leak |
-| `unexpected-200` | a body where the router serves nothing: usually your proxy answering the path itself |
+| `unexpected-200` | something answered where the router serves nothing: a body your proxy served, **or a 200 with no body at all** — the blank success a scanner books as a hit, and the shape #445 measured on a live instance |
 | `control-missing` | `/healthz`, `/static/style.css`, `/openapi.json`, … did not answer as itself |
 | `header-missing` | the response reads correctly but carries none of the browser-facing hardening headers #281 ships, or one with a weakened value — the half only a live run can see, because a proxy answering a path itself decides its own headers. `Content-Security-Policy` is the exception: it is checked for **presence**, not value (see below) |
 | `server-error` / `unexpected-status` / `unreachable` | the router refused with a 5xx, or the request never landed |
@@ -1253,6 +1255,22 @@ It is **advisory**: it does not change the exit code, and the counts are printed
 carried the header`) plus a `transport` object in `--json-out`, so a run's artifact cannot hide the reading.
 Failing a run over it would make `RESULT: PASS` mean something other than "no path served a config file".
 
+**The battery also asks the URLs that are themselves absolute paths** (#445): `/etc/passwd`, `/etc/shadow`,
+`/proc/self/environ`, `/proc/self/cmdline`, `/bin/sh`, `/dev/null`, and their null-byte and double-encoded
+forms — the set a scanner uses to look for a front end that maps a URL onto a local file. It was not in the
+list before, which is why the tool said nothing about a live deployment that answers most of them with `200`
+and **no body**. That shape matters twice: a blank success is what a scanner and an auditor read as a hit,
+and the request never reaches the router, so the request log has no row for the probe and no monitoring built
+on the ledger can see it. Each answer is the `unexpected-200` verdict, with the detail saying whether a body
+came back or nothing did.
+
+**The same run prints who wrote each response** (#445): the `server:` and `via:` values it saw, tallied, in
+its own section and as an `answered_by` object in `--json-out`. `via:` is what a proxy adds to a request it
+forwarded, so a row carrying the front end's `server:` and no `via:` was produced in front of the router —
+which is how #445's blank `200`s were localised to Caddy rather than to the app. The values are printed as
+observed and never turned into a verdict: nginx forwards no `via:` at all, so absence alone would convict a
+deployment doing nothing wrong.
+
 **One path in the battery is allowed to answer 200.** `/.well-known/security.txt` is RFC 8252's
 disclosure file, and the router publishes it when the operator set `security_contact` (#281). A 404 there
 is correct — it means nothing is published — and a 200 is accepted only when the body is actually a
@@ -1270,7 +1288,7 @@ to `--json-out`), **1** the instance could not be identified.
 (#106) attach to their record, so a security pass that was skipped is visible (#195 comment 5303).
 
 **It sends no inference and needs no key**, which is why `AGENTS.md`'s "put load only on fleets you own"
-rule exempts it: 110 GET/HEAD requests against an instance you administer generate no queue pressure and
+rule exempts it: 140 GET/HEAD requests against an instance you administer generate no queue pressure and
 no engine work. What it still should not do is run against somebody else's server — the battery asks for
 their `.env` path, and even when refused that is a probe of their deployment.
 
