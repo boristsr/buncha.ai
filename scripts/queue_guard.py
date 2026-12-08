@@ -33,7 +33,8 @@ Fifteen checks, one per ruled behaviour, sharing their ids with the corpus and w
   SPEC-H1  a residency hold ends when the machine stops changing hands: the row now says what bounded
            the wait and how many others were standing for that pair (#446)
   SPEC-H2  a declined hold names the arrival's own reason
-  SPEC-H3  the price gate sees the holds it exists to price
+  SPEC-H3  the price gate sees the holds it exists to price, and the window is read in both currencies:
+           the wait the holds cost (patience) and the work the served turns did (the ruling) (#610)
   SPEC-H4  the machine that serves is the machine the residency question is asked of, including when
            the fleet award moves the request to another one (#531, #532; the live count #541)
   SPEC-F1  fairness: conversations wanting one warm machine take it in bounded slices (the unit of a
@@ -222,6 +223,14 @@ class Row:
     # and with 3 it is traffic starved by a warm prefix — the same number, two different tickets.
     residency_wait_bound: str | None = None
     residency_pair_waiters: int | None = None
+    # #610: the engine-work columns, because the ruling says residency is priced in them and a guard
+    # that cannot see them can only report the patience reading. Read with the same defaults as the
+    # optional columns above — an engine that reports no usage answers None, and that means "this box
+    # cannot be measured here", not "this box did no work". `cached_tokens` is NULL on an engine that
+    # reports no prompt cache at all, which is why `_work_reading` treats a NULL as 0 and says so.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    cached_tokens: int | None = None
 
     @property
     def served(self) -> bool:
@@ -363,6 +372,10 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 # The router's own housekeeping is not traffic: a pre-warm load would otherwise look
                 # like a caller that paid a load and waited for nothing.
                 router_work=log.error_class == "prewarm_load",
+                # #610: the work columns, so SPEC-H3's work reading can be computed from the ledger
+                # rather than asserted from a settings constant.
+                prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
+                cached_tokens=log.cached_tokens,
             ))
         return out
 
@@ -463,6 +476,12 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     queue_displacements=item.get("queue_displacements"),
                     queue_times_displaced=item.get("queue_times_displaced"),
                     queue_pushed_by_rank=item.get("queue_pushed_by_rank"),
+                    # #610's three, read like the rest: a missing key means "this build, or this engine,
+                    # reported nothing", which `_work_reading` says plainly instead of counting the
+                    # machine's work as zero.
+                    prompt_tokens=item.get("prompt_tokens"),
+                    completion_tokens=item.get("completion_tokens"),
+                    cached_tokens=item.get("cached_tokens"),
                 )
                 if row.router_work:
                     continue
@@ -1759,6 +1778,130 @@ def _defended_by(r: Row) -> set[int]:
     return {i for i in (r.residency_asked_server_id, r.residency_reask_server_id) if i is not None}
 
 
+def _work_reading(rows: list[Row]) -> dict[str, Any] | None:
+    """The currency #610 rules residency is priced in: the work a box does, and what it produced.
+
+    Every residency figure this script has ever reported is milliseconds against milliseconds — the
+    wait a hold imposed, against the re-prefill *time* the planner estimated it avoided. #610 ruled
+    on 2026-12-08 that such a ratio cannot decide the question it is quoted as answering: on a
+    machine with one slot a hold costs the box no work at all, because the box was going to run the
+    resident's turn regardless, while the work the mechanism saves is large and physical. So the
+    patience reading stays, named as what it is, and this is the other reading:
+
+    - **uncached prefill tokens** — `prompt_tokens - cached_tokens`: the tokens an engine had to
+      compute rather than read out of a prefix it already held;
+    - **output tokens** — what the box actually produced;
+    - **output tokens per box-minute** — what a machine earned while it was on the clock: its output over
+      the span it was seen serving, summed across boxes for the fleet figure. This is the ruling's first
+      number. It is a span and not engine busy time — a box idle for half the window is charged for that
+      half — because busy time belongs to another check's measurement, and this figure only ever gets
+      compared with itself, across two windows on the same boxes;
+    - **tokens processed per token produced** — `(uncached + output) / output`, a unit of output priced
+      in the only thing a machine spends. Lower is better, and this is the figure residency moves;
+    - **continuity** — how often the turn after a turn came from the same conversation, and how much
+      uncached prefill same-chain turns paid against chain-changing ones. That split is the mechanism
+      itself: on `box-anon` on 2026-12-08, chain-changing turns paid **14.6×** the uncached
+      prefill of same-chain turns, and clearing the box's residency flag took continuity from 71 % of
+      turns to **none**, which is what turned its work-per-output from 18.6 to 30.3. The two halves have
+      different denominators on purpose: continuity is an identity reading and counts every served turn
+      with a conversation behind it, while the token split can only see a pair whose later turn reported
+      usage, so both counts are reported instead of one ratio built on a guessed turn.
+
+    A row reporting no usage is excluded, not counted as zero, and the excluded count is reported — an
+    engine that reports nothing is unmeasurable here, and reading that as "did no work" would repeat
+    the patience reading's error by omission. `cached_tokens` NULL is taken as 0: an engine reporting
+    no prompt cache has every prompt token charged as computed, which flatters the cost side of that
+    box, so `cache_reporting_rows` says how much of the window was measured at all.
+    """
+    served = [r for r in rows if r.served and r.conversation_id]
+    if not served:
+        return None
+    out: dict[str, Any] = {
+        "rows_measured": 0, "rows_without_usage": 0, "cache_reporting_rows": 0,
+        "uncached_prefill_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
+        "same_chain_turns": 0, "chain_change_turns": 0,
+        "same_chain_uncached_tokens": 0, "chain_change_uncached_tokens": 0,
+        "by_server": [],
+    }
+    total_span_min = 0.0
+    by_server: dict[int | None, list[Row]] = {}
+    for r in served:
+        by_server.setdefault(r.server_id, []).append(r)
+    for sid, sub in sorted(by_server.items(), key=lambda kv: (kv[0] is None, kv[0])):
+        sub.sort(key=lambda r: r.start_s)
+        s_unc = s_out = s_cache = 0
+        s_same = s_other = s_same_unc = s_other_unc = 0
+        s_no_usage = s_cache_rows = 0
+        prev_conv: str | None = None
+        for r in sub:
+            # Continuity is an identity reading: it asks whether the next turn on this box came from the
+            # same conversation, and a turn whose engine reports no usage still answers that. The token
+            # split below is a work reading, so it only ever sees a pair whose later turn reported usage —
+            # which is why `same_chain_uncached_tokens` can cover fewer pairs than `continuity_share`
+            # counted, and why both counts are reported instead of one ratio built from a guess.
+            same_chain = prev_conv is not None and prev_conv == r.conversation_id
+            if prev_conv is not None:
+                if same_chain:
+                    s_same += 1
+                else:
+                    s_other += 1
+            if r.prompt_tokens is None or r.completion_tokens is None:
+                s_no_usage += 1
+                prev_conv = r.conversation_id
+                continue
+            unc = max(r.prompt_tokens - (r.cached_tokens or 0), 0)
+            if r.cached_tokens is not None:
+                s_cache_rows += 1
+            s_unc += unc
+            s_out += r.completion_tokens
+            s_cache += min(r.cached_tokens or 0, r.prompt_tokens)
+            if prev_conv is not None:
+                if same_chain:
+                    s_same_unc += unc
+                else:
+                    s_other_unc += unc
+            prev_conv = r.conversation_id
+        # The span a box was seen serving, in minutes: the denominator of the ruling's throughput figure.
+        span_min = (sub[-1].start_s - sub[0].start_s) / 60.0
+        total_span_min += span_min
+        entry = {
+            "server_id": sid, "server_name": sub[0].server_name,
+            "rows_measured": len(sub) - s_no_usage, "rows_without_usage": s_no_usage,
+            "cache_reporting_rows": s_cache_rows,
+            "uncached_prefill_tokens": s_unc, "output_tokens": s_out, "cache_read_tokens": s_cache,
+            "same_chain_turns": s_same, "chain_change_turns": s_other,
+            "same_chain_uncached_tokens": s_same_unc, "chain_change_uncached_tokens": s_other_unc,
+            # A one-slot box that never serves the same chain twice has a cache it cannot use; this is
+            # that claim as a number, and it is the one that decides residency on such a machine.
+            "continuity_share": round(s_same / (s_same + s_other), 3) if (s_same + s_other) else None,
+            "work_per_output": round((s_unc + s_out) / s_out, 1) if s_out else None,
+            "observed_minutes": round(span_min, 2),
+            "output_tokens_per_min": round(s_out / span_min, 1) if span_min > 0 and s_out else None,
+        }
+        out["by_server"].append(entry)
+        for key in ("rows_measured", "rows_without_usage", "cache_reporting_rows",
+                    "uncached_prefill_tokens", "output_tokens", "cache_read_tokens",
+                    "same_chain_turns", "chain_change_turns",
+                    "same_chain_uncached_tokens", "chain_change_uncached_tokens"):
+            out[key] += entry[key]
+    if not out["rows_measured"]:
+        return None
+    pairs = out["same_chain_turns"] + out["chain_change_turns"]
+    out["continuity_share"] = round(out["same_chain_turns"] / pairs, 3) if pairs else None
+    produced = out["output_tokens"]
+    out["work_per_output"] = (round((out["uncached_prefill_tokens"] + produced) / produced, 1)
+                              if produced else None)
+    # Box-minutes, summed per box rather than taken off the wall clock: a fleet figure built on one
+    # window's elapsed time would credit a box that never received a request with production it did not
+    # do, which is the same class of error the patience reading made. The rate divides the unrounded
+    # span, so a window of short-lived boxes does not lose the figure to four display roundings.
+    out["box_minutes"] = round(total_span_min, 2)
+    out["output_tokens_per_box_min"] = (round(produced / total_span_min, 1)
+                                        if total_span_min > 0 else None)
+    out["by_server"].sort(key=lambda e: -(e["uncached_prefill_tokens"] + e["output_tokens"]))
+    return out
+
+
 def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]:
     """The residency rule's three measured defects (#446, #465, #466), as monitors.
 
@@ -2008,23 +2151,63 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     )
 
     # -- H3: a price gate has to be consulted for the holds it exists to price ------------------------
+    # The gate still compares milliseconds with milliseconds, and #610 ruled that that comparison is not
+    # the decision this mechanism is judged by. So the check reports two things separately. The verdict
+    # says the one thing the gate's own arithmetic can honestly prove — that it was consulted at all,
+    # which a gate that never fires cannot be told apart from a gate that is off. Then the window is
+    # read in both currencies: the wait the holds imposed, named as the patience figure it is, and the
+    # work the served turns actually did, which is the half the ruling makes primary and the half this
+    # script could not previously see. The work reading is reported whether or not the gate fired,
+    # because it is the number the gate is going to be re-based onto.
+    work = _work_reading(rows)
+    # A box whose engine reports no prompt-cache field has every prompt token charged as recomputation, so
+    # its work figure is an instrument reading and not a verdict about the machine. It stays in the totals —
+    # leaving it out would flatter the fleet — but it is named, because otherwise a window where one such
+    # box does most of the traffic prints a fleet number that means nothing.
+    blind = [e for e in (work["by_server"] if work else [])
+             if e["rows_measured"] and not e["cache_reporting_rows"]]
+    work_line = (
+        f"the window's served turns did {work['uncached_prefill_tokens']:,} uncached prefill tokens for "
+        f"{work['output_tokens']:,} output tokens — {work['work_per_output']} tokens processed per token "
+        f"produced, {work['output_tokens_per_box_min']} output tokens per box-minute — and the turn after "
+        f"a turn came from the same conversation {work['continuity_share'] * 100:.0f} % of the time"
+        if work and work["work_per_output"] and work["continuity_share"] is not None else
+        "the work reading is unavailable: no served row in this window reported usage, so this check can "
+        "only report waiting"
+    )
     h3 = Check(
         spec="SPEC-H3", title="the price gate sees the holds it exists to price",
-        ruling="A hold is refused when it costs more wait than the cache it protects (#466, #438).",
-        how="`price` declines against the wait the window's holds actually cost",
+        ruling="A hold is refused when the wait it imposes exceeds the re-prefill it avoids — that is a "
+               "bound on patience, not the decision: residency is judged in engine work, output tokens "
+               "per box-minute and tokens processed per token produced, with waiting as the bound (#610).",
+        how="`price` declines and the wait the window's holds cost, beside each machine's uncached "
+            "prefill tokens against its output tokens and its same-conversation continuity",
         verdict=NODATA if not holds and not declined else (GAP if holds and not gate_fired else INFO),
-        summary=(f"{len(holds)} hold(s) cost {total_hold_wait / 1000.0:.1f} s of caller wait and the "
-                 f"price rule refused nothing ({gate_fired} `price` decline(s))"
+        summary=(f"{len(holds)} hold(s) cost {total_hold_wait / 1000.0:.1f} s of caller wait — patience, "
+                 f"not work — and the price rule refused nothing ({gate_fired} `price` decline(s)); "
+                 f"{work_line}"
                  if holds and not gate_fired else
                  f"{gate_fired} price decline(s) against {len(holds)} hold(s) costing "
-                 f"{total_hold_wait / 1000.0:.1f} s"),
+                 f"{total_hold_wait / 1000.0:.1f} s of caller wait; {work_line}"),
         metrics={"holds": len(holds), "total_hold_wait_ms": total_hold_wait,
                  "price_declines": gate_fired,
                  "enforce_ratio": knobs.get("conv_residency_enforce_ratio"),
-                 "residency_enabled": knobs.get("conv_residency_enabled"), "ratio_source": source},
+                 "residency_enabled": knobs.get("conv_residency_enabled"), "ratio_source": source,
+                 "work": work},
         hints=["a gate that never fires is indistinguishable from a gate that is off: read "
                "`conv_residency_enforce_ratio` before reading this as compliance (#438's ratio is "
-               "unreachable on a decode-dominated fleet)"],
+               "unreachable on a decode-dominated fleet)",
+               "the wait total above is a patience reading and never the denominator of whether "
+               "residency pays (#610); read `work` for the engine-work side, and a one-slot box whose "
+               "continuity is 0 has a prefix cache it cannot use at all"] + (
+               [f"{', '.join(str(e['server_name'] or e['server_id']) for e in blind)} "
+                f"{'reports' if len(blind) == 1 else 'report'} no prompt-cache field, so every prompt "
+                f"token on {'it' if len(blind) == 1 else 'them'} is charged as recomputation and "
+                f"{'its' if len(blind) == 1 else 'their'} work figure is an instrument gap, not a claim "
+                f"about the machine: {work['uncached_prefill_tokens'] - sum(e['uncached_prefill_tokens'] for e in blind):,} "
+                f"of this window's {work['uncached_prefill_tokens']:,} uncached prefill tokens are "
+                "attributable to boxes that can measure their cache at all"]
+               if blind and work else []),
     )
     return [h1, h2, h3]
 
