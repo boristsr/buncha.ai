@@ -70,11 +70,18 @@ def _is_live(server: Server, *, owner_active: bool) -> bool:
     # tunnel connection or probe status says.
     if not server.enabled:
         return False
-    if server.connect_mode == ConnectMode.tunnel:
-        return registry.is_online(server.id)
-    # Direct mode has no persistent connection; eligible unless a health check
-    # marked it degraded (Phase 7). Offline direct servers are usable once created.
-    return server.status != ServerStatus.degraded
+    # #556: the degraded mark excludes a server from routing **whatever its connect mode**. The health
+    # loop probes a tunnel server while its agent is connected (#121: probes "catch an engine down
+    # *inside* a live tunnel — same threshold rule"), so a tunnel machine whose engine stopped
+    # answering does get marked — and until this check the mark was written and never read here, which
+    # is how one tunnel host took 204 dispatches in a 24 h window and failed all 204 while its badge
+    # said unreachable. A dead *link* is still the registry's own fact (the WS close flips it at once);
+    # a dead *engine behind a live link* is the health loop's fact, and both now disqualify.
+    if server.status == ServerStatus.degraded:
+        return False
+    # Direct mode has no persistent connection: an `offline` row is usable once created (#556's shape
+    # is only about the mark the health loop wrote).
+    return server.connect_mode != ConnectMode.tunnel or registry.is_online(server.id)
 
 
 def is_live(server: Server, *, owner_active: bool) -> bool:

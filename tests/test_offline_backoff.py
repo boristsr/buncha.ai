@@ -40,6 +40,7 @@ from buncha_ai.models import (
 from buncha_ai.proxy.backoff import backoff_delay, record_probe_failure, retry_after_seconds
 from buncha_ai.proxy.eligibility import resolve_candidates_full
 from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.tunnel.registry import TunnelConnection, registry
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 DEAD_ENGINE = "http://127.0.0.1:59999"
@@ -173,6 +174,63 @@ def _cleanup(server_ids: list[int]) -> None:
 
     asyncio.run(_go())
     clear_key_cache()
+
+
+class _StubSocket:
+    """A WebSocket stand-in: `registry.is_online` only asks that a connection is present and open."""
+
+    async def send_json(self, msg: dict) -> None:  # pragma: no cover - never sent in this test
+        pass
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:  # pragma: no cover
+        pass
+
+
+def test_degraded_tunnel_server_with_a_live_agent_backs_off_too():
+    """#556: an engine dead *inside* a live tunnel is unavailable, not merely unhealthy-looking.
+
+    The health loop probes a tunnel server only while its agent is connected, and that is exactly how
+    it catches an engine that stopped answering behind a working link (#121: "same threshold rule").
+    So a tunnel machine does get marked `degraded` — and eligibility read only the tunnel connection,
+    which made the mark a fact the router wrote and never consulted. On the live fleet that gap cost one
+    tunnel host 204 dispatch attempts in 24 h, every one of them `transport_error` at ~100 ms, with no
+    refusal row naming the machine and no `Retry-After` for the clients to honour.
+
+    The control half is what makes this a test of the mark rather than of a missing agent: the same
+    server, with the same live connection, resolves normally while its status is `online` and backs off
+    with the #32 refusal as soon as the health loop's mark is on it.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    sid = _seed_server(f"deadengine-{tag}", admin)
+    _seed_model(sid, f"m-{tag}")
+
+    async def _make_tunnel() -> None:
+        """Same row, now a tunnel server: its `engine_url` is what the *agent* dials on its own
+        machine (#283), so the dead address describes the engine behind the link, not a dial the
+        router makes — which is precisely the shape this ticket is about."""
+        async with get_session_factory()() as s:
+            srv = await s.get(Server, sid)
+            srv.connect_mode = ConnectMode.tunnel
+            srv.status = ServerStatus.online
+            s.add(srv)
+            await s.commit()
+
+    asyncio.run(_make_tunnel())
+    conn = TunnelConnection(_StubSocket(), sid)
+    asyncio.run(registry.register(conn))
+    try:
+        # Control: live agent, `online` status -> the cached model resolves, no refusal.
+        status, _headers, _code = _resolve_error(f"m-{tag}", admin)
+        assert status == 200, "the agent connection alone must not be what makes this host unusable"
+
+        _set_server_status(sid, ServerStatus.degraded)          # what the health loop writes
+        _set_backoff(sid, attempt=3)                            # deterministic base*2^2 = 4
+        status, headers, code = _resolve_error(f"m-{tag}", admin)
+        assert status == 503 and code == "model_unavailable"
+        assert headers and int(headers["Retry-After"]) == 4
+    finally:
+        registry.unregister(sid, conn)
 
 
 # --------------------------------------------------------------------------- backoff math

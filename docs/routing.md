@@ -94,7 +94,9 @@ part of the behaviour: a host ruled out by an earlier rule never reaches a later
    use at all.
 2. **Liveness**, in this order: **owner parked** (#292 — a deactivated or tombstoned account's servers
    serve nothing, whatever the row looks like), then **manually disabled** (#33), then the tunnel
-   connection or the degraded mark (#121). The order matters for the refusal: a parked owner's host
+   connection **and** the degraded mark (#121, #556: the mark disqualifies a tunnel server too, because
+   the health loop probes through a live tunnel and is what catches an engine down behind one). The
+   order matters for the refusal: a parked owner's host
    produces `owner_disabled` (403, no `Retry-After`, only an administrator can change it), not a
    retryable `model_unavailable`. A model with at least one genuinely retryable host still answers 503.
 3. **A row for that model id exists** on the server.

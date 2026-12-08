@@ -58,6 +58,12 @@ def test_routable_rule(monkeypatch):
     assert srv._to_out(_mk(2, ConnectMode.tunnel, ServerStatus.online), 3,
                        owner_active=True, route_matrix=NEVER_PROBED).routable is False  # no connection
 
+    # #556: and not with a connected agent either, once the health loop has marked the row degraded.
+    # That is the engine-dead-inside-a-live-tunnel shape the health cycle probes for (#121), and the
+    # badge was already saying "unreachable" while the router kept dispatching to the machine.
+    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.degraded), 3,
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is False
+
     # Direct: live unless degraded (no tunnel connection involved).
     assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.online), 1,
                        owner_active=True, route_matrix=NEVER_PROBED).routable is True

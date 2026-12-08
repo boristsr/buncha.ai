@@ -334,8 +334,10 @@ curl -s "$BASE/admin/api/v1/servers/7" -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 `online` is tunnel-specific (an agent connection is present); a direct server is live unless
-its `status` is `degraded`. `routable` already folds both modes in, so it is the single field
-an agent should poll.
+its `status` is `degraded`, and **so is a tunnel server marked `degraded`** — the health loop probes
+through a live tunnel and marks an engine that stopped answering behind it (#556). `routable`
+already folds both modes in, so it is the single field an agent should poll: a row with
+`online: true` and `routable: false` is a machine whose link is up and whose engine is not.
 
 `GET /admin/api/v1/servers` lists everything (query `?deleted=active|deleted|all`). **The default is
 `all`** (`admin/servers.py:237`), so tombstoned servers are in the response unless you ask for `active`;
@@ -1192,7 +1194,12 @@ caught by the protocol's **45 s** silence timeout (`OFFLINE_TIMEOUT_S`, a fixed 
 `tunnel/protocol.py` that pairs with the agent heartbeat cadence — deliberately *not* a knob). A
 reconnect restores `online` at once and resets the failure count. Health probes run only while
 the tunnel is online and catch an engine that is down *inside* a live tunnel — same threshold
-rule.
+rule, and **the `degraded` mark they write excludes a tunnel server from routing exactly as it
+excludes a direct one** (#556). Until that fix, a tunnel row's liveness was read from the agent
+connection alone, so a machine the badge already called unreachable kept taking traffic: one host
+on this fleet was dispatched 204 requests in 24 h and failed all 204 of them, with no refusal row
+naming it. `online` and `routable` now disagree in exactly that situation — the link is up, the
+engine behind it is not.
 
 **What the window looks like from the outside.** Until the badge flips, a dead direct server is
 still eligible and requests sent to it fail as ordinary upstream/transport errors — visible

@@ -110,12 +110,18 @@ def _to_out(
     """
     online = registry.is_online(server.id)
     # Live mirrors eligibility (_is_live): a tunnel server is live only with an online agent
-    # connection; a direct server is live unless it is degraded. `routable` is the confirm
-    # signal an agent polls for (#61): enabled + live + at least one *available* model (#99) + an
-    # owner whose account may route (#292). `owner_active` is a required parameter for the same
-    # reason `is_live` takes one — a default of True would let a caller that never looked at the
-    # account report a parked server as routable.
-    live = online if server.connect_mode == ConnectMode.tunnel else server.status != ServerStatus.degraded
+    # connection **and** without the degraded mark (#556); a direct server is live unless it is
+    # degraded. The two halves answer different failures — a dead tunnel link, and a dead engine
+    # behind a live link — and both disqualify, because #121's degraded mark is documented as the
+    # thing that excludes a server from routing, in both modes.
+    live = (
+        server.status != ServerStatus.degraded
+        and (server.connect_mode != ConnectMode.tunnel or online)
+    )
+    # `routable` is the confirm signal an agent polls for (#61): enabled + live + at least one
+    # *available* model (#99) + an owner whose account may route (#292). `owner_active` is a required
+    # parameter for the same reason `is_live` takes one — a default of True would let a caller that
+    # never looked at the account report a parked server as routable.
     routable = bool(
         owner_active and server.enabled and live and model_count > 0 and server.deleted_at is None
     )
