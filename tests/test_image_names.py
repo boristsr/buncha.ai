@@ -260,8 +260,13 @@ def test_a_worktrees_gitdir_pointer_is_not_read_as_live_text(tmp_path: Path) -> 
     Asserted in both directions, because "skip it" is only correct if the skip is scoped to that file: the
     same spelling planted in an ordinary file must still be read, or the fix would be a hole in the guard.
     """
+    # What git actually writes, and why it is the problem: the pointer names the *main* checkout's
+    # registration directory, and that path contains this repository's directory name — the retired
+    # spelling. Spelled out here rather than read off `REPO`, because in a linked worktree `REPO` is the
+    # worktree's own name and carries nothing, which is exactly why the fixture has to plant the hit.
+    main_checkout = tmp_path / "llm_router_next"
     pointer = tmp_path / ".git"
-    pointer.write_text(f"gitdir: {REPO}/.git/worktrees/{REPO.name}\n", encoding="utf-8")
+    pointer.write_text(f"gitdir: {main_checkout}/.git/worktrees/deploycheck\n", encoding="utf-8")
     # A nested one too — a submodule or a second-level worktree produces the same file form.
     nested = tmp_path / "sub" / ".git"
     nested.parent.mkdir()
