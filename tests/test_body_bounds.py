@@ -25,6 +25,7 @@ import uuid
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
+from starlette.requests import ClientDisconnect, Request
 
 from buncha_ai.admin.body_guard import (
     ADMIN_BODY_FLOOR_MESSAGE,
@@ -32,6 +33,7 @@ from buncha_ai.admin.body_guard import (
     MAX_PUBLIC_FORM_BYTES,
     MAX_PUBLIC_FORM_FIELD_BYTES,
     MAX_PUBLIC_FORM_FIELDS,
+    AdminBodyFloor,
     human_body_limit,
 )
 from buncha_ai.auth.keys import clear_key_cache
@@ -351,6 +353,21 @@ def test_the_floor_leaves_the_inference_surface_to_its_own_ceiling():
         assert r.json()["error"]["code"] == "model_not_found"
 
 
+def test_the_guarded_routes_siblings_are_bounded_by_the_floor():
+    """The exemption names one segment, and this is the tripwire that keeps it that way. Of the three
+    `model-params` POST routes only `POST /model-params/{row_id}` reads its own form (#258); `/copy` and
+    `/apply` declare `Form(...)` parameters and have no guard of their own, so an exemption written against
+    the prefix would have left the two routes this ticket exists to bound back outside it."""
+    with TestClient(app) as client:
+        _login(client)
+        for path in ("/model-params/1/copy", "/model-params/1/apply"):
+            r = client.post(path, content=_oversized_form_body(),
+                            headers={"content-type": "application/x-www-form-urlencoded"},
+                            follow_redirects=False)
+            assert r.status_code == 413, (path, r.text)
+            assert ADMIN_BODY_FLOOR_MESSAGE in r.text, (path, r.text)
+
+
 def test_a_route_that_answers_a_size_refusal_in_its_own_wording_still_does():
     """/login is exempt from the floor on purpose: its own guard is four times tighter and its sentence
     names the limit the caller broke. The exemption is degradation-safe — a route that ever loses its own
@@ -395,3 +412,48 @@ def test_the_floor_quotes_the_ceiling_the_per_route_guards_use():
     """One surface, one number: the refusal names the limit in this module, so the floor and the two admin
     form guards cannot report different bounds to two callers of the same surface."""
     assert human_body_limit(MAX_ADMIN_BODY_BYTES) in ADMIN_BODY_FLOOR_MESSAGE
+
+
+def test_a_client_that_drops_mid_body_still_looks_dropped_to_the_route():
+    """The guard reads the body before the route does, so it owns what a client that goes away mid-upload
+    means. Two wrong answers are available: a 413, which would blame the caller for a connection it did not
+    oversize; and swallowing the disconnect, which would hand the route a partial body that parses as a
+    complete form. The guard forwards the client's own message sequence, so the route sees a chunk that is
+    marked unfinished and then the disconnect — which is what `Request` turns into `ClientDisconnect`, the
+    same outcome it had before this guard sat in front of it. Nothing is answered here either way."""
+    seen: list[tuple] = []
+
+    async def inner(scope, receive, send):
+        """The route's side of it: read the body the way FastAPI reads a declared `Form(...)` parameter."""
+        async def probe():
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                seen.append(("disconnect",))
+            else:
+                seen.append(("chunk", len(message.get("body", b"")), message.get("more_body", False)))
+            return message
+
+        try:
+            await Request(scope, probe).body()
+        except ClientDisconnect:
+            seen.append(("client-disconnect",))
+
+    async def send(message):
+        seen.append(("sent", message["type"]))
+
+    messages = iter([
+        {"type": "http.request", "body": b"x" * (64 * 1024), "more_body": True},
+        {"type": "http.disconnect"},
+    ])
+
+    async def receive():
+        return next(messages)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+             "path": "/keys", "raw_path": b"/keys", "root_path": "", "scheme": "http",
+             "query_string": b"", "headers": [(b"content-type", b"application/x-www-form-urlencoded")],
+             "client": ("127.0.0.1", 51234), "server": ("testserver", 80)}
+
+    asyncio.run(AdminBodyFloor(inner)(scope, receive, send))
+
+    assert seen == [("chunk", 64 * 1024, True), ("disconnect",), ("client-disconnect",)], seen
