@@ -63,7 +63,7 @@ HISTORY: dict[str, int] = {
 }
 
 
-def tracked_texts() -> list[tuple[Path, str]]:
+def tracked_texts(root: Path = REPO) -> list[tuple[Path, str]]:
     """`(path, text)` for every file the tree holds outside the skip list, read once.
 
     `os.walk` with the directories pruned rather than `rglob`: the guard reads the whole tree, and a
@@ -72,12 +72,20 @@ def tracked_texts() -> list[tuple[Path, str]]:
     """
     here = Path(__file__).resolve()
     out: list[tuple[Path, str]] = []
-    for root, dirs, files in os.walk(REPO):
+    for current, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in files:
-            path = Path(root) / name
+            path = Path(current) / name
             if path == here:
                 continue  # this file names the retired spelling in order to test for it
+            # The file form of `.git`, which the directory prune above cannot reach. In a *linked*
+            # worktree (`git worktree add`) `.git` is a one-line `gitdir:` pointer to the main checkout,
+            # so it walks as an ordinary text file — and its content is a path inside this repository,
+            # which carries the retired repository name. One hit, and the guard reports the retired
+            # spelling is back in live text, in every worktree of this repo, when nothing happened.
+            # A worktree is a view of the same tracked tree, so the pointer is pruned too (#612).
+            if name == ".git":
+                continue
             try:
                 out.append((path, path.read_text(encoding="utf-8")))
             except (UnicodeDecodeError, OSError):
@@ -238,6 +246,37 @@ def test_the_retired_product_name_survives_only_where_it_is_recorded():
         extra = {name: count for name, count in found.items() if name not in allowed}
         assert not missing, f"{shape}: recorded exception changed or vanished: {missing}"
         assert not extra, f"{shape}: the retired product name is back in live text: {extra}"
+
+
+def test_a_worktrees_gitdir_pointer_is_not_read_as_live_text(tmp_path: Path) -> None:
+    """#612: the guard went red in every linked worktree of this repository, over a `.git` *file*.
+
+    `SKIP_DIRS` prunes directories named `.git`. In a linked worktree `.git` is not a directory — it is a
+    one-line `gitdir:` pointer to the main checkout, whose content is a path inside this repository and so
+    carries `llm_router_next`, one of `BRAND_SHAPES`. The tree walk read it as tracked text and reported
+    `the retired product name is back in live text: {'.git': 1}`: a red test naming the guard's own subject,
+    in a checkout where nothing of the sort happened.
+
+    Asserted in both directions, because "skip it" is only correct if the skip is scoped to that file: the
+    same spelling planted in an ordinary file must still be read, or the fix would be a hole in the guard.
+    """
+    pointer = tmp_path / ".git"
+    pointer.write_text(f"gitdir: {REPO}/.git/worktrees/{REPO.name}\n", encoding="utf-8")
+    # A nested one too — a submodule or a second-level worktree produces the same file form.
+    nested = tmp_path / "sub" / ".git"
+    nested.parent.mkdir()
+    nested.write_text("gitdir: ../.git/modules/sub\n", encoding="utf-8")
+    decoy = tmp_path / "notes.md"
+    decoy.write_text("the retired spelling, in a file the guard is meant to read: llm_router_next\n", encoding="utf-8")
+
+    shape = BRAND_SHAPES["repo name"]
+    assert shape.search(pointer.read_text(encoding="utf-8")), "the fixture no longer reproduces the hit"
+
+    read = dict(tracked_texts(tmp_path))
+    assert pointer not in read, "the gitdir pointer was read as live text — #612 is still red in worktrees"
+    assert nested not in read, "the nested gitdir pointer was read as live text"
+    assert decoy in read, "the skip is not scoped to the gitdir case, so the guard has a hole in it"
+    assert shape.search(read[decoy]), "the guard stopped seeing the spelling it exists to catch"
 
 
 # ------------------------------------- the references themselves are well-formed ---------
