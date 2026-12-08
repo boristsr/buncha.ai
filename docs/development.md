@@ -108,11 +108,17 @@ files, is the dependency set inside the image. Three rules that came out of meas
 - **Scan the lock for advisories before and after**, against OSV's `querybatch` endpoint keyed on
   `package.name` + `package.version`. Its response array is under `results` — a script that reads `data`
   reports a clean bill of health for a lock that has advisories in it, which happened once (#453).
-- **One known ceiling.** `packages/router/pyproject.toml` caps `sqlalchemy` below 2.1.5: 2.1.5's pool
-  reordering turns an aborted SQLite session teardown into a hang, through a bug in aiosqlite (#403, open),
-  and 0.22.1 — the newest aiosqlite — contains it. #456 owns lifting the ceiling when upstream releases.
-  Read #453 before touching that line: the trace of why is there, and the ordering that avoids the hang on
-  2.1.4 is luck rather than design.
+- **One known ceiling, and it has a watcher.** `packages/router/pyproject.toml` caps `sqlalchemy` below 2.1.5:
+  2.1.5's pool reordering turns an aborted SQLite session teardown into a hang, through a bug in aiosqlite
+  (`omnilib/aiosqlite#403`, fix in its PR #404, unmerged), and 0.22.1 — the newest aiosqlite — contains it.
+  #456 owns lifting the ceiling when upstream releases, and `python -m scripts.upstream_watch` is what asks
+  the question: it reads PyPI and the upstream issue/PR and answers `hold`, `check` or `lift`. The watch has a
+  deadline enforced by the suite — `tests/test_upstream_watch.py` goes red once a ceiling has gone 60 days
+  without a live read — because this repository has nothing else that can hold a date: the Gitea primary runs
+  no Actions runner (#599's open half), and GitHub's `schedule:` trigger only fires from a default branch that
+  carries no workflow here. A ceiling with no watcher survives every later refresh by inertia, which is how
+  four advisories sat in the shipped lock until someone asked (#453). Read #453 before touching that line:
+  the trace of why is there, and the ordering that avoids the hang on 2.1.4 is luck rather than design.
 - **A dependency commit does not share an image with a measurement.** The router's routing behaviour is read
   from the live ledger, and a refresh that moves 36 packages makes a before/after ledger comparison
   meaningless. Land the refresh on its own, and keep anything that has to be attributable on a pinned
