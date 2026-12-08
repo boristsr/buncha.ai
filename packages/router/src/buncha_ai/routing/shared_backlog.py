@@ -59,12 +59,21 @@ shadow is that today's routing is untouched by it.
 
 #397 and #497 together changed what this module **is for**. #497 made the award itself fleet-wide, so the
 counterfactual and the dispatcher now search one population under one allowed-machine rule, and the two
-verdicts that named a queue in the wrong place — `cross_server`, `idle_fill` — have no producer in the
-code. What the shadow still measures is the disagreement the design *keeps*: SPEC-P1's owner rung, #98's
-in-flight batch and #154's family preference, each a rule today applies and the counterfactual drops. A
-row is therefore no longer evidence for building the dispatch — it is the live readout of an award that is
-already shipped, which is why `scripts/queue_guard.py` SPEC-Q1 counts the two retired verdicts as a
-window straddling the deploy instead of as a gap.
+verdicts that named a queue in the wrong place — `cross_server`, `idle_fill` — lost the cause they were
+named for. What the shadow still measures is the disagreement the design *keeps*: SPEC-P1's owner rung,
+#98's in-flight batch and #154's family preference, each a rule today applies and the counterfactual drops.
+A row is therefore no longer evidence for building the dispatch — it is the live readout of an award that
+is already shipped.
+
+The two verdicts did not stop being written, though, and #606 is why: the screen the pops apply that this
+planner did not ask was a residency hold owed to the machine being asked (#473 item 1). A caller parked
+paying one stays in the fleet's line, so the counterfactual kept naming it, and every freed slot the
+dispatcher chose not to hold for longer than one turn booked `idle_fill` on the row of the caller it was
+deliberately waiting for. `router.example` measured 343 such rows in 24 h, 342 of them naming a model resident on
+the very machine — that is, naming the residency pair, not a slot that went unused. So a window showing
+either verdict now says one of two things: it reaches back before #497, or it reaches back before #606,
+and without build provenance on the row (#605) it cannot say which. `scripts/queue_guard.py` SPEC-Q1
+reports both readings rather than asserting one.
 
 #345's volunteer act is the caller that would *decide* with it, and it is sequenced behind #397 for
 exactly that reason.
@@ -103,20 +112,25 @@ VERDICT_CROSS_SERVER = "cross_server"
 """Neither of the above: the shared backlog preferred a waiter that is sitting in **another machine's**
 queue, purely because it ranks better or arrived earlier. **No producer since #497**: the award is
 fleet-wide, so today's dispatcher searches the same population the counterfactual does
-(`ServerScheduler._may_award`) and picks the same waiter. The name stays in the vocabulary because the
-ledger column holds it for rows written before the change, and a window that shows it is a window that
-reaches back past the deploy — `scripts/queue_guard.py` SPEC-Q1 reads it that way."""
+(`ServerScheduler._may_award`) and picks the same waiter. What went on producing it until #606 was the
+other half of the residency stand: a rival won the turn this machine was holding for a parked caller, and
+the row blamed queue shape for a wait the machine chose. The name stays in the vocabulary because the
+ledger column holds it for rows written before either change, and a window that shows it is a window that
+reaches back past #497 or past #606 — `scripts/queue_guard.py` SPEC-Q1 reads it that way."""
 VERDICT_IDLE_FILL = "idle_fill"
 """The machine freed a slot that its own queue could not fill while the shared backlog held a waiter
 allowed on this machine that could have taken it. Recorded on the *missed* waiter's row, because there is
 no winner row to carry it. **No producer since #497**: the only way a pop now returns nothing is a
 capability rule (#98's gate, #103's probe window, #400's quiet period), and #315's counterfactual applies
 those same rules through `ServerScheduler._may_take`, so both decline the same waiter and nothing is
-booked. Before #497 this was the under-utilisation #315 existed to measure, and on a `queue_timeout` row
-it was also #315's counter-argument to §4.5's "a queue-timeout waiter is not retried on another server" —
-the wait ran out on a machine that had room for it somewhere else. A refusal now carries no verdict at
-all, because every machine the request was allowed on stayed busy to the deadline: that is a capacity
-fact, not a disagreement between two queues."""
+booked. What it went on measuring instead, until #606, was a residency hold: the screen the pops share
+(`_stand_owed`) and this planner did not ask. `router.example` showed 343 of 990 evaluated awards as this verdict
+in 24 h, 342 naming a model resident on the machine being asked — the conversation the hold is about,
+parked there on purpose, not capacity that went unused. Before #497 this was the under-utilisation #315
+existed to measure, and on a `queue_timeout` row it was also #315's counter-argument to §4.5's "a
+queue-timeout waiter is not retried on another server" — the wait ran out on a machine that had room for it
+somewhere else. A refusal now carries no verdict at all, because every machine the request was allowed on
+stayed busy to the deadline: that is a capacity fact, not a disagreement between two queues."""
 
 VERDICTS: tuple[str, ...] = (
     VERDICT_SAME, VERDICT_OWNER_PASS, VERDICT_BATCH, VERDICT_AFFINITY,

@@ -509,8 +509,8 @@ worth removing", until #405 lands.
 | `owner_pass` | The winner holds this machine's account and a global queue would have ranked or timed another waiter first — since #494 that is SPEC-P1's **owner rung** visible in the ledger, the one rung a request is lifted on its own machine, not the absolute pass §6.2 gave. `backlog_alt_rank` says whether the other waiter beat it on rank or only on arrival. |
 | `batch` | #98 handed the freed slot to the model this engine is batching, ahead of a better-ranked waiter for another model already in flight on it. Removing the batch is what lets two models interleave on an engine that churns when they do. |
 | `affinity` | #154's same-family preference deferred the global queue's pick: the churn-versus-starvation trade, priced by nothing here and readable as a rank difference. |
-| `cross_server` | The global queue preferred a waiter sitting in **another machine's** queue, purely on rank or arrival. Today's dispatcher cannot see it because it only ever selects from the waiters parked on its own machine — the locality cost #315 exists to remove, and what #393's cross-machine half and #345 turn into an act. |
-| `idle_fill` | This machine freed a slot its own queue could not fill while the global backlog held a waiter entitled to it. Booked on the **passed-over** waiter's row, because there is no winner row to carry it; on a `queue_timeout` row it is §6's terminal-wait rule failing in the concrete. |
+| `cross_server` | The global queue preferred a waiter sitting in **another machine's** queue, purely on rank or arrival. That is the locality cost #315 existed to measure, and **#497 removed the shape it described**: the award is fleet-wide now, so the pop searches the same population the counterfactual does and names the same waiter. Until #606 it meant something else — a rival won a turn this machine was holding for a caller parked on a residency hold, and the winner's row blamed queue shape for a wait the residency rule chose. A window showing it is a window reaching back past #497 or past #606 (#605 is why a row cannot say which). |
+| `idle_fill` | This machine freed a slot its own queue could not fill while the global backlog held a waiter entitled to it. Booked on the **passed-over** waiter's row, because there is no winner row to carry it; on a pre-#497 `queue_timeout` row it was §6's terminal-wait rule failing in the concrete. Since #497 the only way a pop returns nothing is a capability rule the counterfactual applies as well, so nothing should be booked — and what wrote it instead, until #606 screened a residency hold owed to this machine out of the counterfactual, was precisely that hold: `router.example` booked 343 of 990 evaluated awards as this verdict in 24 h, 342 of them naming a model resident on the very machine asked, which is the pair the caller is waiting for and not capacity that went unused. A refusal carries no verdict at all today. |
 
 **A waiter carries one verdict.** The first disagreement it was given sticks: a later freed slot cannot
 re-mark it (`_note_backlog_shadow`'s `if target.shadow is not None: return`), on the reasoning that
@@ -519,7 +519,9 @@ evidence about the **first** slot that disagreed about this request, not about t
 `queue_wait_ms` ended on.
 
 What the shadow keeps is what today's dispatcher knows about the **machine** — #98's model gate and
-#103's probe window, so which models are admissible at all never shows up as a difference — and what it
+#103's probe window, so which models are admissible at all never shows up as a difference, and since #606
+a residency hold owed to this machine (`_stand_owed`), so a caller the machine is deliberately parking for
+one is not counted as a waiter it was kept from — and what it
 drops is queue shape: which machine the waiter was admitted against, the ladder's owner rung, the batch
 order, and the family preference. What it
 **could not** say, until #397, was whether this machine's engine could have *begun* the preferred
@@ -585,7 +587,10 @@ the rows only appeared once the rig changed:
   recorded at enqueue (`QueueEntry.allowed`) is a singleton — and at any load level neither row can appear.
   Only a bare model id that §4 resolves to two or more machines can produce them. (`idle_fill` really is
   gated that way. `cross_server` describes that cause and needs it, but the branch that writes it does not
-  check it — #405.)
+  check it — #405.) Since #497 they need a second thing: a build older than #497, or one older than #606.
+  The award searches the population the counterfactual searches, so the locality difference they were named
+  for cannot occur, and the residency hold that went on writing them until #606 is screened out of the
+  counterfactual exactly as the pops screen it.
 * `batch` and `affinity` both need `single_model_mode` on: #98's busy branch requires a model already in
   flight on the machine, and `_prefers_family` asks the flag directly. A fleet that is entirely
   multi-model cannot show these two, just as a fleet that is entirely single-model cannot show the two

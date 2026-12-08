@@ -12,11 +12,11 @@ shape (heap locality, the owner rung, the batch order, the family preference), w
 names the one removal that made the two picks differ instead of reporting a blended disagreement.
 
 Coverage: the verdict vocabulary and the reason each one names, `same` as the measurable baseline, the
-counterfactual's own eligibility rules (#98's gate, #103's window, the allowed-server rule, and an
-unknown rule never being a candidate — #66), `idle_fill` booked on the *passed-over* waiter and riding
-its `queue_timeout` refusal row, the first verdict winning, routing being identical with the switch on
-and off, the five ledger columns including staying NULL when nothing was asked, the migration's round
-trip, and the knob's placement.
+counterfactual's own eligibility rules (#98's gate, #103's window, the allowed-server rule, a residency
+hold owed to the machine being asked — #606 — and an unknown rule never being a candidate — #66),
+`idle_fill` booked on the *passed-over* waiter and riding its `queue_timeout` refusal row, the first
+verdict winning, routing being identical with the switch on and off, the five ledger columns including
+staying NULL when nothing was asked, the migration's round trip, and the knob's placement.
 """
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.scheduler import (
     QueueEntry,
     QueueRefusal,
+    ResidencyStand,
     ServerScheduler,
     acquire_slot,
     scheduler_registry,
@@ -458,6 +459,80 @@ def test_a_machine_that_cannot_start_the_model_books_no_queue_shape_verdict():
                 "a capability hold is not a queue-shape disagreement (#315 keeps capability in both "
                 "queues); booking `idle_fill` here would blame the queue for the engine")
             assert s2.queued == 1
+
+    asyncio.run(_go())
+
+
+def test_a_caller_parked_paying_a_hold_here_books_no_idle_fill():
+    """#606: the residency hold the pops screen out is a screen the counterfactual applies too.
+
+    `router.example` booked `idle_fill` on **343 of 990** evaluated awards in 24 h, 342 of them naming a model
+    resident on the very machine being asked — the conversation a residency hold is about, not capacity
+    that went unused. The shape is this one: the caller is in the fleet's line and *cannot* be given the
+    slot yet (#473 item 1), and #473's price bound makes the machine decline to hold that slot for longer
+    than one served turn (`owes_s` past `conv_residency_grace_s`, no runtime EWMA to price it against).
+    The pop therefore returns nothing — while the counterfactual, which asked only `allowed` and
+    `_may_take`, still named that same caller. So the row of the caller the machine is deliberately
+    waiting for recorded a slot going unused *elsewhere in the fleet*: the opposite sign of what happened.
+
+    Screening it makes the two picks decline the same waiter for the same reason, which is what #497 had
+    already ruled for a capability hold.
+    """
+    async def _go() -> None:
+        with _fleet(_server_row(1), _server_row(2)):
+            s1 = _peek(1)
+            now = time.monotonic()
+            parked = _push(s1, rank=1, waited_s=9.0, allowed=frozenset({1, 2}))
+            parked.stand = ResidencyStand(server_id=1, arrived_at=now, until=now + 30.0,
+                                          cap_at=now + 30.0)
+            assert s1._stand_head() is None, "one slot for 30 s costs more than a turn: the price bound"
+
+            s1._dispatch_next()
+            assert s1.active == 0, "the machine served nothing"
+            assert not parked.future.done(), "and the parked caller is still parked (#473 item 1)"
+            assert parked.shadow is None, (
+                "its row must not claim a slot it was refused elsewhere in the fleet: the machine it is "
+                "paying at chose not to hold, and no award was missed")
+            assert s1.queued == 1, "a held waiter still counts as depth on the machine holding it"
+
+    asyncio.run(_go())
+
+
+def test_a_rival_that_took_a_held_turn_books_same_not_cross_server():
+    """The same screen's other face: the row of the request that *won* the turn.
+
+    When the machine declines to hold its next slot for the parked caller — #473's price bound, the hold is
+    worth at most one served turn — the pop skips the held waiter and grants the turn to whoever is next,
+    however much worse their rank. Before #606 the counterfactual still named the parked caller as what the
+    fleet queue would have handed this machine, the two picks differed, the reason was plain order, and the
+    winner's row booked `cross_server`: a verdict that means "a better-ranked waiter was sitting in
+    **another machine's** queue". It was sitting in *this* machine's queue, parked there on purpose by the
+    residency rule, and the winner's own row blamed queue shape for a wait the machine chose. That is how
+    the small `cross_server` counts in a current window are made.
+
+    With the screen applied the two picks name the same waiter, so the row reads `same` and invents no
+    alternative (#66) — and the parked caller carries no verdict either, because a machine that declined
+    to hold its own slot did not pass it over in a queue.
+    """
+    async def _go() -> None:
+        row1, row2 = _server_row(1), _server_row(2)
+        with _fleet(row1, row2):
+            s1, s2 = _peek(1), _peek(2)
+            now = time.monotonic()
+            slot = await acquire_slot(row1, user_id=2, rank=50, model="m")
+            parked = _push(s1, rank=1, waited_s=9.0, allowed=frozenset({1, 2}))
+            parked.stand = ResidencyStand(server_id=1, arrived_at=now, until=now + 30.0,
+                                          cap_at=now + 30.0)
+            rival = _push(s2, rank=5, waited_s=1.0, allowed=frozenset({1, 2}))
+            assert s1._stand_head() is None, "the price bound yields the turn to the worse-ranked rival"
+
+            slot.release()
+            assert rival.future.done(), "the held waiter is skipped by every pop, not by this screen"
+            assert not parked.future.done(), "the hold still holds on machine 1"
+            assert rival.shadow is not None and rival.shadow.verdict == VERDICT_SAME, \
+                "the winner and the counterfactual name the same waiter"
+            assert rival.shadow.alt_rank is None, "`same` names no alternative (#66)"
+            assert parked.shadow is None, "the parked caller was not passed over by any queue"
 
     asyncio.run(_go())
 

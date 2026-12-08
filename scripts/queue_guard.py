@@ -609,9 +609,20 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
     elsewhere in the fleet was entitled to this machine. Under the fleet award both are impossible:
     the pop and the counterfactual now search the same population and apply the same allowed-machine
     rule, and where this machine cannot *start* the model both decline it for the same reason (#315
-    keeps capability in both queues). So a window that contains either verdict is a window that
-    **straddles the deploy** — rows written by a pre-#497 build — and the check says so rather than
-    reporting a gap in code that no longer produces it.
+    keeps capability in both queues).
+
+    That is why a window showing either verdict is read as **old rows** and never as a live gap — and
+    #606 is the reason there are two cut-offs instead of one. The pops held back a waiter paying a
+    residency hold on the machine being asked (`_stand_owed`) and the counterfactual never asked, so on
+    every build between #497 and #606 a slot this machine deliberately declined to hold for longer than
+    one turn (#473's price bound) booked `idle_fill` on the row of the caller it was waiting for, and a
+    rival that won that turn booked `cross_server` on its own. `router.example` measured 343 of 990 evaluated
+    awards as `idle_fill` in 24 h, 342 naming a model resident on the very machine: the residency pair,
+    not capacity that went unused. So the count is read as "this window reaches back past #497, or past
+    #606" — and without build provenance on the row (#605) the ledger cannot say which. The
+    `locality_with_residency_wait` figure is the tie-breaker this window can still take on its own: a
+    locality row that also carries a residency wait is the #606 explanation, one that carries none is
+    pre-#497 history.
 
     What the shadow still measures is the other kind of disagreement, the one the design *keeps*:
     `owner_pass` (SPEC-P1's rung), `batch` (#98's in-flight model first) and `affinity` (#154's family
@@ -636,10 +647,18 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
     counts: dict[str, int] = {}
     for r in evaluated:
         counts[r.backlog_verdict] = counts.get(r.backlog_verdict, 0) + 1
-    # Verdicts the current dispatcher cannot produce: both name a queue in the wrong place, and #497
-    # removed that shape. They stay in the vocabulary because the ledger column holds them for rows
-    # written before the change.
+    # Verdicts the current dispatcher is not meant to produce: both name a queue in the wrong place, and
+    # #497 removed that shape. They stay in the vocabulary because the ledger column holds them for rows
+    # written before the change — and because a residency hold kept writing them until #606 screened the
+    # parked waiter out of the counterfactual.
     locality = counts.get("cross_server", 0) + counts.get("idle_fill", 0)
+    locality_rows = [r for r in evaluated if r.backlog_verdict in ("cross_server", "idle_fill")]
+    # The one thing a window can ask of these rows without knowing which build wrote them: did this row
+    # also pay a residency wait? A yes is the #606 shape (the caller the machine was parked for, or the
+    # rival that took the turn it would not hold); a no is pre-#497 history. Neither is proof — the
+    # columns say a hold happened on this row, not that the hold is why the verdict was booked — so the
+    # split is reported as a reading and not as a diagnosis.
+    locality_with_hold = sum(1 for r in locality_rows if (r.residency_wait_ms or 0) > 0)
     # `idle_fill` with a startable alternative was the sharpest form of the old gap: the machine had
     # nothing to run, and what was waiting elsewhere was not merely permitted here but able to begin.
     # `unknown` is neither: the startability projection held no fact for that (machine, model) pair, so
@@ -692,6 +711,8 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
         "by_verdict": counts,
         "locality_verdicts": locality,
         "locality_share": _share(locality, len(evaluated)),
+        "locality_by_verdict": {k: counts[k] for k in ("cross_server", "idle_fill") if k in counts},
+        "locality_with_residency_wait": locality_with_hold,
         "order_verdicts": sum(order.values()),
         "order_by_verdict": {k: v for k, v in order.items() if v},
         "same": counts.get("same", 0),
@@ -702,9 +723,12 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
         # fleet holds no facts; absence says this run had no live router to ask.
         **({"idle_fill_projection": projection} if projection else {}),
     }
-    hints = ([f"the {locality} locality row(s) predate #497 ({_share(locality, len(evaluated))} of the "
-              f"window): narrow the window to after the deploy, or compare against the pre-#497 count "
-              f"as the number the change closed"] if locality else
+    hints = ([f"the {locality} locality row(s) ({_share(locality, len(evaluated))} of the window) are "
+              f"rows the current dispatcher is not meant to write: either they predate #497, or they "
+              f"predate #606 and are residency holds mislabelled as under-used capacity "
+              f"({locality_with_hold} of them also carry a residency wait; {locality - locality_with_hold} "
+              f"carry none). Narrow the window to after #606's deploy to see which — and a row cannot "
+              f"speak for its own build until #605 gives the ledger build provenance"] if locality else
              [f"{sum(order.values())} disagreement(s) are the rules the design keeps (SPEC-P1's rung, "
               f"#98's batch, #154's family), not the queue shape SPEC-Q1 ruled away"] +
              ([] if counts.get("same", 0) else [
@@ -746,8 +770,9 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
             "fleet queue would have made",
         verdict=GAP if locality else MATCH,
         summary=(f"{locality} of {len(evaluated)} evaluated awards ({_share(locality, len(evaluated))}) "
-                 f"carry a queue-shape verdict (`cross_server`/`idle_fill`) that the current dispatcher "
-                 f"cannot produce — this window reaches back past #497"
+                 f"carry a queue-shape verdict (`cross_server`/`idle_fill`) this dispatcher is not meant "
+                 f"to write: the window reaches back past #497 or past #606, and "
+                 f"{locality_with_hold} of those rows carry a residency wait"
                  if locality else
                  f"all {len(evaluated)} evaluated awards are of a shape #497 can produce: "
                  f"{counts.get('same', 0)} `same`, {sum(order.values())} order disagreement(s)"),

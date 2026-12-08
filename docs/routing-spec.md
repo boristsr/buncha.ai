@@ -73,12 +73,23 @@ best-placed waiter whoever parked where), `test_a_machine_the_waiters_rule_exclu
 Witnesses beside it: `tests/test_shared_backlog_shadow.py`
 `test_the_fleet_award_makes_the_two_queues_agree_on_the_winners_row` and
 `test_an_idle_machine_now_serves_the_waiter_the_fleet_queue_prefers`, which pin that #315's two
-machine-local verdicts now have no producer. Live: `scripts/queue_guard.py` SPEC-Q1.
-**Measured** (24 h to 2026-11-25 12:24 UTC, https://router.example): **gap** — 76 of 1,286
+machine-local verdicts have no producer: the award and the counterfactual name the same waiter. #606 closed
+the one way they went on being written — the counterfactual never asked the residency screen the pops share
+(`_stand_owed`), so a caller parked paying a hold **here** was named as what the fleet queue would have
+taken, booking `idle_fill` on its own row, and the rival that won the turn it would not hold was booked
+`cross_server`. Witnesses: `test_a_caller_parked_paying_a_hold_here_books_no_idle_fill` and
+`test_a_rival_that_took_a_held_turn_books_same_not_cross_server`. Live: `scripts/queue_guard.py` SPEC-Q1.
+**Measured** (24 h to 2026-12-07 23:43 UTC, https://router.example, a build before #606,
+`secure_content/guard-24h-20261207T2345Z.json`): **gap** — 343 of 990 evaluated awards (34.7 %) read
+`idle_fill`, no `cross_server`, and **342 of the 343 name a model `resident` on the very machine being
+asked**: that is the residency population counted as under-used capacity, the opposite sign, and it is
+#606's number rather than #497's. The guard now reports both readings of such a window — pre-#497 history
+or pre-#606 residency — with the residency-wait split as the tie-breaker it can take on its own.
+**Earlier** (24 h to 2026-11-25 12:24 UTC, https://router.example): **gap** — 76 of 1,286
 evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. That is the number #497 closes, and it
-is pre-change: the live instance still runs a build from before #478, so the guard has no post-#497 window
-to read yet. Every row also carries `backlog_alt_startable=unknown`, so even the old number meant "a
-waiter was missed", not "missed avoidably" — the projection held no fact that the guard could reach.
+is pre-change: the live instance then ran a build from before #478. Every row also carried
+`backlog_alt_startable=unknown`, so even the old number meant "a waiter was missed", not "missed
+avoidably" — the projection held no fact that the guard could reach.
 **#470 closes the read**: `GET /admin/api/v1/analytics/live` now carries each machine's `startability` map
 (model → state, `est_load_ms`, `retry_after_s`, owner-or-admin only), and SPEC-Q1 pairs it with the models
 the idle-fill rows wanted. The next live run therefore settles which of the two the `unknown` meant: if the

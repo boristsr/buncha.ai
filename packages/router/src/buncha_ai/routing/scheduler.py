@@ -1497,8 +1497,9 @@ class SchedulerRegistry:
         of the truth would measure its own bookkeeping.
 
         What it keeps is what today's dispatcher knows about the *machine*: #98's model gate and #103's
-        probe window, through `ServerScheduler._may_take`. What it drops is queue shape — §6.2's owner
-        pass, #98's batch order, #154's family preference — so the order is plain
+        probe window, through `ServerScheduler._may_take`, and a residency hold owed to this machine,
+        through `_stand_owed` (#606). What it drops is queue shape — §6.2's owner pass, #98's batch order,
+        #154's family preference — so the order is plain
         `(rank, enqueue_time, seq)` across every waiter, exactly §6.1's priority with #208's keyless
         tier below it. #393's build adds this pick's *selection rule* to the dispatcher, not a second
         place to look for waiters: the waiters were always one queue's worth.
@@ -1527,6 +1528,17 @@ class SchedulerRegistry:
             if not entry.allowed:
                 continue
             if server_id not in entry.allowed or not target._may_take(entry.model):
+                continue
+            # #606: a waiter paying a residency hold **on this machine** stays in the fleet's line but
+            # cannot be given its slot yet (#473 item 1), and every pop here holds it back
+            # (`_pop_next`, `_pop_for_model`, `_peek_head`). A counterfactual that still names it measures
+            # a difference that does not exist: when `_stand_head` declines to hold the slot for longer
+            # than one turn — the price bound #473 rules — the pop returns nothing, this same waiter is
+            # still `alt`, and the row books `idle_fill` on the caller the machine is deliberately parked.
+            # Measured: 343 of 990 evaluated awards in 24 h on `router.example`, 342 of them naming a model
+            # resident on the very machine, which is what the hold is about. Screening it here makes the
+            # two picks decline the same waiter for the same reason, which is what #497 ruled.
+            if target._stand_owed(entry):
                 continue
             eligible += 1
             if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
