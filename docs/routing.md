@@ -842,9 +842,11 @@ deliberately outside the set: it answers instantly from a remembered deadline, s
 nobody and there is no wait a caller could have abandoned. What the widening does **not** touch is the
 memory `loading_timeout` books on the way out — `warmth.record_load_failure` still runs inside `ensure_warm`
 whether or not the caller was there when the wait ended, and whether an abandoned wait should book that
-memory at all is #602. **The wait itself is untouched**: it still runs to its own bound, because whether
-the gate should hand the slot back is #360, a steering question, and this change holds whichever way that
-answer goes.
+memory at all is #602. **The wait itself is untouched**: it still runs to its own bound. Whether the gate
+should hand the slot back is not an open question — #360 asked it and was closed as superseded on
+2026-11-18 (comment 13440), because under §5's pool design the warm-up is something the router does **to a
+machine** while the caller waits in §6's shared line, so there is no request-owned slot to hand back. This
+change holds whichever way #602's answer goes.
 
 **When nothing serves, the caller gets one honest refusal**, chosen in this order — each is a different
 promise, and the order is which promise is the truest:
@@ -974,7 +976,8 @@ That second switch is scoped to the **engine call**, which is what #361 narrowed
 granted and then spent inside the warm-handoff gate (§7) is not watched, so the wait runs to
 `warm_probe_timeout_s` (`180`) even after its caller has gone. Only its ledger row is corrected —
 `499 client_cancelled` carrying `warm_gate_ms`, no `502 warm_probe_failed` and no fault against the
-machine. Whether that wait should end early is #360.
+machine. Whether that wait should end early is not an open question either: #360 asked it and was closed as
+superseded on 2026-11-18 (comment 13440), because the warm-up belongs to the machine, not to the request.
 
 **The socket door is different, and not by accident.** A realtime client vanishing mid-turn aborts the
 upstream and logs the turn as a **completed stream** — there is no `499 client_cancelled` row on that
@@ -1524,7 +1527,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `queue_wait_timeout_s` | `600` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling. Raised from `60` by #409: the caller owns its own patience, so this is the backstop, and queue depth is what protects the router. |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |
-| `cancel_inflight_on_disconnect` | `true` | §8 — #322's watch over the **dispatched engine call**; not the warm gate's wait, whose abandoned row #361 classifies as `client_cancelled` (#360 owns the wait) |
+| `cancel_inflight_on_disconnect` | `true` | §8 — #322's watch over the **dispatched engine call**; not the warm gate's wait, whose abandoned row #361 classifies as `client_cancelled` (#360 asked whether that wait should be watched, and was closed as superseded 2026-11-18) |
 | `client_disconnect_poll_s` | `0.25` | §8 — the one cadence both watches share |
 | `backlog_shadow_enabled` | `true` | §6 — #315's shared-backlog counterfactual, record-only |
 | `warm_wait_shadow_enabled` | `true` | §5/§10 — #475: what §5's startability order gave up on a machine already warm, record-only |
