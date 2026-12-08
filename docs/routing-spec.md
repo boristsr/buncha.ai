@@ -604,6 +604,14 @@ boxes and records the shape #532 exists to count: the caller is held at the box 
 a slot elsewhere, and the row names both boxes so the wasted half is countable instead of invisible. All four are
 witnesses, not design reads: they prove the moved dispatch is asked and recorded, not what a hold moved twice is
 worth under real traffic.
+A fifth witness (#587 item 6) runs the **guard's own read** over a simulated fleet instead of over hand-written
+rows: `tests/test_residency_asked_census.py` boots two boxes, one with `residency_enabled` on, and drives four
+arrivals at the warm one chosen to cover the three ways the gate answers — nothing resident, a live claim the
+arrival is **held** behind, and a claim whose think-gap has closed — plus two turns at the box with the flag off,
+whose NULL residency columns are correct and must not be counted. `check_residency_asked` answers `match` with
+`never_asked: 0` over those rows, and its control leg, the same traffic with the flag off on both boxes, answers
+`nodata`. Neutering the acting gate's record half turns the first leg red with `never_asked: 3`, which is what
+makes that zero a measurement rather than an absence.
 `scripts/queue_guard.py`'s **SPEC-H4** check (#541) counts the never-asked half directly: it takes the
 served rows on each machine whose `residency_enabled` is on and splits them by whether the gate answered
 at all — asked and held, asked and owed nothing, no conversation identity for the gate to ask about, and
@@ -1246,7 +1254,8 @@ does not exist yet. The other three are read live and not by a rig: `SPEC-H1`–
 what a hold costs under real traffic, which a simulated fleet cannot say. Two ids left that list as their rigs
 landed: `SPEC-Q2` when #522 wrote `tests/test_design_start_now.py`, and `SPEC-H4` when #572 wrote its design
 tests; #587 added the witnesses for the two `SPEC-H4` shapes those tests did not reach — a hold the award moves
-twice, and the never-asked hop that leaves no column behind.
+twice, and the never-asked hop that leaves no column behind — and the census that runs the guard's own read over a
+simulated fleet, so the `never_asked: 0` it reports is checked on rows this repo produces.
 No id is without a proof of some kind:
 `SPEC-F3` has the live pre-flight read and, since #480 shipped the boundary, the simulated read in
 `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`.
