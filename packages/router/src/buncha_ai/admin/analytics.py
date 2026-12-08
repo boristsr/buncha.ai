@@ -468,6 +468,14 @@ async def get_thrash(
     `shadow-not-evaluated`. The payload also carries `window_start`, the `overview` row counts and
     the `enforce_ratio` these verdicts were priced at.
 
+    **Every one of those verdicts is priced in milliseconds on both sides** — the wait a hold imposed,
+    against the re-prefill *time* it was estimated to avoid — so what they answer is whether residency
+    pays in a caller's patience, not whether it pays on the machine. #610 rules the decision is made in
+    engine work (output tokens per box-minute, and tokens processed per token produced), and re-pricing
+    these verdicts onto it is that ticket's open half; `scripts/queue_guard.py`'s SPEC-H3 check is where
+    the same window can be read in both currencies today. Until the re-pricing lands, read
+    `not-worth-enforcing` as *"does not pay in caller patience"*.
+
     The numbers are mined from the Phase-1 conversation-identity columns, so the instrument
     must be on (and chat traffic must have run) for the window to say anything; an empty
     window reports that explicitly rather than inventing a verdict. Scoped like the other views:

@@ -523,13 +523,21 @@ decode-dominated fleet. (ii) The constant that turns work into time is not calib
 warm ones on the same box, model loads excluded, 2026-12-08 — a difference of whole turns, since #436 is the
 reason there is no independent prefill figure to read instead), while #438's controlled run measured ~10 ms on
 one box and called the constant 4.7× too cheap for another. One fleet-wide number cannot hold both. #610 rules
-the currency engine work; re-basing the gate, this guard check and the card's verdicts onto it is that ticket's
-open half, and until that lands every figure below is a **patience** reading of residency, not a verdict on it.
+the currency engine work; the guard already reports both readings (its `work` block, below), while re-basing
+the acting gate and the card's verdicts onto the work reading is that ticket's open half — and until that
+lands, every verdict the router itself acts on is a **patience** reading of residency, not a verdict on it.
 `routing/residency.py`; #466, #438, #610 open.
-**Proves it.** `scripts/queue_guard.py` SPEC-H3 compares the wait the window's holds cost against the
-`price` declines recorded, printing `conv_residency_enforce_ratio` beside the verdict so a gate that never
-fires is not read as one that works. Both of its terms are caller milliseconds, so the check proves the gate
-is silent, and cannot yet prove the gate is wrong in its units — #610 adds the work reading beside it.
+**Proves it.** `scripts/queue_guard.py` SPEC-H3 now reports both currencies. Its verdict is the mechanical
+one — `price` declines against the wait the window's holds cost, printing `conv_residency_enforce_ratio`
+beside it so a gate that never fires is not read as one that works. Under that verdict sits #610's `work`
+block, which reads the same rows in engine units: per box, uncached prefill tokens (`prompt_tokens` minus
+`cached_tokens`), output tokens, tokens processed per token produced, output tokens per observed
+box-minute, and the share of turns that continued the conversation that box had just served, with the
+uncached cost of same-chain turns set against chain-changing ones. A row whose engine reports no usage is
+excluded and counted rather than read as a machine that did no work, and a box whose engine reports no
+prompt-cache field is named in the hints, because its work figure is an instrument gap and not a claim
+about the machine. What the check still cannot do is judge the gate: the acting gate's own arithmetic is
+milliseconds against milliseconds until #610 re-bases it.
 **Measured:** **gap** — 101 holds cost **12,584 s** of caller wait and were credited with **4,527 s** of
 re-prefill avoided (the same rows carry both), against **0** `price` declines, with
 `conv_residency_enabled` true and `conv_residency_enforce_ratio` **0.0**: 2.8 s of someone's wait per 1 s of
@@ -540,6 +548,16 @@ tokens/min** while re-prefilling **44,419 uncached tokens/min** at **88 %** busy
 token produced**; residency **off** served **35 turns and 1,702 output tokens/min** while re-prefilling
 **49,915** at **73 %** busy — **30.3 per token produced**. The patience reading calls those holds a loss; the
 work reading says taking them away lost more. Which of the two decides is the ruling, and it is #610's.
+Read again after the flag went back on, over **3 h to 2026-12-08 12:55 UTC** (3,282 rows, 5 boxes with
+traffic, `conv_residency_enabled` true, ratio **0.0**, **229** holds costing **6,655 s** and **0** `price`
+declines): **59.3 M** uncached prefill tokens for **1.18 M** output tokens fleet-wide — **51.2 per token
+produced** — with **45 %** of turns continuing the conversation their box had just served. Per box:
+`box-anon` **41.7** at continuity **0.335**, and the split the mechanism is made of — same-chain
+turns paid **95,127** uncached tokens against **14.4 M** for chain-changing ones; `box-anon` **6.1** at
+**0.393**; `box-anon` **7.8** at **0.241**, the four-slot box the ruling says needs no hold; and
+`box-anon` at **353.5**, a figure that measures its engine's silence rather than its work — it reported no
+prompt-cache field for any of its **646** measured rows, and carries **40.7 M** of the fleet's **59.3 M**
+uncached tokens, so the fleet number is read against the per-box line and not on its own.
 
 ### SPEC-H4 — the machine that serves is the machine that is asked
 

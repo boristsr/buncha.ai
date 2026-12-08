@@ -1261,9 +1261,13 @@ this section are the tie-breakers those rules trade between.
   minutes each side of the operator clearing its `residency_enabled` flag — residency on, **102 turns and 2,531
   output tokens/min at 18.6 tokens processed per token produced**; off, **35 turns and 1,702 tokens/min at
   30.3**, with consecutive turns of the same conversation falling from 71 % to none while the box's cache-read
-  rate fell from 81 % to 36 %. Re-basing the acting gate, the guard check and the card's verdicts onto engine
-  work is #610's open half; until it lands, `not-worth-enforcing` means *"does not pay in caller patience"*,
-  which is a different statement from the one a reader takes from it.
+  rate fell from 81 % to 36 %. Re-basing the acting gate and the card's verdicts onto engine work is
+  #610's open half; the guard's SPEC-H3 check prints both readings today — the wait, and beside it each
+  box's uncached prefill tokens against its output tokens, its tokens processed per token produced, its
+  output tokens per observed box-minute, and the share of turns that continued the conversation that box
+  had just served — while the acting gate's own arithmetic stays in milliseconds. Until that lands,
+  `not-worth-enforcing` means *"does not pay in caller patience"*, which is a different statement from
+  the one a reader takes from it.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26, and #491, 2026-11-28).** Everything a ranking decision is made from is the
   process's knowledge, so a boot re-reads each live server's newest `ServerMetrics` row instead of
