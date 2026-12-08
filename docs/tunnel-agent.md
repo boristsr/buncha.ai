@@ -143,6 +143,26 @@ docker run -d --name buncha-ai-agent --restart unless-stopped \
     ghcr.io/OWNER/buncha-ai-agent:latest
   ```
 
+**On macOS and Windows, do not use the first command.** `--network host` joins the network namespace of
+the Linux VM Docker Desktop runs containers in, not your machine's — and the containers are not on your
+kernel at all on those platforms. So `127.0.0.1` inside the container is the VM's loopback, your engine is
+listening on your own loopback, and host networking does not close the gap the way it does on Linux.
+Measured on a Mac with Docker Desktop 29.6.1 (linuxkit 6.12.76) against an engine on macOS loopback
+(#428):
+
+| Run | Result |
+| --- | --- |
+| bridge network, `http://127.0.0.1:1235/v1/models` | `Connection refused` — the trap the first command is there to avoid |
+| `--network host`, `http://127.0.0.1:1235/v1/models` | `Connection refused` — host networking reaches the **VM's** loopback, not yours |
+| bridge network, `http://host.docker.internal:1235/v1/models` | `200`, model list returned |
+
+Use the second command on those platforms, with `ENGINE_URL=http://host.docker.internal:8000`.
+`--add-host=host.docker.internal:host-gateway` is harmless there — Docker Desktop's own DNS already
+provides the name — and it is what makes the same command work on Linux, so keeping it is the portable
+choice. The symptom of getting this wrong is the router's own side: the agent connects, registers and
+looks routable, and then every request to it fails on the engine hop (§6), because the failure is one hop
+*after* the tunnel.
+
 * The image is built for both `linux/amd64` and `linux/arm64`, so an Apple Silicon or ARM box pulls the
   right one without being told.
 * Nothing listens. The container opens no port and accepts no connections.
