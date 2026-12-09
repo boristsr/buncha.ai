@@ -71,6 +71,7 @@ from buncha_ai.routing.shared_backlog import (
     BacklogShadow,
     decide,
 )
+from buncha_ai.routing.startability import START_RESIDENT
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
 _SEQ = itertools.count(1)
@@ -170,12 +171,21 @@ def test_an_empty_fleet_backlog_is_no_question_rather_than_a_verdict():
 
 def test_the_two_queues_agreeing_is_recorded_as_same_with_no_alternative():
     """`same` is the baseline that makes "measured, found nothing" readable at all, and it invents no
-    alternative to describe: the four alt fields stay NULL (#66)."""
+    alternative to describe: all five alt fields stay NULL (#66).
+
+    The fifth is #397's `alt_startable`, and it is the one that needed saying out loud. A reader could
+    argue the machine's ability to *begin* the winner's model is a fact regardless of whether the two
+    queues agreed — and it is a fact, but not a fact about an alternative, which is what these five
+    columns describe. `decide` is the only place the vocabulary is applied, so the null is asserted on
+    the call that passes a state in: the dispatcher does have one to hand at that moment
+    (`scheduler.py`'s `alt.startability.state`), and it must not reach the row.
+    """
     winner = _stub(4, 7)
-    shadow = decide(actual=_pick(winner), alt=_pick(winner), alt_count=0, reason=REASON_ORDER)
+    shadow = decide(actual=_pick(winner), alt=_pick(winner), alt_count=0, reason=REASON_ORDER,
+                    alt_startable=START_RESIDENT)
     assert shadow is not None and shadow.verdict == VERDICT_SAME
-    assert (shadow.alt_rank, shadow.alt_wait_ms, shadow.alt_model, shadow.alt_count) == (
-        None, None, None, None)
+    assert (shadow.alt_rank, shadow.alt_wait_ms, shadow.alt_model, shadow.alt_count,
+            shadow.alt_startable) == (None, None, None, None, None)
 
 
 @pytest.mark.parametrize(("reason", "verdict"), [
