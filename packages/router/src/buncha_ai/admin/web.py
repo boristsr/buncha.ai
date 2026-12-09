@@ -113,6 +113,7 @@ from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protoco
 from ..proxy.route_matrix import load_matrices, matrix_view
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..routing import benchmark
+from ..routing.conversation import conversation_registry
 from ..security import (
     MIN_PASSWORD_LEN,
     hash_password_async,
@@ -1742,7 +1743,8 @@ async def _read_digest(request: Request, window: int, db: AsyncSession) -> dict[
         # in the text, and a second rendering of them from the dict would be a second answer to the
         # same question for a reviewer to reconcile.
         "digest_text": digest_text(data, period=_period_in(since, until, window),
-                                   switches=_shadow_switches(), measured=measured),
+                                   switches=_shadow_switches(), measured=measured,
+                                   registry=conversation_registry.snapshot()),
         "window": window,
         "note": note,
         "period": _period_label(since, until),

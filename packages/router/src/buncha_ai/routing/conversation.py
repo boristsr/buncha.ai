@@ -247,6 +247,17 @@ class ConversationRegistry:
         # block-end chain hash -> last_seen: the prefix tree itself
         self._nodes: dict[str, float] = {}
         self._lookups = 0
+        # Why the registry shrank (#442). The ledger cannot tell these apart: a conversation that
+        # expired, and a conversation the instrument evicted while its caller was still mid-chain,
+        # both appear as turn 1 with a deep `conv_prefix_blocks`. They mean opposite things. TTL
+        # expiry is the instrument working as designed — the chain's engine cache is gone by then;
+        # a ceiling eviction is the instrument forgetting a conversation that was still warm, and is
+        # the one identity-churn cause an operator can act on (raise the ceiling, or accept the
+        # churn). Recorded apart so the difference is a reading rather than an inference.
+        self._convs_expired = 0
+        self._convs_capped = 0
+        self._nodes_expired = 0
+        self._nodes_capped = 0
 
     def lookup(
         self,
@@ -348,9 +359,15 @@ class ConversationRegistry:
             self._sweep(t, ttl)
         return ConvIdentity(conv_id, 1, prefix, chain_chars)
 
-    def _drop(self, conv: _Conv) -> None:
+    def _drop(self, conv: _Conv, *, capped: bool = False) -> None:
         # The conversation's tree nodes age on their own TTL: a sibling fork may still share
         # that prefix, so nodes outlive the conversation object that registered them.
+        # `capped` is the difference between #442's two stories and is the only place the ledger
+        # cannot see it, so it travels as an argument rather than being inferred by a caller.
+        if capped:
+            self._convs_capped += 1
+        else:
+            self._convs_expired += 1
         self._convs.pop(conv.conversation_id, None)
         ids = self._by_owner.get(conv.owner)
         if ids is not None:
@@ -366,23 +383,55 @@ class ConversationRegistry:
         for h, seen in list(self._nodes.items()):
             if t - seen > ttl:
                 del self._nodes[h]
+                self._nodes_expired += 1
         # Hard ceilings: TTLs aside, a runaway stream of distinct bodies must not grow the
         # registries without bound — evict the least-recently-seen until the caps hold.
         while len(self._convs) > _MAX_CONVS:
-            self._drop(min(self._convs.values(), key=lambda c: c.last_seen))
+            self._drop(min(self._convs.values(), key=lambda c: c.last_seen), capped=True)
         while len(self._nodes) > _MAX_NODES:
             oldest = min(self._nodes.items(), key=lambda kv: kv[1])[0]
             del self._nodes[oldest]
+            self._nodes_capped += 1
 
     def stats(self) -> tuple[int, int]:
         """(tracked conversations, tracked tree nodes) — for tests and operators."""
         return len(self._convs), len(self._nodes)
+
+    def snapshot(self) -> dict[str, int]:
+        """The registry's own state and its eviction history, for the routing digest (#442).
+
+        Everything here is **process-lifetime**, not window-scoped: the registry is in-memory and the
+        counters began at zero when the router started. The digest therefore has to label the line as
+        such — a reader comparing it against the window's row counts above would otherwise be dividing
+        one lifetime by one window.
+
+        The split that matters is `convs_expired` against `convs_capped`. #442's finding is a
+        conversation restarting at turn 1 while carrying deep known prefix, and the ledger shows that
+        shape identically whether the identity aged out (expected: the chain's engine cache is gone)
+        or was evicted by the ceiling while still warm (a churn the fleet is paying for and can act
+        on). This is the only place the two are distinguishable.
+        """
+        return {
+            "convs": len(self._convs),
+            "nodes": len(self._nodes),
+            "max_convs": _MAX_CONVS,
+            "max_nodes": _MAX_NODES,
+            "lookups": self._lookups,
+            "convs_expired": self._convs_expired,
+            "convs_capped": self._convs_capped,
+            "nodes_expired": self._nodes_expired,
+            "nodes_capped": self._nodes_capped,
+        }
 
     def clear(self) -> None:
         self._by_owner.clear()
         self._convs.clear()
         self._nodes.clear()
         self._lookups = 0
+        self._convs_expired = 0
+        self._convs_capped = 0
+        self._nodes_expired = 0
+        self._nodes_capped = 0
 
 
 conversation_registry = ConversationRegistry()

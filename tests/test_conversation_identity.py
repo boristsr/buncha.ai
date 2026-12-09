@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 
+from buncha_ai.routing import conversation as conv_mod
 from buncha_ai.routing.conversation import ConversationRegistry
 
 BLOCK = 100  # canonical chars per prefix block: one longish message ≈ one block
@@ -188,6 +189,96 @@ def test_defensive_ceilings_evict_the_oldest(monkeypatch):
     back = reg.lookup(1, "m", [_msg("system", "prompt number 0" + "P" * 120), _msg("user", "x" * 110)],
                       block_chars=BLOCK, ttl_s=TTL, now=T0)
     assert back.turn_no == 1 and back.conversation_id == ids[0]  # deterministic ids: same content, same id
+
+
+def test_expiry_and_cap_eviction_are_counted_apart(monkeypatch):
+    """#442: the ledger cannot tell the two ways an identity disappears, and they are not the same fact.
+
+    An identity that **expired** is the instrument being right — its chain's engine cache is gone with
+    it, so re-identifying at turn 1 costs nothing. An identity the defensive ceiling took while its
+    caller was still mid-chain is churn the fleet pays for in re-prefill, and can act on. Both land in
+    the request log as turn 1 with a deep known prefix, so the split has to be recorded where it is
+    known: here. These tests assert the counters separately, because a counter that mixes the two is
+    the same blindness with a number attached.
+    """
+    reg = ConversationRegistry()
+    reg.lookup(1, "m", _chain1(), block_chars=BLOCK, ttl_s=TTL, now=T0)
+
+    # Lazy expiry: the next request from this owner finds the stored conversation past its TTL and
+    # drops it. Same clock advance the existing expiry test uses, so this is that path and not a sweep.
+    reg.lookup(1, "m", [_msg("system", "unrelated prompt " + "U" * 120), _msg("user", "y" * 110)],
+               block_chars=BLOCK, ttl_s=TTL, now=T0 + TTL + 1)
+    snap = reg.snapshot()
+    assert snap["convs_expired"] == 1, "an expired conversation was not counted as expiry"
+    assert snap["convs_capped"] == 0, "an expired conversation was counted as a ceiling eviction"
+    assert snap["lookups"] == 2
+
+    # Ceiling eviction, with nothing expired: one clock, so every drop below is the cap's doing.
+    monkeypatch.setattr(conv_mod, "_MAX_CONVS", 2)
+    for i in range(5):
+        reg.lookup(1, "m", [_msg("system", f"prompt {i} " + "P" * 120), _msg("user", "x" * 110)],
+                   block_chars=BLOCK, ttl_s=TTL, now=T0 + TTL + 1)
+    capped = reg.snapshot()
+    assert capped["convs_capped"] == 4, (
+        f"expected 4 conversations evicted at the ceiling, got {capped['convs_capped']}: the cap "
+        "eviction is not being counted, and #442's churn is invisible again")
+    assert capped["convs_expired"] == 1, "a ceiling eviction was counted as an expiry"
+    assert capped["convs"] == 2 == capped["max_convs"], "the ceiling did not hold"
+
+
+def test_expired_and_capped_nodes_are_counted_apart(monkeypatch):
+    """The tree nodes get the same split, because a lost node is a lost prefix block.
+
+    A node's own TTL and the node ceiling are checked in one sweep, so this test pins the order too:
+    with the clock unmoved the sweep can only be dropping at the cap, and after an age the same sweep
+    must attribute the drop to expiry instead.
+    """
+    monkeypatch.setattr(conv_mod, "_MAX_NODES", 1)
+    reg = ConversationRegistry()
+    reg.lookup(1, "m", _chain2(), block_chars=BLOCK, ttl_s=TTL, now=T0)  # >= 1 completed block
+    assert reg.snapshot()["nodes"] >= 1
+
+    # Nothing has aged, so a node going over the ceiling can only be the ceiling.
+    reg.lookup(1, "m", _chain3(), block_chars=BLOCK, ttl_s=TTL, now=T0)
+    snap = reg.snapshot()
+    assert snap["nodes_capped"] >= 1, f"no node was counted as a ceiling eviction: {snap}"
+    assert snap["nodes_expired"] == 0, "a node the cap took was counted as an expiry"
+
+    # Now age the tree and let one more sweep run: the same code path must blame the TTL.
+    before = reg.snapshot()["nodes_expired"]
+    reg.lookup(1, "m", [_msg("system", "aged prompt " + "A" * 250), _msg("user", "b" * 250),
+                        _msg("assistant", "c" * 250)], block_chars=BLOCK, ttl_s=TTL, now=T0 + TTL + 1)
+    assert reg.snapshot()["nodes_expired"] > before, (
+        "an aged-out node was not counted as an expiry: the sweep's two reasons have merged")
+
+
+def test_snapshot_reports_the_state_the_digest_line_is_built_from():
+    """The digest renders this dict, so its shape is the contract between the two files."""
+    reg = ConversationRegistry()
+    reg.lookup(1, "m", _chain2(), block_chars=BLOCK, ttl_s=TTL, now=T0)
+    snap = reg.snapshot()
+    convs, nodes = reg.stats()
+
+    assert snap["convs"] == convs and snap["nodes"] == nodes, (
+        "snapshot() and stats() describe different registries: the digest line is not what stats() says")
+    assert snap["lookups"] == 1
+    assert snap["max_convs"] == conv_mod._MAX_CONVS
+    assert snap["max_nodes"] == conv_mod._MAX_NODES
+    assert set(snap) == {"convs", "nodes", "max_convs", "max_nodes", "lookups",
+                         "convs_expired", "convs_capped", "nodes_expired", "nodes_capped"}
+
+
+def test_clear_resets_the_eviction_counters():
+    """A counter that outlives `clear()` blames the previous test's traffic for this one's."""
+    reg = ConversationRegistry()
+    reg.lookup(1, "m", _chain1(), block_chars=BLOCK, ttl_s=TTL, now=T0)
+    reg.lookup(1, "m", _chain2(), block_chars=BLOCK, ttl_s=TTL, now=T0 + TTL + 1)
+    assert reg.snapshot()["convs_expired"] >= 1
+    reg.clear()
+    snap = reg.snapshot()
+    assert snap["convs_expired"] == snap["convs_capped"] == 0
+    assert snap["nodes_expired"] == snap["nodes_capped"] == 0
+    assert snap["lookups"] == 0 and snap["convs"] == snap["nodes"] == 0
 
 
 def test_clear_resets_everything():

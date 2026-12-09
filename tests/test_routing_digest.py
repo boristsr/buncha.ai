@@ -607,6 +607,70 @@ def test_digest_prices_the_conversations_a_lease_would_hold():
     assert conv["interrupts"] == 1
 
 
+def test_digest_reports_the_registry_separately_from_the_window_it_sits_in():
+    """#442: the registry's own state is a process figure, and it has to be legible as one.
+
+    The block exists because the ledger cannot distinguish the two ways an identity disappears — an
+    expiry (the right thing to forget, its engine cache went with it) and a ceiling eviction while the
+    caller was still mid-chain (churn the fleet pays for). Both read as turn 1 with a deep known
+    prefix. So the guard is not just that the numbers appear, but that the two endings are *different
+    sentences*: an operator pasting this into a chat has to be able to tell a fleet problem from a
+    caller that keeps rewriting its history, with nobody reading the code beside them.
+    """
+    registry = {"convs": 1204, "nodes": 90_112, "max_convs": 2048, "max_nodes": 131_072,
+                "lookups": 61_002, "convs_expired": 412, "convs_capped": 0,
+                "nodes_expired": 8_312, "nodes_capped": 0}
+    kept = digest_text(_digest(), period="in the last 24 hours", switches={}, registry=registry)
+
+    lines = [line for line in kept.splitlines()
+             if "identity registry" in line or line.strip().endswith("at the cap")]
+    assert len(lines) == 3, lines  # occupancy, conversations, nodes
+    assert "1,204 of 2,048 conversations" in kept and "90,112 of 131,072 nodes" in kept
+    assert "61,002 lookups" in kept
+    assert "412 expired, 0 at the cap" in kept and "8,312 expired, 0 at the cap" in kept
+    assert "nothing was taken at the cap" in kept
+    assert "warm chains the ceiling took" not in kept
+
+    # The other ending: the ceiling did take warm chains, and that is the fleet's fault, not the
+    # caller's. The eviction count alone would not say which of the two the operator is looking at.
+    capped = digest_text(_digest(), period="in the last 24 hours", switches={},
+                         registry={**registry, "convs_capped": 17, "nodes_capped": 240})
+    assert "17 at the cap" in capped and "240 at the cap" in capped
+    assert "warm chains the ceiling took" in capped
+    assert "nothing was taken at the cap" not in capped
+
+    # A registry that has never been asked is not a registry that kept everything (#66): telemetry
+    # off, or only keyless traffic, leaves the same zeros for a reason that is not a verdict.
+    quiet = digest_text(_digest(), period="in the last 24 hours", switches={},
+                        registry={**registry, "lookups": 0, "convs": 0, "nodes": 0,
+                                  "convs_expired": 0, "convs_capped": 0,
+                                  "nodes_expired": 0, "nodes_capped": 0})
+    assert "not measured: this router process has never been asked" in quiet
+    assert "at the cap" not in quiet
+
+    # And a caller that supplies no registry at all prints no block: the section is the live router's
+    # to add, and a caller without process state must not fabricate one from an empty dict.
+    assert "identity registry" not in digest_text(_digest(), period="in the last 24 hours",
+                                                  switches={})
+
+
+def test_digest_txt_reports_the_live_registry_not_a_synthetic_one():
+    """The route, not just the renderer: forgetting to pass the snapshot loses #442's whole finding.
+
+    A unit test on `digest_text` cannot catch `_read_digest` declining to supply `registry`, because
+    the renderer's own contract is to print nothing when it is absent. This is the wiring test.
+    """
+    seed()
+    with TestClient(app) as c:
+        _login(c, ADMIN_USER, ADMIN_PASS)
+        raw = c.get("/digest.txt?window=24")
+        assert raw.status_code == 200
+        assert "identity registry" in raw.text
+        # Zero lookups is the honest line for a test instance that served no keyed chat here, and it
+        # is still the registry block rather than its absence.
+        assert "this router process has never been asked" in raw.text or "at the cap" in raw.text
+
+
 def test_the_lease_block_shows_both_sides_of_the_trade_a_ceiling_would_make():
     """The verdict counts cannot answer the question #381 Phase 1 exists to answer.
 

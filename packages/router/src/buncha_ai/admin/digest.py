@@ -224,9 +224,50 @@ def _measured_lines(measured: list[dict[str, Any]] | None) -> list[str]:
     return lines
 
 
+def _registry_lines(registry: dict[str, Any]) -> list[str]:
+    """What the conversation identity registry holds, and what it has forgotten (#442).
+
+    These are **process** figures, not window figures: the registry is in-memory and its eviction
+    counters started at zero when this router started. So the block says which of the two it is, and
+    prints them beside the window's conversation lines rather than blending them in — dividing a
+    lifetime counter by a window's row count is exactly the arithmetic that would be wrong here.
+
+    The split inside each line is the point of #442. That ticket found a chain restarting at turn 1
+    while carrying 26 known prefix blocks, and the ledger shows that shape identically for both of
+    its causes: an identity that **expired** (expected, and the right thing to forget, since its
+    engine cache has gone with it) and an identity the defensive ceiling took while the caller was
+    still mid-chain (churn the fleet pays for and could act on by raising the ceiling). The ledger
+    cannot tell them apart at all; the registry can, and nobody read its numbers before this.
+
+    `0 at the cap` is printed rather than omitted. It is the measurement that closes a whole class of
+    explanation for the churn above, and a silent line would read as "not recorded" (#66).
+    """
+    if not registry["lookups"]:
+        # Never asked is not the same measurement as asked and kept (#66). A router running with the
+        # telemetry off, or one that has only seen keyless traffic (which is not instrumented, #208),
+        # has an empty registry and an eviction count of zero for a reason that has nothing to do
+        # with the ceilings, and printing the verdict line below would attribute the zero correctly
+        # by accident only half the time.
+        return ["      identity registry   not measured: this router process has never been asked"]
+    lines = [
+        f"      identity registry   {_count(registry['convs'])} of {_count(registry['max_convs'])}"
+        f" conversations, {_count(registry['nodes'])} of {_count(registry['max_nodes'])} nodes,"
+        f" {_count(registry['lookups'])} lookups",
+        f"      since this router started  conversations: {_count(registry['convs_expired'])}"
+        f" expired, {_count(registry['convs_capped'])} at the cap",
+        f"                                   nodes:         {_count(registry['nodes_expired'])}"
+        f" expired, {_count(registry['nodes_capped'])} at the cap",
+    ]
+    if registry["convs_capped"] or registry["nodes_capped"]:
+        lines.append("      ^ warm chains the ceiling took: this churn is the fleet's, not the caller's")
+    else:
+        lines.append("      nothing was taken at the cap: the identity changes above are the callers' own")
+    return lines
+
+
 def digest_text(
     digest: dict[str, Any], *, period: str, switches: dict[str, bool] | None = None,
-    measured: list[dict[str, Any]] | None = None,
+    measured: list[dict[str, Any]] | None = None, registry: dict[str, Any] | None = None,
 ) -> str:
     """Render one window's digest as the plain-text block the operator copies.
 
@@ -406,6 +447,11 @@ def digest_text(
     else:
         lines.append("  conversations     no conversation identity in this window"
                      " (no chat traffic, or the telemetry is off)")
+    # #442: the registry's own state, printed under the conversation lines because that is where a
+    # reader asks "why did a chain that was 26 blocks deep restart at turn 1?". It is a process
+    # figure beside window figures, and labelled as such on every line.
+    if registry is not None:
+        lines.extend(_registry_lines(registry))
 
     # --- per machine and per name. A fleet average hides the one machine doing all the swapping, and
     # a per-server table cannot see a refusal at all, since a refusal chose no server (#133).
