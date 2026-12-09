@@ -91,8 +91,12 @@ protocol *translation* is still absent, deliberately (`proxy/wire.py:33-34`).
    old chain's order through each adapter's `fallback_priority`, then the `openai` floor. A new family
    contributes a module, not a branch inside this function.
 3. **Enrichment is isolated and optional.** `enrich_models(client, engine_value, ids)` returns
-   `{id: {context_length, capabilities}}`; a family that exposes nothing returns `{}` and discovery
-   keeps whatever `/v1/models` already carried. Absent capability ≠ reported `False`.
+   `{id: {context_length, capabilities[, template_caps]}}`; a family that exposes nothing returns `{}`
+   and discovery keeps whatever `/v1/models` already carried. Absent capability ≠ reported `False`.
+   `template_caps` (#501) is the engine's own `chat_template_caps` — what a *chat template* accepts,
+   reasoning-effort levels among it — which the boolean capability map has no shape for. The two
+   families that serve `/props` read it, scoped to the model those props describe, and it has no
+   column to land in until #502.
 4. **A shared capability vocabulary.** `normalize_capabilities` / `_map_cap` already fold every
    engine's idiosyncratic spelling (`tool_use`, `function_calling`, `input_modalities`, `mmproj`,
    `structured_output`, …) into
@@ -298,6 +302,15 @@ this is the one act in discovery that writes a model nobody listed. An id it ret
 `ServerModel.source = inferred` so the row says who made it, and the engine's own list outranks it on every
 cycle that answers. This hook is the exception to the seam's usual no-migration rule: recording provenance
 needed a column, which is migration `e5b7d3a9c4f2`.
+
+**A template fact beside the capability floor (#501).** `enrich()` may also return `template_caps`: the
+engine's `chat_template_caps`, normalized in `base.py` and scoped by `read_template_caps` to the model the
+engine's `/props` actually describes. It is a separate key, not another capability, because it is not
+boolean — since llama.cpp 2026-10-27 the same object answers *which* reasoning-effort levels a template
+renders, a list a capability flag could only distort. It is kept out of `capabilities_json` on purpose:
+what a template can render and what a server was started able to serve are different facts, and #64's rule
+is that the router acts on what it was told. Strata 0.1.65 answers the object's booleans and no levels, so
+the read learns nothing there and nothing wrong anywhere.
 
 **What an `enrich()` costs per health cycle (#218).** Discovery re-reads a model when its stored
 `context_length` is `NULL`, not only when the model is new: an engine that publishes the window on its

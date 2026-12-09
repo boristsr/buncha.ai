@@ -9,6 +9,11 @@ result on each ``ServerModel``. The catalog API then surfaces both to agents.
 answered is re-read on a later ordinary health cycle, and a cycle that reads no window keeps the
 one already stored instead of writing NULL over it. Families that fan out per model (Ollama) are
 re-read only on a forced reprobe.
+
+#501 adds a third kind of fact from the ``/props`` two families already answer — what the *chat
+template* accepts, reasoning-effort levels among it — which arrives under its own enrichment key.
+Those tests drive the dispatcher directly rather than through discovery, because there is no column
+for the fact to land in until #502.
 """
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ import socket
 import uuid
 from contextlib import asynccontextmanager
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import SQLModel, select
@@ -26,6 +32,7 @@ from sqlmodel import SQLModel, select
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.models import ConnectMode, EngineType, Server, ServerModel, ShareScope, User
 from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.engine_enrich import enrich_models
 from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -547,3 +554,211 @@ def test_catalog_exposes_capabilities_and_engine():
         assert row["context_length"] == 32768
         assert row["capabilities"] == {"tools": True, "vision": False}
         assert row["engine_type"] == EngineType.ollama.value
+
+
+# --------------------------------------------------------------------------- chat-template capabilities (#501)
+# What a chat template accepts is not shaped like a capability flag: llama.cpp's own probe (since
+# 2026-10-27, #31271) answers *which reasoning-effort levels* a model renders distinctly, and the
+# boolean capability map has no shape for a list. So the fact arrives under a third enrichment key,
+# `template_caps`. The tests below drive the registry dispatcher directly — what an adapter *learns*,
+# before discovery decides what to store — because #501 stops at the read: #502 gives the fact a
+# column.
+
+# llama.cpp's spelling, at the shape a build since #31271 answers: the levels its candidate probe
+# rendered distinctly, lowest to highest, and the candidates its template raised on.
+LLAMA_TEMPLATE_CAPS = {
+    "supports_tools": True,
+    "supports_tool_calls": True,
+    "supports_parallel_tool_calls": True,
+    "supports_system_role": True,
+    "supports_preserve_reasoning": False,
+    "supports_reasoning_effort": True,
+    "reasoning_effort_levels": ["low", "medium", "xhigh"],
+    "reasoning_effort_rejected": ["minimal", "max"],
+}
+
+# The same object as Strata 0.1.65 answers it, measured on `apoc` on 2026-11-27: five booleans and no
+# level list, because that engine does not yet run the candidate probe.
+STRATA_TEMPLATE_CAPS = {
+    "supports_tools": True,
+    "supports_tool_calls": True,
+    "supports_system_role": True,
+    "supports_parallel_tool_calls": True,
+    "supports_preserve_reasoning": True,
+}
+
+
+def _llamacpp_template_app(
+    caps: dict | None = LLAMA_TEMPLATE_CAPS,
+    *,
+    alias: str | None = "llama",
+    models: tuple[str, ...] = ("llama",),
+    health: dict | None = None,
+) -> tuple[FastAPI, dict]:
+    """llama.cpp's ``/props`` carrying ``chat_template_caps``, with the caps, the loaded model's alias,
+    the advertised set and the ``/health`` body each switchable.
+
+    The switches exist because the scoping rule is what #501 has to get right — a template's levels are
+    an answer about one model — and the request counter proves the extra read costs nothing on a family
+    that was already fetching ``/props``."""
+    app = FastAPI()
+    calls: dict[str, int] = {}
+
+    def _count(path: str) -> None:
+        calls[path] = calls.get(path, 0) + 1
+
+    @app.get("/v1/models")
+    async def list_models():
+        _count("/v1/models")
+        return {"object": "list", "data": [
+            {"id": mid, "object": "model", "owned_by": "llama.cpp"} for mid in models
+        ]}
+
+    @app.get("/props")
+    async def props():
+        _count("/props")
+        body: dict = {"general": {"version": "b5000", "n_ctx": 4096, "embedding": True},
+                      "model": {"path": "m.gguf", "mmproj": "mmproj.gguf"}}
+        if alias is not None:
+            body["model_alias"] = alias
+        if caps is not None:
+            body["chat_template_caps"] = caps
+        return body
+
+    @app.get("/health")
+    async def health_route():
+        _count("/health")
+        return health or {"status": "ok"}
+
+    return app, calls
+
+
+def _strata_template_app() -> FastAPI:
+    """Strata mock that knows two models and has loaded one: ``/props`` answers for the resident model
+    only and names it in ``model_alias``, the shape measured on `apoc`. ``/health`` names the same one,
+    which is the fallback a host whose props say nothing has to be asked through."""
+    app = FastAPI()
+
+    def _entry(mid: str) -> dict:
+        return {"id": mid, "object": "model", "meta": {"n_ctx": 204800},
+                "architecture": {"input_modalities": ["text"]}}
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [_entry("qwen3.8-flash"), _entry("hy4-flash")]}
+
+    @app.get("/models")
+    async def native():
+        return {"object": "list", "data": [_entry("qwen3.8-flash"), _entry("hy4-flash")]}
+
+    @app.get("/props")
+    async def props():
+        return {"model_alias": "qwen3.8-flash", "chat_template_caps": STRATA_TEMPLATE_CAPS}
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "service": "strata", "max_context": 204800, "images": False,
+                "model": "qwen3.8-flash"}
+
+    return app
+
+
+async def _enrich(app: FastAPI, engine: str, model_ids: list[str]) -> dict[str, dict]:
+    """What one enrichment cycle learns from a mock engine, straight from the registry dispatcher."""
+    port = _free_port()
+    server, task = await _start(app, port)
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+            return await enrich_models(client, engine, model_ids)
+    finally:
+        await _shutdown((server, task))
+
+
+def test_llamacpp_reasoning_levels_come_through_the_props_read():
+    """The levels sit on the ``/props`` body llama.cpp already answers for its window, and they ride
+    through unchanged — including an answered ``False``, which is not the same as no answer."""
+    app, calls = _llamacpp_template_app()
+    entry = asyncio.run(_enrich(app, EngineType.llama_cpp.value, ["llama"]))["llama"]
+
+    assert entry["template_caps"]["reasoning_effort_levels"] == ["low", "medium", "xhigh"]
+    assert entry["template_caps"]["reasoning_effort_rejected"] == ["minimal", "max"]
+    assert entry["template_caps"]["supports_preserve_reasoning"] is False
+    # What the read already did is untouched by what it now also does.
+    assert entry["context_length"] == 4096
+    assert entry["capabilities"] == {"embedding": True, "vision": True}
+    assert calls["/props"] == 1  # one /props fetch answers the window and the template facts
+
+
+def test_a_build_that_answers_nothing_teaches_nothing():
+    """Strata 0.1.65, and every llama.cpp before 2026-10-27: no object, or an empty one, leaves the
+    key absent. An empty list of levels would read as "this model takes none", which is a claim."""
+    for caps in (None, {}):
+        app, _ = _llamacpp_template_app(caps=caps)
+        entry = asyncio.run(_enrich(app, EngineType.llama_cpp.value, ["llama"]))["llama"]
+        assert "template_caps" not in entry
+        assert entry["context_length"] == 4096  # the rest of the read is not lost with it
+
+    # An engine that answers only a flag has answered something, and the negative is worth keeping.
+    app, _ = _llamacpp_template_app(caps={"supports_reasoning_effort": False})
+    entry = asyncio.run(_enrich(app, EngineType.llama_cpp.value, ["llama"]))["llama"]
+    assert entry["template_caps"] == {"supports_reasoning_effort": False}
+
+
+def test_template_caps_attach_only_to_the_model_the_engine_describes():
+    """A template's levels are an answer about one model. On a multi-model host the engine has to say
+    which one — its props' own alias, else the model ``/health`` reports loaded — and an answer that
+    cannot be named is attached to nothing rather than to a guess."""
+    app, _ = _llamacpp_template_app(alias="b", models=("a", "b"))
+    learned = asyncio.run(_enrich(app, EngineType.llama_cpp.value, ["a", "b"]))
+    assert "template_caps" in learned["b"]
+    assert "template_caps" not in learned["a"]
+
+    # No alias in the props: the engine is asked which model it holds.
+    app, _ = _llamacpp_template_app(alias=None, models=("a", "b"), health={"status": "ok", "model": "b"})
+    learned = asyncio.run(_enrich(app, EngineType.llama_cpp.value, ["a", "b"]))
+    assert "template_caps" in learned["b"]
+    assert "template_caps" not in learned["a"]
+
+    # Nothing names either advertised model: nothing is learned.
+    app, _ = _llamacpp_template_app(alias="some-other-name", models=("a", "b"), health={"status": "ok"})
+    learned = asyncio.run(_enrich(app, EngineType.llama_cpp.value, ["a", "b"]))
+    assert all("template_caps" not in entry for entry in learned.values())
+
+
+def test_a_prop_that_says_the_wrong_shape_teaches_nothing_about_that_key():
+    """Engines disagree about this object, so a build that changes a type must not fail the read nor
+    let a wrong type become a fact: only booleans and string lists are kept, strings are trimmed,
+    repeats collapse, and a key the router does not know is not a fact it can act on."""
+    app, _ = _llamacpp_template_app(caps={
+        "supports_tools": "yes",                       # not a bool
+        "supports_system_role": True,
+        "reasoning_effort_levels": ["low", "", " low ", 3, "high", "high"],
+        "reasoning_effort_rejected": {"minimal": True},  # not a list
+        "supports_thinking_budget": True,              # unknown to the router
+    })
+    entry = asyncio.run(_enrich(app, EngineType.llama_cpp.value, ["llama"]))["llama"]
+    assert entry["template_caps"] == {
+        "supports_system_role": True,
+        "reasoning_effort_levels": ["low", "high"],
+    }
+
+
+def test_strata_template_caps_belong_to_the_resident_model():
+    """Measured on `apoc` (Strata 0.1.65, 2026-11-27): ``/props`` carries the five booleans and no
+    level list, and it describes the loaded model. Strata swaps families and the levels change with
+    them, so this fact is scoped to one model id and never to the server."""
+    learned = asyncio.run(_enrich(
+        _strata_template_app(), EngineType.strata.value, ["qwen3.8-flash", "hy4-flash"]))
+
+    assert learned["qwen3.8-flash"]["template_caps"] == STRATA_TEMPLATE_CAPS
+    assert "template_caps" not in learned["hy4-flash"]
+    assert learned["qwen3.8-flash"]["context_length"] == 204800
+
+
+def test_the_template_read_changes_what_discovery_stores_in_no_way():
+    """#501 stops at the read: until #502 gives the fact a column, a ``/props`` carrying levels must
+    leave the model row exactly as it would have been without them."""
+    models = asyncio.run(_discover(_llamacpp_template_app()[0]))
+    ctx, caps = models["llama"]
+    assert ctx == 4096
+    assert caps == {"embedding": True, "vision": True}

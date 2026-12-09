@@ -2,7 +2,9 @@
 version from ``/metrics`` ``engine.version`` (fallback ``/props`` ``build_info`` "Strata <version>"),
 plus a metrics-only fallback claim for deployments whose ``/health`` is unreachable; #84/#85
 enrichment via ``/models`` ``meta.n_ctx`` / ``architecture.input_modalities`` backfilled by the
-``/health`` engine context."""
+``/health`` engine context; #501 enrichment via ``/props``, the body detection's version fallback
+already reads — its ``chat_template_caps`` Strata derives from its own template probe
+(``serve/server.py:7374`` at 0.1.65) and which carries no reasoning-effort levels there."""
 from __future__ import annotations
 
 from ...models import EngineType
@@ -14,6 +16,7 @@ from .base import (
     RouteClaim,
     RouteKnowledge,
     normalize_capabilities,
+    read_template_caps,
     register,
 )
 
@@ -101,6 +104,13 @@ class StrataAdapter(EngineAdapter):
                         entry["context_length"] = engine_ctx
                     if images:
                         entry["capabilities"].setdefault("vision", True)
+        # #501: the chat template's own capabilities, from ``/props`` — one GET per cycle at most, since
+        # the per-cycle probe cache shares it with detection's version fallback. Strata serves the object
+        # for the model it has loaded and 404s for one it has not, and it swaps families freely: a box's
+        # level table changes with the model resident in it. So these belong to one model id, never to the
+        # server, and are scoped by the props' own alias.
+        for mid, caps in (await read_template_caps(probe, model_ids)).items():
+            out.setdefault(mid, {"context_length": None, "capabilities": {}})["template_caps"] = caps
         return out
 
 

@@ -753,6 +753,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     ctx = enrich["context_length"]
                 if enrich.get("capabilities"):
                     caps = enrich["capabilities"]
+                # `template_caps` (#501) is read and deliberately stops here: no column holds it until
+                # #502, and it must not be squeezed into `caps`, which is boolean — "which thinking
+                # levels does this model take" is a list, and a list squeezed to a flag is a guess.
             # #103 + #227 rule 3: a status is written only when this cycle observed one. LM Studio
             # reports per-model load state on its native endpoint and omits it from the OpenAI
             # list, so a cycle that reads neither used to compute §6.9's `ready` default from the

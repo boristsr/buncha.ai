@@ -5,7 +5,8 @@ the engine-specific knowledge that used to be hand-ordered ``if`` chains inside
 ``engine_fingerprint`` / ``engine_enrich`` / ``engine_state``:
 
 * ``detect``     — the family's native probe(s) (#87 fingerprinting) yielding a ``Match``.
-* ``enrich``     — the native read for context length + capabilities (#84, #85); optional.
+* ``enrich``     — the native read for context length + capabilities (#84, #85), plus the chat
+  template's own capabilities for the two families that serve ``/props`` (#501); optional.
 * ``load_state`` — the native load-state publish (#103 Tier 1); optional.
 * ``owned_by``   — the ``/v1/models`` hint the family answers in, plus its position in the
   hint phase.
@@ -328,8 +329,15 @@ class EngineAdapter:
         return None
 
     async def enrich(self, probe: ProbeCache, model_ids: list[str]) -> dict[str, dict] | None:
-        """Native read yielding ``{model_id: {context_length, capabilities[, state]}}``;
-        None when the family publishes nothing beyond the OpenAI list."""
+        """Native read yielding ``{model_id: {context_length, capabilities[, template_caps][, state]}}``;
+        None when the family publishes nothing beyond the OpenAI list.
+
+        ``template_caps`` is the engine's own ``chat_template_caps`` object, normalized by
+        :func:`normalize_template_caps`: what the *chat template* accepts, which the boolean
+        ``capabilities`` floor has no shape for. :func:`read_template_caps` scopes it to the model the
+        engine's props describe. #501 takes the read; storing it is #502's half, so discovery carries
+        it and does not yet persist it.
+        """
         return None
 
     async def load_state(
@@ -569,3 +577,105 @@ def normalize_capabilities(raw) -> dict[str, bool]:
             if flag:
                 caps[flag] = True
     return caps
+
+
+# --------------------------------------------------------------------------- chat-template capabilities (#501)
+# The one object an inference engine answers with what a *chat template* accepts — as opposed to what a
+# server was started with, which is the fact `capabilities_json` carries for llama.cpp's embeddings flag
+# (#329's scope 5). llama.cpp serves it at `/props` as `chat_template_caps`; Strata serves the same names
+# from its own template probe (measured on `apoc`, Strata 0.1.65, 2026-11-27: five booleans, no levels).
+#
+# Since llama.cpp 2026-10-27 (#31271) the object also answers "which thinking levels does this model
+# take": `reasoning_effort_levels`, produced by rendering one user turn per candidate level and keeping
+# the candidates that render distinctly (`common/jinja/caps.cpp`), ordered lowest to highest, with
+# `reasoning_effort_rejected` naming the candidates the template raises on. Nothing in this fleet answers
+# that half today, and no engine can report a *scalar* effort even when its template takes one —
+# Inkling-2's template maps level names onto a float in [0.0, 0.99], and the probe reports the names only.
+#
+# The keys below are the engine's own spellings, kept verbatim. Inventing a router vocabulary here would
+# be a third name for one fact: #502 decides what the router calls it once it is stored, and #503 emits
+# it to clients in the spelling the engine accepts. Anything unrecognized is dropped, exactly as
+# `normalize_capabilities` drops it, and an absent key means "the engine did not answer" — never "the
+# engine refused".
+TEMPLATE_CAP_FLAGS = (
+    "supports_reasoning_effort",      # the template reads a reasoning_effort variable at all
+    "supports_preserve_reasoning",    # prior thinking may be replayed into the prompt
+    "supports_tools",
+    "supports_tool_calls",
+    "supports_parallel_tool_calls",
+    "supports_system_role",
+)
+
+# The two list-valued keys, kept as the engine ordered them: `reasoning_effort_levels` is the menu, and
+# `reasoning_effort_rejected` is the evidence behind it — a level the template raises on rather than
+# ignores, which is why "the effort did not apply" and "the effort is refused" are different verdicts.
+TEMPLATE_CAP_LEVEL_KEYS = ("reasoning_effort_levels", "reasoning_effort_rejected")
+
+
+def normalize_template_caps(raw) -> dict[str, object]:
+    """Normalize an engine's ``chat_template_caps`` to ``{key: bool | list[str]}``.
+
+    Tolerant on purpose: engines put different things in this object, a build that adds a key must not
+    make the read fail, and a key the router does not recognize is not a fact the router can act on.
+    Level lists keep the engine's order because the order *is* the answer (llama.cpp sorts lowest →
+    highest, and levels that render identically are aliases collapsed to the highest name).
+
+    An empty ``reasoning_effort_levels`` is an answer only when ``supports_reasoning_effort`` is true:
+    a template that never reads the variable is not probed at all, so its empty list means "not asked"
+    rather than "no level works".
+    """
+    caps: dict[str, object] = {}
+    if not isinstance(raw, dict):
+        return caps
+    for key in TEMPLATE_CAP_FLAGS:
+        value = raw.get(key)
+        if isinstance(value, bool):
+            caps[key] = value
+    for key in TEMPLATE_CAP_LEVEL_KEYS:
+        value = raw.get(key)
+        if isinstance(value, list):
+            names: list[str] = []
+            for item in value:
+                if isinstance(item, str) and item.strip() and item.strip() not in names:
+                    names.append(item.strip())
+            caps[key] = names
+    return caps
+
+
+async def read_template_caps(probe: ProbeCache, model_ids: list[str]) -> dict[str, dict]:
+    """``/props`` ``chat_template_caps``, keyed to the model those props actually describe.
+
+    Both families that serve this object serve it for the model they have **loaded**: llama.cpp's
+    ``/props`` describes the one model in its slot, and Strata answers ``model not found`` for a model it
+    does not have and names the loaded one when asked for none. A template's levels are a wrong answer for
+    a model that renders with a different template, so the caps are attached only where the engine can be
+    pinned to one model: its props' ``model_alias``, else — the alias absent or naming something else, on
+    a host advertising more than one model — the model its ``/health`` reports loaded. A host advertising
+    one model is answered by that model, since its props can only be describing it. Nothing that names an
+    advertised id yields ``{}`` — the same rule every other native read follows, where learning nothing
+    leaves the stored fact alone.
+    """
+    wanted = [str(mid) for mid in model_ids]
+    if not wanted:
+        return {}
+    props = await probe.json("/props")
+    caps = normalize_template_caps(props.get("chat_template_caps") if isinstance(props, dict) else None)
+    if not caps:
+        return {}
+
+    alias = props.get("model_alias") if isinstance(props, dict) else None
+    if isinstance(alias, str) and alias.strip() in wanted:
+        return {alias.strip(): caps}
+
+    # No alias, or an alias that is a display name rather than the advertised id. A single-model host
+    # has nothing else to name: the props describe the only model it advertises. A multi-model host has to
+    # be asked which one it holds — `/health` is a cached path, and a multi-model host whose props name
+    # nothing is the rare case, so this is at most one extra GET per cycle rather than a wrong answer.
+    if len(wanted) == 1:
+        return {wanted[0]: caps}
+    health = await probe.json("/health")
+    loaded = health.get("model") if isinstance(health, dict) else None
+    if isinstance(loaded, str) and loaded.strip() in wanted:
+        return {loaded.strip(): caps}
+    return {}
+

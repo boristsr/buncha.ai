@@ -17,6 +17,13 @@ Everything is best-effort: an engine that exposes nothing yields an empty result
 keeps whatever the ``/v1/models`` entry already carried. A capability key that is *absent* means
 "the engine did not report it" and is deliberately distinct from a reported ``False``.
 
+Since #501 the two families that serve ``/props`` also read the one object on it that speaks for the
+chat template — ``chat_template_caps`` — and return it under a third key, ``template_caps``. It needs
+its own key because it is not shaped like a capability: llama.cpp's probe (since 2026-10-27, #31271)
+answers *which reasoning-effort levels* a template renders, a list where the capability map can only
+say yes or no. Strata 0.1.65 answers the object's booleans and no levels. Storage and precedence are
+#502's half, so discovery currently carries the fact past the row writer rather than persisting it.
+
 Since #192 this module is the registry dispatcher: which families enrich is derived from which
 adapters define ``enrich`` (``enrichable_engines``), never a hand-maintained set. The shared
 capability vocabulary (``CAP_KEYS`` / ``normalize_capabilities``) now lives in the registry base
@@ -37,9 +44,10 @@ async def enrich_models(
     model_ids: list[str],
     probe: ProbeCache | None = None,
 ) -> dict[str, dict]:
-    """Return ``{model_id: {"context_length": int|None, "capabilities": {flag: bool}}}`` from the
-    engine's native endpoint. Empty when the engine family has no adapter, its adapter does not
-    define ``enrich`` (vLLM, hosted OpenAI-compatible) or the probe fails.
+    """Return ``{model_id: {"context_length": int|None, "capabilities": {flag: bool}[,
+    "template_caps": {key: bool|list[str]}]}}`` from the engine's native endpoint. Empty when the
+    engine family has no adapter, its adapter does not define ``enrich`` (vLLM, hosted
+    OpenAI-compatible) or the probe fails.
 
     ``probe`` shares one discovery cycle's native-GET cache (#227): on LM Studio enrichment and the
     load-state read want the same ``/api/v0/models`` body, so one fetch answers both."""

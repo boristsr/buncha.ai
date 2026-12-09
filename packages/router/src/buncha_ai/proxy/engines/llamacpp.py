@@ -1,6 +1,7 @@
 """llama.cpp server (#87 detection: ``/props`` general/model config; #84/#85 enrichment:
 ``n_ctx`` plus server-level ``embedding`` and a per-model ``mmproj`` (vision); #139 hint:
-``owned_by="llama.cpp"``/``"llamacpp"``).
+``owned_by="llama.cpp"``/``"llamacpp"``; #501 enrichment: the ``chat_template_caps`` object on the
+same ``/props``, whose level half exists only on a build since 2026-10-27).
 
 llama.cpp ships no route-knowledge band (#329), and this is the clearest case for scope 5: its
 ``/v1/embeddings`` route exists only when the server was **started** with ``--embedding``, so the one
@@ -9,7 +10,7 @@ band keyed on a llama.cpp version would answer embeddings for a server that cann
 from __future__ import annotations
 
 from ...models import EngineType
-from .base import EngineAdapter, Match, ProbeCache, RouteKnowledge, register
+from .base import EngineAdapter, Match, ProbeCache, RouteKnowledge, read_template_caps, register
 
 
 @register
@@ -48,14 +49,23 @@ class LlamaCppAdapter(EngineAdapter):
         if isinstance(mmproj, str):
             caps["vision"] = bool(mmproj.strip())
 
+        # #501: the same body answers what the loaded model's chat template accepts. It is kept beside
+        # the launch-flag capabilities rather than folded into them — `general.embedding` says what this
+        # server was started with, `supports_tools` says what the template can render, and #64's rule is
+        # that the router acts on what it was told, not on a cross-check it inferred.
+        template_caps = await read_template_caps(probe, model_ids)
+
         # /props describes the currently loaded model. Applying its context to every advertised model
         # is only sound for a single-model llama-server; for multi-model hosts leave per-model context
         # unknown rather than guess.
         single = len(model_ids) == 1
         out: dict[str, dict] = {}
         for mid in model_ids:
-            out[mid] = {
+            entry = {
                 "context_length": ctx if single else None,
                 "capabilities": dict(caps),
             }
+            if mid in template_caps:
+                entry["template_caps"] = template_caps[mid]
+            out[mid] = entry
         return out
