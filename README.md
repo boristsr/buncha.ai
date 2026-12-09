@@ -139,7 +139,7 @@ Open `http://localhost:8000` for the admin panel (bootstrap an admin via env var
 
 ```bash
 cp .env.example .env          # set BUNCHA_AI_SESSION_SECRET and BUNCHA_AI_ENGINE_SECRET (#247)
-docker compose up -d router   # HTTP on :8000; front it with your own TLS proxy
+docker compose up -d buncha   # HTTP on :8000; front it with your own TLS proxy
 ```
 
 Behind TLS, set `BUNCHA_AI_PUBLIC_URL=https://router.example.com` and
@@ -196,7 +196,7 @@ Python 3.14 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja
 pyproject.toml            # uv workspace root (members: packages/router, packages/agent, packages/mcp)
 Dockerfile.router         # router image (multi-stage uv build, non-root, healthcheck)
 Dockerfile.agent          # tunnel agent image
-docker-compose.yml        # router service + optional `tls` profile (nginx + certbot)
+docker-compose.yml        # buncha service + optional `tls` profile (nginx + certbot)
 packages/
   router/                 # main application (importable as buncha_ai)
     src/buncha_ai/       #   config, db, models, admin, proxy, routing, tunnel, monitor, auth

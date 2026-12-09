@@ -3,7 +3,7 @@
 # Default (recommended) mode: the router serves plain HTTP on :8000 and TLS is
 # terminated by whatever fronts it (Coolify's Traefik, or your own nginx/caddy).
 #
-#   docker compose up -d router
+#   docker compose up -d buncha
 #
 # Optional standalone TLS: a `tls` profile adds nginx (80/443) + a certbot sidecar
 # in front of the router. See docs/deployment.md for the first-certificate sequence.
@@ -12,7 +12,7 @@
 #     docker compose --profile tls up -d
 
 services:
-  router:
+  buncha:
     build:
       context: .
       dockerfile: Dockerfile.router
@@ -53,7 +53,7 @@ services:
     image: nginx:1.27-alpine
     restart: unless-stopped
     depends_on:
-      router:
+      buncha:
         condition: service_healthy
     ports:
       - "80:80"

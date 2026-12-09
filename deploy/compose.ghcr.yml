@@ -26,7 +26,7 @@
 #     surface those keys in its UI and pass them in.
 
 services:
-  router:
+  buncha:
     # Replace OWNER with the GitHub account publishing the images, and keep the version pinned:
     # `latest` makes "which build is this host running" unanswerable, and a redeploy silently changes
     # what is running. Bump this line, commit, and Coolify's webhook pulls the new tag.

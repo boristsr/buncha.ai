@@ -200,7 +200,7 @@ Where IPv6 actually arrives depends on what sits in front of the process:
   `0.0.0.0`, `http://[::1]:8017/healthz` answered `200` and `docker ps` listed both
   `0.0.0.0:8017->8000/tcp` and `[::]:8017->8000/tcp`. So the compose default already serves v6
   clients, and the `tls` profile's nginx template listens on both families (`listen 80;` and
-  `listen [::]:80;`, and the same pair on 443) while proxying to `http://router:8000`. Keep that
+  `listen [::]:80;`, and the same pair on 443) while proxying to `http://buncha:8000`. Keep that
   shape rather than binding the container to `::`, which would cut off the IPv4 side nginx dials.
 * **A proxy you configure yourself answers only the families you give it.** nginx needs its
   `listen [::]:443 ssl;` and Traefik its v6 entrypoint; a front end listening on IPv4 alone refuses v6
@@ -415,7 +415,7 @@ whatever the container binds, so this needs no `BUNCHA_AI_HOST` change (§2's
 "Which families the listener answers on", #349):
 
 ```bash
-docker compose up -d router
+docker compose up -d buncha
 docker compose ps            # healthcheck reports healthy once /healthz returns 200
 ```
 
@@ -480,7 +480,7 @@ a local path (`file_server` / `root` / `try_files` in Caddy, a `location` with a
 path it should have forwarded, and a later change to what that root holds decides what it serves. The shipped
 `tls` profile is the example of the one case that is legitimate: its nginx answers
 `/.well-known/acme-challenge/` from `/var/www/certbot` on port 80 for certificate issuance, and everything
-else on both listeners goes to `proxy_pass http://router:8000`. Keep it that way — forward everything, and
+else on both listeners goes to `proxy_pass http://buncha:8000`. Keep it that way — forward everything, and
 serve files only under a prefix you chose.
 
 `secprobe` now asks this path group as its own section, so the shape shows up in the run's report instead of
@@ -798,7 +798,7 @@ fail.
 Run migrations manually against a mounted data dir:
 
 ```bash
-docker compose run --rm router alembic -c packages/router/alembic.ini upgrade head
+docker compose run --rm buncha alembic -c packages/router/alembic.ini upgrade head
 ```
 
 ### Upgrade semantics and the bootstrap trap
@@ -833,7 +833,7 @@ bring under migration management at its own revision rather than at head, which 
 gate cannot judge as complete:
 
 ```bash
-docker compose run --rm router alembic -c packages/router/alembic.ini stamp head
+docker compose run --rm buncha alembic -c packages/router/alembic.ini stamp head
 ```
 
 (`stamp head` claims the schema matches the current code. For an older schema, stamp the revision
@@ -849,7 +849,7 @@ run, and the database file to run it against.
 
 ```bash
 # container: migrate the mounted volume, then start normally
-docker compose run --rm router alembic -c packages/router/alembic.ini upgrade head
+docker compose run --rm buncha alembic -c packages/router/alembic.ini upgrade head
 # bare metal: same command from the repo root, against ./data by default
 uv run alembic -c packages/router/alembic.ini upgrade head
 ```
@@ -954,7 +954,7 @@ and a deploy that reads as a bad image rather than as a schema step you skipped.
 
 ```bash
 # the database, online, from inside the running container (§8)
-docker compose exec router python -c \
+docker compose exec buncha python -c \
   "import sqlite3; sqlite3.connect('/data/buncha_ai.db').backup(sqlite3.connect('/data/pre-rollback.db'))"
 ```
 
@@ -965,7 +965,7 @@ the resource's own containers page, so `docker exec <that container> …` is the
 afterwards:
 
 ```bash
-docker compose exec router python -c \
+docker compose exec buncha python -c \
   "import sqlite3; print(sqlite3.connect('/data/buncha_ai.db').execute('select version_num from alembic_version').fetchall())"
 ```
 
@@ -973,7 +973,7 @@ docker compose exec router python -c \
 writes one row; SQLite's single writer absorbs it under the app's `busy_timeout` without stopping traffic:
 
 ```bash
-docker compose exec router alembic -c packages/router/alembic.ini stamp <older-head>
+docker compose exec buncha alembic -c packages/router/alembic.ini stamp <older-head>
 ```
 
 Then finish the tag change before that container next restarts: a restart of the **newer** build runs
@@ -1151,9 +1151,9 @@ and the entrypoint, and `scripts/` is not in the image (#287's packaging rule). 
 there:
 
 ```bash
-docker compose exec router python -c \
+docker compose exec buncha python -c \
   "import sqlite3; sqlite3.connect('/data/buncha_ai.db').backup(sqlite3.connect('/data/buncha_ai-backup.db'))"
-docker compose exec router buncha-ai restore-preflight /data/buncha_ai-backup.db
+docker compose exec buncha buncha-ai restore-preflight /data/buncha_ai-backup.db
 ```
 
 The second is the packaged half, because its sharpest check — whether *this* environment can read the engine
@@ -1223,7 +1223,7 @@ that are easy to skip and each one is a different failure. Run them in this orde
    entry point, so it runs inside the container as well as from the repo:
 
    ```bash
-   docker compose exec router buncha-ai restore-preflight /data/backup.db
+   docker compose exec buncha buncha-ai restore-preflight /data/backup.db
    # bare metal: uv run buncha-ai restore-preflight data/backup.db
    ```
 

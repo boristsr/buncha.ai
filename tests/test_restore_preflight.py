@@ -460,7 +460,7 @@ def test_the_restore_runbook_is_written_and_names_the_steps():
     section = deployment.split("### Restoring a database backup")[1].split("## 9.")[0]
 
     assert "buncha-ai restore-preflight" in section, "the check is in the runbook, not only in the code"
-    assert "docker compose exec router buncha-ai restore-preflight" in section, \
+    assert "docker compose exec buncha buncha-ai restore-preflight" in section, \
         "the invocation that works inside the container, where the restore happens"
     assert "Stop the router" in section, "step 1: SQLite is single-writer (§2.3)"
     assert "`-wal` and `-shm`" in section, "step 5: the deletion nothing used to mention"

@@ -77,7 +77,7 @@ A **named volume** instead (`buncha-ai-data:/data`) inherits the image's ownersh
 ## 3. Start it
 
 ```bash
-docker compose up -d router
+docker compose up -d buncha
 docker compose ps
 ```
 
@@ -106,7 +106,7 @@ block you will not mistake for anything else in the log:
 ```
 
 ```bash
-docker compose logs router | grep -A6 "First-boot bootstrap"
+docker compose logs buncha | grep -A6 "First-boot bootstrap"
 ```
 
 "NOT written to the structured logs" is deliberate: the JSON log line beside that block names the event

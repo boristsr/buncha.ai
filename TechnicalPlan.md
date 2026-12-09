@@ -503,7 +503,7 @@ buncha_ai/
 
 ## 13. Deployment
 
-- **Default — behind Coolify (recommended)**: Coolify deploys the `router` service; its Traefik terminates TLS (Let's Encrypt) and routes the public domain to `:8000` (HTTP + WebSocket upgrade). One exposed port. The `tls` compose profile is off.
+- **Default — behind Coolify (recommended)**: Coolify deploys the `buncha` service; its Traefik terminates TLS (Let's Encrypt) and routes the public domain to `:8000` (HTTP + WebSocket upgrade). One exposed port. The `tls` compose profile is off.
 - **Standalone TLS (optional)**: activate the `tls` compose profile → `nginx` (80/443; `proxy_buffering off`, long `proxy_read_timeout`, WS upgrade headers) + `certbot` (webroot, auto-renewal) in front of the app.
 - **Direct Python**: `uv run buncha-ai` for dev or bare-metal.
 - **Agent**: one container per *tunneled* inference server, launched from the admin-panel-generated command (§10.3). Direct-mode engines need no agent — the router reaches them over the public internet.
