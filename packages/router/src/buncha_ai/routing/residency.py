@@ -265,6 +265,12 @@ class _Resident:
     # both units. Reset when a *different* conversation takes the pair (a fresh `_Resident`), because
     # the slice bounds one conversation's run, not one machine's history.
     run_replies: int = 0
+    # The last floor decision reported at INFO, as `(slice_bound, wait_bound)` — **log bookkeeping
+    # only, read by nothing that decides anything** (#618). Lives and dies with the run it describes,
+    # which is exactly the lifetime of the decision being deduplicated: a floor applies to one
+    # conversation's run, and a fresh `_Resident` means a different run with a different floor to
+    # report. See `_report_floor` for why the same answer may not be printed four times a second.
+    floor_reported: tuple[str, str] | None = None
 
 
 @dataclass
@@ -474,11 +480,10 @@ class ResidencyPlanner:
                 # chain pricing its own turn at 146 s, pinning every hold to 300 s) and what #446 closes
                 # on the floor half.
                 wait_ms, bound_by = _turn_bound(resident, cap_ms)
-                log.info("conv_residency_slice_floor", server_id=server_id, model=model,
-                         conv_id=resident.conv_id, run_replies=resident.run_replies,
-                         floor_replies=settings.conv_residency_slice_floor_replies,
-                         bound_by=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
-                         pair_waiters=pair_waiters)
+                _report_floor(resident, server_id=server_id, model=model,
+                              floor_replies=settings.conv_residency_slice_floor_replies,
+                              slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
+                              pair_waiters=pair_waiters)
                 return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
                                      bound_by=bound_by, pair_waiters=pair_waiters)
             # Never preempted mid-message, and the run still has room in every half: the bound reported
@@ -521,11 +526,10 @@ class ResidencyPlanner:
             # told to wait longer than the grace or the cap, whichever is sooner — the floor holds a
             # claim, it does not invent time for it.
             wait_ms, bound_by = _tightest(((HOLD_BOUND_GRACE, grace_left_ms),), cap_ms)
-            log.info("conv_residency_slice_floor", server_id=server_id, model=model,
-                     conv_id=resident.conv_id, run_replies=resident.run_replies,
-                     floor_replies=settings.conv_residency_slice_floor_replies,
-                     bound_by=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
-                     pair_waiters=pair_waiters)
+            _report_floor(resident, server_id=server_id, model=model,
+                          floor_replies=settings.conv_residency_slice_floor_replies,
+                          slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
+                          pair_waiters=pair_waiters)
         else:
             # The earliest moment this claim definitively ends: the grace, the cap, or the ownership
             # boundary — whichever comes first. Reporting a bound longer than the claim would be reporting
@@ -814,6 +818,48 @@ def _tightest(bounds: tuple[tuple[str, float], ...], cap_ms: float) -> tuple[int
         if ms < best_ms:
             name, best_ms = candidate, ms
     return int(best_ms), name
+
+
+def _report_floor(resident: _Resident, *, server_id: int, model: str, floor_replies: int,
+                  slice_bound: str, wait_bound: str, wait_ms: int,
+                  pair_waiters: int | None) -> None:
+    """Report #480's slice floor **once per decision**, not once per poll (#618).
+
+    A held caller re-asks every `_HOLD_POLL_MS` — 250 ms — because #441 proved that sleeping one
+    computed number makes a release a coincidence rather than an event. That design is right and is
+    untouched here. What it also did was make this branch answer the *same* question four times a
+    second for as long as the floor holds a pair, and the log paid for it: reading the live
+    `box-anon` log on 2026-12-09, `conv_residency_slice_floor` was **71 of the 500 lines the log
+    API returns** — the largest structured event the router writes, from **two** conversations, and
+    18 : 1 against its own terminal event (`conv_residency_slice_end`, 4 lines in the same window). A
+    reader asking "is the floor holding pairs, and do they let go?" had to push past a countdown to
+    find four answers, and 500 lines was 5–8 minutes of a quiet panel, so boot and deploy evidence was
+    already out of any tail the panel or an agent can pull.
+
+    The decision is identified by the two bounds that describe it: **which half of the slice fired**
+    (`bound_by`) and **what bounds the wait now** (`wait_bound`). Those are the facts. `wait_ms` and
+    `run_replies` change every poll and are the countdown, and a queue count moving 1 → 2 behind the
+    same boundary is not a new routing decision either — so the repeats go to `debug`, where the
+    countdown is still there for anyone who turns verbose logging on.
+
+    An escalation still prints, because it is new news: a measured owner turn giving way to this
+    caller's own ceiling (`wait_bound` turning to `hold-cap`) says the owner's turn never came, and
+    `clock` becoming `contention` says a queue arrived. Both change the key.
+
+    Nothing is lost by demoting the repeats. #446's instrument already writes `residency_wait_ms`,
+    `residency_wait_bound` and `residency_pair_waiters` once per request onto the ledger row, which is
+    where the total belongs, and the release itself is still an INFO line.
+    """
+    fields = {"server_id": server_id, "model": model, "conv_id": resident.conv_id,
+              "run_replies": resident.run_replies, "floor_replies": floor_replies,
+              "bound_by": slice_bound, "wait_bound": wait_bound, "wait_ms": wait_ms,
+              "pair_waiters": pair_waiters}
+    key = (slice_bound, wait_bound)
+    if resident.floor_reported == key:
+        log.debug("conv_residency_slice_floor", **fields)
+        return
+    resident.floor_reported = key
+    log.info("conv_residency_slice_floor", **fields)
 
 
 # Which boundary says a run's claim is over (#480, with #446's third). Kept apart from `HOLD_BOUND_*`:
