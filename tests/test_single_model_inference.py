@@ -126,17 +126,78 @@ def test_ollama_one_resident_proves_nothing_but_two_resident_is_decisive():
 
 
 def test_a_family_default_is_a_prior_never_a_verdict():
-    """llama.cpp and oMLX keep one model resident by default and publish no load state (#255).
+    """llama.cpp keeps one model resident by default and publishes no load state (#255).
 
     The prior is worth showing the operator — it explains why the flag is off on their llama.cpp box
     and what to do about it — but a family default cannot flip anything, because the same family can
     be launched with several models.
+
+    oMLX used to be in this loop. #440 took it out: the claim that it keeps one model resident was
+    attributed to `engine_state.py`, which says the opposite of it, and the fleet's only oMLX host
+    contradicts it. There is a test for oMLX below, and it is the reason this one names llama.cpp
+    rather than a set.
     """
-    for family in (EngineType.llama_cpp.value, EngineType.omlx.value):
+    for family in (EngineType.llama_cpp.value,):
         verdict = single_model_verdict(family, 3, None)
         assert verdict.turn_on is False
         assert "prior rather than an observation" in verdict.evidence
         assert family in verdict.evidence
+
+
+def test_omlx_holding_several_models_up_can_never_support_the_flag():
+    """#440: oMLX is a several-models-resident family, not a one-model-resident prior.
+
+    The grouping was not harmless. `_PRIOR_ONLY` feeds the evidence sentence, and the evidence
+    sentence is shown on the server card and in `get_server` (#255), so an oMLX operator was told
+    their box is presumed to swap models when it does not. Nothing routes on a prior today, so this
+    was not a live behaviour bug — but any future "the family default decides when the engine says
+    nothing" rule would have switched an oMLX box into single-model mode and made it serialise
+    models it is holding side by side, which is exactly the throughput cost #98's flag exists to
+    prevent.
+
+    The evidence for the direction, measured per model change rather than inferred from a family
+    name — the 24 h ledger window to 2026-12-09 11:07Z, read from the admin API with no load offered:
+
+    | box | engine | turns served on a model other than the one just served | warm-gate cost of those turns | own prefix still cached |
+    |---|---|---|---|---|
+    | `box-anon` | oMLX | 332 | p50 **0.00 s** | **323 of 332**, median 20,571 tokens |
+    | `box-anon` | LM Studio (`single_model_mode` on) | 17 | p50 **16.15 s** | reports no cache field |
+
+    An exclusive engine unloads the previous model when a second starts, so every one of those 332
+    changes would pay a load. This one paid nothing and kept its prefix, which is the answer #440
+    asked for in item 1 — and the maintainer's direct report of 2026-11-23 (two or more models
+    resident on these hosts) agrees with it.
+    """
+    no_read = single_model_verdict(EngineType.omlx.value, 3, None)
+    assert no_read.turn_on is False
+    assert "prior" not in no_read.evidence, (
+        "oMLX is back in `_PRIOR_ONLY`: the server card would claim it swaps models")
+    assert "proves nothing" in no_read.evidence
+    assert EngineType.omlx.value in no_read.evidence
+
+    # And if a future oMLX adapter does answer the residency question, two up is as decisive
+    # against the flag as it is on Ollama.
+    two_up = single_model_verdict(EngineType.omlx.value, 3, {"a": LOADED, "b": LOADED})
+    assert two_up.turn_on is False
+    assert "holds several" in two_up.evidence
+
+
+def test_a_family_is_grouped_exactly_once():
+    """The two groupings are disjoint, and each family's reason travels with it (#440).
+
+    `_MULTI_RESIDENT` is a mapping rather than a set because the sentence is per-family: it lands on
+    the operator's server card, and a reason copied from a different engine is a reason the card does
+    not have. What must not happen either way is a family appearing in both — one grouping says a
+    resident model proves nothing, the other says the family default is a prior — since which branch
+    answers is then whichever test ran last, and `single_model_verdict` reads them in order.
+    """
+    from buncha_ai.proxy import single_model as sm
+
+    assert not (set(sm._MULTI_RESIDENT) & sm._PRIOR_ONLY)
+    assert EngineType.omlx.value in sm._MULTI_RESIDENT
+    assert EngineType.omlx.value not in sm._PRIOR_ONLY
+    assert sm._MULTI_RESIDENT[EngineType.omlx.value] in single_model_verdict(
+        EngineType.omlx.value, 3, None).evidence, "the family's own reason must reach the card"
 
 
 def test_families_that_publish_nothing_are_named_in_the_evidence():

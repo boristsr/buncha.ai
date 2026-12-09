@@ -24,10 +24,25 @@ The evidence available at that moment, per engine family (6766's table, as narro
 * **Ollama** publishes ``/api/ps``, but holding one model resident says nothing: Ollama keeps
   several resident when memory allows, so one loaded is not exclusivity and the flag stays off.
   Several loaded is decisive against.
-* **llama.cpp / oMLX** keep one model resident by default (``engine_state.py`` records it), but
-  publish no load state, and a family default is a *prior*, never a verdict by itself — llama.cpp
-  can be launched with several models. No direct observation exists at registration, so the flag
-  stays off and the evidence says exactly that.
+* **llama.cpp** keeps one model resident by default, but publishes no load state, and a family
+  default is a *prior*, never a verdict by itself — llama.cpp can be launched with several models.
+  No direct observation exists at registration, so the flag stays off and the evidence says exactly
+  that.
+* **oMLX** belongs with Ollama, and did not until #440. It sat in the bullet above on a claim
+  attributed to ``engine_state.py``, which that module does not make: what it says about oMLX there
+  is only that oMLX publishes no native load state, so the router asks it nothing — a statement
+  about the router's wire cost, with nothing either way about residency. The direction comes from
+  the hosts. The maintainer reported 2026-11-23 that oMLX holds two or more models resident on these
+  hosts, and the ledger says the same thing measured per change: over the 24 h to 2026-12-09 11:07Z
+  this fleet's oMLX box (``box-anon``) served **332 turns on a model other than the one it had just
+  served**, with the warm gate costing **p50 0.00 s** on them, and **323 of those 332 reported their
+  own prefix cached** (median 20,571 tokens) — the model served a moment earlier did not evict the
+  one being served now. Its LM Studio box (``box-anon``, `single_model_mode` on) paid **p50 16.15 s**
+  for 17 such changes in the same window. A machine that unloads the previous model on a model change
+  cannot produce those numbers; one that keeps several up produces exactly them. One resident model
+  is therefore not exclusivity, and the flag stays off. Not cosmetic: ``single_model_evidence`` is
+  shown on the server card (#255), so the old sentence told an oMLX operator their box was presumed
+  to swap models when it does not.
 * **vLLM** serves one model per instance, where the flag is moot — and a server advertising one
   model is excluded before any family logic runs, so the absence of a verdict is never read as a
   failed inference.
@@ -49,12 +64,22 @@ from .engines import LOADED, LOADING
 # the only shape where one read can positively prove exclusivity (LM Studio). Derived here rather
 # than sprinkled across conditions so the reason each family is in or out is one list.
 _EXCLUSIVE_BY_DEFAULT: frozenset[str] = frozenset({EngineType.lmstudio.value})
-# Families that hold several models resident when memory allows: one resident model proves
-# nothing about swaps, so they can never support an ON verdict (Ollama).
-_MULTI_RESIDENT: frozenset[str] = frozenset({EngineType.ollama.value})
-# Families known to keep one model resident by default (`engine_state.py`'s note), but which
-# publish no load state: a prior without an observation cannot flip anything.
-_PRIOR_ONLY: frozenset[str] = frozenset({EngineType.llama_cpp.value, EngineType.omlx.value})
+# Families that hold several models up at once: one resident model proves nothing about swaps, so
+# they can never support an ON verdict. The phrase is per-family because the evidence is — the
+# sentence lands on the operator's server card, and a reason copied from a different engine is a
+# reason the card does not actually have.
+_MULTI_RESIDENT: dict[str, str] = {
+    # 6766's ruling, from what `/api/ps` can and cannot show.
+    EngineType.ollama.value: "keeps several models resident when memory allows",
+    # #440. This family was in `_PRIOR_ONLY` — "keeps one model resident by default", attributed to
+    # `engine_state.py`, which does not make that claim. See the docstring bullet for what the
+    # hosts themselves say.
+    EngineType.omlx.value: "keeps more than one model resident at a time",
+}
+# Families known to keep one model resident by default, but which publish no load state: a prior
+# without an observation cannot flip anything, because the same family can be launched the other way
+# (llama.cpp with several models up is a normal way to run it).
+_PRIOR_ONLY: frozenset[str] = frozenset({EngineType.llama_cpp.value})
 
 
 @dataclass(frozen=True)
@@ -122,13 +147,13 @@ def single_model_verdict(
         if load_states is not None and loaded >= 2:
             return Verdict(
                 False,
-                f"Ollama lists {loaded} models resident — it holds several when memory allows, "
-                "so this box does not serialize residency and the flag stays off (#255)",
+                f"{family} lists {loaded} models resident — it holds several at once, so this box "
+                "does not serialize residency and the flag stays off (#255)",
             )
         return Verdict(
             False,
-            "Ollama keeps several models resident when memory allows, so one resident model "
-            "proves nothing about swaps; the flag stays off until you set it (#255)",
+            f"{family} {_MULTI_RESIDENT[family]}, so one resident model proves nothing about "
+            "swaps; the flag stays off until you set it (#255)",
         )
 
     if family in _PRIOR_ONLY:

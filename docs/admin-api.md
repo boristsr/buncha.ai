@@ -520,9 +520,9 @@ curl -s "$BASE/admin/api/v1/servers/7/models" -H "Authorization: Bearer $ADMIN_T
 
 ### 4.4b Single-model mode (#98)
 
-Some engines (llama.cpp / LM Studio / oMLX style) keep **one model resident at a time**:
-interleaving requests for different models across a server's concurrent slots makes the engine
-unload one model to load another, which can terminate in-flight requests to the previous one.
+Some engines (llama.cpp and LM Studio style) keep **one model resident at a time**: interleaving
+requests for different models across a server's concurrent slots makes the engine unload one model to
+load another, which can terminate in-flight requests to the previous one.
 `single_model_mode` gates a server's admission per model:
 
 - While the server is serving model X, **only X requests are admitted** — new X requests pile
@@ -559,8 +559,11 @@ engine detection, and `POST /servers/{id}/refresh` afterwards — and inference 
 **on**, never off. It needs evidence, not a family name: a server advertising one model is excluded
 (the flag is a no-op there), LM Studio reporting one model resident while several are advertised
 turns it on, two models resident at once is decisive against, Ollama holding one model is not
-evidence of exclusivity, and llama.cpp / oMLX publish no load state at all, so their family default
-is a prior that turns nothing on. Whatever the cycle concludes is recorded:
+evidence of exclusivity, and llama.cpp / oMLX publish no load state at all so neither has an
+observation to act on — their family defaults point in **opposite** directions and both leave the flag
+off: llama.cpp keeps one model resident by default, which is a prior that turns nothing on, while oMLX
+keeps more than one model resident at a time, so it can never support an ON verdict (#440).
+Whatever the cycle concludes is recorded:
 `GET /servers/{id}` reports `single_model_inferred` (true while the value is the router's rather
 than a human's) and `single_model_evidence`, a plain sentence naming what the verdict rested on —
 including when it left the flag off, so an absent verdict reads as a stated answer rather than a

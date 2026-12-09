@@ -371,7 +371,8 @@ box on the card even when it had already detected the family. Inference runs on 
 (the first successful one, and a forced refresh), only ever turns the flag **on** — a wrong *on*
 silently serialises traffic that nothing absorbs, while a wrong *off* pays a swap window the warm guard
 partly covers — and it needs evidence rather than a family name, so llama.cpp and oMLX, which publish no
-load state, get nothing inferred. The verdict and the sentence behind it are shown on the server card and
+load state, get nothing inferred. Their family defaults point opposite ways anyway: llama.cpp keeps one
+model resident, oMLX keeps more than one up, and neither is worth acting on without an observation (#440). The verdict and the sentence behind it are shown on the server card and
 reported by `GET /admin/api/v1/servers/{id}` as `single_model_inferred` and `single_model_evidence`.
 Setting the flag by hand — the card's checkbox, a `PATCH`, an MCP call, or a config document that names
 the key — is final: no later fingerprint touches that server's flag, and lowering an inferred flag is
