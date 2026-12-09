@@ -745,12 +745,27 @@ takes the arrival the hold began at rather than the instant the hold ended, and 
 stranger that joined the line in between. Before that test the corpus proved only that a *first* admission keeps
 its arrival, and the ledger cannot supply the missing half — a row carries one wait, not the two orders it might
 have come from (208 paid holds, 161 of them overtaken at least once, on `router.example`'s 24 h read of 2026-12-05).
-`scripts/queue_guard.py` SPEC-F2 splits `queue_wait_ms + residency_wait_ms` by tier.
+`scripts/queue_guard.py` SPEC-F2 reads two populations. The direct one is the router's own displacement
+record (#513) on rows that paid a residency hold — `queue_times_displaced` against
+`queue_pushed_by_rank` — which is the only live figure that shows the mechanism deciding an order, and the
+only one the check will hand `match` to. Beside it it prints the proxy: `queue_wait_ms` over the attempts
+that **queued at all** (`> 0`), split by tier, with holds at `conv_residency_hold_cap_s`. Comparing every
+row in the window was #622: four attempts in five on `router.example` meet an empty queue, so every tier's median
+was 0 ms, `0 >= 0` satisfied the old condition, and the guard filed a **gap** — priority "not deciding" —
+against a window containing no contention to decide in. The comparison now needs
+`MIN_QUEUED_PER_TIER = 10` queued attempts on each side, says `nodata` with its counts when it has fewer,
+and its hints no longer narrate the pre-#473 mechanism ("the residency hold is awaited before the queue",
+"the simulated corpus is red on this rule today") as current.
 **Measured:** simulated, 1-slot machine, medium backlog queued, one High arrival behind it: **second of seven**
 with residency on, against **second of seven** with residency off — the two rigs now agree. Before the fix the
 first was **fifth of seven**. Live: both paths measure the per-tier wait since **#471** put `key_priority` on
 the requests read; a run that finds no tiers is reading a build older than #471, or a window of keyless
-traffic (#208), and says `nodata` rather than crediting the fleet.
+traffic (#208), and says `nodata` rather than crediting the fleet. On `router.example`'s 7 days to 2026-12-09 — 69,140
+rows, 10,685 of them queued — the displacement read recorded **nothing**, and `queue_displacement_enabled` is
+on, so that is the mechanism idle rather than off; the proxy alone remains, and it reads **partly inverted**
+(queued medians: High 8,206 ms, Medium 7,010 ms, Low 10,166 ms). That is reported as `info` rather than a gap,
+because #386's ruling 2 ranks an owner's Medium above a stranger's High, and a tier waiting longer than another
+on real traffic is what offered load does, not necessarily what the ruling says.
 
 ### SPEC-F3 — the slice boundary beats the connection pin, and the re-prefill it costs is intended
 

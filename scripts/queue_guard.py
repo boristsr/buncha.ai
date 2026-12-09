@@ -131,6 +131,11 @@ DEFAULT_MODEL_LEASE_RELEASE_S = 60.0  # …and Y: it may be yielded early after 
 DEFAULT_SLICE_REPLIES = 8            # #480 / SPEC-F3: a conversation's run of service ends at 8 replies …
 DEFAULT_SLICE_S = 60.0               # … or 60 s of ownership, whichever comes first …
 DEFAULT_SLICE_FLOOR_REPLIES = 3      # … and never before 3 replies, whatever the clock says
+# SPEC-F2 compares the waits of two tiers. A wait only says something about rank when there was a
+# queue to be ranked in, so a cohort with fewer than this many attempts that actually waited for a
+# slot is reported, never compared (#622: 4 out of 5 attempts on `router.example`'s 7 days were admitted
+# straight away, which made every tier's median 0 ms and the comparison read `0 >= 0` as a gap).
+MIN_QUEUED_PER_TIER = 10
 
 MATCH, GAP, INFO, NODATA = "match", "gap", "info", "nodata"
 
@@ -3088,13 +3093,28 @@ def check_slice_boundary(rows: list[Row], meta: dict[int, dict[str, Any]], knobs
 def check_priority_holds(rows: list[Row], knobs: dict[str, Any]) -> Check:
     """SPEC-F2: priority outranks the machine's turn order, and a hold does not cancel it.
 
-    The ruling is short — "priority decides" (#472) — and the simulated corpus shows where it fails:
-    a residency hold is awaited *before* the queue, so a High request that is held re-enters by the
-    clock and is served behind the medium traffic it should outrank. On the ledger the same thing is
-    visible as priority having no effect on wait, which needs the tier column: `key_priority`, which
-    the admin API has carried on the requests row since #471. A window with no tiers in it therefore
-    means an older build, keyless traffic, or a router where nothing was ever tiered — it does not
-    mean the rule held, and `nodata` says so rather than guessing from usernames.
+    The ruling is short — "priority decides" (#472) — and since #473 item 1 the place a held caller earns
+    is its **arrival**, so what the ruling is about is the queue the caller is standing in. On the ledger
+    that needs the tier column: `key_priority`, which the admin API has carried on the requests row since
+    #471. A window with no tiers in it therefore means an older build, keyless traffic, or a router where
+    nothing was ever tiered — it does not mean the rule held, and `nodata` says so rather than guessing
+    from usernames.
+
+    Two things this check used to get wrong, both fixed here (#622):
+
+    * **It compared the median wait of every row in the window.** On a fleet that admits most attempts
+      straight away — 10,685 of 69,140 rows queued for a slot on `router.example`'s 7 days to 2026-12-09, so four
+      in five waited 0 ms — every tier's median is 0, `0 >= 0` is true, and the check called the ruling
+      broken on a window containing no contention for it to decide in. The comparison is now made over
+      the attempts that actually queued, which is the only population where "who wins the freed slot"
+      happens at all, and a window whose queued population is too thin to compare says `nodata` with its
+      counts rather than a verdict.
+    * **Its hints explained the pre-#473 mechanism as current** ("the residency hold is awaited before
+      the queue", "the simulated corpus is red on this rule today"). Both stopped being true at `09b8be8`:
+      SPEC-F2's corpus test is green and its control is green. What the ledger still cannot do is
+      reproduce that proof — a row carries one wait, not the two orders it might have come from — which is
+      why the direct read below is the router's own displacement record (#513) and the wait-by-tier figures
+      are printed as the confounded proxy they are.
     """
     tiers = {str(getattr(r.key_priority, "value", r.key_priority)) for r in rows if r.key_priority}
     if not tiers:
@@ -3107,51 +3127,166 @@ def check_priority_holds(rows: list[Row], knobs: dict[str, Any]) -> Check:
             hints=["the requests row carries `key_priority` since #471, so this means the build "
                    "measured predates it: run against a current router, or use --data-dir",
                    "a window with only keyless traffic (#208) records no tier either",
-                   "the simulated corpus is red on this rule today: a held High request is served "
-                   "behind the medium traffic it outranks (#473 item 1)"],
+                   "the simulated corpus is where this rule is proven (`tests/test_design_fairness.py`: "
+                   "both rigs green since #473 item 1). This check is the live counterpart, and what it "
+                   "can say is bounded by what this window's traffic actually decided"],
         )
     cap_s = float(knobs.get("conv_residency_hold_cap_s") or DEFAULT_HOLD_CAP_S)
     cap_ms = cap_s * 1000.0
+    disp_on, disp_source = _displacement_switch(knobs)
     by_tier: dict[str, dict[str, Any]] = {}
     for tier in sorted(tiers):
         cohort = [r for r in rows if str(getattr(r.key_priority, "value", r.key_priority)) == tier]
+        # The population the ruling is about: attempts that had to wait for a slot at all. An admission
+        # onto an empty queue is not evidence for or against anyone's rank, and mixing those rows in is
+        # what made every tier read 0 ms and the comparison read as a gap (#622).
+        queued = [r for r in cohort if (r.queue_wait_ms or 0) > 0]
         held = [r for r in cohort if (r.residency_wait_ms or 0) > 0]
         by_tier[tier] = {
             "rows": len(cohort),
+            "queued_rows": len(queued),
             "wait_ms": _pct(cohort, lambda r: (r.queue_wait_ms or 0) + (r.residency_wait_ms or 0)),
+            "queued_wait_ms": _pct(queued, lambda r: r.queue_wait_ms or 0),
             "holds": len(held),
             "hold_wait_ms": _pct(held, lambda r: r.residency_wait_ms or 0),
             "holds_at_cap": sum(1 for r in held if (r.residency_wait_ms or 0) >= cap_ms * 0.98),
         }
-    # The comparison the ruling makes is ordinal: higher tier, shorter wait. Anything else about it is
-    # this window's offered load, which is why both medians are printed rather than one verdict number.
+
+    # The direct read: the router's own record that a rank decided an order (#513). A caller that paid a
+    # residency hold and was then sent back to the tail by an arrival it outranks is the exact shape the
+    # stand built for this (#473 item 1) exists to prevent, and the victim's own row is enough to see it.
+    pushed = [r for r in rows if (r.queue_times_displaced or 0) > 0]
+    held_pushed = [r for r in pushed if (r.residency_wait_ms or 0) > 0]
+    held_pushed_down = sum(1 for r in held_pushed
+                           if r.queue_pushed_by_rank is not None
+                           and r.queue_pushed_by_rank < _row_rank(r))
+    held_pushed_badly = [r for r in held_pushed
+                         if r.queue_pushed_by_rank is not None
+                         and ladder_band(_row_rank(r)) < ladder_band(r.queue_pushed_by_rank)]
+
     top = next((t for t in by_tier if t.lower() == "high"), None)
     others = [t for t in by_tier if t != top]
-    verdict, summary = INFO, (
-        "wait by tier: " + ", ".join(
-            f"{t} median {_fmt_ms(v['wait_ms']['p50'])} over {v['rows']} row(s), "
-            f"{v['holds']} hold(s) ({v['holds_at_cap']} at the {cap_s:.0f} s cap)"
-            for t, v in by_tier.items())
+    p50 = {t: v["queued_wait_ms"]["p50"] for t, v in by_tier.items()}
+    rivals = [t for t in others if p50[t] is not None
+              and by_tier[t]["queued_rows"] >= MIN_QUEUED_PER_TIER]
+    comparable = (top is not None and p50[top] is not None
+                  and by_tier[top]["queued_rows"] >= MIN_QUEUED_PER_TIER and bool(rivals))
+    def _labelled(tiers: list[str]) -> str:
+        """`medium 7,010 ms, low 10,166 ms` — the same figures, in one line."""
+        return ", ".join(f"{t} {_fmt_ms(p50[t])}" for t in tiers)
+
+    tier_line = ", ".join(
+        f"{t} queued median {_fmt_ms(p50[t])} over {by_tier[t]['queued_rows']} of {by_tier[t]['rows']} "
+        f"row(s), {by_tier[t]['holds']} hold(s) ({by_tier[t]['holds_at_cap']} at the {cap_s:.0f} s cap)"
+        for t in by_tier)
+    metrics = {
+        "by_tier": by_tier, "cap_s": cap_s, "min_queued_per_tier": MIN_QUEUED_PER_TIER,
+        "rows_that_queued": sum(1 for r in rows if (r.queue_wait_ms or 0) > 0),
+        "waiters_pushed": len(pushed),
+        "held_waiters_pushed": len(held_pushed),
+        "held_pushes_ranked_below_the_pushed": held_pushed_down,
+        "held_pushes_from_a_lower_band": len(held_pushed_badly),
+        "displacement_enabled": disp_on, "switch_source": disp_source,
+    }
+
+    def _check(verdict: str, summary: str, hints: list[str]) -> Check:
+        return Check(
+            spec="SPEC-F2", title="priority decides, hold or no hold",
+            ruling="'Priority decides' — a higher-tier request wins the freed slot ahead of the machine's "
+                   "turn order (#472).",
+            how=("rows that paid a residency hold against the router's own displacement record "
+                 "(`queue_times_displaced`, `queue_pushed_by_rank`), then `queue_wait_ms` split by the "
+                 f"key's tier over the attempts that queued at all, with holds at "
+                 f"`conv_residency_hold_cap_s = {cap_s:.0f} s` per tier"),
+            verdict=verdict, summary=summary, metrics=metrics, hints=hints,
+        )
+
+    load_hint = ("the queued-median read is confounded by traffic shape: a tier that arrives when the "
+                 "queue is empty waits less than one that arrives into a full one, and this window's "
+                 "offered load is not the ruling. Confirm with a `scripts/loadtest stress` pass above "
+                 "the fleet's summed `max_concurrent`, which makes the router record the rank decision "
+                 "itself")
+    # A displacement count that never touched a held caller tested #513's rank order, not the half of
+    # this ruling that #473 item 1 is about, and every summary has to say which it measured.
+    hold_note = (
+        "" if not pushed else
+        (f" {len(held_pushed)} of {len(pushed)} pushed waiter(s) were paying a residency hold."
+         if held_pushed else
+         " No pushed waiter was paying a residency hold, so this window tested #513's rank order and "
+         "left the hold half untested.")
     )
-    if top and others:
-        high_wait = by_tier[top]["wait_ms"]["p50"]
-        rival = min((by_tier[o]["wait_ms"]["p50"] for o in others
-                     if by_tier[o]["wait_ms"]["p50"] is not None), default=None)
-        if high_wait is not None and rival is not None and high_wait >= rival and \
-                by_tier[top]["rows"] >= 5:
-            verdict = GAP
-            summary = (f"the top tier waited {_fmt_ms(high_wait)} median against {_fmt_ms(rival)} for "
-                       f"lower tiers — priority is not deciding: {summary.lower()}. The simulated "
-                       f"corpus says where: the residency hold is awaited before the queue")
-    return Check(
-        spec="SPEC-F2", title="priority decides, hold or no hold",
-        ruling="'Priority decides' — a higher-tier request wins the freed slot ahead of the machine's "
-               "turn order (#472).",
-        how="`queue_wait_ms` + `residency_wait_ms` split by the key's tier, and holds at "
-            f"`conv_residency_hold_cap_s = {cap_s:.0f} s` per tier",
-        verdict=verdict, summary=summary, metrics={"by_tier": by_tier, "cap_s": cap_s},
-        hints=["a tier with no holds is not evidence the ladder works — it may mean that tier's "
-               "traffic never reached a residency-enabled machine"],
+    if held_pushed_badly:
+        return _check(
+            GAP,
+            f"{len(held_pushed_badly)} of {len(held_pushed)} held waiter(s) were pushed out of their "
+            f"place by an arrival in a lower band than their own — the stand built for this is not "
+            f"holding. {tier_line}",
+            ["a band crossing means low-tier traffic pushed upper-tier traffic, which the ladder never "
+             "allows", load_hint],
+        )
+    if held_pushed_down:
+        return _check(
+            MATCH,
+            f"{held_pushed_down} of {len(held_pushed)} held waiter(s) were pushed, and every push came "
+            f"from traffic that outranks them: a held caller kept its place against traffic it outranks. "
+            f"{tier_line}{hold_note}",
+            ["the displacement record is the direct read; the queued medians beside it are the proxy",
+             load_hint],
+        )
+    if comparable:
+        worse = [t for t in rivals if p50[t] <= p50[top]]
+        better = [t for t in rivals if p50[t] > p50[top]]
+        if len(worse) == len(rivals):
+            return _check(
+                GAP,
+                f"among the attempts that actually queued, the top tier waited {_fmt_ms(p50[top])} "
+                f"median against every tier below it ({_labelled(rivals)}) — priority is not deciding. "
+                f"{tier_line}{hold_note}",
+                [load_hint,
+                 "the router recorded no displacement on a held waiter here, so this verdict comes from "
+                 "the wait figures alone" if not held_pushed else
+                 "a displacement record beside this one says more about the ruling than these medians"],
+            )
+        if worse:
+            return _check(
+                INFO,
+                f"partly inverted: the top tier waited {_fmt_ms(p50[top])} median, more than "
+                f"{_labelled(worse)} and less than {_labelled(better)}. A one-rung ladder (#386 ruling 2) "
+                f"puts an owner's Medium above a stranger's High, so a tier waiting longer than another "
+                f"is not by itself the ruling failing. {tier_line}{hold_note}",
+                [load_hint, "an owner ranked inside its own pair legitimately waits less than a "
+                            "stranger's High request, and the row does not record ownership at the "
+                            "instant of the award (#497)"],
+            )
+        return _check(
+            INFO,
+            f"among the attempts that actually queued the top tier waits least: {tier_line}. Reported as "
+            f"`info`, not `match`: waiting less than the tiers below is what this window's traffic did, "
+            f"which is not the same as the fleet being made to rank.{hold_note}",
+            [load_hint],
+        )
+    if pushed or held_pushed:
+        return _check(
+            INFO,
+            f"{len(pushed)} waiter(s) were pushed by a better-ranked arrival, {len(held_pushed)} of them "
+            f"paying a residency hold, and no tier cohort reached {MIN_QUEUED_PER_TIER} queued attempts, "
+            f"so neither the direct read nor the wait figures can decide this ruling: {tier_line}",
+            ["a window with displacements but no held waiter among them tested #513, not #473 item 1",
+             "a displacement the residency figures never matched may mean the push ran inside one rung, "
+             "which #386 ruling 2 allows and this read cannot tell from a rank alone",
+             load_hint],
+        )
+    return _check(
+        NODATA,
+        f"nothing to decide: {len(rows)} row(s), {metrics['rows_that_queued']} of them waited for a "
+        f"slot, {len(pushed)} displacement(s) recorded, and no tier cohort reached "
+        f"{MIN_QUEUED_PER_TIER} queued attempts to compare: {tier_line}",
+        ["a verdict here would be comparing medians of 0 ms: an admitted-immediately attempt says "
+         "nothing about rank (#622)",
+         "make the fleet contend to measure this — `scripts/loadtest stress` with `--concurrency` above "
+         "the summed `max_concurrent`",
+         "the simulated corpus is where this rule is proven (`tests/test_design_fairness.py`, both rigs "
+         "green since #473 item 1)"],
     )
 
 
