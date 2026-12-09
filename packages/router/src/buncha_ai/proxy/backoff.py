@@ -54,6 +54,33 @@ def backoff_delay(attempt: int) -> float:
     return delay
 
 
+def backoff_remaining_s(server: Server) -> float:
+    """Seconds left in this server's backoff window, or `0.0` when no window is open.
+
+    One definition of "the router is currently avoiding this machine", shared by the refusal that
+    tells a client when to come back (`retry_after_seconds`) and the ordering that decides whether
+    to send it there in the first place (#556). Those two must agree: a router that ranks a machine
+    first while its own refusal says "wait 64 seconds for this one" is contradicting itself at the
+    expense of the request.
+    """
+    if server.backoff_until is None:
+        return 0.0
+    remaining = (server.backoff_until - utcnow()).total_seconds()
+    return remaining if remaining > 0 else 0.0
+
+
+def in_backoff_window(server: Server) -> bool:
+    """Is this server inside its offline-backoff window right now (#32)?
+
+    The window is the router's own verdict that the machine is not answering: the health cycle opens
+    it after a failed probe (`record_probe_failure`) or on a cycle it could not probe at all — its
+    tunnel is down, or it is disabled (`advance_backoff`) — and closes it on the first success
+    (`reset_backoff`). It says nothing about *why* the engine is silent and asks nothing of the
+    engines: it is a fact the router already recorded and already persists.
+    """
+    return backoff_remaining_s(server) > 0
+
+
 def retry_after_seconds(server: Server) -> int:
     """Seconds a client should wait before retrying a request this unavailable server would serve.
 
@@ -63,10 +90,9 @@ def retry_after_seconds(server: Server) -> int:
     """
     s = get_settings()
     cap = max(1, int(s.backoff_max_s))
-    if server.backoff_until is not None:
-        remaining = (server.backoff_until - utcnow()).total_seconds()
-        if remaining > 0:
-            return max(1, min(cap, math.ceil(remaining)))
+    remaining = backoff_remaining_s(server)
+    if remaining > 0:
+        return max(1, min(cap, math.ceil(remaining)))
     return max(1, min(cap, math.ceil(backoff_delay(max(1, server.backoff_attempt)))))
 
 

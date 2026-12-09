@@ -85,6 +85,19 @@ and its pool is ordered by `routing/virtual.py`, which **ignores the score weigh
 server has a fresh last-used-model signal for that pool (`last_used_model_ttl_s`, `300`, boot-only),
 that model is offered instead of the pool's first entry, because it is known resident (#82).
 
+Inside `any` and `fastest` the order is **capability, reachability, warmth, then the strategy's own
+measure** (free slots, or EWMA throughput), with cost and server id as tie-breakers. Reachability is
+#556's addition and means one thing: a machine inside #32's offline-backoff window — the window the
+health cycle opens after a failed probe and closes on the first success — goes behind every candidate
+it is not. Nothing else in the key can express "not answering": headroom measures slots (a dead
+engine frees its slot in a tenth of a second, so the corpse looked the *least* loaded thing in the
+pool), warmth reads a stored verdict that survived the outage because nothing had disproved it, and
+throughput carries a pre-outage EWMA that a failed attempt never clears. It sits below the capability
+tier, which is a fact about the endpoint surface, and above warmth, because a residency claim about a
+machine that is not answering is a claim it cannot honour. `best` and `custom` never see the term:
+stepping over an owner's curated pool order to avoid an unreachable machine is a ruling, and it is
+#557's to make.
+
 ## 4. Eligibility — who may serve this request
 
 `proxy/eligibility.py::candidates_for_model` builds the candidate list, and the order of its checks is

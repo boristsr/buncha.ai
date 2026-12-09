@@ -10,10 +10,15 @@ to try first:
 An optional per-model cost acts as a tie-breaker for `any`/`fastest`. The capability tier and
 warmth come first inside `any`/`fastest` (§6.9, #519); `best` preserves the admin's explicit
 order, which eligibility has already put in capability order.
+
+`any` and `fastest` also rank a machine the router is currently avoiding — one inside #32's
+offline-backoff window — behind every candidate it is not (#556). `best`/`custom` do not: an
+owner's curated order is theirs to break, and that question is #557.
 """
 from __future__ import annotations
 
 from ..models import ModelStatus, Server, ServerModel, VirtualStrategy
+from ..proxy.backoff import in_backoff_window
 from ..proxy.eligibility import capability_penalty
 from ..proxy.protocols import OPENAI
 from ..proxy.requirements import Requirements
@@ -25,6 +30,27 @@ _WARM_TIER = {ModelStatus.ready: 0, ModelStatus.loading: 1, ModelStatus.unloaded
 
 def _cost(sm: ServerModel) -> float:
     return (sm.cost_in_per_mtok or 0.0) + (sm.cost_out_per_mtok or 0.0)
+
+
+def _reachable(server: Server) -> int:
+    """0 for a machine the router is still willing to reach, 1 for one inside #32's backoff window.
+
+    #556 is the case this settles: a tunnel machine whose engine stopped answering kept its cached
+    `ready` verdict and kept freeing its slot in a tenth of a second, so `any` — "least-loaded
+    first" — ranked it *first* on every request, and each request spent one of its two dispatch
+    attempts learning what the health cycle already knew. Nothing in the rest of the key can say
+    "not answering": headroom measures slots, warmth measures a stored verdict, throughput measures
+    a pre-outage EWMA. This is the one term that reads a reachability fact, and it reads the fact
+    the router wrote itself when it decided to avoid the machine.
+
+    Ahead of the warm tier on purpose. A warm claim about a machine that is not answering is a claim
+    about a machine that cannot honour it, and #556's 150 failures all carried
+    `model_status=ready`: the tier that was supposed to separate the corpse from the healthy boxes
+    did not, because the corpse's row still said resident. The capability tier stays ahead of this
+    one — that is a hard fact about the endpoint surface, and eligibility has already ordered the
+    pool by it — and `best`/`custom` never see this term at all.
+    """
+    return 1 if in_backoff_window(server) else 0
 
 
 def _headroom_ratio(server: Server, model: str = "") -> float:
@@ -54,6 +80,11 @@ def order_pool(
     return it as it arrived, so the tier survives there on its own; `any` and `fastest` build a
     new order out of warmth, load and throughput, and would otherwise drop the tier exactly as
     `rank_candidates` did before #519.
+
+    `any` and `fastest` rank a candidate inside #32's offline-backoff window behind the rest of the
+    pool (#556), below the capability tier and above warmth. `best`/`custom` still return the pool
+    as eligibility ordered it: stepping over an owner's ranking to avoid an unreachable machine is
+    #557's question, not this code's.
     """
     if strategy in (VirtualStrategy.best, VirtualStrategy.custom):
         return list(candidates)  # admin pool order is the ranking
@@ -61,14 +92,14 @@ def order_pool(
     if strategy == VirtualStrategy.any:
         return sorted(
             candidates,
-            key=lambda t: (capability_penalty(t[1], protocol, requirements),
+            key=lambda t: (capability_penalty(t[1], protocol, requirements), _reachable(t[0]),
                            _WARM_TIER.get(t[1].status, 2), -_headroom_ratio(t[0], t[1].model_id),
                            _cost(t[1]), t[0].id or 0),
         )
 
-    # fastest: warm first, then highest throughput, then cost tie-breaker.
+    # fastest: reachable and warm first, then highest throughput, then cost tie-breaker.
     return sorted(
         candidates,
-        key=lambda t: (capability_penalty(t[1], protocol, requirements),
+        key=lambda t: (capability_penalty(t[1], protocol, requirements), _reachable(t[0]),
                        _WARM_TIER.get(t[1].status, 2), -_tps(t[0]), _cost(t[1]), t[0].id or 0),
     )

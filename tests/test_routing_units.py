@@ -3,6 +3,7 @@ and the slot scheduler (SPEC-P1's ladder, FIFO, queue caps)."""
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
 import pytest
@@ -49,11 +50,12 @@ def _mk(
     lat: float | None = None,
     ok: bool = True,
     cost_in: float = 0.0,
+    backoff_until: datetime | None = None,
 ) -> tuple[Server, ServerModel]:
     server = Server(
         id=server_id, owner_id=1, name=f"s{server_id}", connect_mode=ConnectMode.direct,
         engine_url=f"http://engine.invalid/{server_id}", node_type=node_type,
-        max_concurrent=max_concurrent,
+        max_concurrent=max_concurrent, backoff_until=backoff_until,
     )
     sm = ServerModel(server_id=server_id, model_id="m", status=status, cost_in_per_mtok=cost_in)
     if tps is not None or lat is not None or not ok:
@@ -229,6 +231,81 @@ def test_virtual_fastest_cost_tiebreaker():
     cheap, cheap_sm = _mk(2, tps=50.0, cost_in=0.1)
     ordered = order_pool([(pricey, pricey_sm), (cheap, cheap_sm)], VirtualStrategy.fastest)
     assert ordered[0][0].id == 2
+
+
+# ------------------------------------------------------------------ §6.5 / #556 unreachable candidates
+def _down() -> datetime:
+    """A backoff window that is open right now — what the health cycle writes after a failed probe."""
+    return datetime.now(UTC) + timedelta(seconds=64)
+
+
+def test_virtual_any_ranks_an_unreachable_machine_last_though_it_looks_idle():
+    """#556's exact shape: the dead machine is the *least loaded* one in the pool.
+
+    Every failed attempt released its slot in about a tenth of a second, so `_headroom_ratio`
+    reported it perfectly free while the healthy boxes were saturated behind a one-slot engine, and
+    `any` means least-loaded first. With `_MAX_ATTEMPTS = 2` that cost one of two dispatch attempts
+    on every request before failover.
+    """
+    dead, dead_sm = _mk(1, max_concurrent=1, active=0, backoff_until=_down())
+    busy, busy_sm = _mk(2, max_concurrent=1, active=1)
+    ordered = order_pool([(dead, dead_sm), (busy, busy_sm)], VirtualStrategy.any)
+    assert [s.id for s, _ in ordered] == [2, 1], (
+        "a machine inside its offline-backoff window ranked ahead of one the router can reach")
+
+
+def test_virtual_fastest_ranks_an_unreachable_machine_below_its_own_stale_ewma():
+    """The throughput half of #556: a failed attempt folds its latency into the EWMA but never
+    clears `ewma_tps`, so `fastest` keeps ranking by the pre-outage figure forever."""
+    dead, dead_sm = _mk(1, tps=100.0, backoff_until=_down())
+    slow, slow_sm = _mk(2, tps=10.0)
+    ordered = order_pool([(dead, dead_sm), (slow, slow_sm)], VirtualStrategy.fastest)
+    assert [s.id for s, _ in ordered] == [2, 1]
+
+
+def test_virtual_reachability_outranks_the_warm_tier():
+    """Warmth is a claim about an engine's memory, and an engine that is not answering cannot keep it.
+
+    All 150 failed rows in #556's window carried `model_status=ready`: the stored verdict survived
+    the outage because nothing had proved otherwise, which is why the warm tier did not separate the
+    dead machine from the healthy ones. Capability still leads — that is a fact about the surface,
+    not about whether anyone is home.
+    """
+    warm_dead, warm_dead_sm = _mk(1, status=ModelStatus.ready, backoff_until=_down())
+    cold_live, cold_live_sm = _mk(2, status=ModelStatus.unloaded)
+    ordered = order_pool([(warm_dead, warm_dead_sm), (cold_live, cold_live_sm)],
+                         VirtualStrategy.any)
+    assert [s.id for s, _ in ordered] == [2, 1]
+
+
+def test_virtual_a_closed_backoff_window_costs_nothing():
+    """The ordering yields to the same window the refusal yields to — no permanent exile.
+
+    A machine whose window has passed is probed again and may have recovered, and #32's rule is that
+    the backoff persists only "until the server becomes healthy again". Ranking it last after that
+    point would be routing on a fact that stopped being true, which is the complaint #556 makes
+    about the terms it replaces.
+    """
+    recovered, recovered_sm = _mk(
+        2, max_concurrent=1, active=0,
+        backoff_until=datetime.now(UTC) - timedelta(seconds=1))
+    busy, busy_sm = _mk(1, max_concurrent=1, active=1)
+    ordered = order_pool([(busy, busy_sm), (recovered, recovered_sm)], VirtualStrategy.any)
+    assert [s.id for s, _ in ordered] == [2, 1]
+
+
+def test_virtual_best_and_custom_ignore_reachability():
+    """#557's boundary, held in place: an owner's curated pool order is not this code's to break.
+
+    The strategy's whole meaning is "try them in the order I wrote down", and whether the router may
+    step over that order to avoid a machine it is currently avoiding is a ruling, not an
+    implementation detail — so it is #557's to make, and this test is what stops it being made by
+    accident from either direction.
+    """
+    dead, dead_sm = _mk(1, backoff_until=_down())
+    live, live_sm = _mk(2)
+    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+        assert [s.id for s, _ in order_pool([(dead, dead_sm), (live, live_sm)], strategy)] == [1, 2]
 
 
 # --------------------------------------------------------------------------- §6.4 pins
