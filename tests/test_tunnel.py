@@ -35,6 +35,7 @@ from buncha_ai.logging_config import get_logger
 from buncha_ai.main import app as router_app
 from buncha_ai.models import (
     CLIENT_CANCELLED,
+    UPSTREAM_TIMEOUT,
     AdminApiToken,
     ClientKey,
     ConnectMode,
@@ -48,12 +49,13 @@ from buncha_ai.models import (
 )
 from buncha_ai.proxy.body_limit import ANSWER_TOO_LARGE, AnswerBufferOverflow
 from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.metrics import metrics_registry
 from buncha_ai.routing.scheduler import scheduler_registry
 from buncha_ai.security import hash_password
 from buncha_ai.tunnel import endpoint
 from buncha_ai.tunnel.protocol import b64d, b64e
 from buncha_ai.tunnel.registry import TunnelConnection, registry
-from buncha_ai.tunnel.transport import TunnelTransport, _TunnelByteStream
+from buncha_ai.tunnel.transport import TunnelHeadTimeout, TunnelTransport, _TunnelByteStream
 from buncha_ai_agent.client import connect_and_run
 
 # Long set (#354): 6.8 s measured — each test pays real argon2 hashes and waits on real router timers.
@@ -457,6 +459,7 @@ class _FakeAgent:
         # The chat request `hold` mode left unanswered (#322): the router is only obliged to
         # abort *that* one, and discovery's refused probes produce cancels of their own.
         self.held: int | None = None
+        self.holds: list[int] = []  # every one, for a run that holds more than one (#432)
         # What the agent claims its engine is. The router logs this value, so a test has to be able
         # to hand it something the router's own save surfaces would have refused (#275).
         self.hello_engine_url = "http://127.0.0.1:1"
@@ -537,6 +540,7 @@ class _FakeAgent:
             # held probe would leave the server unroutable for the whole run.
             if path.startswith("/v1/chat/completions"):
                 self.held = rid  # so the test can name the request the router must abort
+                self.holds.append(rid)
                 return
             await _send_frame(ws, {"type": "error", "id": rid, "code": "engine_gone",
                                    "message": "not this route"})
@@ -642,6 +646,13 @@ async def test_a_tunnel_head_that_never_arrives_fails_after_the_configured_wait(
     assert elapsed < 1.0, f"the attempt gave up after {elapsed:.2f}s, not at its configured 0.05s"
     assert "head timeout" in str(caught.value), "the row says which wait ran out, not just 'failed'"
     assert conn.pending == {}, "the abandoned request is dropped, not left multiplexed on the tunnel"
+    # #432: the name is the contract the dispatch loop reads. Subclassing `ConnectTimeout` keeps the
+    # attempt in the arm that charges its slot back, and the named type is how that arm knows this
+    # failure is a window expiring on an engine that is still working rather than a link that is gone.
+    assert isinstance(caught.value, TunnelHeadTimeout), type(caught.value)
+    assert caught.value.head_timeout_s == 0.05, (
+        "the exception does not carry the window it expired on, so the caller's refusal would quote "
+        "whatever the setting says now instead of the number this request was held to")
 
 
 async def test_a_tunnel_failure_is_reported_as_a_transport_error() -> None:
@@ -1236,6 +1247,94 @@ async def test_an_abandoned_tunnel_request_tells_its_agent_to_stop() -> None:
         assert rows[0].latency_ms is not None and rows[0].latency_ms < 3_000, rows[0].latency_ms
         assert registry.is_online(server_id), "a caller leaving is not an outage on the tunnel"
     finally:
+        if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
+
+# --------------------------------------------------------------------------- a wait that ran out (#432)
+async def test_a_head_that_never_arrives_is_recorded_without_blaming_the_machine() -> None:
+    """#432's ruling on a live tunnel: the wait is in the ledger, and the machine is not charged for it.
+
+    `hold` is exactly the shape the window exists for. An engine that answers a non-streaming request in
+    one piece sends nothing at all — not its status line — until the whole completion exists, so a long
+    answer is silent for as long as the answer takes. Before this ticket that silence was recorded as
+    `transport_error`, which entered the server's rolling outcome window and therefore its error rate and
+    routing score, and answered the caller `502 upstream_error` quoting a transport exception that named
+    an internal server id. Both halves change here, and neither is a dropped record: the row is still
+    written, status 0 with its own class, so the errors-by-class view and the Requests page still show
+    that a wait happened.
+
+    The window is set to 0.5 s so the rig pays half a second instead of five minutes — and that number is
+    what the caller is told back, which is the reason the exception carries it: the answer has to quote
+    the window the request was held to, not whatever the setting says later.
+    """
+    settings = get_settings()
+    original = settings.tunnel_head_timeout_s
+    settings.tunnel_head_timeout_s = 0.5
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, key = await _tunnel_row("tunnel-patience", max_concurrent=2)
+    model = f"patience-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    agent.mode = "hold"
+    agent.start()
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        body = {"model": model, "messages": [{"role": "user", "content": "hi"}]}
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"}, timeout=20.0,
+        ) as client:
+            plain = await client.post("/v1/chat/completions", json=body)
+            assert plain.status_code == 504, plain.text
+            err = plain.json()["error"]
+            assert (err["type"], err["code"]) == ("server_error", UPSTREAM_TIMEOUT), err
+            assert "0.5 seconds" in err["message"], err["message"]
+            assert "streamed" in err["message"], (
+                "a non-streamed request was refused without the one remedy that fits it: " + err["message"])
+            assert f"server {server_id}" not in err["message"], (
+                f"the refusal still names a machine the caller cannot see: {err['message']}")
+
+            streamed = await client.post("/v1/chat/completions", json={**body, "stream": True})
+            assert streamed.status_code == 504, streamed.text
+            s_err = streamed.json()["error"]
+            assert (s_err["type"], s_err["code"]) == ("server_error", UPSTREAM_TIMEOUT), s_err
+            assert "sent any data" in s_err["message"], s_err["message"]
+            assert "stream" not in s_err["message"], (
+                f"the streamed request was told to stream, which is what it asked for: {s_err['message']}")
+
+        # Two attempts, both the router's own window: written with their own class, on the machine they
+        # were asked of. Status 0 because no engine answered — the same code a transport failure uses,
+        # so the ledger keeps the difference in the class rather than by hiding the row.
+        rows = await _rows(model)
+        assert [(r.status, r.error_class, r.server_id) for r in rows] == [
+            (0, UPSTREAM_TIMEOUT, server_id), (0, UPSTREAM_TIMEOUT, server_id)], rows
+        assert all(r.latency_ms is not None and r.latency_ms >= 400 for r in rows), \
+            [r.latency_ms for r in rows]
+
+        # The machine's figures did not move. `window_counts()` is the (ok, bad) pair `error_rate_1h` is a
+        # ratio of, and that rate is what the routing score is discounted by: #432's rule is that a window
+        # expiring on an engine still composing its answer enters neither.
+        runtime = metrics_registry.peek(server_id)
+        counts = runtime.window_counts() if runtime is not None else (0, 0)
+        assert counts[1] == 0, f"the wait was charged to the machine: window_counts()={counts}"
+        assert runtime is None or runtime.error_rate_1h() == 0.0, runtime.error_rate_1h()
+        assert registry.is_online(server_id), "an engine that had not answered yet took its tunnel down"
+        assert await _active(server_id) == 0, "the window is being paid for with a held slot"
+        # Discovery's refused probes produce cancels of their own, so the assertion is about the two
+        # requests this agent actually held: each one was aborted, not left generating for nobody.
+        assert len(agent.holds) == 2, agent.holds
+        assert all(rid in agent.cancels for rid in agent.holds), (
+            f"the router never told its agent to stop its two held requests: {agent.cancels}")
+    finally:
+        settings.tunnel_head_timeout_s = original
         if agent.task is not None:
             agent.task.cancel()
         router_server.should_exit = True

@@ -64,6 +64,7 @@ from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     AUTH_SOURCE_KEY,
     CLIENT_CANCELLED,
+    UPSTREAM_TIMEOUT,
     KeyPriority,
     ModelStatus,
     ResponseState,
@@ -108,6 +109,7 @@ from ..routing.scheduler import (
 from ..routing.scoring import rank_candidates
 from ..routing.shared_backlog import BacklogShadow
 from ..routing.virtual import order_pool
+from ..tunnel.transport import TunnelHeadTimeout
 from . import multipart
 from .admission import (
     AVAILABILITY,
@@ -2452,6 +2454,43 @@ def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
     })
 
 
+def _patience_refusal(stream: bool, head_timeout_s: float) -> OpenAIAPIError:
+    """The caller's answer when every candidate ended on the router's own wait running out.
+
+    504, because a wait ran out: that is already what this API's 504 means (`queue_timeout` is the
+    queue's half of the same fact), and the code is the same word the ledger writes in
+    `error_class`, so the client, the Analytics errors-by-class table and the request log name one
+    condition with one name. The 502 `upstream_error` beside it stays what it was — a candidate that
+    could not be reached at all — because the two have different remedies, and a client that cannot
+    tell them apart retries the wrong thing.
+
+    `head_timeout_s` is the window that expired on the attempt that failed, carried on the exception
+    rather than read off the setting when the answer is rendered: the setting is runtime-editable and
+    the transport is built per attempt, so the number a caller is told has to be the number their own
+    request was held to.
+
+    Two messages, because the two requests mean different things by the same window. A non-streaming
+    request over a tunnel gets nothing — not even a status line — until the whole completion exists,
+    so the window ending says the answer did not fit inside it, and the remedies are a streamed
+    request or a longer window. A streaming request's head rides with its first token, so silence
+    there means the engine took the request and produced nothing: busy, or wedged.
+    """
+    waited = f"{head_timeout_s:g}"
+    if stream:
+        return OpenAIAPIError(
+            504, f"No server sent any data within {waited} seconds of accepting this request; "
+                 "its engine may be busy or wedged",
+            "server_error", code=UPSTREAM_TIMEOUT,
+        )
+    return OpenAIAPIError(
+        504, f"No server began its answer within {waited} seconds. A non-streamed request over a "
+             "tunnel is answered in one piece, so this is an answer that did not fit the window "
+             "rather than a machine that failed: retry as a streamed request, or raise the tunnel "
+             "head timeout",
+        "server_error", code=UPSTREAM_TIMEOUT,
+    )
+
+
 async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
     endpoint = _ENDPOINTS[path]
     wire = wire_for(endpoint.protocol)  # #192 Seam B: per-protocol wire knowledge (proxy.wire)
@@ -3803,7 +3842,22 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # fault inside the bookkeeping cannot strand it. Releasing is idempotent, and what the
             # row and the health verdict say about this attempt does not depend on the order.
             slot.release()
-            _record_failure(ctx, ch, resolved, 0, "transport_error", start)
+            # #432: this arm carries two different facts and only one of them is about the machine.
+            # A `TunnelHeadTimeout` is the router's own window expiring on an engine that is still
+            # working on an answer it cannot send in pieces; a link failure is a machine that is not
+            # answering at all. Both fail over the same way and both write a row, but the wait is
+            # recorded with its own class and `count_error=False` — the route `cold_model` and the
+            # route-gap row already take — so it charges neither the server's error rate and routing
+            # score nor the fault columns (`monitor/analytics._faults`), which is where the ruling
+            # that a slow answer says nothing about a machine has to be kept as well as in routing.
+            # A dead tunnel is not in here: the registry's keepalive reports that one, so what this
+            # arm sees is an engine that was asked and had not answered yet. The realtime walk of the
+            # same candidates still charges this fact to the machine, which is #615's.
+            waited = isinstance(exc, TunnelHeadTimeout)
+            _record_failure(
+                ctx, ch, resolved, 0, UPSTREAM_TIMEOUT if waited else "transport_error", start,
+                count_error=not waited,
+            )
             last_error = exc
             attempts += 1  # the expensive class: a timeout was paid on this attempt
             await failover_pause()  # #104: a wedged engine gets the same breathing room
@@ -4011,6 +4065,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         raise misconfigured_error(unreadable_servers)
     # The code is the one docs/api.md §7 lists for this condition (#554): the transport word rides in
     # `type` *and* in `code`, so a client switching on the documented column has something to switch on.
+    if isinstance(last_error, TunnelHeadTimeout):
+        # #432's caller-facing half, and the reason the attempt row got its own class. The remedy for a
+        # wait that ran out — a longer window, or a streamed request — is not the remedy for a machine
+        # nobody can reach, and the generic answer below cannot tell the caller which one it is. It also
+        # quotes the transport failure verbatim, which on a tunnel names a server id the caller has no
+        # business seeing (#206's reason for withholding what a shared machine's failures look like).
+        raise _patience_refusal(stream, last_error.head_timeout_s)
     raise OpenAIAPIError(502, f"Upstream request failed: {last_error}", "upstream_error",
                           code="upstream_error")
 

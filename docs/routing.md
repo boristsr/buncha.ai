@@ -944,10 +944,20 @@ the whole completion exists; on such an engine that window, not the read timeout
 an answer may take. It defaults to the read timeout so a tunneled server is never held to a stricter
 ceiling than a direct one dialling the same engine. It was `30` and unmovable before #432, which capped a
 non-streamed answer near 2,000 output tokens on a 66 tok/s engine and recorded every request past the line
-as `transport_error` against a warm server with the model already resident. What it times out is still
-classed and counted as an engine attempt today: separating "this engine is slow to answer in one piece"
-from "this machine is unwell" is open (#432), and the caller-facing wording is `upstream_error` for the
-same reason. A machine that is unreachable does not wait the window out — a dead tunnel link is reported
+as `transport_error` against a warm server with the model already resident. What it times out now writes
+its own class, `upstream_timeout` (#432): the attempt row stays — status 0, on the machine it was asked of,
+so the errors-by-class table and the Requests page can still show that a wait happened — but the row enters
+neither that server's rolling outcome window nor its fault columns, because an engine that had not finished
+composing is not a machine that is unwell, and the same reasoning already keeps #234's route gaps and
+#322's abandonments out. A wedge is not hidden by that: the health probe, `warm_probe_failed` and the
+tunnel keepalive still catch a machine that answers nothing at all. The caller's answer is `504
+upstream_timeout` naming the window **that request** was held to — the window rides on the failure rather
+than being read off the setting when the refusal is built, because the setting is runtime-editable — with
+one wording for a non-streamed request, whose answer never fit the window and whose remedy is `stream:
+true` or a longer wait, and another for a streamed one, whose silence means the engine took the request and
+sent nothing. A machine nobody could reach at all keeps its own answer, the 502 `upstream_error`: the two
+have different remedies, and a client that cannot tell them apart retries the wrong thing.
+A machine that is unreachable does not wait the window out — a dead tunnel link is reported
 by the registry's own keepalive — and a caller who walks away is noticed at `client_disconnect_poll_s`.
 An answer the router must hold in memory is bounded by `max_response_body_bytes` (`67108864`, boot-only, #266) and
 refused with `502 response_too_large` rather than buffered. Health probes run every
@@ -1056,6 +1066,9 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 
 * **The engine's fault**: `upstream_5xx`, `upstream_4xx`, `transport_error` (status 0), `stream_error`,
   `warm_probe_failed`, `decrypt_failed` (a config fault, #247).
+* **The router's patience running out**: `upstream_timeout` (status 0, #432) — the engine was reached and
+  had not begun its answer when `tunnel_head_timeout_s` expired. A failed attempt a report must list, and
+  not something the machine did, so it sits in neither of the groups above.
 * **The route's absence**: `unsupported_endpoint` and `unsupported_error_body` (#231/#234), each with
   a `gap_reason` saying why the router asked at all — `known`, `never_tried`, `route_answered`,
   `forgotten_version`, `forgotten_refresh`, `forgotten_reset`. A candidate whose gap is *remembered*
@@ -1072,8 +1085,9 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 
 Analytics reads those groups as three exclusions, each for a different reason:
 
-* `_faults` — "is this machine failing?" — excludes **gap rows** (#234) and **caller-gone rows** (#322).
-* `_failed` — the error listing, refusal counts, the Requests page — keeps both: they really happened.
+* `_faults` — "is this machine failing?" — excludes **gap rows** (#234), **caller-gone rows** (#322), and
+  **engine-patience rows** (`upstream_timeout`, #432).
+* `_failed` — the error listing, refusal counts, the Requests page — keeps all three: they really happened.
 * `ROUTER_OWNED_CLASSES` (`prewarm_load`) — excluded from **every** traffic aggregate, including
   `_failed`, because a pre-warm is not a request anyone made: counting it would report traffic no
   client caused and blame an engine for a load it was asked to do. `recent_requests` and

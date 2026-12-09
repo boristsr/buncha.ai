@@ -645,6 +645,26 @@ PREWARM_LOAD = "prewarm_load"
 ROUTER_OWNED_CLASSES = frozenset({PREWARM_LOAD})
 
 
+# The ledger's vocabulary for a row that says **the router's patience ran out** (#432). An engine
+# answering a non-streaming request in one piece sends nothing at all — not even its status line —
+# until the whole completion exists, so a `tunnel_head_timeout_s` expiry on such an engine is the
+# window doing its job on a machine that is working, not a machine being ill. #432's ruling is that
+# the attempt is still recorded, with its own class so the errors-by-class view keeps its bucket, but
+# it is charged neither to the server's error rate nor to the fault columns, for the same reason
+# #234's gaps and #322's abandonments are not: an operator's error column answers "is this machine
+# failing?", and an engine that is thinking answers nothing about a machine.
+#
+# A wedge is not invisible because of this: the health probe, `warm_probe_failed` and the keepalive
+# all watch the machine itself and are charged as faults. What this class takes out of the fleet's
+# error column is the wait, which the machine never caused. It sits beside #234's lesson — ruling a
+# row "not the machine's fault" in routing and leaving it in the ledger's fault aggregates is what
+# #234 was filed about, so the exclusion ships with the class. Two paths are outside this set today,
+# each its own ticket: a direct-mode read timeout is the same wait measured on a server the router
+# dials itself (#613), and the realtime walk of the same candidates is #615.
+UPSTREAM_TIMEOUT = "upstream_timeout"
+ENGINE_PATIENCE_CLASSES = frozenset({UPSTREAM_TIMEOUT})
+
+
 class RequestLog(SQLModel, table=True):
     __table_args__ = (
         Index("ix_requestlog_ts", "ts"),

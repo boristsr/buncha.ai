@@ -23,6 +23,7 @@ from ..admin.engine_policy import disable_label, disable_note
 from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     CALLER_GONE_CLASSES,
+    ENGINE_PATIENCE_CLASSES,
     ROUTER_OWNED_CLASSES,
     ClientKey,
     RequestLog,
@@ -309,6 +310,16 @@ _NOT_CALLER_GONE = or_(
 _NOT_ROUTER_OWNED = or_(
     RequestLog.error_class.is_(None), RequestLog.error_class.not_in(ROUTER_OWNED_CLASSES)
 )
+# #432: a fifth thing — the router's own wait running out. An engine that answers a non-streaming
+# request in one piece sends nothing until the whole completion exists, so a `tunnel_head_timeout_s`
+# expiry there is a machine working, not a machine failing. The row stays in `_failed` (#125) so the
+# errors-by-class view and the Requests page still show the wait, but it is out of every view that
+# answers "is this machine failing?", which is the same promise `_record_failure` keeps for it with
+# `count_error=False` — #234's lesson is that a ruling of "not the machine's fault" that reaches
+# routing but not the ledger's aggregates is a broken promise, so both halves move together.
+_NOT_ENGINE_PATIENCE = or_(
+    RequestLog.error_class.is_(None), RequestLog.error_class.not_in(ENGINE_PATIENCE_CLASSES)
+)
 
 
 def _is_router_owned(error_class: str | None) -> bool:
@@ -338,22 +349,31 @@ def _is_caller_gone(error_class: str | None) -> bool:
     return error_class in CALLER_GONE_CLASSES
 
 
+def _is_engine_patience(error_class: str | None) -> bool:
+    """Python-side twin of `_NOT_ENGINE_PATIENCE` (#432)."""
+    return error_class in ENGINE_PATIENCE_CLASSES
+
+
 def _is_fault(status: int, error_class: str | None) -> bool:
-    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows, #322's, and #334's."""
+    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows, #322's, #334's and
+    #432's wait-that-ran-out rows."""
     return (status >= 400 or error_class is not None) and not (
         _is_gap(error_class) or _is_caller_gone(error_class) or _is_router_owned(error_class)
+        or _is_engine_patience(error_class)
     )
 
 
 def _faults(conds: list) -> list:
-    """Add the *fault* predicate (#234, #322, #334): `_failed` minus the rows that say "no such route",
-    the rows that say "the caller hung up", and the rows that say "the router asked itself".
+    """Add the *fault* predicate (#234, #322, #334, #432): `_failed` minus the rows that say "no such
+    route", the rows that say "the caller hung up", the rows that say "the router asked itself", and
+    the rows that say "the router waited and the engine had not answered yet".
     """
     conds.append(and_(
         or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
         _NOT_GAP,
         _NOT_CALLER_GONE,
         _NOT_ROUTER_OWNED,
+        _NOT_ENGINE_PATIENCE,
     ))
     return conds
 
@@ -367,12 +387,14 @@ def _unsupported(conds: list) -> list:
 # The same two predicates as 1/0 `case` expressions, for the grouped views that sum per row in one
 # query (`usage_by_*`, and the per-server table on the Servers page). Both live here so a grouped
 # aggregate cannot quietly use the old `status >= 400 or error_class IS NOT NULL` shape and put the
-# gap rows back into a server's fault count (#234), nor the abandoned attempts back after #322.
+# gap rows back into a server's fault count (#234), nor the abandoned attempts back after #322, nor
+# a wait that ran out back after #432.
 _FAULT_FLAG = case(
     (and_(
         or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
         _NOT_GAP,
         _NOT_CALLER_GONE,
+        _NOT_ENGINE_PATIENCE,
     ), 1),
     else_=0,
 )
@@ -779,6 +801,7 @@ async def errors_by_class(
     aggregate error-rate percentage cannot give.
 
     Engine-attempt classes are `upstream_5xx` / `upstream_4xx` / `transport_error` /
+    `upstream_timeout` (#432: the head wait ran out on a machine that was working) /
     `warm_probe_failed`; a failed row without a class (pre-dispatch aborts) groups under
     "other". Out-of-queue refusals (#133) surface with their refusal class
     (`model_unavailable` / `model_warming` / `model_load_failed` / `model_swap_cooldown` #333 /
@@ -1886,7 +1909,12 @@ def _bucket_flag(column: Any, lo: int | None, hi: int | None) -> ColumnElement[A
 # "failed" that a reviewer would have to reconcile (#204's drift this module exists to prevent).
 _SERVED_ROWS = RequestLog.status < 400
 _FAILED_ROWS = or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None))
-_FAULT_ROWS = and_(_FAILED_ROWS, _NOT_GAP, _NOT_CALLER_GONE, _NOT_ROUTER_OWNED)
+# The fault predicate as one expression, so a grouped reader cannot re-derive it: #234's gap rows,
+# #322's abandonments, #334's pre-warm rows and #432's wait-that-ran-out rows are all out, and a
+# digest column that left any of them in would disagree with `_faults` and `_FAULT_FLAG`.
+_FAULT_ROWS = and_(
+    _FAILED_ROWS, _NOT_GAP, _NOT_CALLER_GONE, _NOT_ROUTER_OWNED, _NOT_ENGINE_PATIENCE
+)
 # A refusal named no server (#133): the router answered before choosing one, so the row with a NULL
 # server_id is the admission decision, and its wait is the wait the caller was made to pay for it.
 _REFUSAL_ROWS = RequestLog.server_id.is_(None)

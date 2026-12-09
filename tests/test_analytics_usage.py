@@ -19,6 +19,7 @@ from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import (
     CLIENT_CANCELLED,
+    UPSTREAM_TIMEOUT,
     ClientKey,
     ConnectMode,
     RequestLog,
@@ -380,6 +381,111 @@ def test_a_caller_that_hung_up_is_not_that_servers_fault():
     classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
     cancel = next(c for c in classes if c["error_class"] == CLIENT_CANCELLED)
     assert cancel["count"] == 2 and cancel["statuses"] == "499", classes
+
+
+# --------------------------------------------------------------------------- #432: a wait is not a fault
+def _seed_patience() -> dict:
+    """One machine with four attempts on it, of which two are its own fault.
+
+    All one account's rows, on one server it owns, all inside the window:
+      served 200 · `upstream_5xx` 500 · `transport_error` 0 · `upstream_timeout` 0
+
+    Faults are 2 — the engine that answered 5xx and the engine nobody could reach — and the fourth row
+    is the one this ticket is about: a tunneled request whose head never arrived. It is a failed attempt
+    the operator has to be able to find, and it is not something the machine did.
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner = f"patience-owner-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add(u)
+            await session.commit()
+            await session.refresh(u)
+            owner_id = u.id
+            assert owner_id is not None
+
+            srv = Server(owner_id=owner_id, name=f"patience-{tag}", connect_mode=ConnectMode.tunnel,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            key = ClientKey(user_id=owner_id, name=f"patience-key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-pat")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+
+            model = f"patience-{tag}"
+
+            def log(status: int, error_class: str | None, latency_ms: int | None) -> RequestLog:
+                return RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model,
+                    user_id=owner_id, key_id=key.id, server_id=srv.id, status=status,
+                    latency_ms=latency_ms, error_class=error_class,
+                )
+
+            session.add_all([
+                log(200, None, 900),
+                log(500, "upstream_5xx", 60),
+                log(0, "transport_error", 40),        # the engine could not be reached at all
+                log(0, UPSTREAM_TIMEOUT, 300_000),    # the engine was asked, and had not answered yet
+            ])
+            await session.commit()
+            info.update(server_id=srv.id, key_name=key.name, model=model, owner_id=owner_id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_a_wait_that_ran_out_is_listed_and_charges_nothing_to_the_machine():
+    """#432: `upstream_timeout` is a failed attempt the reader must see, on a server that is not failing.
+
+    The ruling has two halves and they pull in opposite directions, which is why both are asserted on
+    the same seeding. The row stays in #125's failed set — the errors-by-class table and the Requests
+    page answer "what ended badly", and an engine that spent five minutes composing an answer it could
+    not send is an answer worth finding. It leaves the fault set, which answers "is this box failing?":
+    the same reason #234's route gaps and #322's abandonments are out, and a 300-second latency row
+    beside a 40 ms transport failure in one error column is how a slow engine reads as a broken machine.
+    """
+    info = _seed_patience()
+    assert analytics._is_engine_patience(UPSTREAM_TIMEOUT) is True
+    assert analytics._is_fault(0, UPSTREAM_TIMEOUT) is False, (
+        "the Python-side twin must agree with `_faults`, or the in-memory aggregates disagree")
+    assert analytics._is_fault(0, "transport_error") is True, (
+        "an engine nobody could reach is still the machine's fault: only the wait was ruled out")
+
+    since = utcnow() - timedelta(hours=1)
+    uid = info["owner_id"]
+
+    s = _run(lambda db: analytics.summary(db, since=since, user_id=uid))
+    assert s["total"] == 4 and s["errors"] == 2 and s["unsupported"] == 0, s
+    assert s["error_rate"] == 0.5, "two faults over four rows: the wait that ran out does not move it"
+
+    servers = _run(lambda db: analytics.usage_by_server(db, since=since, user_id=uid, limit=1000))
+    row = next(r for r in servers if r["server_id"] == info["server_id"])
+    assert (row["count"], row["errors"], row["unsupported"]) == (4, 2, 0), row
+
+    per_server = _run(lambda db: analytics.routing_by_server(db, since=since, user_id=uid,
+                                                             limit=1000))
+    r = next(x for x in per_server if x["server_id"] == info["server_id"])
+    # Asked four times, failing twice. The wait is a request on the machine, and not an error of it.
+    # (`served` is not asserted here: this view counts a status-0 row as served, because its predicate
+    # is `status < 400` and `0 < 400` — #614's finding about what the word *served* means, and not
+    # what this ticket rules on.)
+    assert (r["requests"], r["errors"]) == (4, 2), r
+
+    classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
+    waited = next(c for c in classes if c["error_class"] == UPSTREAM_TIMEOUT), classes
+    assert waited[0]["count"] == 1 and waited[0]["statuses"] == "0", waited
+    assert next(c for c in classes if c["error_class"] == "transport_error")["count"] == 1, classes
 
 
 # --------------------------------------------------------------------------- #234: gaps are not faults

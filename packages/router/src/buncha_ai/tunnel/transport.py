@@ -21,6 +21,29 @@ from .protocol import MAX_BODY_CHUNK_BYTES, b64e
 from .registry import PendingRequest, registry
 
 
+class TunnelHeadTimeout(httpx.ConnectTimeout):
+    """The head wait ran out on a tunneled request (#432).
+
+    A named type rather than a message, because the dispatch loop catches every failure this
+    transport reports as one name — `httpx.HTTPError` — and #432 rules that *this* one is not a
+    machine being ill. An engine answering a non-streaming request in one piece sends nothing at
+    all, not even its status line, until the whole completion exists; waiting for it is the
+    window doing its job, and the loop has to be able to tell that apart from "the link is gone"
+    without reading an exception's wording. `httpx.ConnectTimeout` is the base so the attempt still
+    enters the existing arm and its slot is charged back exactly like any other transport failure
+    (#264).
+
+    `head_timeout_s` is the window that bounded *that* attempt. The setting is runtime-editable and
+    the transport is rebuilt per attempt, so quoting whatever the setting says when the refusal is
+    rendered would tell the caller a number that may never have applied to their request (#66).
+    """
+
+    def __init__(self, message: str, *, request: httpx.Request | None = None,
+                 head_timeout_s: float) -> None:
+        super().__init__(message, request=request)
+        self.head_timeout_s = head_timeout_s
+
+
 async def _abort(conn, rid: int) -> None:
     """Best-effort: drop the pending slot and tell the agent to cancel the request."""
     conn.pending.pop(rid, None)
@@ -121,7 +144,14 @@ class TunnelTransport(httpx.AsyncBaseTransport):
             status, headers = await asyncio.wait_for(pending.head, timeout=self.head_timeout)
         except TimeoutError as exc:
             await _abort(conn, pending.id)
-            raise httpx.ConnectTimeout(f"tunnel head timeout for server {self.server_id}", request=request) from exc
+            # Named, and carrying its own window: #432's judgement that an engine still working on
+            # an answer it cannot send in pieces is not a machine being ill needs the dispatch loop
+            # to be able to tell the two apart, and the caller's refusal quotes the window that
+            # actually expired on this attempt.
+            raise TunnelHeadTimeout(
+                f"tunnel head timeout for server {self.server_id}",
+                request=request, head_timeout_s=self.head_timeout,
+            ) from exc
         except ConnectionError as exc:
             # Translate the tunnel's own failure into the transport vocabulary (#264). The registry
             # raises a builtin `ConnectionError` — "the link is gone" — which is right for its own
