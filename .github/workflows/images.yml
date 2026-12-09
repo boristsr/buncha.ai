@@ -176,6 +176,51 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},prefix=v
             type=raw,value=latest
 
+      # The release half of the same guard the branch path has had since #525, and for the same reason:
+      # every attribute on a `tags:` entry can be silently wrong. `type=semver` does not recognise
+      # `prefix_pattern`, and an attribute this action does not know is **not** an error and **not** a
+      # warning — it is parsed as a key and ignored, so the entry publishes what it published before the fix
+      # and the run is green. That is how `v0.1.1` shipped `0.1.1`/`0.1`/`latest` twice (#423, and the
+      # earlier attempt 174caad), and the registry was the only place it showed.
+      #
+      # This asserts the action's own resolved output, which is the cheapest check that can see that class:
+      # the bug is not "the push did not happen" but "the entry did not mean what it said", and the resolved
+      # tag list is where that difference is visible. Asking the registry afterwards is strictly stronger —
+      # it would also catch a push that did not land — and it is not free: these packages are private, so it
+      # needs a credential for a package this job only holds `packages: write` for, and a guard that fails
+      # *after* a successful push leaves a half-published release across two matrix legs. That half is on
+      # its own ticket; this step costs nothing and catches the spelling class exactly.
+      - name: The release tags are the three this step claims
+        if: github.ref_type == 'tag'
+        env:
+          TAGS: ${{ steps.meta-release.outputs.tags }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+
+          # The version guard above has already refused a tag that is not `vX.Y.Z`, so the two derived
+          # names below are safe to build from the string.
+          tag = os.environ["TAG"]
+          version = tag.removeprefix("v")
+          minor = ".".join(version.split(".")[:2])
+          names = [t.rsplit(":", 1)[-1] for t in os.environ["TAGS"].splitlines() if t.strip()]
+          checks = {
+              f"the release tag {tag}": lambda t: t == tag,
+              f"the minor tag v{minor}": lambda t: t == f"v{minor}",
+              "the moving tag latest": lambda t: t == "latest",
+          }
+          bad = [f"{what}: none of {names}" for what, ok in checks.items() if not any(ok(t) for t in names)]
+          if bad:
+              print("::error::release tags are not what the metadata step claims. An attribute this action")
+              print("  does not know is ignored in silence, so a tag-spelling fix that used the wrong")
+              print("  attribute name publishes the old spelling and passes. The attribute is `prefix`.")
+              for line in bad:
+                  print(f"  {line}")
+              sys.exit(1)
+          print(f"release {version}: " + ", ".join(sorted(names)))
+          PY
+
       # Which tag family this ref publishes (#525). A branch decides the family, and the family decides every
       # tag name below it.
       #

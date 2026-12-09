@@ -17,6 +17,11 @@ by breaking — it is by quietly stopping:
   there, and that is a property someone chose. Adding a `pull_request` trigger to any workflow in the
   repository changes what GitHub's "allow all actions" setting means for all of them, so it is decided
   once, on the open ticket (#599), not as a side effect of adding a job.
+- **a tag entry that says nothing.** A `tags:` attribute the action does not know is parsed and ignored,
+  so the entry keeps publishing what it published before the fix and the run is green — #423 published
+  the unprefixed `0.1.1` twice that way. The last three tests read the entries against the action's own
+  attribute list, assert the release spelling is the `v`-prefixed one the documents name, and hold both
+  publish paths to a step that checks the resolved tag list before the image is built.
 
 The gate covers the branches that ship, read off the publish job's family table rather than restated: a
 branch with no tag family publishes nothing, and gating it would be a run nobody acts on.
@@ -165,3 +170,102 @@ def test_the_gate_runs_for_the_branches_the_publish_job_builds():
         f"gate branches {sorted(branches)} do not match the publishing branches {sorted(families)}"
     )
     assert families.get("devnext") == "dev", families
+
+
+# ------------------------------------------------------------- the tags that get published ---------
+
+# `tags:` entries are key-value lists, and an attribute the action does not know is **not** an error and
+# not a warning: it is parsed as a key and ignored. `v0.1.1` therefore published `0.1.1`/`0.1`/`latest`
+# twice — once under `prefix_pattern=v` (#423), which `type=semver` has never accepted — and both runs
+# were green, because the only thing that changed was a string nobody read. The attribute sets below are
+# `docker/metadata-action@v5`'s own: the four global attributes (`enable`, `priority`, `prefix`,
+# `suffix`) plus the per-type ones, from its README's "Extended attributes and default values" blocks.
+GLOBAL_TAG_ATTRS = {"type", "enable", "priority", "prefix", "suffix"}
+TYPE_TAG_ATTRS: dict[str, set[str]] = {
+    "semver": {"pattern", "value", "match"},
+    "pep440": {"pattern", "value", "match"},
+    "match": {"pattern", "group", "value"},
+    "ref": {"event"},
+    "raw": {"value"},
+    "sha": {"format"},
+    "schedule": {"pattern"},
+    "edge": {"branch"},
+}
+
+
+def tag_entries(step_id: str) -> list[dict[str, str]]:
+    """The parsed `tags:` entries of one metadata step, as attribute dicts."""
+    step = next((s for s in steps(workflow(PUBLISH)) if s.get("id") == step_id), None)
+    assert step, f"the publish job has no step with id {step_id!r}"
+    raw = (step.get("with") or {}).get("tags")
+    assert isinstance(raw, str) and raw.strip(), f"{step_id} declares no tags"
+    entries = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        # No `tags:` value in this file contains a comma inside itself, which is the same limitation the
+        # action's own CSV-ish parser has — so splitting here cannot disagree with what gets published.
+        attrs = dict(pair.split("=", 1) for pair in line.split(",") if "=" in pair)
+        assert "type" in attrs, f"{step_id}: entry {line!r} has no `type`"
+        entries.append(attrs)
+    return entries
+
+
+def test_every_tag_entry_uses_attributes_the_action_knows():
+    """The mechanical half of #423: a misspelled attribute is a silent no-op, so it is a red test.
+
+    The failure is invisible in exactly the direction that matters — the entry keeps working and keeps
+    publishing the *old* spelling — so a release can ship a tag no document names and no run can see.
+    An attribute name outside the action's own list is a mistake on first writing it, and naming the
+    entry that has it is more use than the registry being the one to tell you.
+    """
+    for step_id in ("meta-release", "meta-dev"):
+        for entry in tag_entries(step_id):
+            allowed = GLOBAL_TAG_ATTRS | TYPE_TAG_ATTRS.get(entry["type"], set())
+            unknown = sorted(set(entry) - allowed)
+            assert not unknown, (
+                f"{step_id} entry {entry} uses {unknown}, which docker/metadata-action does not "
+                f"know; it would be parsed and ignored, and the tag would silently keep its old "
+                f"spelling. Known attributes for type={entry['type']}: {sorted(allowed)}")
+
+
+def test_a_release_publishes_the_v_prefixed_tag_and_latest():
+    """The spelling every document and every compose file names, asserted where it is decided (#423).
+
+    `{{version}}` renders `v0.1.1` as `0.1.1`, so the `v` has to be *added* by `prefix=v`. A step
+    assertion in the workflow checks the same thing at run time from the action's resolved output; this
+    checks the source, which is the half that can fail before a release is cut rather than after a
+    private package has been half-published across two matrix legs.
+    """
+    entries = tag_entries("meta-release")
+    semver = [e for e in entries if e["type"] == "semver"]
+    assert [e.get("pattern") for e in semver] == ["{{version}}", "{{major}}.{{minor}}"], semver
+    for entry in semver:
+        assert entry.get("prefix") == "v", f"semver entry {entry} publishes the unprefixed spelling"
+    assert any(e["type"] == "raw" and e.get("value") == "latest" and "prefix" not in e
+               for e in entries), (
+        "there is no unprefixed `latest`: a prefixed latest would be a tag nobody types, and the "
+        "documents that say `:latest` would be pointing at a tag this job never writes")
+
+
+def test_both_publish_paths_guard_the_tags_they_claim():
+    """Every trigger asserts its own resolved tag list before the image is built (#525, #423).
+
+    Both triggers had the same hole and paid for it once each: a branch run with no `id` on its family
+    step emitted `eee8673` and a bare timestamp, and a release run with an unknown attribute emitted the
+    unprefixed triple. Checking the action's own output is the cheap registry question — it cannot see a
+    push that failed to land, but it does see the class of bug both of these were, and it costs no
+    credential and no half-published release.
+    """
+    doc = workflow(PUBLISH)
+    guards = [s for s in steps(doc) if "tags are the" in str(s.get("name", ""))]
+    assert len(guards) == 2, [s.get("name") for s in guards]
+    for guard in guards:
+        env = guard.get("env") or {}
+        claimed = [v for v in env.values() if isinstance(v, str) and "steps.meta-" in v]
+        assert claimed, f"{guard.get('name')} does not read a metadata step's outputs"
+        assert "python3" in guard.get("run", ""), f"{guard.get('name')} is a log line, not a guard"
+        assert "sys.exit(1)" in guard.get("run", ""), f"{guard.get('name')} cannot fail the run"
+    # And the two guards are for different triggers, or one of them is dead code.
+    assert {g.get("if") for g in guards} == {"github.ref_type == 'tag'", "github.ref_type != 'tag'"}
