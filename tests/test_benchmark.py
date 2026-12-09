@@ -65,7 +65,7 @@ from buncha_ai.models import (
 from buncha_ai.monitor import analytics
 from buncha_ai.routing import benchmark
 from buncha_ai.routing.scheduler import scheduler_registry
-from buncha_ai.routing.startability import START_RESIDENT
+from buncha_ai.routing.startability import START_LOADABLE, START_RESIDENT
 from buncha_ai.schemas.admin import BenchmarkRequest
 
 _seq = itertools.count(1)
@@ -313,6 +313,16 @@ async def _clear() -> None:
     scheduler_registry.load_states.reset()
 
 
+def _resident(server_id: int, model: str) -> None:
+    """Say out loud what the press started with, the way warmth says it on a live fleet (#417).
+
+    `start_state` is read from the load-state mirror, which nothing here feeds unless a test asks, so a
+    run started without this call started with the router not knowing — which is itself a case with its
+    own tests below.
+    """
+    scheduler_registry.load_states.note(server_id, model, START_RESIDENT)
+
+
 async def _run(server_id: int, model: str, *, user_id: int | None = None) -> ModelBenchmark:
     factory = get_session_factory()
     async with factory() as session:
@@ -375,9 +385,15 @@ async def test_three_identical_asks_of_one_fixed_prompt_in_one_order() -> None:
 
 
 async def test_figures_are_the_differences_of_the_three_answers() -> None:
-    """Exact arithmetic on the modelled engine: prefill per kchar, the discarded prefix, decode tps."""
+    """Exact arithmetic on the modelled engine: prefill per kchar, the discarded prefix, decode tps.
+
+    The press is planted on a pair the router believes is resident, because that is the condition under
+    which a prefill rate exists at all (#417): on a cold pair the first answer is a load as much as a
+    prefill, and the figure below would be withheld rather than this number.
+    """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
+    _resident(server_id, "bench-model")
     with _engine():
         row = await _run(server_id, "bench-model")
 
@@ -385,9 +401,12 @@ async def test_figures_are_the_differences_of_the_three_answers() -> None:
         COLD_MS, WARM_MS, GEN_MS)
 
     facts = benchmark.derived(row)
-    # first - second: the load and the cold prefix the second ask found already paid for.
+    assert row.start_state == START_RESIDENT, "the claim planted above is what the rate below is read from"
+    # first - second: what getting into the state the second ask found itself in cost - the cold prefix
+    # here, load included on a press that started cold. #381's term either way.
     assert facts["discarded_prefill_ms"] == COLD_MS - WARM_MS
-    # first over the prompt's size, in the unit #381 and #411 both price a lost prefix in.
+    # first over the prompt's size, in the unit #381 and #411 both price a lost prefix in: a prefill rate
+    # because this pair started resident, which is the only condition that makes it one (#417).
     assert facts["prefill_ms_per_kchar"] == round(COLD_MS / (PROMPT_CHARS / 1000.0), 1)
     # third - second is the generation window; over the tokens the engine reports, its rate.
     assert facts["decode_ms"] == DECODE_MS
@@ -446,6 +465,7 @@ async def test_everything_a_run_did_not_measure_stays_null() -> None:
     """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
+    _resident(server_id, "bench-model")
     with _engine(latencies=[COLD_MS, (125, 500)]):
         row = await _run(server_id, "bench-model")
     assert row.ok is False
@@ -455,8 +475,65 @@ async def test_everything_a_run_did_not_measure_stays_null() -> None:
     assert row.generate_ms is None
     facts = benchmark.derived(row)
     assert facts["discarded_prefill_ms"] is None and facts["decode_ms"] is None
-    # prefill per kchar is the one figure the first answer alone can give.
+    # prefill per kchar is the one figure the first answer alone can give — on a pair the router knows
+    # started resident, which is why the claim above is part of this test rather than decoration (#417).
     assert facts["prefill_ms_per_kchar"] == round(COLD_MS / (PROMPT_CHARS / 1000.0), 1)
+
+
+# --------------------------------------------------------------------------- what a press may claim (#417)
+async def test_a_press_that_cannot_show_it_started_resident_reports_no_prefill_rate() -> None:
+    """#417: `first` is a prefill only when nothing else was paid for inside it.
+
+    The 226× pair this ticket found was two presses on one machine, and the one fact that separated them
+    — a 16.9 s model load — was nowhere in the row: 4,241 ms/kchar on a pair that had to load, 18.8 on a
+    resident one, both printed under the same label, both fit to price #381's lease ceiling with. The row
+    does carry the fact (`start_state`), so the rate is read from it: reported when the router believed
+    the model was resident, absent when it believed anything else, and absent when it believed nothing at
+    all. The hand-over cost stays measured on a cold press: "what this press cost to get here" is a real
+    number there too, and it is the term #381 spends a ceiling on.
+    """
+    await _user(OWNER_ID, "bench-owner")
+
+    unknown = await _machine(["bench-unknown"])
+    with _engine():
+        row_unknown = await _run(unknown, "bench-unknown")  # a fresh container: the mirror says nothing
+
+    loadable = await _machine(["bench-loadable"])
+    scheduler_registry.load_states.note(loadable, "bench-loadable", START_LOADABLE)
+    with _engine():
+        row_loadable = await _run(loadable, "bench-loadable")  # the engine said: not in memory
+
+    assert row_unknown.start_state is None
+    assert row_loadable.start_state == START_LOADABLE
+    for row in (row_unknown, row_loadable):
+        facts = benchmark.derived(row)
+        assert facts["prefill_ms_per_kchar"] is None, (
+            "a load-dominated first answer printed in a prefill unit is the mistake this ticket is")
+        assert facts["discarded_prefill_ms"] == COLD_MS - WARM_MS, "the hand-over cost is still measured"
+        assert facts["decode_ms"] == DECODE_MS and facts["decode_tps"] == DECODE_TPS
+
+
+async def test_the_digest_names_the_start_a_withheld_prefill_rate_came_from() -> None:
+    """The dash is not the whole answer: a pasted block has to say why a rate is missing (#417).
+
+    `prefill -` beside `discarded prefill 16.9s` reads as a measurement that produced nothing, when what
+    happened is that the press could not show what it started with. The line names the start instead.
+    """
+    await _user(OWNER_ID, "bench-owner")
+    server_id = await _machine(["bench-cold"])
+    with _engine():
+        await _run(server_id, "bench-cold")
+
+    since = utcnow() - timedelta(hours=1)
+    async with get_session_factory()() as session:
+        digest = await analytics.routing_digest(session, since=since, until=None, user_id=None)
+        measured = await benchmark.measured_facts(session, since=since)
+    text = digest_text(digest, period="in the last hour", measured=measured)
+
+    assert "before: unknown" in text
+    assert "prefill not measured (unknown start)" in text
+    assert "ms/kchar" not in text, "no prefill rate may reach the block for this press"
+    assert f"discarded prefill {human_ms(COLD_MS - WARM_MS)}" in text
 
 
 # --------------------------------------------------------------------------- the guards
@@ -720,6 +797,7 @@ async def test_measured_facts_names_the_server_and_derives_the_figures() -> None
     """The digest's block has to be readable as pasted text, which means no bare ids and no joins."""
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
+    _resident(server_id, "bench-model")
     with _engine():
         await _run(server_id, "bench-model")
     factory = get_session_factory()
@@ -739,6 +817,7 @@ async def test_the_digest_prints_measured_and_observed_as_two_blocks() -> None:
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
     scheduler_registry.load_states.note_load_ms(server_id, "bench-model", 4100)
+    _resident(server_id, "bench-model")
     with _engine():
         await _run(server_id, "bench-model")
 
@@ -838,6 +917,7 @@ async def test_the_rest_route_returns_the_row_and_its_derived_figures() -> None:
     """The response carries the derived four beside the raw durations, and never a 0 for a gap."""
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
+    _resident(server_id, "bench-model")
     factory = get_session_factory()
     async with factory() as session:
         owner = await session.get(User, OWNER_ID)
@@ -845,6 +925,7 @@ async def test_the_rest_route_returns_the_row_and_its_derived_figures() -> None:
             out = await servers_api.benchmark_server_model(
                 server_id, BenchmarkRequest(model="bench-model"), user=owner, db=session)
     assert out.ok is True
+    assert out.start_state == START_RESIDENT
     assert out.first_answer_ms == COLD_MS and out.resident_answer_ms == WARM_MS
     assert out.discarded_prefill_ms == COLD_MS - WARM_MS
     assert out.prefill_ms_per_kchar == round(COLD_MS / (PROMPT_CHARS / 1000.0), 1)
@@ -878,6 +959,7 @@ def test_the_measured_column_renders_figures_an_incomplete_run_and_the_press() -
     async def _seed() -> tuple[int, str, str]:
         await _user(OWNER_ID, "bench-owner")
         server_id = await _machine(["bench-measured", "bench-unfinished", "bench-never"])
+        _resident(server_id, "bench-measured")
         with _engine():
             await _run(server_id, "bench-measured")
         with _engine(latencies=[125.0], status=500):

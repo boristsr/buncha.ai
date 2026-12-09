@@ -36,6 +36,14 @@ their differences are the quantities, not noise:
    window, and against `completion_tokens` that is a decode rate measured on a job both machines were
    given.
 
+**The prefill rate is a rate only when the run started resident (#417).** `first` over the prompt's size
+looks like a prefill rate, and it is one only when nothing else was paid for inside `first`: on a pair the
+router knows was resident it pays a cold prefix and nothing else, on a pair that had to load it pays the
+load as well. Two presses on one 2B model, two minutes apart, said 4,241 and 18.8 ms/kchar under the same
+label that way. So the rate is reported when `start_state` says `resident` — the one fact the row has that
+says what the press started with — and withheld otherwise. `discarded_prefill_ms` is not affected: it means
+"what this hand-over cost", load included, which is what #381 spends a ceiling on either way.
+
 **Measured is not observed and the two are never averaged.** A benchmark runs with nobody waiting, while
 every figure #381 spends a hand-over on is a figure *about* contention. `observed_load_ms` — this pair's
 median load from live traffic — is read and stored beside the measured ones so the contrast is legible
@@ -65,6 +73,7 @@ from ..config import get_settings
 from ..models import ModelBenchmark, Server, ServerModel, utcnow
 from ..proxy.transport import build_client
 from .scheduler import scheduler_registry
+from .startability import START_RESIDENT
 
 # The door a benchmark speaks. Chat completions is the one shape every supported engine answers and the
 # only one that carries both a prompt and a generation, which is what makes one round trip measure two
@@ -363,7 +372,11 @@ def derived(row: ModelBenchmark) -> dict[str, Any]:
         # still settling after the load. Reporting it as 0 would invent a clean bill of health, so the
         # gap is reported as measured and the caller sees the oddity (#66).
         out["discarded_prefill_ms"] = first - resident
-    if first is not None and row.prompt_chars > 0:
+    if first is not None and row.prompt_chars > 0 and row.start_state == START_RESIDENT:
+        # #417: this is a prefill rate only if nothing but the prefix was paid for. `start_state` is the
+        # only fact the row carries about what the press started with, so when it does not say `resident`
+        # the figure is absent rather than a load-dominated number wearing a prefill unit — which is the
+        # number a lease ceiling gets set from (#66: no fabricated number).
         out["prefill_ms_per_kchar"] = round(first / (row.prompt_chars / 1000.0), 1)
     if gen is not None and resident is not None:
         out["decode_ms"] = gen - resident

@@ -210,8 +210,12 @@ def _measured_lines(measured: list[dict[str, Any]] | None) -> list[str]:
         lines.append(f"    before: {start:<12} observed load from traffic {observed}")
         lines.append(f"    first answer {human_ms(m['first_answer_ms']):<10} resident answer"
                      f" {human_ms(m['resident_answer_ms'])}")
-        lines.append(f"    prefill {_rate_per_kchar(m['prefill_ms_per_kchar']):<12}"
-                     f" discarded prefill {human_ms(m['discarded_prefill_ms'])}")
+        # #417: a run that cannot show the model was resident when it started measured no prefill rate, so
+        # the line names the start it had instead of leaving a bare dash to be interpreted.
+        rate = _rate_per_kchar(m["prefill_ms_per_kchar"])
+        if m["prefill_ms_per_kchar"] is None and m["first_answer_ms"] is not None:
+            rate = f"not measured ({start} start)"
+        lines.append(f"    prefill {rate:<12} discarded prefill {human_ms(m['discarded_prefill_ms'])}")
         lines.append(f"    decode {_tps(m['decode_tps']):<12} generation window"
                      f" {human_ms(m['generate_ms'])}")
         if not m["ok"]:
