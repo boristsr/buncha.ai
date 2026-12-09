@@ -197,6 +197,36 @@ Storage** page, read-only there. Two consequences worth knowing before they matt
 
 Take the backup in [`deployment.md`](deployment.md) §8 before deleting anything.
 
+### This route still has to have an application-level backup (#604)
+
+A Coolify deployment is the case decision 1 of #604 was written for. The host usually has a VM or disk backup
+already, and that is the **floor, not the requirement**: it restores the router as a whole machine, at
+whatever instant the snapshot was taken, and nothing about it can be checked before you need it. Nothing in
+Coolify takes a verified copy of `buncha_ai.db`, and the image ships no repo checkout, so the route is either
+the two-container-command form in [`deployment.md`](deployment.md) §8 ("Taking the backup"), or the repo's own
+script run on the Coolify host against the volume's own path:
+
+```bash
+uv run python -m scripts.backup_sqlite \
+  --data-dir /var/lib/docker/volumes/<resource-uuid>_buncha-ai-data/_data \
+  --dest /mnt/nas/buncha-ai
+```
+
+Run it as a user that can read the volume — Docker's volume directory is root-owned — and from a checkout of
+this repo, which is where `scripts/` exists. It reads the live database read-only and takes a consistent
+snapshot, so the container does not have to stop.
+
+Scheduling it is a host `cron` or systemd timer, not a Coolify scheduled task: on the deployment this document
+describes the scheduled-task API failed twice and is not reachable with the token that manages the service
+(#604's Change Request records both attempts, and the task was never created). The script's exit code is the
+verdict, so a timer's own failure reporting is enough.
+
+**This instance does not yet meet the rule.** As of 2026-12-09 the Coolify scheduled-task list for the service
+is empty, and the only copy of `buncha_ai.db` that exists is the host's hypervisor snapshot — decision 1's
+floor, not the requirement. A host timer running the command above is what closes the gap; that is an operation
+on the host, and it is deliberately outside what this ticket's commit can do (#604's scope is the rule and the
+tool, not the machine).
+
 ## 6. Deploy, and what the failure modes mean
 
 Press Deploy. On success the build step is nothing (there is nothing to build) and the logs end with the app
@@ -250,7 +280,9 @@ below rather than a warning here. Between `0.1.0` and `0.1.1` there are no migra
 runs none.
 
 Anything you change on the Settings page is stored in the database, not in the container, and survives a
-redeploy. Anything you change in environment variables does not — it is boot-only.
+redeploy. Anything you change in environment variables does not — it is boot-only. Surviving a redeploy is not
+the same as being backed up: the file is the thing a bad migration, a pruned volume, or a mistaken resource
+delete reaches too, and §5 above is what takes a verified copy of it (#604).
 
 Migrations aside, a redeploy briefly takes the panel down, and anything connected to it notices. That is
 normal and it is survivable — here is a tunnel agent's log across a real redeploy:
@@ -297,6 +329,10 @@ The short version, with the reasoning and the failure modes in [`deployment.md`]
    docker exec <router-container> python -c \
      "import sqlite3; print(sqlite3.connect('/data/buncha_ai.db').execute('select version_num from alembic_version').fetchall())"
    ```
+
+   Checking the copy before relying on it is the next command, not a later one: `python -m scripts.backup_sqlite`
+   run from the host does that dump, the check, and the preflight in one call, and verifies the file it wrote
+   (#604).
 
 2. **Stamp it to the older build's head** — still while the newer build is running:
 

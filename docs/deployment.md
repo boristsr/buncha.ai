@@ -946,7 +946,7 @@ and a deploy that reads as a bad image rather than as a schema step you skipped.
 
 | What | How | Why this one |
 |---|---|---|
-| The database | the online backup command in §8, run against the running container | it is the only way back from a stamp you did not mean, and it is safe to take while traffic flows |
+| The database | the online backup in §8, run against the running container — or `python -m scripts.backup_sqlite` from a host that can read the volume, which verifies the copy instead of trusting it (#604) | it is the only way back from a stamp you did not mean, and it is safe to take while traffic flows |
 | The configuration | `GET /admin/api/v1/config` saved to a file | the differential restore (§8) needs it, and it is the cheap diff that shows what the rollback changed |
 | `BUNCHA_AI_SESSION_SECRET`, `BUNCHA_AI_ENGINE_SECRET` (and `_PREVIOUS` if set) | Coolify → the service's Environment Variables | they are **not in the volume**. A rollback that recreates the resource, or moves host, without them makes every stored upstream key unreadable (§8) |
 | Which build is running now | `docker image inspect` for `org.opencontainers.image.revision` | so that "back" has a starting point to be compared against afterwards |
@@ -1074,20 +1074,88 @@ tags the metadata step actually produced rather than trusting the template.
 
 ## 8. Backup and restore
 
-Everything durable lives in `BUNCHA_AI_DATA_DIR`:
+Everything durable lives in `BUNCHA_AI_DATA_DIR`, and one thing durable does not:
 
-- `buncha_ai.db` (+ `-wal` / `-shm`) — SQLite in WAL mode.
-- `config.yaml` — optional first-boot seed (§10.2).
+| What | Where | Does a copy of the data directory cover it? |
+|---|---|---|
+| The database | `$BUNCHA_AI_DATA_DIR/buncha_ai.db` (+ `-wal` / `-shm`) — SQLite in WAL mode | yes, and the only safe way to take that copy is SQLite's online backup (§"Taking the backup"), not `cp`: a WAL database copied under a running writer is neither the old state nor the new one |
+| The first-boot seed | `$BUNCHA_AI_DATA_DIR/config.yaml` (§10.2) | yes, though it is a seed and not the running configuration — settings, servers and profiles live in the database and are exported separately below |
+| The two signing secrets | `BUNCHA_AI_SESSION_SECRET`, `BUNCHA_AI_ENGINE_SECRET` (and `_PREVIOUS` if set) — the **environment**, not the volume | **no.** A backup of the directory plus the loss of these two variables is a copy nobody can restore: every stored upstream engine key in it is unreadable and every session cookie invalid (§6's rollback table names where each platform keeps them) |
 
-Back up with SQLite's online backup (safe while the app runs):
+### What counts as a backup (#604)
+
+Four rules, each one the maintainer's ruling on that ticket. They are written as rules because a deployment
+that satisfies the word *backup* and not the rules is what the ticket was opened for.
+
+1. **A machine-level backup is the floor, not the requirement.** A VM or host snapshot (a Proxmox backup, a
+   hypervisor image, a block copy of the disk) makes the *machine* recoverable. It is not this application's
+   backup: it returns the database only as part of a whole machine, as of whatever instant the snapshot was
+   taken, and nothing about it can be checked before you need it. Every deployment must **also** hold an
+   application-level copy of `buncha_ai.db`.
+2. **Every deployment holding a database is in scope — by data class, not by which machine is called
+   production.** A single-machine install, a development router that writes `requestlog`, a box holding one
+   server entry somebody spent an afternoon on: if the file holds rows you would miss, it needs a backup.
+3. **The restore procedure in this section is required as written — and no deployment of this router has
+   ever rehearsed it.** The procedure is written in full, and the part of it that can be checked mechanically
+   is checked by `buncha-ai restore-preflight`; nobody has run the whole sequence end to end against a real
+   backup. That is the state of this rule, said here rather than in a footnote (#604 decision 3).
+4. **An off-host copy is optional, and this is what its absence costs.** A backup written on the same volume
+   as the database survives a bad write, a mistaken delete, and a migration you wish you had not applied. It
+   does not survive the volume: **host loss, disk loss, and a delete that took the directory** take the
+   database and its backup together. Copying the verified dump to a second location closes those three, and
+   nothing else.
+
+### Taking the backup
+
+Which recipe you can run depends on one thing: whether you have a shell that can read the data directory.
+
+| How you reach the machine | The recipe | What that route cannot do |
+|---|---|---|
+| A host with this repo checked out and a path to `$BUNCHA_AI_DATA_DIR` — bare metal, plain `docker compose`, or the container host itself | `python -m scripts.backup_sqlite` below: the whole chain in one command | nothing; this is the full rule |
+| Only a container exec, with no repo in the image — `docker compose exec`, a Coolify exec, any platform whose terminal lands inside the container | the two commands further below: the online dump, then `buncha-ai restore-preflight` on it | retention. Nothing prunes, and a schedule rewriting one fixed name beside the database eventually fills the volume that holds the database |
+| No shell at all — the machine is reachable only through its tunnel agent | there is no recipe: nothing runs | **no backup exists on this route.** That is written on the record with what it costs (rule 5), not left assumed |
+
+Where the repo is present (bare metal, or any host with a checkout and a path to the data directory), one
+command runs the whole chain:
+
+```bash
+uv run python -m scripts.backup_sqlite --data-dir /data                  # dumps to /data/backups, keeps 7
+uv run python -m scripts.backup_sqlite --data-dir /data --keep 14 \
+  --dest /mnt/nas/buncha-ai                                              # plus the optional off-host copy
+uv run python -m scripts.backup_sqlite --skip-dump /data/backup.db       # audit a file you already hold
+```
+
+| Stage | What it proves |
+|---|---|
+| `dump` | SQLite's online backup against a live router: a consistent snapshot, the source opened read-only, a stamped filename, so no run overwrites a backup it did not just write |
+| `verify` | `PRAGMA quick_check` on the copy, and that this application's tables are in it — a well-formed copy of the *wrong directory* passes `quick_check` perfectly |
+| `preflight` | the packaged preflight (#287) run against the copy: schema revision, engine-key readability, row counts, how far back it goes |
+| `off-host copy` | the dump copied to `--dest` and hashed on both sides — deliberately **after** the checks, so a dump this build cannot restore is never spread to a second location and kept there as if it were protection |
+| `retention` | the newest `--keep` dumps kept in both locations; only files named `buncha_ai-backup-*.db` are ever removed |
+
+The exit code is the verdict — `0` verified, `1` a stage failed (the report names which), `2` bad arguments —
+because that is all a schedule's log can carry. One command with one exit code is decision 5: the rule stops
+being four steps an operator has to remember in order.
+
+Inside a container there is no repo checkout: `Dockerfile.router` ships the virtualenv, the Alembic scripts
+and the entrypoint, and `scripts/` is not in the image (#287's packaging rule). The same run is two commands
+there:
 
 ```bash
 docker compose exec router python -c \
-  "import sqlite3; sqlite3.connect('/data/buncha_ai.db').backup(sqlite3.connect('/data/backup.db'))"
+  "import sqlite3; sqlite3.connect('/data/buncha_ai.db').backup(sqlite3.connect('/data/buncha_ai-backup.db'))"
+docker compose exec router buncha-ai restore-preflight /data/buncha_ai-backup.db
 ```
 
-§6's rollback procedure starts with this command and names the three other things worth writing down before a
-build change — the config export below, the two signing secrets, and the revision the file currently carries.
+The second is the packaged half, because its sharpest check — whether *this* environment can read the engine
+keys the file holds (#247) — needs the container's own secret resolution. What that pair does not do is
+retention: a schedule rewriting one fixed name beside the database eventually fills the volume that holds it,
+which is how a backup policy damages the thing it protects. Use a stamped name, or run the script from the
+host that mounts the volume.
+
+§6's rollback procedure starts with the same dump, and names the three other things worth writing down before
+a build change — the config export below, the two signing secrets, and the revision the file currently
+carries.
 
 Configuration (settings, servers, virtual profiles, model costs) can also be exported as
 JSON/YAML via `GET /admin/api/v1/config` and re-imported with `POST /admin/api/v1/config`
@@ -1104,6 +1172,21 @@ deletion vault (#293) has the same dependency under a different secret: rows wri
 `BUNCHA_AI_PII_SECRET` that was in force at the backup's point become unreadable if that value has
 since changed, and the router reports each one as `409` naming the key id it wants rather than
 reading it as "no identity was kept".
+
+### Before a deployment is called production (#604)
+
+One line, filed with the deployment's own notes, that whoever takes it over can be asked for:
+
+> **This deployment has a backup.** It runs **<what, and how often>**; the newest copy this build has
+> verified is **<file, its timestamp, and the preflight verdict>**; a restore was last rehearsed
+> **<date, or "never">**.
+
+Three things that line makes impossible to hand-wave. "The VM is snapshotted" answers the first clause with
+the floor rather than the requirement (rule 1). The second clause cannot be answered from a machine image at
+all — nothing about it is verified until a copy of the database is checked, which is what
+`python -m scripts.backup_sqlite --skip-dump <file>` exists for. The third is the gap decision 3 records: no
+deployment of this router has rehearsed a restore, so writing "never" is the honest answer right now, and the
+deployment gets to stop writing it the day somebody runs §8 end to end against one of its own copies.
 
 ### Which restore is the right tool (#286 vs #287)
 
