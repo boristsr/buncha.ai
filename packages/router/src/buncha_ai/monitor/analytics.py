@@ -1318,6 +1318,14 @@ def _derived(
     (first token → last token). Rates are only produced when their inputs exist, so a
     stream that omits usage simply leaves the token-based rates as ``None``.
 
+    A non-streamed attempt has no first token for the router to time, and the ledger writes its
+    ``ttft_ms`` as its ``latency_ms``: this function therefore reports the whole request as
+    ``prefill_ms`` and no ``decode_ms`` at all (#436). That figure is a floor on the rate, not a
+    throughput measurement — its denominator contains the reply — which is why ``speed_report`` counts
+    those samples apart (`prefill_streamed_samples`) instead of letting a mixed rate read as one kind of
+    number. Whether such a sample may enter the rate at all is the ruling #436 opened, not this function's
+    choice.
+
     The prefill rate is measured on ``_uncached_prompt`` (#486), not on the reported prompt, so
     a request whose prompt was mostly cache reads as the short computation it was.
     """
@@ -2509,8 +2517,12 @@ _SPEED_COLS = (
     # what lets this reader test *served* the same way the SQL readers do. A status-0 attempt has a
     # `latency_ms` and no answer in it, and a rate built from those rows measures the router's patience.
     RequestLog.error_class,
+    # #436: and the same again for what the prefill denominator actually is. A streamed attempt has a
+    # first token the router timed; a non-streamed one has no such boundary at all (its `ttft_ms` is its
+    # `latency_ms`), so the two kinds of sample are only comparable if a surface can tell them apart.
+    RequestLog.streamed,
 )
-_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL, _SP_CACHED, _SP_ERRCLS = range(7)
+_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL, _SP_CACHED, _SP_ERRCLS, _SP_STREAMED = range(8)
 
 
 def _speed_metrics(
@@ -2537,11 +2549,22 @@ def _speed_metrics(
     there means the engine reports none — LM Studio reports none at all, #437 — so the rate is the
     whole prompt over TTFT, the pre-#486 figure, and the page has to say so rather than quietly
     mixing two kinds of number.
+
+    #436 adds the third thing this rate depends on, and it is a denominator fact: `prefill_streamed_samples`
+    is how many requests **in the rate** arrived on a streaming request, i.e. had a first token the router
+    could time. The rest were answered in one piece, and on those the ledger's `ttft_ms` *is* its
+    `latency_ms` — the whole attempt, generation included — so their contribution is the prompt over a
+    window that contains the reply. `prefill_samples - prefill_streamed_samples` says how much of a rate
+    was measured on samples that had no first-token boundary at all. The rate itself is untouched: whether
+    such samples belong in it is a ruling (#436's open half, #620), and a count is the part that can ship
+    before the answer — the same shape #486 took, where `prefill_cached_reported` made a mixed basis
+    legible before anyone decided the mixed basis was wrong.
     """
     served = [r for r in rows if _is_served(r[_SP_ST], r[_SP_ERRCLS])]
     prefill_vals: list[float] = []
     prefill_measured = 0
     prefill_cached_reported = 0
+    prefill_streamed_samples = 0
     decode_vals: list[float] = []
     output_vals: list[float] = []
     for r in served:
@@ -2553,6 +2576,8 @@ def _speed_metrics(
             computed = _uncached_prompt(ptok, r[_SP_CACHED])
             if computed:
                 prefill_vals.append(computed / (ttft / 1000.0))
+                if r[_SP_STREAMED]:
+                    prefill_streamed_samples += 1
         if ctok and ctok >= min_text_tokens and lat is not None and ttft is not None and lat > ttft:
             decode_vals.append(ctok / ((lat - ttft) / 1000.0))
         if ctok and ctok >= min_text_tokens and lat and lat > 0:
@@ -2570,6 +2595,7 @@ def _speed_metrics(
         "output_samples": len(output_vals),
         "prefill_measured": prefill_measured,
         "prefill_cached_reported": prefill_cached_reported,
+        "prefill_streamed_samples": prefill_streamed_samples,
         "prefill_tps": rate(prefill_vals),
         "decode_tps": rate(decode_vals),
         "output_tps": rate(output_vals),

@@ -408,11 +408,11 @@ async def get_speed(
 
     Each rate is the mean of the per-request rates, gated on at least `min_samples` served requests
     that produced one, so a lone sample never ranks a model. Every group reports its own confidence
-    (`samples`, `prefill_samples`, `decode_samples`, `output_samples`, plus `prefill_measured` and
-    `prefill_cached_reported` for the prefill basis), and the payload reports the window's start
-    (`window_start`) and both gates, so a caller can tell "too little traffic" apart from "traffic
-    that generated nothing measurable". The three lists are ranked by sample count and cut at the top
-    50 groups.
+    (`samples`, `prefill_samples`, `decode_samples`, `output_samples`, plus `prefill_measured`,
+    `prefill_cached_reported` and `prefill_streamed_samples` for the prefill basis), and the payload
+    reports the window's start (`window_start`) and both gates, so a caller can tell "too little
+    traffic" apart from "traffic that generated nothing measurable". The three lists are ranked by
+    sample count and cut at the top 50 groups.
 
     `min_text_tokens` (#216) is the completion-token floor a request must clear to count towards the
     decode or output rate at all: a probe reply of one token measures scheduling, not generation.
@@ -422,7 +422,12 @@ async def get_speed(
     measured on the whole prompt, which `prefill_cached_reported = 0` makes visible. Decode
     additionally needs a real generation window (latency beyond time to first token), which only a
     streamed request that reports usage provides; a non-streamed request leaves the decode rate
-    unmeasured rather than reporting the whole request as generation time.
+    unmeasured rather than reporting the whole request as generation time. Prefill has no such guard
+    yet, and #436 is the open question about it: a non-streamed attempt has no first-token boundary, so
+    its `prefill_ms` **is** its `latency_ms` and its rate is the prompt over a window that contains the
+    reply. `prefill_streamed_samples` is how many samples in `prefill_samples` were timed to a first
+    token; the difference is how much of the rate was measured on attempts that had no such boundary, and
+    a rate where that difference is large is not comparable with one where it is zero.
 
     Per-model-on-server groups by the concrete model actually served (`model_resolved`), while
     `/routing/models` groups by the name the client asked for — a virtual profile appears there and

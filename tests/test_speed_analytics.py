@@ -14,6 +14,11 @@ a surface distinguish "not enough traffic yet" from "traffic that never generate
 The third rule is about the numerator of prefill (#486): a prompt the engine served mostly from its
 own prefix cache contained few tokens to compute, so the rate counts only the uncached part and says
 so when an engine reports no cached count at all.
+
+The fourth is about its denominator (#436): only a streaming request has a first token for the router
+to time, and a non-streamed ledger row carries `ttft_ms` equal to its `latency_ms`. The rate therefore
+averages two different windows, and `prefill_streamed_samples` is the count that makes the mixture
+visible. Which samples may enter the rate is still open; counting them is not.
 """
 from __future__ import annotations
 
@@ -444,3 +449,118 @@ def test_the_uncached_prompt_is_one_rule_for_every_prefill_figure():
     # decode and output keep their own denominators (#216), unaffected by the numerator's basis.
     assert derived(cached_tokens=9_500)["decode_tps"] == 526.3
     assert derived(cached_tokens=9_500)["output_tps"] == 416.7
+
+
+# --------------------------------------------------------------------------- prefill's denominator (#436)
+async def _seed_streamed() -> dict:
+    """One server, three models whose traffic differs only in how the answer came back.
+
+    Every row here has the same prompt and the same engine work; what differs is the window the ledger
+    was able to time. #436 measured this on the live fleet: 1,000 tokens arriving over a 28 ms first
+    token is a rate, and the same 1,000 tokens over a 1,200 ms one-piece answer is the prompt divided
+    by the whole request — generation included. The router writes both into `ttft_ms`, and the second
+    one is not a time to first token at all: the non-streamed completion handler sets
+    `ttft_ms = latency_ms`, because there was no first chunk to stamp.
+
+      * `streamed` — three requests answered as a stream: 250 ms to the first token, 1,200 ms total.
+        Prefill 4,000 tok/s, and all three samples had a first token.
+      * `one-piece` — the same prompt answered in one piece, 1,200 ms, with the ledger's own shape on
+        the row (`ttft_ms = latency_ms`). Prefill 833.3 tok/s **from the same machine**, and zero
+        samples had a first token. Its decode rate stays unmeasured by #216's `latency > ttft` guard;
+        its prefill rate has no such guard, which is the asymmetry #436 reports.
+      * `mixed` — one streamed sample and two one-piece ones, the shape a real window has: the reported
+        rate is the mean of three numbers that are not the same measurement.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    admin_name, admin_pass = f"streamed-admin-{suffix}", "streamedpass123"
+    names = {k: f"{k}-{suffix}" for k in ("streamed", "one-piece", "mixed")}
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=admin_name, password_hash=hash_password(admin_pass),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+        srv = Server(owner_id=admin.id, name=f"streamed-{suffix}", connect_mode=ConnectMode.direct,
+                     engine_url=DEAD_ENGINE, share_scope=ShareScope.owner)
+        s.add(srv)
+        await s.commit()
+        await s.refresh(srv)
+        s.add_all([ServerModel(server_id=srv.id, model_id=m, status=ModelStatus.ready)
+                   for m in names.values()])
+
+        def log(model, *, ttft, latency, streamed: bool):
+            return RequestLog(
+                user_id=admin.id, server_id=srv.id, model_requested=model, model_resolved=model,
+                status=200, prompt_tokens=1_000, completion_tokens=500, cached_tokens=0,
+                ttft_ms=ttft, latency_ms=latency, streamed=streamed,
+            )
+
+        for _ in range(3):
+            s.add(log(names["streamed"], ttft=250, latency=1_200, streamed=True))
+            s.add(log(names["one-piece"], ttft=1_200, latency=1_200, streamed=False))
+        s.add(log(names["mixed"], ttft=250, latency=1_200, streamed=True))
+        for _ in range(2):
+            s.add(log(names["mixed"], ttft=1_200, latency=1_200, streamed=False))
+        await s.commit()
+        sid = srv.id
+    return {"admin_name": admin_name, "admin_pass": admin_pass, "server_id": sid, **names}
+
+
+def _streamed_models() -> dict:
+    return {m["model"]: m for m in _report()["models"]}
+
+
+def test_a_one_piece_answer_measures_prefill_over_the_whole_request():
+    """The row a non-streamed completion writes: `ttft_ms` is `latency_ms`, so prefill gets no window."""
+    seed = asyncio.run(_seed_streamed())
+    models = _streamed_models()
+
+    streamed = models[seed["streamed"]]
+    assert streamed["prefill_tps"] == 4000.0 and streamed["prefill_streamed_samples"] == 3
+
+    one_piece = models[seed["one-piece"]]
+    assert one_piece["prefill_tps"] == 833.3, "1,000 tokens over the 1,200 ms the whole request took"
+    assert one_piece["prefill_samples"] == 3 and one_piece["prefill_streamed_samples"] == 0, (
+        "three samples in the rate, none of them timed to a first token"
+    )
+    # Decode is refused on these rows and prefill is not: the asymmetry, stated as numbers.
+    assert one_piece["decode_samples"] == 0 and one_piece["decode_tps"] is None
+    assert one_piece["output_tps"] == 416.7, "the one rate a one-piece request can honestly carry"
+
+    # `_derived` is where the figure is built, so the same shape is visible on one row.
+    row = analytics._derived(latency_ms=1_200, ttft_ms=1_200, queue_wait_ms=0,
+                             prompt_tokens=1_000, completion_tokens=500, cached_tokens=0)
+    assert row["prefill_ms"] == 1_200 and row["decode_ms"] is None
+    assert row["prefill_tps"] == 833.3
+
+
+def test_a_mixed_prefill_rate_says_how_much_of_it_had_a_first_token():
+    """A window with both kinds of sample must not read as one measurement averaged cleanly."""
+    seed = asyncio.run(_seed_streamed())
+    entry = _streamed_models()[seed["mixed"]]
+
+    assert entry["prefill_samples"] == 3 and entry["prefill_streamed_samples"] == 1
+    assert entry["prefill_tps"] == 1888.9, "mean of 4,000 / 833.3 / 833.3 — two denominators, one number"
+    assert entry["prefill_samples"] - entry["prefill_streamed_samples"] == 2, (
+        "the reader's measurement of how much of this rate was not a prefill window"
+    )
+
+
+def test_the_streamed_split_rides_every_speed_surface():
+    """Agents read the speed payload; a field the API hides is a field no caller can act on."""
+    seed = asyncio.run(_seed_streamed())
+    with TestClient(app) as c:
+        _login(c, seed["admin_name"], seed["admin_pass"])
+        body = c.get("/admin/api/v1/analytics/speed?window=24h").json()
+        for group in ("models", "servers", "server_models"):
+            for entry in body[group]:
+                assert "prefill_streamed_samples" in entry, (group, entry)
+                assert entry["prefill_streamed_samples"] <= entry["prefill_samples"]
+        by_model = {m["model"]: m for m in body["models"]}
+        assert by_model[seed["one-piece"]]["prefill_streamed_samples"] == 0
+        assert by_model[seed["streamed"]]["prefill_streamed_samples"] == 3
+        # The same rate, reported per server, carries the same basis.
+        server = next(s for s in body["servers"] if s["server_id"] == seed["server_id"])
+        assert server["prefill_streamed_samples"] == 4, "three streamed rows and one mixed streamed row"

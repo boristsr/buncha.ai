@@ -2216,7 +2216,14 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (a request whose whole prompt was cached has no prefill to measure — its first byte is a cache
   lookup). `prefill_measured` counts those requests and `prefill_cached_reported` how many of them
   carried a cached count at all; `0` there means the engine reports none, so the rate fell back to
-  the whole prompt and is not comparable with a machine that does report them. Both gates are echoed
+  the whole prompt and is not comparable with a machine that does report them. The denominator has a
+  split of its own (#436): a non-streamed attempt has no first token the router could time, and its
+  ledger row carries `ttft_ms` equal to `latency_ms`, so its `prefill_ms` is the **whole request** and
+  its rate is the prompt over a window that contains the reply. `prefill_streamed_samples` is how many
+  of `prefill_samples` were timed to a first token, and `prefill_samples - prefill_streamed_samples` is
+  how much of the rate came from samples with no first-token boundary at all — read it before comparing
+  two machines' `prefill_tps`. Whether those samples belong in the rate at all is the ruling #436
+  opened, so the rate itself is unchanged by this field. Both gates are echoed
   in the response (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart
   from "traffic that generated nothing measurable".
 - `GET /analytics/dashboard?minutes=60` — the composite payload the live dashboard page polls every
