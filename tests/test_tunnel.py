@@ -1342,3 +1342,98 @@ async def test_a_head_that_never_arrives_is_recorded_without_blaming_the_machine
             await asyncio.wait_for(router_task, timeout=5)
         except (TimeoutError, asyncio.CancelledError, Exception):
             pass
+
+
+# --------------------------------------------------------------------------- the same wait, on a realtime turn (#615)
+async def test_a_realtime_turn_that_waited_out_charges_nothing_to_the_machine() -> None:
+    """#432's ruling reaches the realtime walk of the same candidates, on a tunnel.
+
+    #432 landed in the HTTP dispatch arm, and a realtime turn walks the same candidates over the same
+    transport — `build_client` on a tunnel server is `TunnelTransport`, so its head expires the same way
+    and raises the same named type. Before this ticket the arm treated every transport failure as one
+    fact: the turn was recorded `transport_error` with the machine charged — into its error rate, its
+    routing score and the fault columns — and the socket received an interpolated 502 naming an internal
+    server id, the leak #432 closed on the HTTP surface and #206 ruled out in general.
+
+    A realtime turn always streams, so the window can mean one thing here: the engine took the turn and
+    sent nothing. That is the streamed wording, and it is the only one this surface can honestly use. The
+    session is asserted to survive both refusals, because a turn that fails before its first delta ends
+    with an `error` event and the socket goes on serving turns — a refusal that closed the session would
+    be an outage the router invented.
+    """
+    settings = get_settings()
+    original = settings.tunnel_head_timeout_s
+    settings.tunnel_head_timeout_s = 0.5
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, key = await _tunnel_row("tunnel-rt-patience", max_concurrent=1)
+    model = f"rt-patience-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    agent.mode = "hold"
+    agent.start()
+
+    async def _turn(ws) -> list[dict]:
+        await ws.send(json.dumps({"type": "response.create", "input": "hi"}))
+        events: list[dict] = []
+        async with asyncio.timeout(20):
+            while True:
+                ev = json.loads(await ws.recv())
+                events.append(ev)
+                if ev.get("type") == "error":
+                    return events
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        async with connect(
+            f"ws://127.0.0.1:{router_port}/v1/realtime?model={model}",
+            additional_headers={"Authorization": f"Bearer {key}"}, close_timeout=3,
+        ) as ws:
+            hello = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+            assert hello["type"] == "session.created", hello
+
+            for turn in (1, 2):
+                events = await _turn(ws)
+                err = events[-1]["error"]
+                assert (err["type"], err["code"]) == ("server_error", UPSTREAM_TIMEOUT), err
+                assert "0.5 seconds" in err["message"], err["message"]
+                # The head of a streamed request rides with its first token, so silence here is not a
+                # slow composer: it is an engine that accepted the turn and produced nothing — and it is
+                # never the "retry as a streamed request" remedy the non-streamed refusal offers.
+                assert "sent any data" in err["message"], err["message"]
+                assert "streamed request" not in err["message"], err["message"]
+                assert f"server {server_id}" not in err["message"], (
+                    f"the turn's refusal still names a machine the client cannot see: {err['message']}")
+                assert not [e for e in events if e.get("type") == "response.created"], (
+                    f"turn {turn} announced a response no engine began: {events}")
+
+        # Two turns, both ended by the router's own window, each written with its own class on the
+        # machine it was asked of — and neither one a fault of that machine.
+        rows = await _rows(model)
+        assert [(r.status, r.error_class, r.server_id) for r in rows] == [
+            (0, UPSTREAM_TIMEOUT, server_id), (0, UPSTREAM_TIMEOUT, server_id)], rows
+        assert all(r.latency_ms is not None and r.latency_ms >= 400 for r in rows), \
+            [r.latency_ms for r in rows]
+        runtime = metrics_registry.peek(server_id)
+        counts = runtime.window_counts() if runtime is not None else (0, 0)
+        assert counts[1] == 0, f"the wait was charged to the machine: window_counts()={counts}"
+        assert runtime is None or runtime.error_rate_1h() == 0.0, runtime.error_rate_1h()
+        assert registry.is_online(server_id), "a turn that waited out took its tunnel down"
+
+        for _ in range(40):
+            if await _active(server_id) == 0:
+                break
+            await asyncio.sleep(0.05)
+        assert await _active(server_id) == 0, "the refused turns kept the only slot"
+        assert len(agent.holds) == 2, agent.holds
+        assert all(rid in agent.cancels for rid in agent.holds), (
+            f"the router left both held turns generating for nobody: {agent.cancels}")
+    finally:
+        settings.tunnel_head_timeout_s = original
+        if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass

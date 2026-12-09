@@ -3852,7 +3852,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # that a slow answer says nothing about a machine has to be kept as well as in routing.
             # A dead tunnel is not in here: the registry's keepalive reports that one, so what this
             # arm sees is an engine that was asked and had not answered yet. The realtime walk of the
-            # same candidates still charges this fact to the machine, which is #615's.
+            # same candidates reads it the same way (#615).
             waited = isinstance(exc, TunnelHeadTimeout)
             _record_failure(
                 ctx, ch, resolved, 0, UPSTREAM_TIMEOUT if waited else "transport_error", start,

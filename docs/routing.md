@@ -991,7 +991,13 @@ superseded on 2026-11-18 (comment 13440), because the warm-up belongs to the mac
 
 **The socket door is different, and not by accident.** A realtime client vanishing mid-turn aborts the
 upstream and logs the turn as a **completed stream** — there is no `499 client_cancelled` row on that
-path, and #322's polling does not run there.
+path, and #322's polling does not run there. What that door does share with the HTTP one is every fact
+about the engine in front of its first delta (#615): a turn is dispatched through the same candidate walk
+and the same transport, so a `tunnel_head_timeout_s` expiry writes `upstream_timeout` with
+`count_error=False` there too, and the socket gets `error` with the streamed wording — the engine took the
+turn and sent nothing. A realtime turn is always a streamed turn, so that is the only wording that door
+can honestly use, and the generic 502 it used to relay is gone: it interpolated the transport failure,
+which on a tunnel names a server id the client has no business seeing (#206).
 
 ## 9. Prioritisation
 

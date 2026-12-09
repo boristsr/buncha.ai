@@ -658,9 +658,9 @@ ROUTER_OWNED_CLASSES = frozenset({PREWARM_LOAD})
 # all watch the machine itself and are charged as faults. What this class takes out of the fleet's
 # error column is the wait, which the machine never caused. It sits beside #234's lesson — ruling a
 # row "not the machine's fault" in routing and leaving it in the ledger's fault aggregates is what
-# #234 was filed about, so the exclusion ships with the class. Two paths are outside this set today,
-# each its own ticket: a direct-mode read timeout is the same wait measured on a server the router
-# dials itself (#613), and the realtime walk of the same candidates is #615.
+# #234 was filed about, so the exclusion ships with the class. One path is still outside this set on
+# purpose: a direct-mode read timeout is the same wait measured on a server the router dials itself,
+# and which fact that is has no ruling yet (#613).
 UPSTREAM_TIMEOUT = "upstream_timeout"
 ENGINE_PATIENCE_CLASSES = frozenset({UPSTREAM_TIMEOUT})
 

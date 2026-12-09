@@ -67,10 +67,11 @@ from ..config import get_settings
 from ..db import get_session_factory
 from ..engine_keys import EngineKeyUnreadable, misconfigured_error
 from ..logging_config import get_logger
-from ..models import KeyPriority
+from ..models import UPSTREAM_TIMEOUT, KeyPriority
 from ..net import client_ip, ip_in_allowlist
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import acquire_slot
+from ..tunnel.transport import TunnelHeadTimeout
 from .admission import GAP_MEMORY, AdmissionTrace
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import resolve_candidates_full
@@ -92,6 +93,7 @@ from .router import (
     _extract_cached_tokens,
     _make_completion,
     _order_choices,
+    _patience_refusal,
     _record_failure,
     _record_refusal,
     _record_rejection,
@@ -815,7 +817,18 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                     "error": {"code": "stream_error"},
                 })
                 return True
-            _record_failure(ctx, ch, resolved, 0, "transport_error", start)
+            # #432's ruling, applied to this walk of the same candidates (#615): the two facts this
+            # arm can see are not both about the machine. A `TunnelHeadTimeout` is the router's own
+            # window expiring on an engine that took the turn and had not begun its answer — recorded
+            # with its own class and `count_error=False`, the route `cold_model` and the route-gap row
+            # already take, so it charges neither the server's error rate and routing score nor the
+            # fault columns. A link failure is still `transport_error` with the machine charged. Only
+            # the wait *before* the first delta is in here: a stall after it is the `stream_error` arm
+            # above, and whether that belongs in the same class is #613's open question.
+            waited = isinstance(exc, TunnelHeadTimeout)
+            _record_failure(ctx, ch, resolved, 0,
+                            UPSTREAM_TIMEOUT if waited else "transport_error", start,
+                            count_error=not waited)
             slot.release()
             last_error = exc
             continue
@@ -850,6 +863,15 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         # Nothing reached an engine and the only fault was #247's: name the server and say what
         # to fix, instead of reporting a transport failure that never happened.
         await _send_error(session, misconfigured_error(unreadable_servers))
+        return True
+    if isinstance(last_error, TunnelHeadTimeout):
+        # #432's caller-facing answer, on this surface as well (#615). The line below interpolates the
+        # transport exception, and on a tunnel that exception reads "tunnel head timeout for server 12"
+        # — an internal id a client has no business seeing, which is #206's reason for withholding what
+        # a shared machine's failures look like and why the HTTP walk stopped quoting it. A realtime
+        # turn always streams, so the wording it gets is the streamed one: the engine took the turn and
+        # sent nothing.
+        await _send_error(session, _patience_refusal(True, last_error.head_timeout_s))
         return True
     await _send_error(session, OpenAIAPIError(
         502, f"Upstream request failed: {last_error}", "upstream_error", code="upstream_error"))
