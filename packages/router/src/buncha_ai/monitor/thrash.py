@@ -299,6 +299,13 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
     thrash. Turn counts are per conversation, so a single-turn blast contributes nothing — that is
     the absence of evidence, not evidence of calm.
 
+    A conversation that comes back after an interruption at the *same* chain size is the case the growth
+    test cannot see: a client that trims history as it appends keeps its chain the same length turn after
+    turn, and re-pays for a prefix exactly as large as the one it left. It is priced here (its TTFT enters
+    the rebuild rate) and it is not a rebuilt turn under `chars > previous`, so both populations are
+    published — `interrupted_turns` beside `rebuilt_turns` (#437) — rather than leaving a reader to infer
+    one from the other. Which population decides the regime is #621's ruling, not this module's.
+
     The TTFT-per-kchar split is printed as a *supporting* number, never as a trigger (the maintainer's
     ordering): if a rebuilt prefix really costs more per character than a continued one, the two
     medians diverge and the reader can see the rebuild was a cold prefill. Growth alone decides.
@@ -309,6 +316,14 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
     grown = 0           # of those, the ones whose chain got longer at residency size
     rebuilt = 0         # of those, grown *and* interrupted: the bigger prefix was paid for again
     rebuilt_chars = 0
+    # #437: the two populations the block prints prices are not the two it counts. Every residency-sized
+    # return after an interruption enters the TTFT rate; only a *grown* one is a rebuilt turn. On the live
+    # `box-anon` read every such return came back at the same chain size, so the printed ratio was ~1,700x
+    # beside `rebuilt_turns: 0`. Publishing both counts is what lets a reader see that the price is measuring
+    # the cost of re-entering a conversation, not of re-running a bigger prefix. Which population the
+    # regime gate should price is #621's ruling.
+    interrupted_turns = 0     # residency-sized continuations that had an interrupter, grown or not
+    interrupted_same_size = 0  # of those, the ones that came back at the size they left
     rebuild_per_kchar: list[float] = []
     continue_per_kchar: list[float] = []
     for r in rows:
@@ -324,6 +339,10 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
             continuations += 1
             # Residency-sized only: `previous` is what the prefix already cost, so a chain under the
             # floor cannot be the devastating-size traffic §3 reserves protection windows for.
+            if chars >= _PREFIX_MIN_CHARS and interrupted:
+                interrupted_turns += 1
+                if chars == previous:
+                    interrupted_same_size += 1
             if chars > previous and chars >= _PREFIX_MIN_CHARS:
                 grown += 1
                 if interrupted:
@@ -347,6 +366,13 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
         # re-ran without ever telling us it did.
         "rebuilt_chars": rebuilt_chars,
         "growth_share": round(grown / continuations, 3) if continuations else None,
+        # The population the TTFT rate below is drawn from, published beside the count the regime gate
+        # tests (`rebuilt_turns`): a residency-sized return after an interruption is priced whether or
+        # not its chain grew, and `interrupted_same_size_turns` is the part of it a growth test can never
+        # see -- a client that re-sends the same prompt after being interrupted re-paid for its prefix at
+        # the size it already had. #210's gate stays as it is: growth alone decides, these are counts.
+        "interrupted_turns": interrupted_turns,
+        "interrupted_same_size_turns": interrupted_same_size,
         # Supporting numbers only: what a residency-sized turn cost per 1k characters when something
         # had interrupted it, against one that had not. NULL on either side means no rows of that
         # shape, which is not a rate of zero.

@@ -234,7 +234,10 @@ def render_text(report: dict) -> str:
                     f" ({_fmt(pg['growth_share'])} of continuations),"
                     f" {_fmt(pg['rebuilt_turns'])} rebuilt"
                     f" (+{pg['rebuilt_chars']} chars of prefix re-run)"
-                    f" | TTFT per kchar on rebuilt {_fmt(pg['rebuild_ttft_ms_per_kchar'], ' ms')}"
+                    f" | {_fmt(pg['interrupted_turns'])} residency-sized returns after an interruption"
+                    f" ({_fmt(pg['interrupted_same_size_turns'])} at the size they left)"
+                    f" | TTFT per kchar on interrupted returns"
+                    f" {_fmt(pg['rebuild_ttft_ms_per_kchar'], ' ms')}"
                     f" vs continued {_fmt(pg['continue_ttft_ms_per_kchar'], ' ms')}"
                     f" = {_fmt(pg['rebuild_over_continue'], 'x')}{decided}"
                 )

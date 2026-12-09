@@ -456,7 +456,11 @@ async def get_thrash(
     it — `cached-ratio`, the engine's own reported cached counts per prompt-size band, or
     `prefix-growth`, derived from the router's conversation telemetry on doors where the engine
     reports no cache field (`prefix_growth` carries those numbers, with TTFT per kilochars as a
-    supporting figure that never decides the verdict). The cached ratio wins wherever it has rows to
+    supporting figure that never decides the verdict — and the population that figure is drawn from is
+    published beside it as `interrupted_turns` / `interrupted_same_size_turns`, because it is not the
+    same set as `rebuilt_turns`, the count the gate tests: a residency-sized return that comes back at
+    the chain size it left is priced and not counted (#437; which population should decide it is #621's
+    ruling)). The cached ratio wins wherever it has rows to
     read, so a server reporting reuse is never overruled by the router's inference. Reporting an empty
     evidence set as `not-seen` would read as a healthy cache, so the states stay distinct here as in
     the CLI. `engine_type` on each entry is the fingerprinted family, printed as a label: the verdict

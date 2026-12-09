@@ -455,11 +455,14 @@ def test_a_blind_server_is_decided_by_prefix_growth_where_the_engine_says_nothin
     # grew at residency size — short's two chains are below the floor, so they count as continuations
     # only; three of those four arrived after something else had run, so their prefix was re-run, each
     # by 1k canonical characters. The TTFT pair is the supporting number: an interrupted turn of a
-    # residency-sized chain cost ~112 ms per kchar, an uninterrupted one ~5.
+    # residency-sized chain cost ~112 ms per kchar, an uninterrupted one ~5. Here every interrupted
+    # residency-sized return also grew, so `interrupted_turns` and `rebuilt_turns` agree -- the two
+    # populations only part company when a return comes back at the size it left (#437).
     pg = blind["prefix_growth"]
     assert pg == {
         "continuations": 6, "grown_turns": 4, "rebuilt_turns": 3, "rebuilt_chars": 3_000,
-        "growth_share": 0.667, "rebuild_ttft_ms_per_kchar": 112.5,
+        "growth_share": 0.667, "interrupted_turns": 3, "interrupted_same_size_turns": 0,
+        "rebuild_ttft_ms_per_kchar": 112.5,
         "continue_ttft_ms_per_kchar": 4.9, "rebuild_over_continue": 22.96,
     }
     # The economics are untouched by the evidence path: 4700 + 4600 + 10 + 4750 ms of re-prefill.
@@ -469,7 +472,8 @@ def test_a_blind_server_is_decided_by_prefix_growth_where_the_engine_says_nothin
     assert "[lmstudio]" in text, "the engine family is printed as a label, not a grouping"
     assert "thrash regime: seen | evidence: router-derived prefix growth" in text
     assert "3 rebuilt (+3000 chars of prefix re-run)" in text
-    assert "TTFT per kchar on rebuilt 112.5 ms vs continued 4.9 ms = 22.96x" in text
+    assert ("3 residency-sized returns after an interruption (0 at the size they left)" in text)
+    assert "TTFT per kchar on interrupted returns 112.5 ms vs continued 4.9 ms = 22.96x" in text
     assert "this decided the regime" in text
 
 
@@ -487,6 +491,7 @@ def test_a_blind_server_whose_prefix_kept_holding_is_not_seen():
     pg = calm["prefix_growth"]
     assert pg["continuations"] == 6 and pg["grown_turns"] == 6 and pg["rebuilt_turns"] == 0
     assert pg["rebuilt_chars"] == 0
+    assert pg["interrupted_turns"] == 0 and pg["interrupted_same_size_turns"] == 0
     # No interrupted residency-sized turn exists, so there is no rebuild rate to print. NULL is not a
     # rate of zero (#66), and the CLI prints it as an em dash.
     assert pg["rebuild_ttft_ms_per_kchar"] is None and pg["rebuild_over_continue"] is None
@@ -495,7 +500,69 @@ def test_a_blind_server_whose_prefix_kept_holding_is_not_seen():
 
     text = cli.render_text(report)
     assert "thrash regime: not-seen | evidence: router-derived prefix growth" in text
-    assert "TTFT per kchar on rebuilt — vs continued 5.6 ms" in text
+    assert "TTFT per kchar on interrupted returns — vs continued 5.6 ms" in text
+
+
+async def _seed_same_size() -> dict:
+    """The live `box-anon` shape (#437): a blind engine, and interrupted returns that re-send the same
+    chain instead of a longer one.
+
+    `fixed` is a 55,000-character chain whose client keeps a sliding window, so every turn arrives at the
+    size the previous one left. Between its turns runs `short`, which is what interrupts it. A client that
+    trims as it appends is ordinary traffic -- but this block's rebuild count asks whether the chain
+    *grew*, so it reads zero rebuilds here while the same rows price an interrupted return at ~100x what
+    an uninterrupted one costs. Both populations are published so the disagreement is visible; which one
+    the regime gate should price is the ruling #437 split out, not this test's to make.
+    """
+    return await _seed_engine("resend", "lmstudio", [
+        ("fixed", 1, 55_000, 55_000, None, 22_000, 6_000),
+        ("short", 1, 500, 500, None, 300, 900),
+        ("fixed", 2, 55_000, 55_000, None, 21_000, 6_000),   # back, same size
+        ("short", 2, 600, 600, None, 110, 950),
+        ("fixed", 3, 55_000, 55_000, None, 20_500, 5_900),   # back, same size again
+        ("fixed", 4, 56_000, 56_000, None, 210, 1_300),      # uninterrupted, grew
+        ("fixed", 5, 57_000, 57_000, None, 220, 1_350),
+    ])
+
+
+def test_a_return_at_the_size_it_left_is_priced_and_counted_as_what_it_is():
+    """#437: on a box the cached-ratio instrument cannot read, prefix growth is the only evidence -- and
+    its price and its count described different populations.
+
+    The live witness is `box-anon` in the 7 days to 2026-12-09: every band empty (no row on that server
+    reports a cached count), regime decided by prefix growth, `rebuilt_turns: 0`, and beside it
+    `rebuild_ttft_ms_per_kchar: 2926.8` against `continue_ttft_ms_per_kchar: 1.7` -- a 1,721x price printed
+    on a server whose own count says no prefix was ever rebuilt. The rows behind that are the same-size
+    returns this test seeds: interrupted, residency-sized, and never growing, so the growth test cannot
+    see them.
+    """
+    seed = asyncio.run(_seed_same_size())
+    report = _report(server_ids=[seed["server_id"]])
+    srv = _server(report, seed["server_id"])
+    pg = srv["prefix_growth"]
+
+    # The count the gate tests, and the population the price is drawn from, are different sets.
+    assert pg["rebuilt_turns"] == 0 and pg["rebuilt_chars"] == 0
+    assert pg["interrupted_turns"] == 2 and pg["interrupted_same_size_turns"] == 2
+    assert pg["continuations"] == 5 and pg["grown_turns"] == 2 and pg["growth_share"] == 0.4
+
+    # The price is real and it is not a re-prefill of a bigger prefix: it is what re-entering this
+    # conversation cost (2,926.8 ms/kchar live on a single-model box, i.e. a model load).
+    assert pg["rebuild_ttft_ms_per_kchar"] == 377.3
+    assert pg["continue_ttft_ms_per_kchar"] == 3.8
+    assert pg["rebuild_over_continue"] == 99.29
+
+    # And the verdict is still what the growth test says, unchanged by this commit: nothing grew after an
+    # interruption, so §3's collapse signature is not evidenced.
+    assert all(b["rows"] == 0 for b in srv["size_bands"]), "no row on this server reports a cached count"
+    assert srv["thrash_regime"] == REGIME_NOT_SEEN
+    assert srv["thrash_regime_evidence"] == EVIDENCE_PREFIX
+
+    # The CLI now names the population the rate prices, so the two numbers cannot be read as the same set.
+    text = cli.render_text(report)
+    assert "0 rebuilt (+0 chars of prefix re-run)" in text
+    assert "2 residency-sized returns after an interruption (2 at the size they left)" in text
+    assert "TTFT per kchar on interrupted returns 377.3 ms vs continued 3.8 ms = 99.29x" in text
 
 
 def test_the_engine_reported_cached_ratio_outranks_prefix_growth():
