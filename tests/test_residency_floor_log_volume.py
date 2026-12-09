@@ -41,9 +41,8 @@ import contextlib
 import pathlib
 import re
 
-from structlog.testing import capture_logs
-
 from buncha_ai.config import get_settings
+from buncha_ai.routing import residency
 from buncha_ai.routing.conversation import ConvIdentity
 from buncha_ai.routing.residency import (
     HOLD_BOUND_CAP,
@@ -104,6 +103,65 @@ def _floor_lines(logs, level: str) -> list[dict]:
             and e.get("log_level") == level]
 
 
+class _Recorder:
+    """The residency module's logger, replaced for one test's window, writing to a list.
+
+    This is deliberately not `structlog.testing.capture_logs`. Two separate parts of the real config
+    make a capture window lie in a full-suite run, which is the defect #631 was filed for: the file
+    passed alone and failed three tests after `tests/test_residency_enforcement.py`, reporting
+    `_floor_lines([], "info")` under an assertion that blamed a *repeat* — so a silent capture read as
+    the loudest possible failure.
+
+    * **The bound logger does not look at the new processors.** `configure_logging()` sets
+      `cache_logger_on_first_use=True`, so `routing/residency.py`'s module-level logger binds its
+      processor chain on its first use. Once any test has booted the app, that happened thousands of
+      tests earlier. `capture_logs()` swaps the processor list; the cached logger never consults it.
+      The lines keep printing — the #631 report's captured stdout has a `conv_residency_slice_floor`
+      line sitting right next to the empty capture. `test_residency_profile_rehome.py`,
+      `test_engine_key_failures.py` and `test_deletion_vault.py` read the captured descriptor against
+      the same root cause. This file cannot do that: a descriptor read only shows what the process's
+      own log level admitted, and half of what is asserted here is DEBUG.
+    * **The level filter runs before any processor.** `capture_logs()` replaces the processors and
+      leaves `wrapper_class` alone — and that wrapper is the filter, `make_filtering_bound_logger` at
+      the configured level. A `log.debug(...)` is discarded before a capture processor could see it,
+      so the window's DEBUG population depends on which test booted the app first and at what level.
+      The 11 repeats counted below are DEBUG by design (#618).
+
+    Recording the calls the module actually makes answers both, because it observes the level the
+    reporter *chose*, which is the thing under test here, rather than the level a deployment permits
+    to be printed. The real chain's behaviour — JSON rendering, redaction, the operator's level — is
+    not this file's claim, and `test_only_the_reporter_emits_the_floor_event` below already pins that
+    the reporter has exactly two call sites, at `info` and `debug`. Restoring the original logger on
+    the way out means a test that fails mid-window cannot leave the router logging into a closed list.
+    """
+
+    entries: list[dict]
+
+    def __init__(self) -> None:
+        self.entries = []
+
+    def _record(self, level: str, event: str, **fields) -> None:
+        self.entries.append({"event": event, "log_level": level, **fields})
+
+    def info(self, event: str, **fields) -> None:
+        self._record("info", event, **fields)
+
+    def debug(self, event: str, **fields) -> None:
+        self._record("debug", event, **fields)
+
+
+@contextlib.contextmanager
+def _captured_floor_logs():
+    """Run the block with `routing/residency.py` logging into a list instead of the process."""
+    recorder = _Recorder()
+    previous = residency.log
+    residency.log = recorder
+    try:
+        yield recorder.entries
+    finally:
+        residency.log = previous
+
+
 # --------------------------------------------------------------------------- the volume
 def test_twelve_re_asks_of_one_floor_decision_write_one_info_line():
     """The claim in its plainest form: 12 asks, 1 INFO line, 11 debug lines, one decision.
@@ -113,18 +171,26 @@ def test_twelve_re_asks_of_one_floor_decision_write_one_info_line():
     has not reached 3 replies, nothing measured bounds the wait so its own ceiling does — so eleven
     of them are the countdown #618 is about.
     """
-    with _planner(), capture_logs() as logs:
+    with _planner(), _captured_floor_logs() as logs:
         residency_planner.note_dispatch(1, "m", _conv("owner"), now=1_000.0)
         for step in range(12):
             residency_planner.hold_before_dispatch(
                 1, "m", _conv("stranger"), context_length=128_000, now=1_001.5 + step * 0.25)
 
-        assert len(_floor_lines(logs, "info")) == 1, (
-            "the floor decision was reported more than once: the countdown is back in the INFO log")
-        assert len(_floor_lines(logs, "debug")) == 11
+        # The counts are spelled into the message on purpose. This is the assertion that misled the
+        # first reading of #631: with an empty capture it read as "the floor is spamming INFO again",
+        # which is the opposite of what had happened, and the real fault only showed up in the
+        # `where` clause three lines below the failure.
+        info, debug = _floor_lines(logs, "info"), _floor_lines(logs, "debug")
+        assert len(info) == 1, (
+            f"{len(info)} INFO floor line(s) for one decision; exactly one is owed, and 0 means the "
+            "reporter stopped reporting the decision at all")
+        assert len(debug) == 11, (
+            f"{len(debug)} DEBUG line(s) for the eleven repeats; 0 means the repeats stopped being "
+            "logged rather than being demoted, which is #618's other failure mode")
         # The countdown is not deleted, only demoted: verbose logging still answers "how long is this
         # caller being told to wait, right now?".
-        last = _floor_lines(logs, "debug")[-1]
+        last = debug[-1]
         assert last["conv_id"] == "owner"
         assert last["bound_by"] == SLICE_BOUND_CLOCK
         assert last["wait_bound"] == HOLD_BOUND_CAP
@@ -161,7 +227,7 @@ def test_a_wait_bounded_by_something_else_is_reported_again():
     the remaining grace. That is a different fact about the machine, and a reader tracing one held
     caller has to be able to see the moment it changed.
     """
-    with _planner(), capture_logs() as logs:
+    with _planner(), _captured_floor_logs() as logs:
         residency_planner.note_dispatch(1, "m", _conv("owner"), now=1_000.0)
         residency_planner.hold_before_dispatch(
             1, "m", _conv("stranger"), context_length=128_000, now=1_001.5)
@@ -181,7 +247,7 @@ def test_a_new_run_reports_its_floor_again():
     ever appearing in the log, which is worse than the spam it removed: the floor would be invisible
     on every pair but the first.
     """
-    with _planner(), capture_logs() as logs:
+    with _planner(), _captured_floor_logs() as logs:
         residency_planner.note_dispatch(1, "m", _conv("owner"), now=1_000.0)
         for step in range(3):
             residency_planner.hold_before_dispatch(
