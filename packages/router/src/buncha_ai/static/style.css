@@ -118,6 +118,30 @@ body {
   color: var(--fg);
   line-height: 1.5;
 }
+/* #484: what a Chinese page draws its Han with, and why the chain has to be named.
+
+   Allo draws 716 codepoints and not one of them is CJK — measured from the vendored WOFF2, 0 of 20,992
+   Han ideographs, 0 of 64 CJK punctuation, 0 of 240 half/full-width forms. So `<html lang="zh-Hans">`
+   with only the stack above would render its Han from `fontconfig`'s guess while its digits, model ids and
+   the copy-paste columns stayed in Allo: a two-font page by accident, with whatever the OS happened to
+   reach for doing the punctuation and the colon too.
+
+   Allo stays first on purpose — the point is not to replace the chosen typeface, only to stop it being
+   asked for glyphs it does not have. The named gothics are per OS (PingFang SC on macOS/iOS, Microsoft
+   YaHei on Windows, Noto / Source Han Sans on Linux and Android) and come *before* `system-ui`, because
+   `system-ui` resolves to the OS's UI face, which carries no Han on an English-language install and a
+   face of the OS's choosing on a Chinese one: naming the faces is what makes the same page look the same
+   to two operators. Nothing is vendored — #485 ruled the operator's system font, and shipping a CJK face
+   is a 10 MB decision of its own. */
+:lang(zh) body {
+  font-family: "Allo", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC",
+               "WenQuanYi Micro Hei", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+}
+/* Emphasis in Chinese is not a slant, and neither is a synthesised one. This sheet ships *drawn* obliques
+   for Latin for exactly that reason (#479); Han has no drawn oblique here, so `font-style: italic` on a
+   Chinese `<em>` — which is how this UI voices an explanation in the Models and Server blurbs — would
+   shear the glyph. Upright, and one step heavier instead. */
+:lang(zh) em { font-style: normal; font-weight: bolder; }
 /* Top bar + collapsible side drawer (burger menu) — mobile-first. */
 .topbar {
   display: flex; align-items: center; gap: 0.75rem;
