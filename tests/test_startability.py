@@ -823,3 +823,53 @@ def test_startability_is_a_leaf():
     imports = [line.strip() for line in body.splitlines() if _IMPORTS_ANYTHING.match(line)]
     assert imports, "the guard itself must not be vacuous"
     assert all(line.startswith(_ALLOWED_LEAF_IMPORTS) for line in imports), imports
+
+
+# --------------------------------------------------------------------------- the word keeps its meaning
+_SRC = ROUTING_DIR.parent
+
+_LOG_CALL = re.compile(r'log\.info\(\s*"(?P<event>pin_flip_shadow|shared_backlog_shadow)"'
+                       r'(?P<args>.*?)\)\n', re.S)
+_ALT_STARTABLE_COLUMN = re.compile(r"^\s*(\w*alt_startable):\s*([^=]+)=\s*None", re.M)
+
+
+def _shadow_log_args(path: pathlib.Path, event: str) -> str:
+    """The argument list of one shadow's log line, comments removed.
+
+    A guard that reads source has to read the *code*, or an explanatory comment about the very thing it
+    forbids trips it.
+    """
+    for match in _LOG_CALL.finditer(path.read_text(encoding="utf-8")):
+        if match.group("event") != event:
+            continue
+        args = match.group("args")
+        return "\n".join(line for line in args.splitlines() if not line.strip().startswith("#"))
+    raise AssertionError(f'{path.name} no longer calls log.info("{event}", …)')
+
+
+def test_alt_startable_names_a_state_and_never_a_count():
+    """#619: the state vocabulary is a word, so it cannot also be the name of a number.
+
+    `alt_startable` is one of `START_STATES` in the ledger's `backlog_alt_startable` and
+    `chain_alt_startable` columns, and in `shared_backlog_shadow`'s log line. #352's `pin_flip_shadow`
+    line grew an `alt_startable=<int>` — its own count of alternates — because the local variable was
+    already called `alt_count` and the key was named after it. Nobody reads those two lines side by side
+    today; the day someone greps `alt_startable=` to compare the shadows, `2` arrives looking like a
+    verdict about what a machine could begin, and `2` is not in the vocabulary at all.
+    """
+    flip = _shadow_log_args(_SRC / "proxy" / "router.py", "pin_flip_shadow")
+    assert "alt_startable=" not in flip, "the flip line is logging its count as a startability state"
+    assert "alt_startable_count=" in flip, "the flip line no longer names its count as a count"
+
+    backlog = _shadow_log_args(ROUTING_DIR / "scheduler.py", "shared_backlog_shadow")
+    assert re.search(r"alt_startable=\w*\.alt_startable", backlog), (
+        "the backlog line is no longer logging the state it is named for")
+    assert "alt_others=" in backlog, "the backlog line's count lost the name that says it is a count"
+
+    # The same rule on the columns, which is where the word is actually read back (#397's cross-tab).
+    models = (_SRC / "models.py").read_text(encoding="utf-8")
+    columns = _ALT_STARTABLE_COLUMN.findall(models)
+    assert columns, "the guard itself must not be vacuous"
+    for name, annotation in columns:
+        assert annotation.strip().startswith("str"), f"{name}: {annotation.strip()} — a state is a string"
+    assert "alt_startable: int" not in models

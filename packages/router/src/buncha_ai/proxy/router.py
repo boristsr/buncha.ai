@@ -1738,7 +1738,12 @@ def _shadow_displacement(ctx: _Ctx, choices: list[Choice], engine_path: str | No
     hold = displacement.note(decision.verdict, ctx.principal.key_id, ctx.requested)
     log.info("pin_flip_shadow", key_id=ctx.principal.key_id, model=ctx.requested,
              server_id=ctx.pinned_id, verdict=decision.verdict,
-             alt_startable=alt_count, outranking=outranking, flip_window_s=hold)
+             # `alt_startable_count`, not `alt_startable`: that key means a *state* everywhere else —
+             # `shared_backlog_shadow` logs one of `startability.START_STATES` under it, and so do the
+             # ledger's `backlog_alt_startable` and `chain_alt_startable` columns. This path has a count
+             # (`_startable_flags` answers yes/no per candidate, never a state), and a reader grepping
+             # `alt_startable=` across the two shadows would read `2` as a startability verdict.
+             alt_startable_count=alt_count, outranking=outranking, flip_window_s=hold)
 
 
 def _prefix_cost_ms(chain_chars: int | None) -> int | None:
