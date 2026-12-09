@@ -51,6 +51,7 @@ from sqlmodel import select
 from buncha_ai.db import get_session_factory
 from buncha_ai.models import ShareScope, User
 from buncha_ai.proxy.eligibility import clear_owner_gate_cache
+from buncha_ai.routing.metrics import metrics_registry
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, patched_settings, sim_fleet, wait_scheduler
 
 pytestmark = pytest.mark.slow
@@ -419,15 +420,15 @@ async def test_a_parked_account_is_answered_as_a_state_the_caller_can_act_on():
 
 # --------------------------------------------------------------------------- the transport answer
 async def test_an_engine_that_cannot_be_reached_is_reported_without_saying_where_it_lives():
-    """The last rung is the router quoting a transport failure, and a transport failure names a host.
+    """The last rung names the *kind* of transport failure, and nothing else about it.
 
-    `Upstream request failed: {last_error}` is the only refusal whose text comes from an exception the
-    router did not write. httpx's own connect failure says "All connection attempts failed" and nothing
-    else, which is why this rung is safe today — while `httpx.HTTPStatusError`, the exception one
-    `raise_for_status()` raises, spells the full request URL in its message (that is the trap #274
-    documents for the notify path). This proof is the guard: if a dispatch ever hands up an exception that
-    carries the engine's address, or a router adds the server to this sentence, the caller learns the
-    private host and port of someone else's tunnel box.
+    This rung used to be the one refusal whose text came from an exception the router did not write:
+    `Upstream request failed: {last_error}`. That was safe only by accident. httpx's connect failure
+    happens to say "all connection attempts failed" and no address; `httpx.HTTPStatusError`, the exception
+    a `raise_for_status()` hands up, spells the full request URL in its message (the trap #274 documents
+    for the notify path); and the tunnel transport's own failures say `tunnel failed for server 12`, an
+    internal id on a caller-facing surface. #613 closed the accident: the sentence names the kind of
+    failure and quotes no transport, so there is nothing for a future exception type to leak through it.
 
     The machine does ride the log line, exactly as the ruling says: the attempt row this request left
     names the server, while the caller's 502 names nothing.
@@ -450,6 +451,11 @@ async def test_an_engine_that_cannot_be_reached_is_reported_without_saying_where
         # client written against the table was switching on a field the router never wrote.
         assert _code(refused) == "upstream_error", refused.text
         assert refused.json()["error"]["type"] == "upstream_error", refused.text
+        # The sentence is the router's, not the transport's: httpx's text for this failure is "All
+        # connection attempts failed", and the two share no wording, which is what makes the no-host
+        # assertion a property of the router's sentence rather than of which exception happened to be caught.
+        message = refused.json()["error"]["message"]
+        assert message == "Upstream request failed: the engine could not be reached", message
         leaked = _names_a_machine(fleet, refused.text)
         assert leaked == [], f"SPEC-R4: the transport refusal carried a machine's identity: {leaked} in {refused.text}"
         assert "127.0.0.1" not in refused.text, refused.text
@@ -458,3 +464,65 @@ async def test_an_engine_that_cannot_be_reached_is_reported_without_saying_where
         assert attempts and all(r.server_id == fleet.server_ids["guestbox"] for r in attempts), (
             f"the machine belongs on the row: {[r.server_id for r in attempts]} for {fleet.server_ids}"
         )
+
+
+# --------------------------------------------------------------------------- the wait that has no words
+async def test_a_direct_wait_that_ran_out_says_what_it_was_waiting_for():
+    """#613's shape: a box the router dials itself takes the request and answers inside no window.
+
+    The old sentence looked informative and was not. `httpx.ReadTimeout` — the failure on a connection
+    that exists, where the engine is thinking and the read window closes first — has an **empty** `str()`,
+    so `Upstream request failed: {last_error}` rendered as `Upstream request failed: `: a 502 whose message
+    stopped at a colon, on the one failure mode #338 measured as this fleet's commonest. The rig makes
+    exactly that fact happen on a box that is warm and healthy, by tightening `upstream_read_timeout`
+    below the box's own `turn_ms` for one request, so nothing about the machine changed between the two
+    calls except the window the caller was held to.
+
+    Two halves are proved here and they are not the same kind of thing. The first is the guard: the caller
+    is told *which kind* of failure it is — the read window, not a connect failure, not an absent machine
+    — with no host, port or server id in the sentence. The second is a pin on the half #613 asks about and
+    this commit does not answer: the attempt is still written `transport_error` and the machine is still
+    charged for it, while the identical wait over a tunnel is `upstream_timeout` and charges nothing
+    (#432). Whether one box's slow answer is a fault of that box depending on how the router reached it is
+    the open question, so it is recorded here as the current state rather than as a ruling — and turning
+    that pin over is what a ruling on #613 looks like in this file.
+    """
+    rig = {
+        "engines": [EngineSpec(name="slowbox", models=("m1",), turn_ms=1500)],
+        "servers": [ServerSpec(name="slowbox", engine="slowbox", owner="bob", max_concurrent=1)],
+        "keys": [KeySpec(label="alice", user="alice"), KeySpec(label="bob", user="bob")],
+        "settings": dict(TENANT_KNOBS),
+    }
+    async with sim_fleet(**rig) as fleet:
+        served = await fleet.chat("alice", "m1", chain="warm")
+        assert served.status_code == 200, served.text
+
+        with patched_settings(upstream_read_timeout=0.3):
+            refused = await fleet.chat("alice", "m1", chain="late")
+
+        assert refused.status_code == 502, refused.text
+        assert _code(refused) == "upstream_error", refused.text
+        message = refused.json()["error"]["message"]
+        assert message == "Upstream request failed: the engine did not answer within the router's " \
+                          "upstream read window", message
+        # Not the empty refusal this ticket was filed from, and not a number the caller's own request may
+        # never have been held to: the windows are runtime-editable, so a figure quoted here would be the
+        # setting's current value rather than the one that expired (#432's rule, which this path cannot
+        # meet without carrying the window on the failure).
+        assert message.rstrip() != "Upstream request failed:", message
+        assert not any(ch.isdigit() for ch in message), message
+        leaked = _names_a_machine(fleet, message)
+        assert leaked == [], f"SPEC-R4: the read-window refusal carried a machine's identity: {leaked}"
+        assert "127.0.0.1" not in message, message
+
+        server_id = fleet.server_ids["slowbox"]
+        attempts = [r for r in await fleet.rows() if r.error_class == "transport_error"]
+        assert [(r.status, r.server_id) for r in attempts] == [(0, server_id)], (
+            [(r.status, r.error_class, r.server_id) for r in await fleet.rows()])
+
+        # The charge, as it stands today: `window_counts()` is the (ok, bad) pair `error_rate_1h` is a
+        # ratio of, and the routing score is discounted by that rate — so a bad count of 1 here is the
+        # machine being blamed for a wait, which is the half of #613 that has no ruling yet.
+        runtime = metrics_registry.peek(server_id)
+        counts = runtime.window_counts() if runtime is not None else (0, 0)
+        assert counts[1] == 1, f"#613 open: the direct wait was charged to the machine: {counts}"

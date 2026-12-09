@@ -2491,6 +2491,52 @@ def _patience_refusal(stream: bool, head_timeout_s: float) -> OpenAIAPIError:
     )
 
 
+def _transport_failure_error(exc: httpx.HTTPError | None) -> OpenAIAPIError:
+    """The caller's answer when a candidate could not be reached, or was reached and would not answer.
+
+    Interpolating the transport exception was the obvious thing to write, and it produced three different
+    refusals under one name. `httpx.ConnectError` says "All connection attempts failed" — the only case
+    where the transport had something a caller could not already infer from a 502. `httpx.ReadTimeout`
+    says nothing: its `str()` is empty, so the message was the literal `Upstream request failed: `, a 502
+    whose text stopped at a colon. And the tunnel transport's failures do have content — `tunnel failed
+    for server 12: …` — which is a machine the caller has no business seeing: #206 ruled that a shared
+    machine's failures are not disclosed through a caller's refusal, and #432 stopped quoting that sentence
+    on the head-timeout path this function sits beside.
+
+    So each branch names the **kind** of failure, because that is the whole of what a caller can act on,
+    and no branch quotes the transport. No number is quoted either: the windows are runtime-editable and
+    the transport is built per attempt, so the rule #432 wrote for the head timeout — the figure a caller
+    is told is the one their own request was held to — cannot be met here without carrying the window on
+    every transport failure, and an unnamed window is honest where a wrong one would not be.
+
+    What this function deliberately does **not** touch is the class the ledger writes and whether the
+    machine is charged: those are set at the attempt, and whether a read timeout taken on a server the
+    router dials itself is the machine's fault or the router's patience is #613's open question. A wording
+    fix is not an answer to it.
+    """
+    if exc is None:
+        # Defensive, not a measured path: every caller reaches this from a dispatch that recorded an
+        # attempt, so there is a transport fact to name. Naming none of them honestly beats inventing one.
+        said = "no server answered this request"
+    elif isinstance(exc, httpx.ReadTimeout):
+        # The wait for an answer on a connection that already exists (`upstream_read_timeout`). A tunnel
+        # server's equivalent wait has its own window, its own class and its own answer (#432); this is
+        # the one taken on a server the router dials directly.
+        said = "the engine did not answer within the router's upstream read window"
+    elif isinstance(exc, httpx.ConnectTimeout):  # `TunnelHeadTimeout` derives from this and is answered earlier
+        said = "the engine could not be reached within the router's connect window"
+    elif isinstance(exc, httpx.PoolTimeout):
+        said = "the router had no upstream connection free for this request"
+    elif isinstance(exc, httpx.TimeoutException):
+        said = "the request ran out the router's patience with its upstream"
+    elif isinstance(exc, httpx.ConnectError):
+        said = "the engine could not be reached"
+    else:  # a link that broke mid-exchange: `RemoteProtocolError`, `ReadError`, and the tunnel's own `ConnectError`
+        said = "the connection to the engine failed"
+    return OpenAIAPIError(502, f"Upstream request failed: {said}", "upstream_error",
+                          code="upstream_error")
+
+
 async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
     endpoint = _ENDPOINTS[path]
     wire = wire_for(endpoint.protocol)  # #192 Seam B: per-protocol wire knowledge (proxy.wire)
@@ -3890,8 +3936,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     if gap_skipped and not missing_endpoint:
         # #233: the candidates that were skipped here were skipped because this process already knows
         # they have no such route, so no server implements it. The answer is the same honest 404 an
-        # engine's own gap answer produces — not the `Upstream request failed: None` below, which would
-        # blame a transport failure that never happened.
+        # engine's own gap answer produces — not the transport answer below, which would blame a
+        # transport failure that never happened.
         missing_endpoint = True
     if last_failure is not None:
         status, hdrs, content, ct = last_failure
@@ -4061,19 +4107,18 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         )
     if unreadable_servers and last_error is None:
         # Nothing reached an engine and the only fault was #247's: say which server's stored key
-        # cannot be read and what to do, instead of `Upstream request failed: None`.
+        # cannot be read and what to do, instead of a transport failure that never happened.
         raise misconfigured_error(unreadable_servers)
     # The code is the one docs/api.md §7 lists for this condition (#554): the transport word rides in
     # `type` *and* in `code`, so a client switching on the documented column has something to switch on.
     if isinstance(last_error, TunnelHeadTimeout):
         # #432's caller-facing half, and the reason the attempt row got its own class. The remedy for a
         # wait that ran out — a longer window, or a streamed request — is not the remedy for a machine
-        # nobody can reach, and the generic answer below cannot tell the caller which one it is. It also
-        # quotes the transport failure verbatim, which on a tunnel names a server id the caller has no
-        # business seeing (#206's reason for withholding what a shared machine's failures look like).
+        # nobody can reach, and the answer below deliberately says less than this one: it names the kind
+        # of failure and nothing else, so a caller reading it cannot tell a busy engine from an absent
+        # one, which is exactly why the two refusals had to be split.
         raise _patience_refusal(stream, last_error.head_timeout_s)
-    raise OpenAIAPIError(502, f"Upstream request failed: {last_error}", "upstream_error",
-                          code="upstream_error")
+    raise _transport_failure_error(last_error) from last_error
 
 
 # --------------------------------------------------------------------------- endpoints
@@ -4448,8 +4493,11 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
     except httpx.HTTPError as exc:
         await client.aclose()
-        raise OpenAIAPIError(502, f"Upstream request failed: {exc}", "upstream_error",
-                             code="upstream_error") from exc
+        # Same answer as the dispatch path's last rung: the kind of failure, not the transport's own text
+        # (#613). A relay targets one named server, so this is the one place a caller already knows which
+        # machine it asked — and the sentence still names none of it, because the engine's address is not
+        # the caller's knowledge and the tunnel case names a server id.
+        raise _transport_failure_error(exc) from exc
     try:
         status = resp.status_code
         return _passthrough_json(resp, resolved_model)

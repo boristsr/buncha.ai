@@ -76,7 +76,7 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 # Model ids are "{kind}-{serving port}", so each test's servers advertise distinct,
 # non-colliding models and the engine picks its behaviour from the kind prefix.
 _KINDS = ("rt", "rt-slow", "rt-boom", "rt-json", "rt-500", "rt-reject", "rt-echo",
-          "rt-hugejson", "rt-rejecthuge")
+          "rt-hugejson", "rt-rejecthuge", "rt-late")
 
 engine_app = FastAPI()
 
@@ -159,6 +159,9 @@ async def _chat(request: Request):
             raise RuntimeError("engine died mid-stream")
 
         return StreamingResponse(gen(), media_type="text/event-stream")
+    if kind == "rt-late":  # takes the turn and is still composing when the router's read window closes
+        await asyncio.sleep(5)
+        return _sse(model, ["too late"])
     if kind == "rt-echo":  # echoes what the router actually sent, for wire-shape assertions
         return _sse(model, [f"t={body.get('temperature')}", f"stream={body.get('stream')}"])
     if kind == "rt-slow":  # slow stream so admission/queueing is observable
@@ -1209,4 +1212,58 @@ async def test_a_session_that_floods_itself_is_told_and_still_serves():
         assert len(rows) == 2, [r.model_requested for r in rows]
     finally:
         settings.realtime_max_queued_events = prev
+        await _shutdown(engine, router)
+
+
+async def test_a_turn_that_waited_out_the_read_window_says_what_it_waited_for():
+    """#613 on the socket: an engine that takes the turn and answers nothing inside the window.
+
+    The turn's last rung used to interpolate the transport exception into the `error` event, and
+    `httpx.ReadTimeout` has an empty `str()`, so this turn was refused with `Upstream request failed: ` —
+    a terminal event whose message stopped at a colon. `rt-late` is the shape the window exists for: the
+    engine accepts the request, spends longer than `upstream_read_timeout` composing, and the router's own
+    patience closes first, before `response.created` could be announced.
+
+    The proof is the wording (#613's half that is not a policy question) and a pin on the half that is:
+    the attempt is still `transport_error` with the machine charged, the same fact #432 ruled says nothing
+    about a machine when it happens over a tunnel. Whether a direct engine's slow answer is its own fault
+    is #613's open question, so this line records the current state, not a ruling.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    original = settings.upstream_read_timeout
+    settings.upstream_read_timeout = 0.4
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-late")
+
+        async with await _connect(router_port, f"rt-late-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="hi")
+            assert [e["type"] for e in events] == ["error"], events
+            err = events[0]["error"]
+            assert (err["type"], err["code"]) == ("upstream_error", "upstream_error"), err
+            assert err["message"] == (
+                "Upstream request failed: the engine did not answer within the router's upstream read "
+                "window"), err["message"]
+            # No figure, because the window is runtime-editable and the number a client is told has to be
+            # the one their own request was held to (#432's rule, which this path cannot meet without
+            # carrying the window on every transport failure); and no engine address, because #206.
+            assert not any(ch.isdigit() for ch in err["message"]), err["message"]
+            assert f"{engine_port}" not in err["message"], err["message"]
+
+            settings.upstream_read_timeout = original
+            events = await _turn(ws, input="still usable", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed", events  # the session outlived the refusal
+
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0
+        rows = await _log_rows(f"rt-late-{engine_port}")
+        assert [(r.status, r.error_class) for r in rows] == [(0, "transport_error")], [
+            (r.status, r.error_class) for r in rows]
+    finally:
+        settings.upstream_read_timeout = original
         await _shutdown(engine, router)

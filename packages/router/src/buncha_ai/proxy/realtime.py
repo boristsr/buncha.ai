@@ -97,6 +97,7 @@ from .router import (
     _record_failure,
     _record_refusal,
     _record_rejection,
+    _transport_failure_error,
 )
 from .transport import build_client
 
@@ -865,14 +866,13 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         await _send_error(session, misconfigured_error(unreadable_servers))
         return True
     if isinstance(last_error, TunnelHeadTimeout):
-        # #432's caller-facing answer, on this surface as well (#615). The line below interpolates the
-        # transport exception, and on a tunnel that exception reads "tunnel head timeout for server 12"
-        # — an internal id a client has no business seeing, which is #206's reason for withholding what
-        # a shared machine's failures look like and why the HTTP walk stopped quoting it. A realtime
-        # turn always streams, so the wording it gets is the streamed one: the engine took the turn and
-        # sent nothing.
+        # #432's caller-facing answer, on this surface as well (#615). A realtime turn always streams, so
+        # the wording it gets is the streamed one: the engine took the turn and sent nothing.
         await _send_error(session, _patience_refusal(True, last_error.head_timeout_s))
         return True
-    await _send_error(session, OpenAIAPIError(
-        502, f"Upstream request failed: {last_error}", "upstream_error", code="upstream_error"))
+    # #613's wording, on this wire too. The line this replaces interpolated the transport exception, and
+    # two things were wrong with that: a read timeout's `str()` is empty, so the turn was refused with
+    # `Upstream request failed: `, and on a tunnel the interpolated text names a server id the client has
+    # no business seeing (#206).
+    await _send_error(session, _transport_failure_error(last_error))
     return True
