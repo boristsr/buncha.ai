@@ -183,6 +183,20 @@ async def test_the_machines_own_account_is_held_by_another_accounts_warm_claim()
         assert row.residency_pair_waiters == 0, (
             f"the count says {row.residency_pair_waiters} others were standing for the pair, so the "
             "exclusions have moved and #570's cost reading with them")
+        # #569: and the row says **whose** claim the owner's seconds were spent defending — which is the
+        # whole point of these two columns. The holder here is the stranger's conversation and the box
+        # belongs to the caller, so this row is exactly the population #570's ruled 20 s cap applies to:
+        # a different account's warm claim against the machine's owner. If the cap lands, this pair of
+        # readings is what its effect is measured against, so they are pinned rather than observed.
+        assert row.residency_holder_same_account is False, (
+            f"the row reports the holder relation as {row.residency_holder_same_account!r}, but the "
+            "resident is `stranger` and the caller is `boss`: the holder-side ownership relation has "
+            "stopped being recorded, and #570's capped population becomes unmeasurable again")
+        assert row.residency_holder_owns_asked is False, (
+            f"the row says the holder owns the box it was paid against "
+            f"({row.residency_holder_owns_asked!r}), but `stranger` holds the pair and `boss` owns "
+            "`resid`: this is the exact case the cap was ruled for, and a wrong reading here sizes it "
+            "wrong")
 
 
 async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -> None:
@@ -220,6 +234,16 @@ async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -
         assert owner_row.residency_pair_waiters is None, (
             "a continuation that never reached the contention question should leave the count unasked "
             f"rather than report {owner_row.residency_pair_waiters}")
+        # #569: on the continuation, the holder is the caller's own conversation, so the relation is
+        # True by construction — and the columns record it rather than leaving a reader to infer it
+        # from which branch the row's other residency columns came from.
+        assert owner_row.residency_holder_same_account is True, (
+            f"a row continuing its own pair reports the holder relation as "
+            f"{owner_row.residency_holder_same_account!r}, not True")
+        assert owner_row.residency_holder_owns_asked is True, (
+            f"the machine's own conversation holding its own box reports the ownership relation as "
+            f"{owner_row.residency_holder_owns_asked!r}, not True: this is the case #570's cap must "
+            "leave alone, and a row that cannot name it cannot show the cap leaving it alone")
 
         assert (await guest).status_code == 200
         guest_row = await _row_for(fleet, fleet.users[STRANGER])
@@ -228,4 +252,16 @@ async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -
             f"(wait={guest_row.residency_wait_ms}, declined_by={guest_row.residency_declined_by})")
         assert guest_row.residency_wait_bound in {"turn", "window", "grace"}, (
             f"the stranger's wait was bounded by {guest_row.residency_wait_bound!r}")
+        # #569: the other half of the population #570's cap is drawn against. Here a stranger pays
+        # behind the **machine's own** conversation, so the holder is not another account's claim on
+        # somebody else's box and the cap does not reach it. Read beside the first test — where the
+        # owner pays behind a stranger on the owner's own box — the two rows are the cap's whole
+        # distinction, and only one of them is capped.
+        assert guest_row.residency_holder_same_account is False, (
+            f"a stranger continuing nobody reports the holder relation as "
+            f"{guest_row.residency_holder_same_account!r}")
+        assert guest_row.residency_holder_owns_asked is True, (
+            f"a hold paid behind the box's own owner's conversation reports "
+            f"{guest_row.residency_holder_owns_asked!r}, not True — this is the case the ruled cap "
+            "must NOT apply to, and a row that reads it wrong would cap the owner's own traffic")
         await asyncio.gather(turn)

@@ -851,6 +851,30 @@ class RequestLog(SQLModel, table=True):
     # become two columns is the half of #532 still open.
     residency_asked_server_id: int | None = None
     residency_reask_server_id: int | None = None
+    # #569: whose warm claim this row's residency answer was about, as two relations — never an account
+    # id, for the same reason #471 ships `caller_is_owner` instead of an owner column (#206 keeps the
+    # owner of a server from every viewer who is not that owner, and this ledger is read by grantees).
+    # A residency hold is owner-blind by ruling (#570 comment 16107): the box's owner waits like anybody
+    # else behind a stranger's conversation, and what was ordered instead of the router caring is a cap
+    # on a *different* account's warm claim. That ruling could not be sized from the ledger — the
+    # conversation id is a hash folding in the key that made it, so nothing on a row can be traced back
+    # to who held the pair, and `caller_is_owner` relates the row to the **serving** machine's owner,
+    # which says nothing about a hold paid against one box and served from another. #570's cost basis
+    # had to reconstruct the holder by finding *other* rows served by that machine whose caller was its
+    # owner; those two columns make the fact a read instead of a reconstruction.
+    # `residency_holder_same_account`: was the pair held by this caller's own account — an account
+    # interrupting itself, which is the ordinary case the mechanism was built for.
+    # `residency_holder_owns_asked`: was it held by the owner of the machine the question was asked of
+    # (the box named by `residency_asked_server_id`)? Its False is #570's capped population: one
+    # account's claim against somebody else's box.
+    # Both are NULL where the relation could not be known — nothing resident, a resident first recorded
+    # by a router that did not note accounts, or a keyless request whose account does not exist (#66).
+    # Unknown is kept apart from False throughout: collapsing them is how a share computed from these
+    # columns would stop being a measurement. Written where the answer was given, so they are NULL on
+    # precisely the rows residency never answered, and both describe the last answer that decided this
+    # row's wait — the same rule `residency_wait_bound` and `residency_pair_waiters` follow.
+    residency_holder_same_account: bool | None = None
+    residency_holder_owns_asked: bool | None = None
     # Pin displacement shadow (#352), recorded at the dispatch boundary and never acted on: whether
     # holding this request on its pinned server is worth its cache, in the vocabulary
     # `routing/displacement` defines (`displaced` / `cooldown` / `load` / `no_alt` / `chain`).

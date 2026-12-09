@@ -3047,6 +3047,18 @@ def _request_row(
         # and the chain re-home's are (#206). NULL means that question was never asked (#66).
         "residency_asked_server_id": None if pinned_masked else log.residency_asked_server_id,
         "residency_reask_server_id": None if pinned_masked else log.residency_reask_server_id,
+        # #569: whose warm claim the wait above was defending, as two relations rather than an account.
+        # These are not masked, and the reason is #471's: `caller_is_owner` on the same row was ruled a
+        # class the router chose rather than an identity behind a request, so it survives on a masked
+        # row for exactly the readers who need to measure something — and these two are the same shape.
+        # `residency_holder_same_account` tells a caller whether the seconds they paid were spent behind
+        # their own other conversation; `residency_holder_owns_asked` tells an operator whether a hold
+        # was defending the box's owner or somebody else's claim, which is the population #570's ruled
+        # 20 s cap applies to. Neither names a machine or an account, so a grantee reading their own row
+        # on a shared box learns nothing about who else is on it. NULL means the holder was not known —
+        # a resident older than this build, or a keyless caller — which stays distinct from False (#66).
+        "residency_holder_same_account": log.residency_holder_same_account,
+        "residency_holder_owns_asked": log.residency_holder_owns_asked,
         "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
         # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
         # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

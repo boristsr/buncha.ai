@@ -223,7 +223,18 @@ RESIDENCY_ASKED_REVISION_FILE = "c9d5e7b1a3f6_residency_asked_server_columns.py"
 # Ids, never names, keeping #341's discipline for a string a caller may see.
 QUEUE_FULL_HOP_REVISION = "fb3c8d2a6e41"
 QUEUE_FULL_HOP_REVISION_FILE = "fb3c8d2a6e41_queue_full_hop_ledger_column.py"
-HEAD_REVISION = QUEUE_FULL_HOP_REVISION
+# #569's two `requestlog` relations — whose warm claim a residency hold was defending. A residency hold
+# is owner-blind by #570's ruling, and that ruling's 20 s cap was sized by *deriving* who held each pair,
+# because nothing on a row could say: the conversation id is a hash folding in the key that made it, and
+# `caller_is_owner` relates the row to the *serving* machine's owner, which is the wrong box for a hold
+# paid against another. These columns make it a read. Relations rather than account ids, inheriting
+# #471's ruling for the same #206 reason: this ledger is read by grantees.
+HOLDER_RELATION_REVISION = "d3a8c6f2b9e4"
+HOLDER_RELATION_REVISION_FILE = "d3a8c6f2b9e4_residency_holder_relation_columns.py"
+# The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
+# without updating it and left this test red — so it is named from the revision file that is actually the
+# head rather than from whichever ticket happened to add it last.
+HEAD_REVISION = HOLDER_RELATION_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -594,6 +605,99 @@ def test_a_database_written_before_the_attribution_columns_upgrades_to_rows_that
         assert conn.execute(sa.text(
             "SELECT residency_asked_server_id, residency_reask_server_id FROM requestlog WHERE id = 2"
         )).one() == (9, 4), "a hold priced against a box other than the serving one is not recorded as such"
+    engine.dispose()
+
+
+def test_the_holder_relation_columns_are_nullable_booleans_with_no_default():
+    """"Unknown holder" and "stranger holder" stay two facts (#66), so neither may default to False.
+
+    #570's ruled 20 s cap applies to a *different* account's warm claim against the machine's owner — a
+    share computed from `residency_holder_owns_asked`. Three of the four ways a row can have no value
+    here are ordinary and none of them means "a stranger": nothing was resident, the resident was first
+    recorded by a router that did not note accounts, and the caller was a keyless request under #208
+    whose account does not exist. A default of `False` would fold all three into the capped population,
+    and on any deployment older than #569 that would report *every* hold as a stranger's — the exact
+    reading error #66 exists to prevent, in the column whose whole purpose is to stop a reading error.
+
+    No foreign key is the other half, and it is inherited rather than chosen: these relate an account to
+    a machine that is itself named by `residency_asked_server_id`, a bare id for the same #206 reason —
+    the row outlives both.
+    """
+    for name in ("residency_holder_same_account", "residency_holder_owns_asked"):
+        column = models.RequestLog.__table__.columns[name]
+        assert column.nullable is True, name
+        assert column.default is None and column.server_default is None, (
+            f"{name} defaults, which invents a holder relation on every row residency never answered")
+        assert not column.foreign_keys, f"{name} must stay a relation, not a link to maintain"
+
+
+def test_a_database_written_before_the_holder_relation_columns_upgrades_to_rows_that_read_null(tmp_path):
+    """Round trip on #569's own operation: a `requestlog` with #532's machine ids but not these two.
+
+    The old rows must come back as "nobody recorded who held the pair" rather than as a stranger — which
+    is the reading #570's cap would be sized from, and a `False` leaking through here would make the
+    capped population the whole of it on any window spanning the upgrade. A new row must be able to hold
+    each of the three states the two columns can genuinely disagree about, including the one the cap
+    targets: another account's claim against the box's owner, and the machine's own claim on itself,
+    which the ruled cap must leave alone.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "holder_relation_migration", os.path.join(VERSIONS_DIR, HOLDER_RELATION_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'holder-relation-ledger.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("server_id", Integer, nullable=True),
+        Column("residency_wait_ms", Integer, nullable=True),
+        Column("residency_asked_server_id", Integer, nullable=True),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(id=1, model_requested="old/row", status=200,
+                                            server_id=4, residency_wait_ms=2_700,
+                                            residency_asked_server_id=4))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("requestlog")}
+        for name in ("residency_holder_same_account", "residency_holder_owns_asked"):
+            assert name in columns, f"{name} missing after the migration"
+            assert columns[name]["nullable"] is True, f"{name} is NOT NULL"
+        linked = {fk["constrained_columns"][0] for fk in inspect(engine).get_foreign_keys("requestlog")}
+        assert not ({"residency_holder_same_account", "residency_holder_owns_asked"} & linked), \
+            f"a holder relation column gained a foreign key: {linked}"
+        # The pre-#569 row: both NULL, which is "not recorded", never "a stranger".
+        assert conn.execute(sa.text(
+            "SELECT residency_holder_same_account, residency_holder_owns_asked FROM requestlog WHERE id = 1"
+        )).one() == (None, None), "an older row read as a holder relation it never recorded"
+        # Three states the cap reads differently: a stranger's claim on the owner's box (the capped
+        # population), the owner's own claim (left alone), and a caller waiting behind its own other
+        # conversation on a machine somebody else owns (also not capped).
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, server_id, residency_wait_ms,"
+            " residency_asked_server_id, residency_holder_same_account, residency_holder_owns_asked)"
+            " VALUES (2, 'stranger/holds', 200, 4, 3_100, 4, 0, 0),"
+            " (3, 'owner/holds', 200, 4, 1_200, 4, 0, 1),"
+            " (4, 'own/other/turn', 200, 7, 900, 7, 1, 0)"
+        ))
+        conn.commit()
+        rows = conn.execute(sa.text(
+            "SELECT residency_holder_same_account, residency_holder_owns_asked FROM requestlog"
+            " WHERE id IN (2, 3, 4) ORDER BY id"
+        )).all()
+        assert [tuple(int(v) for v in r) for r in rows] == [(0, 0), (0, 1), (1, 0)], (
+            f"the holder relations did not round trip: {rows}")
     engine.dispose()
 
 

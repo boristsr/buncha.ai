@@ -447,6 +447,12 @@ class HoldWait(NamedTuple):
     ended_by: str | None = None
     bound_by: str | None = None
     pair_waiters: int | None = None
+    # #569: whose claim the caller was waiting behind, from the same last wait-bearing answer as
+    # `bound_by` and `pair_waiters`, for the same reason — a row that said "waited 40 s behind a
+    # stranger" and "bounded by grace" had to have both facts describing one evaluation. Two
+    # relations, never an account id: see `ResidencyHold`. None where the relation was not known.
+    holder_same_account: bool | None = None
+    holder_owns_asked: bool | None = None
 
 
 async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
@@ -504,6 +510,12 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
     started = time.monotonic()
     bound_by: str | None = None
     waiters: int | None = None
+    # #569: the holder's relations travel with `bound_by` and `waiters` for exactly their reason —
+    # only an answer that put a wait in front of the caller has a claim to describe, and the row has
+    # to read all three as one evaluation. A released hold therefore still says whose claim the caller
+    # paid part of, which is the half of #570's capped population a first-answer-only record missed.
+    same_account: bool | None = None
+    owns_asked: bool | None = None
     while True:
         if stand is not None and stand.granted_elsewhere_at is not None:
             # #572 (SPEC-H4): the fleet award handed this caller a slot on a box its hold was not about, so
@@ -513,7 +525,8 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
             # from, and the row has to be able to say that. `residency_wait_ms` stays what was spent, so the
             # figure is honest and the reason is on the row beside it.
             return HoldWait(int((time.monotonic() - started) * 1000),
-                            HOLD_DECLINED_AWARD_ELSEWHERE, bound_by, waiters)
+                            HOLD_DECLINED_AWARD_ELSEWHERE, bound_by, waiters,
+                            same_account, owns_asked)
         hold = ask()
         if hold is None or not hold.wait_ms:
             # Only the ceiling is an ending this column reports. A release carries its own reason
@@ -522,15 +535,19 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
             # and then reads `grace-elapsed` says two things about one request. #446's information
             # arrives instead in `bound_by` and `pair_waiters`, both of which describe a wait rather than
             # pretending not to have happened.
-            return HoldWait(int((time.monotonic() - started) * 1000), None, bound_by, waiters)
+            return HoldWait(int((time.monotonic() - started) * 1000), None, bound_by, waiters,
+                            same_account, owns_asked)
         # Only answers that put a wait in front of the caller have a bound to report; the count travels
         # with them, so the two on the row are facts about one evaluation.
         bound_by, waiters = hold.bound_by, hold.pair_waiters
+        same_account, owns_asked = hold.holder_same_account, hold.holder_owns_asked
         elapsed_ms = int((time.monotonic() - started) * 1000)
         if elapsed_ms >= cap_ms:
-            return HoldWait(elapsed_ms, HOLD_DECLINED_HOLD_CAP, bound_by, waiters)
+            return HoldWait(elapsed_ms, HOLD_DECLINED_HOLD_CAP, bound_by, waiters,
+                            same_account, owns_asked)
         if disconnect_check is not None and await disconnect_check():
-            return HoldWait(int((time.monotonic() - started) * 1000), None, bound_by, waiters)
+            return HoldWait(int((time.monotonic() - started) * 1000), None, bound_by, waiters,
+                            same_account, owns_asked)
         pause_ms = min(_HOLD_POLL_MS, cap_ms - elapsed_ms)
         if stand is not None:
             stand.reask_at = time.monotonic() + pause_ms / 1000.0
@@ -659,6 +676,18 @@ class _Ctx:
     # question was never asked, like the five above (#66).
     residency_asked_server_id: int | None = None
     residency_reask_server_id: int | None = None
+    # #569: whose warm claim this row's wait was defending, as two relations rather than an account id
+    # (#206 — the ledger is read by grantees, and an account column would make every residency read a
+    # disclosure; `caller_is_owner` set the precedent for shipping the relation instead). Written from
+    # the answer that decided the row's wait, so all three of `residency_wait_bound`,
+    # `residency_pair_waiters` and these describe one evaluation.
+    # `residency_holder_same_account`: was the pair held by this caller's own account.
+    # `residency_holder_owns_asked`: was it held by the owner of the machine the question was asked of —
+    # its False is #570's capped population, a stranger's claim against somebody else's box.
+    # None where the relation could not be known: no resident, a resident older than this build, or a
+    # keyless request with no account (#66 — unknown, not false).
+    residency_holder_same_account: bool | None = None
+    residency_holder_owns_asked: bool | None = None
     # #352 shadow displacement verdict for this attempt, evaluated at the same dispatch boundary as
     # the residency shadow above and for the same reason: the answer rides the log row and changes
     # nothing. All three stay None when no question was asked (shadow off, no pin, or the pinned
@@ -904,6 +933,17 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # key, masked like the pin's and the chain's (#206). NULL where that question was never asked (#66).
         "residency_asked_server_id": ctx.residency_asked_server_id,
         "residency_reask_server_id": ctx.residency_reask_server_id,
+        # #569: whose warm claim this row's residency answer was about, as two relations and never an
+        # account id. #570 ruled a hold owner-blind and this changes no admission decision — it exists
+        # because the population that ruling's 20 s cap applies to was countable only by derivation:
+        # the conversation id is a hash that folds in the key that made it, and `caller_is_owner`
+        # (#471) relates the row to the *serving* machine's owner, so a hold paid against one box and
+        # served from another answered nothing. Relations rather than an id for the same reason #471
+        # ships one: #206 keeps `owner_id` from every viewer who is not the owner, and an account
+        # column here would make a residency read a disclosure. NULL where the holder's account was
+        # not known — a resident older than this build, or a keyless request (#66), not "a stranger".
+        "residency_holder_same_account": ctx.residency_holder_same_account,
+        "residency_holder_owns_asked": ctx.residency_holder_owns_asked,
         # #352: the displacement counterfactual for this dispatch — why holding the pin was or was
         # not worth its cache, which machine the pin named, and what a rebuild there would cost. The
         # wait a flip would have removed is this row's own `queue_wait_ms`, so the two halves of the
@@ -958,8 +998,12 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
     # runs from a real completion and its turn-cost EMA comes from real served turns. Off is a
     # no-op, and a planner fault must never affect the response (§8 Phase-2 contract).
     try:
+        # #569: the account rides here too, for the one case `note_dispatch` cannot cover — a pair
+        # whose resident this call has to create. Recording nobody there would leave the pair's holder
+        # permanently unknown on a pair that has just proven it is warm.
         residency_planner.note_completion(
-            ch.server.id, resolved, ctx.conv_fingerprint_id, ok=status < 400, latency_ms=latency_ms
+            ch.server.id, resolved, ctx.conv_fingerprint_id, ok=status < 400, latency_ms=latency_ms,
+            account_id=ctx.principal.user_id,
         )
     except Exception:  # shadow telemetry is never allowed to break a request
         pass
@@ -3209,6 +3253,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # #446: whose claim this is being contested. Counted again on every re-ask, since
                     # the line behind a pair is not the same line it was 250 ms ago.
                     pair_waiters=_pair_waiters(),
+                    # #569: the two accounts the answer's relations are computed from, both handed in
+                    # rather than looked up — `routing/residency.py` reaches into neither the auth layer
+                    # nor a Server row, the same discipline `pair_waiters` keeps with the scheduler.
+                    # `asked.server.owner_id` is the owner of the machine this question is about, which
+                    # is the box the seconds are being spent defending, not the box that will serve.
+                    caller_account_id=principal.user_id,
+                    asked_owner_id=asked.server.owner_id,
                 )
             except Exception:  # never let a residency decision break a request
                 hold = None
@@ -3243,6 +3294,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # from one with none, and "nobody else wanted this machine" is the answer that makes
                 # "holding here defended nothing" readable rather than assumed.
                 ctx.residency_pair_waiters = hold.pair_waiters
+                # #569: whose claim this answer was about, set wherever an answer was given, exactly
+                # like the two machine ids above — so the relations are NULL on precisely the rows
+                # where residency never answered (#66), and a reader can tell "no holder" from
+                # "unknown holder" without consulting any other column.
+                ctx.residency_holder_same_account = hold.holder_same_account
+                ctx.residency_holder_owns_asked = hold.holder_owns_asked
                 if hold.wait_ms:
                     # #473 item 1 (SPEC-F2): the caller takes its place in the queue **before** it pays the
                     # hold, and pays the hold while standing there. `ResidencyStand` is what the scheduler's
@@ -3289,6 +3346,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                 # the exclusion is not decorative: without it every held caller would see
                                 # itself as contention and shorten its own hold to the floor.
                                 pair_waiters=_pair_waiters(),
+                                # #569: the same two accounts on every slice. The relations describe the
+                                # claim this evaluation was about, and a slice that re-asks the same box
+                                # with no account handed in would answer "unknown" for a fact the first
+                                # ask knew — which would put an invented hole in exactly the population
+                                # #570's cap has to be sized from.
+                                caller_account_id=principal.user_id,
+                                asked_owner_id=asked.server.owner_id,
                             )
                         except Exception:
                             return None
@@ -3323,6 +3387,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # a short wait with `pair-contended` below it is the ruling working.
                         ctx.residency_wait_bound = held.bound_by
                         ctx.residency_pair_waiters = held.pair_waiters
+                        # #569: the holder's relations from the same last wait-bearing answer. Over the
+                        # first answer's values, because on a row that actually waited the seconds the
+                        # caller paid are the ones that answer #570's question, and those belong to the
+                        # evaluation that ended the wait.
+                        ctx.residency_holder_same_account = held.holder_same_account
+                        ctx.residency_holder_owns_asked = held.holder_owns_asked
                         # #473 item 2: the caller's own ceiling ended the hold, so the row says so. It can
                         # never overwrite a first-answer decline, because the planner returns a wait and a
                         # refusal never — every wait-bearing answer passes None for `declined_by` — so on a
@@ -3494,7 +3564,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # pair decides against *it*. Nothing about the grab itself changed.
             if conv is not None and ch.model is not None:
                 try:
-                    residency_planner.note_dispatch(ch.server.id, ch.model, conv)
+                    # #569: the account is recorded here, at the moment the pair is taken, because it
+                    # is the only moment the fact exists in a keepable form — nothing downstream can
+                    # trace a conversation id back to the key that hashed it. Read by nothing that
+                    # decides anything: a hold stays owner-blind exactly as #570 ruled it.
+                    residency_planner.note_dispatch(
+                        ch.server.id, ch.model, conv, account_id=principal.user_id,
+                    )
                 except Exception:  # shadow telemetry is never allowed to break a request
                     pass
         except OpenAIAPIError as exc:

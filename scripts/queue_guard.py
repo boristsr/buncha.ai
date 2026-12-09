@@ -182,6 +182,14 @@ class Row:
     # "nothing was recorded", and treating it as the latter under-reads the waste by a factor of four.
     residency_asked_server_id: int | None = None
     residency_reask_server_id: int | None = None
+    # #569: whose warm claim a hold was defending, as two relations rather than an account. Read with
+    # `.get` like the optional columns around them — a router older than #569 answers None, and that is
+    # "this build recorded nothing", which is a different reading from "the holder was unknown to a
+    # router that did ask". The ledger path sees a holder only where that router recorded one; both
+    # readers keep NULL apart from False, because the share #570's ruled cap is sized from is a share
+    # of *classifiable* holds and quietly wrong if unknown holds are counted as stranger-held ones.
+    residency_holder_same_account: bool | None = None
+    residency_holder_owns_asked: bool | None = None
     # The model the shared backlog preferred (#315). #470 needs it: an `idle_fill` row does not name
     # the machine whose slot went unused — the verdict rides the passed-over waiter's row — so the
     # startability projection can only be paired by model, and this is the model to pair it with.
@@ -351,6 +359,10 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 residency_declined_by=log.residency_declined_by,
                 residency_asked_server_id=log.residency_asked_server_id,
                 residency_reask_server_id=log.residency_reask_server_id,
+                # #569: whose warm claim the hold above defended. Straight off the row — unlike the
+                # machine ids, these are relations already, so the ledger path needs no join.
+                residency_holder_same_account=log.residency_holder_same_account,
+                residency_holder_owns_asked=log.residency_holder_owns_asked,
                 # #446: the bound that produced a hold's wait, and who else was standing for the pair.
                 residency_wait_bound=log.residency_wait_bound,
                 residency_pair_waiters=log.residency_pair_waiters,
@@ -450,6 +462,12 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     # than them answers None, and that is "recorded nothing", not "defended nothing".
                     residency_asked_server_id=item.get("residency_asked_server_id"),
                     residency_reask_server_id=item.get("residency_reask_server_id"),
+                    # #569: read with `.get` like the optional columns around them. A router older than
+                    # this answers None, and the reading the guard has to give is "this build recorded
+                    # nothing about who held the pair" — not "every hold was held by a stranger", which
+                    # is what a default of False would have it report.
+                    residency_holder_same_account=item.get("residency_holder_same_account"),
+                    residency_holder_owns_asked=item.get("residency_holder_owns_asked"),
                     # #446: read with `.get` like the optional columns around it — a router older than
                     # #446 answers without them, and "this build recorded nothing" is the reading the
                     # missing key must give, not "the hold was bounded by nothing".
@@ -2175,6 +2193,33 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
             behind["contended"] += 1
         else:
             behind["alone"] += 1
+    # #569: **whose** warm claim these holds were defending. A residency hold is owner-blind by ruling
+    # (#570 comment 16107): the box's owner waits behind a stranger's conversation exactly like anybody
+    # else, and what was ruled instead of the router caring is a 20 s cap on a *different* account's
+    # claim against the machine's owner. That ruling was sized by reconstruction — the ledger could not
+    # say who held a pair, so the derivation found other rows served by that machine whose caller was
+    # its owner and inferred the holder from them. These two columns are the recorded fact, so this is
+    # the read that replaces the derivation and sizes the cap from the ledger instead of a guess.
+    # `unknown` is kept apart rather than folded into "a stranger": on a router that predates #569 every
+    # hold is unknown, and counting those as stranger-held would report the capped population as the
+    # whole of it — which is precisely the reading error #66 exists to prevent.
+    holders = {"same_account": 0, "other_account": 0, "unknown": 0}
+    holder_owner = {"machine_owner": 0, "not_machine_owner": 0, "unknown": 0}
+    for r in holds:
+        if r.residency_holder_same_account is None:
+            holders["unknown"] += 1
+        elif r.residency_holder_same_account:
+            holders["same_account"] += 1
+        else:
+            holders["other_account"] += 1
+        if r.residency_holder_owns_asked is None:
+            holder_owner["unknown"] += 1
+        elif r.residency_holder_owns_asked:
+            holder_owner["machine_owner"] += 1
+        else:
+            holder_owner["not_machine_owner"] += 1
+    holder_owner_ms = sum(r.residency_wait_ms or 0 for r in holds
+                          if r.residency_holder_owns_asked is False)
     h1_metrics = {
         "holds": len(holds),
         "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
@@ -2196,6 +2241,18 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         "hold_wait_ms_on_a_machine_that_did_not_serve": elsewhere_ms,
         "holds_served_a_different_machine_named": elsewhere_named,
         "holds_with_no_residency_machine_recorded": len(unattributed),
+        # #569: whose claim the holds in this window were defending. `other_account` is holds paid while
+        # a *different* account's conversation held the pair; `not_machine_owner` is the subset #570's
+        # ruled 20 s cap would apply to — a stranger's warm claim on the box's own owner. Unknown rows
+        # are counted apart, never into either, so a pre-#569 window reads "nothing recorded" rather
+        # than "every hold was a stranger's".
+        "holds_behind_same_account": holders["same_account"],
+        "holds_behind_other_account": holders["other_account"],
+        "holds_holder_unrecorded": holders["unknown"],
+        "holds_defending_the_machine_owner": holder_owner["machine_owner"],
+        "holds_defending_a_stranger_on_anothers_box": holder_owner["not_machine_owner"],
+        "holds_holder_ownership_unrecorded": holder_owner["unknown"],
+        "hold_wait_ms_defending_a_stranger_on_anothers_box": holder_owner_ms,
     }
     if not holds and not any(ends.values()):
         h1 = Check(
@@ -2265,7 +2322,15 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                      + "; bounds: " + (", ".join(f"{k} {v}" for k, v in bounds.items())
                                        or "none (no wait was imposed in this window)")
                      + (f"; {len(elsewhere)} of them ({elsewhere_ms / 1000.0:.1f} s) paid their hold "
-                        f"against a machine that did not serve the request" if elsewhere else "")),
+                        f"against a machine that did not serve the request" if elsewhere else "")
+                     # #569: whose claim the holds were defending. Printed only when the window can
+                     # actually say — a build predating the columns answers "unrecorded" for every row,
+                     # and a line that recited zeros would read as a measurement of zero strangers.
+                     + (f"; of the {len(holds)} hold(s), {holders['other_account']} were paid while a "
+                        f"different account held the pair, and {holder_owner['not_machine_owner']} of "
+                        f"those ({holder_owner_ms / 1000.0:.1f} s) were a stranger's claim against the "
+                        f"box's own owner — #570's capped population"
+                        if holder_owner["not_machine_owner"] or holder_owner["machine_owner"] else "")),
             metrics=h1_metrics,
             hints=([f"{len(at_cap)} hold(s) reached the cap ({cap_meaning}). {fault}"]
                    if at_cap else

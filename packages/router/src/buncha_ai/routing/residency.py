@@ -138,6 +138,29 @@ class ResidencyHold:
     the count and the bound on a row describe the same evaluation: a re-ask re-counts, and the pair that
     was empty at the first ask may not be empty at the last. None on the answers that never reached the
     contention question — nothing resident, a continuation, below the floor, over capacity.
+
+    `holder_same_account` and `holder_owns_asked` (#569) say **whose warm claim the caller is behind**.
+    A residency hold is owner-blind by ruling (#570 comment 16107): the box's owner waits like anybody
+    else behind a stranger's conversation, and what was ordered instead of awareness is a cap on a
+    different account's claim. Counting the population that cap would apply to needs the holder's
+    account, and the ledger could only reach it by derivation — `caller_is_owner` (#471) is the row's
+    account against the **serving** machine's owner, so a hold paid against machine A that landed on B
+    answers nothing, and the conversation id is a hash of the key that made it, so nothing on the row
+    can be traced back to who held the pair. These two relations are therefore recorded where the fact
+    exists — at the evaluation — and not reconstructed afterwards.
+
+    Both are relations rather than an account id, for the same reason #471 ships a relation rather than
+    `owner_id`: #206 puts `owner_id` among the server fields a grantee never sees, and an instrument
+    column that named an account would make every ledger listing a leak. Two answers, no identities:
+
+    * `holder_same_account` — is the conversation holding the pair the same account as the caller being
+      held? True means an account is waiting behind its own other conversation; False means a stranger.
+    * `holder_owns_asked` — is it the owner of the machine this question was asked about? False is
+      #570's capped population: a stranger's claim on somebody else's box.
+
+    Either is None where it was not known: nothing resident, a resident first recorded by a router that
+    predates this column, or a caller with no account of its own. That is "unknown", not "different"
+    (#66) — the distinction is what makes a share computed from the column honest.
     """
 
     wait_ms: int | None
@@ -146,6 +169,8 @@ class ResidencyHold:
     declined_by: str | None
     bound_by: str | None = None
     pair_waiters: int | None = None
+    holder_same_account: bool | None = None
+    holder_owns_asked: bool | None = None
 
 
 HOLD_DECLINED_RESIDENT_BELOW_FLOOR = "resident-below-floor"  # the resident's prefix is cheap (§3)
@@ -271,6 +296,15 @@ class _Resident:
     # conversation's run, and a fresh `_Resident` means a different run with a different floor to
     # report. See `_report_floor` for why the same answer may not be printed four times a second.
     floor_reported: tuple[str, str] | None = None
+    # #569: which account took the pair, recorded at dispatch. Nothing decides anything with this — the
+    # hold stays owner-blind exactly as #570's ruling says — it exists because the alternative to
+    # recording it is never being able to answer the question. The conversation id is a hash that
+    # includes the key that made it, so no later reader can trace a resident back to an account, and
+    # the 24 h read that sized #570's cost had to reconstruct the holder by finding *other* rows served
+    # by that machine whose caller was its owner. That derivation worked, and it was wrong for any pair
+    # whose holder had no other traffic on the box. None where the resident was first recorded by a
+    # router that predates this field, and for a caller with no account of its own.
+    account_id: int | None = None
 
 
 @dataclass
@@ -327,7 +361,8 @@ class ResidencyPlanner:
 
     def hold_before_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None, *,
                              context_length: int | None = None, pair_waiters: int = 0,
-                             now: float | None = None) -> ResidencyHold | None:
+                             now: float | None = None, caller_account_id: int | None = None,
+                             asked_owner_id: int | None = None) -> ResidencyHold | None:
         """The acting path (#439, corrected by #441): may this arrival take the pair, or wait.
 
         #441 measured what the first shape of this function did on a live fleet and it was not what
@@ -400,17 +435,32 @@ class ResidencyPlanner:
             return None  # off: zero work, and not a verdict either
         now = now if now is not None else time.monotonic()
         resident = self._live_resident(server_id, model, now)
+        # #569: whose claim is this? Computed once here rather than at each answer, because every
+        # answer this function gives is about the same resident, and an answer that named nobody's
+        # account would be the only place a reader could ask the question. Two relations, never an
+        # id: see `ResidencyHold` for why a relation and not an account.
+        holder_same, holder_owner = _holder_relation(resident, caller_account_id, asked_owner_id)
         if resident is None:
-            return ResidencyHold(None, None, None, None)  # nothing resident: nothing to protect
+            # Both relations are None here by construction — nobody is holding the pair — which is the
+            # "unknown" answer, not "a stranger": #66.
+            return ResidencyHold(None, None, None, None, holder_same_account=holder_same,
+                                 holder_owns_asked=holder_owner)
         if resident.conv_id == conv.conversation_id:
-            return ResidencyHold(None, None, None, None)  # a continuation: nothing interrupted
+            # The relation is echoed here too: an account continuing its own pair is the one answer
+            # where `holder_same_account` is True by construction, and a reader counting how many
+            # residency answers were about the caller's own traffic needs it recorded rather than
+            # inferred from which branch the row's other columns came from.
+            return ResidencyHold(None, None, None, None, holder_same_account=holder_same,
+                                 holder_owns_asked=holder_owner)
         if resident.chain_chars < settings.conv_residency_floor_chars:
             # The floor is a fact about the pair, not about the caller: this arrival may have a chain
             # several times `conv_residency_floor_chars` and still be waved through, because what would
             # have been defended is the resident's prefix and that one is cheap to rebuild (§3). #465.
-            return ResidencyHold(None, None, None, HOLD_DECLINED_RESIDENT_BELOW_FLOOR)
+            return ResidencyHold(None, None, None, HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
+                                 holder_same_account=holder_same, holder_owns_asked=holder_owner)
         if _over_capacity(resident.chain_chars, context_length):
-            return ResidencyHold(None, None, None, HOLD_DECLINED_CAPACITY)
+            return ResidencyHold(None, None, None, HOLD_DECLINED_CAPACITY,
+                                 holder_same_account=holder_same, holder_owns_asked=holder_owner)
 
         cap_ms = settings.conv_residency_hold_cap_s * 1000.0
         window_ms = settings.conv_residency_window_s * 1000.0
@@ -430,7 +480,8 @@ class ResidencyPlanner:
             # a turn we can no longer prove is running.
             if (now - resident.dispatched_at) * 1000.0 >= cap_ms:
                 return ResidencyHold(None, None, None, HOLD_DECLINED_CAP_SPENT,
-                                     pair_waiters=pair_waiters)
+                                     pair_waiters=pair_waiters, holder_same_account=holder_same,
+                                     holder_owns_asked=holder_owner)
             if released:
                 # #446: the run is spent, and saying so is what makes the bound a cap rather than a
                 # number a busy owner walks straight past. Measured on the live fleet, every release
@@ -459,9 +510,11 @@ class ResidencyPlanner:
                          pair_waiters=pair_waiters)
                 if slice_bound == SLICE_BOUND_CONTENTION:
                     return ResidencyHold(None, None, None, HOLD_DECLINED_CONTENDED,
-                                         pair_waiters=pair_waiters)
+                                         pair_waiters=pair_waiters, holder_same_account=holder_same,
+                                         holder_owns_asked=holder_owner)
                 return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW,
-                                     pair_waiters=pair_waiters)
+                                     pair_waiters=pair_waiters, holder_same_account=holder_same,
+                                     holder_owns_asked=holder_owner)
             if slice_bound is not None:
                 # #480's floor: a boundary has fired — the clock, the reply count, or #446's queue — but
                 # this run has not yet been given the turns the ruling says a run must get before its
@@ -485,7 +538,8 @@ class ResidencyPlanner:
                               slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
                               pair_waiters=pair_waiters)
                 return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
-                                     bound_by=bound_by, pair_waiters=pair_waiters)
+                                     bound_by=bound_by, pair_waiters=pair_waiters,
+                                     holder_same_account=holder_same, holder_owns_asked=holder_owner)
             # Never preempted mid-message, and the run still has room in every half: the bound reported
             # is the clock half, because it is the only half with a timestamp — the reply half ends at a
             # turn, and a turn has no time until it is measured. That is not a loss: `wait_ms` is an outer
@@ -494,14 +548,16 @@ class ResidencyPlanner:
             # reporting a wait the router invented.
             wait_ms, bound_by = _tightest(((HOLD_BOUND_WINDOW, window_ms - owned_ms),), cap_ms)
             return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
-                                 bound_by=bound_by, pair_waiters=pair_waiters)
+                                 bound_by=bound_by, pair_waiters=pair_waiters,
+                                 holder_same_account=holder_same, holder_owns_asked=holder_owner)
 
         grace_left_ms = (resident.finished_at + settings.conv_residency_grace_s) * 1000.0 - now * 1000.0
         if grace_left_ms <= 0:
             # The resident used the engine, finished, and has not come back. Its prefix is still warm,
             # but defending it against an arrival that is here now is the trade this fleet already
             # refused by not arriving.
-            return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE, pair_waiters=pair_waiters)
+            return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE, pair_waiters=pair_waiters,
+                                 holder_same_account=holder_same, holder_owns_asked=holder_owner)
         if released:
             # Grace and the other boundaries all apply, and the boundary is the earlier news: this
             # conversation has had its run whatever the grace says. #480 makes "its run" the earlier of
@@ -516,8 +572,10 @@ class ResidencyPlanner:
                      pair_waiters=pair_waiters)
             if slice_bound == SLICE_BOUND_CONTENTION:
                 return ResidencyHold(None, None, None, HOLD_DECLINED_CONTENDED,
-                                     pair_waiters=pair_waiters)
-            return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW, pair_waiters=pair_waiters)
+                                     pair_waiters=pair_waiters, holder_same_account=holder_same,
+                                     holder_owns_asked=holder_owner)
+            return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW, pair_waiters=pair_waiters,
+                                 holder_same_account=holder_same, holder_owns_asked=holder_owner)
 
         saved_ms = _saved_ms(resident, settings)
         if slice_bound is not None:
@@ -540,9 +598,11 @@ class ResidencyPlanner:
             settings.conv_residency_enforce_ratio * wait_ms
         ):
             return ResidencyHold(None, saved_ms, resident.conv_id, HOLD_DECLINED_PRICE,
-                                 pair_waiters=pair_waiters)
+                                 pair_waiters=pair_waiters, holder_same_account=holder_same,
+                                 holder_owns_asked=holder_owner)
         return ResidencyHold(wait_ms, saved_ms, resident.conv_id, None, bound_by=bound_by,
-                             pair_waiters=pair_waiters)
+                             pair_waiters=pair_waiters, holder_same_account=holder_same,
+                             holder_owns_asked=holder_owner)
 
     def _live_resident(self, server_id: int, model: str, now: float) -> _Resident | None:
         """The resident this pair still has a cache for, with #165's idle-expiry applied.
@@ -654,10 +714,18 @@ class ResidencyPlanner:
         verdict = VERDICT_EVICT if saved_ms >= _EVICT_ENFORCE_RATIO * cost_ms else VERDICT_COSTLY
         return EvictionDecision(verdict, rival, cost_ms, saved_ms, wanted_waiters)
 
-    def note_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None,
-                      *, now: float | None = None) -> None:
+    def note_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None, *,
+                      account_id: int | None = None, now: float | None = None) -> None:
         """Record that `conv` has taken the pair: it is the conversation a later arrival
-        would interrupt."""
+        would interrupt.
+
+        `account_id` (#569) is which account the dispatching credential belongs to. It is recorded
+        here and nowhere else because this is the only moment the fact exists in a form that can be
+        kept: the conversation id is a hash that folds in the key that made it, so once the request is
+        over there is nothing to trace it back from, and `caller_is_owner` names only the *serving*
+        machine's owner. Nothing reads it to decide anything — #570 ruled a hold owner-blind and this
+        changes no answer — it exists so the ledger can say whose claim a wait was defending.
+        """
         # All three readers of the pair table gate this fill: #165's `decide` and #439's
         # `hold_before_dispatch` read who is resident, and #344's eviction price reads how big that
         # resident's chain is. Recording while only #344 is on therefore costs memory and changes
@@ -680,21 +748,35 @@ class ResidencyPlanner:
             prior.chain_chars = conv.chain_chars
             prior.dispatched_at = now
             prior.finished_at = None
+            if prior.account_id is None:
+                # Fill it, never overwrite it: the run's ownership is the account that *took* the pair,
+                # and a continuation cannot change that. Filling is what lets a pair this build took
+                # over from an older one — where the resident was created with no account — become
+                # answerable from the turn that continues it.
+                prior.account_id = account_id
             self._pairs[key] = _Pair(resident=prior)
         else:
             self._pairs[key] = _Pair(resident=_Resident(
                 conv_id=conv.conversation_id, chain_chars=conv.chain_chars,
                 dispatched_at=now, finished_at=None, turn_ms=None, owner_since=now,
+                account_id=account_id,
             ))
         if len(self._pairs) > _MAX_PAIRS:
             self._evict(now)
 
     def note_completion(self, server_id: int, model: str, conv_id: str | None, *,
-                        ok: bool, latency_ms: int, now: float | None = None) -> None:
+                        ok: bool, latency_ms: int, account_id: int | None = None,
+                        now: float | None = None) -> None:
         """Record the end of a turn: it re-warms the resident chain and supplies the turn-cost
         sample the horizon is built from. The residency clock moves on every attempt — the pair
         starts owing its turns whenever it last used the engine, served or not — but only served
-        turns feed the EMA, because a failed attempt produced no work worth defending."""
+        turns feed the EMA, because a failed attempt produced no work worth defending.
+
+        `account_id` (#569) fills a resident this call has to create. A completion can arrive for a
+        pair the dispatch note never wrote — the shadow was switched on mid-run, the entry aged out,
+        or a turn was recorded before its own dispatch was — and a resident invented here is one whose
+        holder would otherwise stay unknown forever, on the very pair that has just proven it is warm.
+        """
         settings = get_settings()
         if not (settings.conv_shadow_enabled or settings.model_evict_shadow_enabled
                 or settings.conv_residency_enabled) or conv_id is None:
@@ -704,7 +786,8 @@ class ResidencyPlanner:
         resident = pair.resident
         if resident is None or resident.conv_id != conv_id:
             resident = _Resident(conv_id=conv_id, chain_chars=0, dispatched_at=now,
-                                 finished_at=now, turn_ms=None, owner_since=now, run_replies=1)
+                                 finished_at=now, turn_ms=None, owner_since=now, run_replies=1,
+                                 account_id=account_id)
             pair.resident = resident
         else:
             resident.finished_at = now
@@ -734,6 +817,33 @@ class ResidencyPlanner:
             oldest = sorted(self._pairs.items(), key=lambda kv: _last_active(kv[1]))[:surplus]
             for key, _pair in oldest:
                 self._pairs.pop(key, None)
+
+
+def _holder_relation(resident: _Resident | None, caller_account_id: int | None,
+                     asked_owner_id: int | None) -> tuple[bool | None, bool | None]:
+    """Whose warm claim the caller is waiting behind, as two relations (#569).
+
+    `holder_same_account`: is this the caller's *own* other conversation holding the pair — a single
+    account interrupting itself, which is the ordinary case the mechanism exists for.
+    `holder_owns_asked`: is the holder the owner of the machine the question was asked about — so that
+    its negation is #570's capped population, one account's claim against somebody else's box.
+
+    Neither is an account id, and that is the point. #206 keeps `owner_id` out of anything a grantee
+    reads, and the ledger listing is read by grantees; a column that named the holder's account would
+    make every residency read a disclosure. A relation answers the question the cap needs without
+    naming anyone. `caller_is_owner` (#471) set this precedent on the same row.
+
+    Either is None where the fact does not exist rather than where it is false: no resident at all, a
+    resident first recorded by a router that did not note accounts, and a caller with no account of its
+    own (a keyless request under #208, whose `user_id` is None by design). Collapsing those to False
+    would make "the holder is a stranger" out of "nobody could say", which is how a derived share
+    becomes a fabricated one (#66).
+    """
+    if resident is None or resident.account_id is None:
+        return None, None
+    same = resident.account_id == caller_account_id if caller_account_id is not None else None
+    owner = resident.account_id == asked_owner_id if asked_owner_id is not None else None
+    return same, owner
 
 
 def _ref(resident: _Resident) -> float:
