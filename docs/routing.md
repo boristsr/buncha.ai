@@ -1119,6 +1119,14 @@ attempts: answered, its own faults, route gaps. Served is not the same as **got 
 queued, entered, and then failed is slotted and not served, and the digest reports the slotted population
 as its wait histogram's `count − refused` rather than under a second name.
 
+That predicate is also what the thrash report throws away before it decides anything (#614's follow-up
+commit). A row no engine answered still sits on the (server, model) pair between two turns of another
+conversation, and that reader calls a turn *cold* by which conversation ran last — so counting one invented
+an interruption and priced a re-prefill for it, and its chain also raised the ceiling the residency-floor
+ladder is swept over to a size no served request on that machine reached. The report's overview prints
+`identity_rows` beside `served_identity_rows` so a reader can see both counts rather than guess which one
+a figure used.
+
 The routing readers worth naming: `queue_backlog` (live, per model, with #333's swap counters per
 machine), `errors_by_class`, `refusals_by_model` (grouped by class **and** `admission_note`, #341),
 `_routing_metrics`' pin and model-status buckets and its mean queue-wait / TTFT / decode / prefill

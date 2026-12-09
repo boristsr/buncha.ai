@@ -7,7 +7,8 @@ the Phase-1 conversation-identity columns (`conversation_id`, `conv_turn_no`,
 residency scheduler needs, plus the residency-floor calibration the design insists must
 be measured rather than guessed (#165 §6).
 
-Methodology (all over served rows, chronological per (server, model_resolved)):
+Methodology (all over served rows -- `analytics._is_served`, the one predicate #614 ruled, and not
+`status < 400` on its own -- chronological per (server, model_resolved)):
 
 - **Cold vs warm turn**: a row is *cold* when it is the conversation's first row on that
   pair, or when the previously served row on the pair belonged to a different
@@ -65,7 +66,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..models import RequestLog, Server
 from ..routing.warm_wait import VERDICT_UNPRICED, VERDICT_WAIT_CHEAPER
 from ..routing.warm_wait import VERDICTS as WARM_WAIT_VERDICTS
-from .analytics import _mean, _window
+from .analytics import _is_served, _mean, _window
 
 # Columns the report aggregates over, in a fixed tuple order.
 _THRASH_COLS = (
@@ -86,11 +87,15 @@ _THRASH_COLS = (
     # split rather than the mean.
     RequestLog.warm_wait_verdict, RequestLog.warm_wait_spared_server_id,
     RequestLog.warm_wait_ms, RequestLog.warm_wait_cost_ms, RequestLog.warm_wait_drain_measured,
+    # #614: this reader tests what *served* means, so it has to read the field that carries it. A
+    # failed engine attempt is written with `status = 0`, and `0 < 400` is true -- which is how a
+    # request no engine answered became a turn in this module's cold-vs-warm sequence.
+    RequestLog.error_class,
 )
 (_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED, _QUEUE,
  _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE, _ENGINE,
  _RS_WAIT, _RS_SAVED, _RS_DECL,
- _WW_VERDICT, _WW_SPARED, _WW_WAIT, _WW_COST, _WW_MEASURED) = range(27)
+ _WW_VERDICT, _WW_SPARED, _WW_WAIT, _WW_COST, _WW_MEASURED, _ERRCLS) = range(28)
 
 # Prompt-size bands (tokens) for the cached-ratio regime view. None = open-ended top band.
 _SIZE_BANDS: tuple[tuple[int, int | None], ...] = (
@@ -155,7 +160,11 @@ def _analyze_pair(rows: list[tuple]) -> dict:
     warm_per_kchar: list[float] = []
     interruptions: list[dict] = []
     for r in rows:
-        if r[_ST] >= 400:
+        if not _is_served(r[_ST], r[_ERRCLS]):
+            # #614: a status-0 row is the ledger's word for "no engine answered", and a row with an
+            # `error_class` says what went wrong. Neither is a turn this conversation took, so neither
+            # belongs in the sequence that decides what was cold, what was warm, and what interrupted
+            # what -- which this module's own docstring has always said it measured.
             continue
         conv = r[_CONV]
         if conv is None:
@@ -247,7 +256,7 @@ def _size_bands(rows: list[tuple]) -> list[dict]:
     """Cached/prompt ratio per prompt-size band — the regime gate's evidence (§3)."""
     bands: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0])  # rows, prompt, cached
     for r in rows:
-        if r[_ST] >= 400 or r[_PROMPT] is None or r[_PROMPT] <= 0:
+        if not _is_served(r[_ST], r[_ERRCLS]) or r[_PROMPT] is None or r[_PROMPT] <= 0:
             continue
         size = r[_PROMPT] if r[_CACHED] is not None else None
         if size is None:
@@ -303,7 +312,7 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
     rebuild_per_kchar: list[float] = []
     continue_per_kchar: list[float] = []
     for r in rows:
-        if r[_ST] >= 400 or r[_CONV] is None:
+        if not _is_served(r[_ST], r[_ERRCLS]) or r[_CONV] is None:
             continue
         conv = r[_CONV]
         chars = r[_CHARS]
@@ -646,7 +655,11 @@ async def thrash_report(
     )
     rows = list((await db.exec(stmt)).all())
     identity_rows = [r for r in rows if r[_CONV] is not None]
-    served_identity = [r for r in identity_rows if r[_ST] < 400]
+    served_identity = [r for r in identity_rows if _is_served(r[_ST], r[_ERRCLS])]
+    # This is the list `_calibrate` reads the size ladder off. Under the old `status < 400` it held
+    # status-0 rows whose chain the router had fingerprinted (#437 read one at 419,409 characters), so
+    # a failed attempt raised the ceiling to a size no served request on that server reached, and the
+    # sweep priced a floor rung the traffic never exercised.
 
     pairs: dict[tuple[int | None, str], list[tuple]] = defaultdict(list)
     names: dict[int | None, str | None] = {}

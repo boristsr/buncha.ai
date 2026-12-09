@@ -677,6 +677,126 @@ def test_rows_without_identity_and_refusals_are_excluded():
     assert hot["identity_rows"] == 7  # only the identified served turns of this pair
 
 
+async def _seed_unanswered() -> dict:
+    """One server whose conversation is interrupted only by rows no engine answered (#614).
+
+    The six `keep` turns are one conversation running normally: one cold turn, then a warm baseline
+    around 200 ms. Between them sit the two shapes #614 was filed about, both written with a
+    conversation id and a large fingerprinted chain, and neither of them an answer:
+
+      * `ghost` — `status = 0`, `error_class = transport_error`: the router could not reach the engine
+        at all, so nothing ran on this pair. It carries a 419,409-character chain, which is what the
+        ledger records for a request it built and never delivered (#437 measured exactly this shape on
+        a live host, 56 rows in four days).
+      * `gap` — `status = 200` with `error_class = unsupported_error_body`: #231's row, an engine that
+        answered a body the router read as "no such route". Ruled not-served in `e5e9d9d`.
+
+    Under `status < 400` alone both rows are turns: each one changes which conversation ran last, so
+    `keep`'s next turn reads as resuming after an interruption, and the ghost's 419,409 characters
+    raise the ceiling `_calibrate` draws the size ladder from. Under the ruled predicate neither is a
+    turn, and this conversation never contended with anything.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=f"unanswered-admin-{suffix}", password_hash=hash_password("seedpass123"),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+        server = Server(owner_id=admin.id, name=f"unanswered-{suffix}", connect_mode=ConnectMode.direct,
+                        engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, engine_type="strata")
+        s.add(server)
+        await s.commit()
+        await s.refresh(server)
+
+        def log(conv: str, turn: int, chars: int, prompt: int, cached: int, ttft: int,
+                latency: int) -> RequestLog:
+            return RequestLog(
+                user_id=admin.id, server_id=server.id, model_requested="big", model_resolved="big",
+                status=200, conversation_id=conv, conv_turn_no=turn, conv_chain_chars=chars,
+                prompt_tokens=prompt, cached_tokens=cached, ttft_ms=ttft, latency_ms=latency,
+                streamed=True,
+            )
+
+        rows: list[RequestLog] = [
+            log("keep", 1, 40_000, 20_000, 0, 5_000, 6_000),
+            log("keep", 2, 41_000, 20_500, 19_500, 200, 1_200),
+            RequestLog(  # the live shape: no answer, no usage, a fingerprinted chain
+                user_id=admin.id, server_id=server.id, model_requested="big", model_resolved="big",
+                status=0, error_class="transport_error", conversation_id="ghost", conv_turn_no=1,
+                conv_chain_chars=419_409, prompt_tokens=None, cached_tokens=None, ttft_ms=None,
+                latency_ms=142,
+            ),
+            log("keep", 3, 42_000, 21_000, 20_000, 210, 1_300),
+            RequestLog(  # #231's gap row: a real 200, a body the router refused
+                user_id=admin.id, server_id=server.id, model_requested="big", model_resolved="big",
+                status=200, error_class="unsupported_error_body", conversation_id="gap",
+                conv_turn_no=1, conv_chain_chars=60_000, prompt_tokens=30_000, cached_tokens=0,
+                ttft_ms=900, latency_ms=1_500, streamed=True,
+            ),
+            log("keep", 4, 43_000, 21_500, 20_500, 205, 1_250),
+            log("keep", 5, 44_000, 22_000, 21_000, 215, 1_300),
+            log("keep", 6, 45_000, 22_500, 21_500, 220, 1_350),
+        ]
+        s.add_all(rows)
+        await s.commit()
+        return {"server_id": server.id, "suffix": suffix}
+
+
+def test_a_row_no_engine_answered_is_not_a_turn_in_the_thrash_sequence():
+    """#614's predicate, in the reader the commit missed: `monitor/thrash.py` filtered `status < 400`,
+    and the ledger writes a failed attempt with `status = 0` — so `0 < 400` made it a turn.
+
+    What that cost is not cosmetic. A row that never reached an engine still sits between two turns of
+    another conversation, and this module decides cold-versus-warm by *which conversation ran last*:
+    the failed attempt became an interrupter, and the returning turn became a re-prefill worth its whole
+    TTFT. Its fingerprinted chain also raised the ceiling the residency-floor sweep is drawn over, so
+    the sweep priced rungs for a size no served request on that server reached.
+    """
+    seed = asyncio.run(_seed_unanswered())
+    report = _report(server_ids=[seed["server_id"]])
+    srv = _server(report, seed["server_id"])
+
+    # The exclusion is visible as a pair of counts, because the rows are in the window and are not turns.
+    ov = report["overview"]
+    assert ov["rows"] == 8 and ov["identity_rows"] == 8, "all eight carry a conversation id"
+    assert ov["served_identity_rows"] == 6, "the transport failure and the gap row are not served"
+    assert ov["conversations"] == 3, "keep, ghost, gap: what the ledger saw, served or not"
+    assert srv["identity_rows"] == 6 and srv["conversations"] == 1
+
+    # Nothing contended: `keep` ran alone, so there is no interruption to price and no waste to book.
+    assert srv["interruptions"] == 0 and srv["evidenced_events"] == 0
+    assert srv["avoided_ms"] == 0 and srv["added_wait_ms"] == 0
+    assert srv["verdict"] == "no-contention"
+
+    # The cold/warm reading is the six served turns only: one cold, five warm at the ~1.3 s baseline.
+    assert srv["cold_avg_latency_ms"] == 6000.0 and srv["warm_avg_latency_ms"] == 1280.0
+    assert srv["thrash_multiplier"] == 4.69
+    pair = _pair(report, seed["server_id"])
+    assert pair["served_identity"] == 6 and pair["cold_rows"] == 1 and pair["warm_rows"] == 5
+
+    # The router's own prefix telemetry agrees: five continuations, all grown, none rebuilt — the
+    # ghost row would otherwise have made three of them look rebuilt.
+    pg = srv["prefix_growth"]
+    assert pg["continuations"] == 5 and pg["grown_turns"] == 5 and pg["rebuilt_turns"] == 0
+    assert pg["growth_share"] == 1.0 and pg["rebuild_ttft_ms_per_kchar"] is None
+    assert pg["continue_ttft_ms_per_kchar"] == 4.9
+
+    # The gap row's 30,000 prompt tokens are not band evidence either: the 16-64k band is the six
+    # served turns, and its ratio is over 127,500 prompt tokens, not 157,500.
+    band = next(b for b in srv["size_bands"] if b["band"] == "16-64k")
+    assert band["rows"] == 6 and band["cached_ratio"] == 0.804
+    assert srv["thrash_regime"] == REGIME_NOT_SEEN and srv["thrash_regime_evidence"] == EVIDENCE_CACHED
+
+    # And the floor sweep stops at the largest *served* chain (45,000), not at the 419,409 characters
+    # a request that never arrived was fingerprinted at.
+    assert [c["floor_chars"] for c in report["floor_calibration"]] == [4_096, 8_192, 16_384, 32_768]
+    assert all(c["protected_events"] == 0 for c in report["floor_calibration"])
+    assert report["recommended_floor_chars"] is None
+
+
 def test_scope_hides_other_accounts_on_servers_the_viewer_does_not_own():
     seed = asyncio.run(_seed())
     report = _report(server_ids=[seed["hot_id"], seed["calm_id"]], user_id=seed["other_id"])
