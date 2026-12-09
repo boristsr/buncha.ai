@@ -86,8 +86,9 @@ a native read, a probe answer, a served dispatch and an instant swap-signature r
 all facts the stored column should carry, and this is the only component that sees them
 between health cycles — which is what keeps the ranking tier, the pin gate and the ledger's
 `model_status` from describing an engine that has since changed. The writes go through
-`proxy.discovery.publish_model_status`, so a row has exactly two writers and neither one
-invents a verdict.
+`proxy.discovery.publish_model_statuses`, so a row has exactly two writers and neither one
+invents a verdict — and one observation is one call, so a native read over every model an
+engine reports costs one database session instead of one per model (#530 F4).
 
 They are also mirrored to `routing/startability` (#397), which keeps the dispatcher's one-way copy of
 this module's residency, load, hold and refusal state. That mirror exists because #393's fleet-wide
@@ -621,37 +622,58 @@ def _confirm(server_id: int, model: str, single_model: bool,
     return evicted
 
 
-async def _write_verdict(server_id: int, model: str, status: ModelStatus) -> None:
-    """Store one verdict this component observed (#227 rule 4).
+async def _write_verdict(server_id: int, statuses: dict[str, ModelStatus]) -> None:
+    """Store the verdicts one observation produced (#227 rule 4) in one session (#530 F4).
+
+    An observation is one event with something to say about several models at once: a native
+    read covering the engine's whole catalog, or a served dispatch on a single-model engine
+    that also pushed out its rivals. Passing the group rather than looping keeps that event to
+    a single pool checkout, and the row comparison still happens in the writer — a group in
+    which nothing moved costs a read and writes nothing.
 
     Deferred import: `proxy.discovery` imports this module at module level (it clears learned
-    warmth when a server is rediscovered), so importing it back here would be a cycle. The
-    row comparison lives in the writer, so re-observing the same state costs a read, not a
-    write.
+    warmth when a server is rediscovered), so importing it back here would be a cycle.
     """
-    from ..proxy.discovery import publish_model_status  # deferred: discovery imports warmth
+    from ..proxy.discovery import publish_model_statuses  # deferred: discovery imports warmth
 
+    if not statuses:
+        return
     try:
-        await publish_model_status(server_id, model, status)
+        await publish_model_statuses(server_id, statuses)
     except Exception as exc:  # a lost verdict costs a ranking tier, never a failed request
-        log.debug("model_verdict_publish_failed", server_id=server_id, model=model,
-                  status=status.value, error=str(exc))
+        log.debug("model_verdict_publish_failed", server_id=server_id,
+                  models=",".join(sorted(statuses)), error=str(exc))
 
 
-def _publish(server_id: int, model: str, status: ModelStatus) -> None:
-    """Queue a verdict from the router's synchronous hooks (#227 rule 4).
+def _publish(server_id: int, statuses: dict[str, ModelStatus]) -> None:
+    """Queue an observation's verdicts from the router's synchronous hooks (#227 rule 4).
 
     `confirm`/`demote` run on the streaming hot path, where an awaited write would sit between
-    the first byte and the client, so the write is scheduled instead. `flush_verdicts` is what
-    a test awaits to read the row back.
+    the first byte and the client, so the write is scheduled instead — one task for the whole
+    group, so a swap costs one session rather than one per model it pushed out.
+    `flush_verdicts` is what a test awaits to read the rows back.
     """
+    if not statuses:
+        return
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return  # no loop to write from (synchronous harness, shutdown): nothing is published
-    task = loop.create_task(_write_verdict(server_id, model, status))
+    task = loop.create_task(_write_verdict(server_id, statuses))
     _pending_verdicts.add(task)
     task.add_done_callback(_pending_verdicts.discard)
+
+
+def _ready_plus_evicted(model: str, evicted: list[str]) -> dict[str, ModelStatus]:
+    """The verdict group a warm confirmation of `model` carries: this model resident, and every
+    rival a single-model engine pushed out not resident.
+
+    `evicted` excludes `model` by construction — `_confirm` builds it from the warm flags that
+    are not this model — so the two halves cannot collide on a key.
+    """
+    group = dict.fromkeys(evicted, ModelStatus.unloaded)
+    group[model] = ModelStatus.ready
+    return group
 
 
 async def flush_verdicts() -> None:
@@ -668,9 +690,7 @@ async def _publish_warm(server_id: int, model: str, single_model: bool,
     # #312: the engine says this model is resident, which is an observation about the engine and
     # therefore exactly what drops a remembered load failure.
     _load_failed.pop((server_id, model), None)
-    await _write_verdict(server_id, model, ModelStatus.ready)
-    for other in evicted:
-        await _write_verdict(server_id, other, ModelStatus.unloaded)
+    await _write_verdict(server_id, _ready_plus_evicted(model, evicted))
 
 
 def confirm(server_id: int, model: str, single_model: bool,
@@ -683,9 +703,7 @@ def confirm(server_id: int, model: str, single_model: bool,
     # #312: a served request proves the load happened, so the remembered failure for this pair goes
     # with it — the memory ends at the first evidence that the load succeeded, ahead of its window.
     _load_failed.pop((server_id, model), None)
-    _publish(server_id, model, ModelStatus.ready)
-    for other in evicted:
-        _publish(server_id, other, ModelStatus.unloaded)
+    _publish(server_id, _ready_plus_evicted(model, evicted))
 
 
 def demote(server_id: int, model: str) -> None:
@@ -700,7 +718,7 @@ def demote(server_id: int, model: str) -> None:
     # the column is for. It does not prove a load is in progress, so this stores `unloaded` and
     # not `loading`: an engine that 500s instantly for some other reason must not be recorded
     # as mid-swap.
-    _publish(server_id, model, ModelStatus.unloaded)
+    _publish(server_id, {model: ModelStatus.unloaded})
 
 
 def invalidate_server(server_id: int) -> None:
@@ -1314,11 +1332,16 @@ async def _native_map(server: Server) -> dict[str, str] | None:
 
 async def _publish_states(server_id: int, states: dict[str, str]) -> None:
     """Store every load state one native read reported (#227 rule 4), skipping anything the
-    engine spells in a way this router does not read."""
-    for model, state in states.items():
-        status = _NATIVE_STATUS.get(state)
-        if status is not None:
-            await _write_verdict(server_id, model, status)
+    engine spells in a way this router does not read.
+
+    One call for the whole read (#530 F4): an engine that names fourteen models used to cost
+    fourteen pool checkouts for it, on the admission path, every `warm_state_cache_s`.
+    """
+    statuses = {
+        model: status for model, state in states.items()
+        if (status := _NATIVE_STATUS.get(state)) is not None
+    }
+    await _write_verdict(server_id, statuses)
 
 
 async def _probe(
@@ -1438,7 +1461,7 @@ async def _probe_under_gate(
     # should record — a load that failed leaves the model unresident. The cooldown above is the
     # scheduling decision; this is the fact, and it is the only one available on engines that
     # publish no native load state at all.
-    await _write_verdict(server.id, model, ModelStatus.unloaded)
+    await _write_verdict(server.id, {model: ModelStatus.unloaded})
     # #181: classify the failure. An instant 5xx is the swap-window signature — the same
     # `warm_instant_failure_ms` rule Tier 3 applies to dispatch answers: the engine said
     # "I am mid-swap", not "this load failed". Re-check after the short busy cooldown.

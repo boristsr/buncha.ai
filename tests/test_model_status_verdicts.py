@@ -49,10 +49,12 @@ from buncha_ai.models import (
     Server,
     ServerModel,
     ServerStatus,
+    utcnow,
     ShareScope,
     User,
 )
-from buncha_ai.proxy.discovery import discover_server, publish_model_status
+from buncha_ai.proxy import discovery
+from buncha_ai.proxy.discovery import discover_server, publish_model_status, publish_model_statuses
 from buncha_ai.routing import warmth
 from buncha_ai.routing.log_writer import flush_logs
 
@@ -108,6 +110,42 @@ def _lmstudio_app(states: dict[str, str], hits: list[str]) -> FastAPI:
     async def moderations():
         return {"id": "mod-1", "object": "list",
                 "results": [{"flagged": False, "score": 0.01, "category": "toxic"}]}
+
+    return _count_requests(app, hits)
+
+
+def _lmstudio_multi_app(models: list[str], states: dict[str, str],
+                        hits: list[str]) -> FastAPI:
+    """The same family, one engine, several installed models — which is what makes a single
+    load-state read an observation about *many* rows at once.
+
+    This is the shape #530 F4 priced: the read is one request whatever the catalog size, but the
+    writer used to open one database session per model it reported, so the served path paid
+    `len(models)` pool checkouts every `warm_state_cache_s`. On this fleet that is up to fourteen.
+    """
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models_route():
+        return {"object": "list", "data": [
+            {"id": m, "object": "model", "owned_by": "lmstudio"} for m in models]}
+
+    @app.get(NATIVE_PATH)
+    async def native():
+        return {"object": "list", "version": "0.3.9", "data": [
+            {"id": m, "type": "llm", "max_context_length": 8192,
+             "state": states.get(m, "not-loaded")} for m in models]}
+
+    @app.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        if states.get(body["model"]) != "loaded":
+            return JSONResponse({"error": {"message": "model is loading", "type": "server_error"}},
+                                status_code=500)
+        return {"id": "chatcmpl-3", "object": "chat.completion", "model": body["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"},
+                             "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 1}}
 
     return _count_requests(app, hits)
 
@@ -408,6 +446,177 @@ async def test_a_probe_answer_and_a_swap_refusal_are_published_too():
         warmth.demote(sid, MODEL)  # Tier 3: the instant-5xx swap-window signature
         await warmth.flush_verdicts()
         assert await _status(sid) == ModelStatus.unloaded
+    finally:
+        warmth.reset()
+        await _shutdown(engine)
+
+
+# --------------------------------------------------------------------------- what an observation costs (#530 F4)
+class _SessionCounter:
+    """Counts the database sessions `discovery` opens, by standing in for its session factory.
+
+    A batch is only a batch if it costs one checkout, and a profile number cannot be re-measured
+    in a test suite — the checkout count can, and it is the exact quantity #530 F4 named.
+    """
+
+    def __init__(self) -> None:
+        self.opened = 0
+        self._real = discovery.get_session_factory
+
+    def __call__(self):  # noqa: ANN204 - the factory's own signature is what it is
+        self.opened += 1
+        return self._real()
+
+    def __enter__(self) -> "_SessionCounter":
+        discovery.get_session_factory = self  # type: ignore[assignment]
+        return self
+
+    def __exit__(self, *exc) -> None:
+        discovery.get_session_factory = self._real  # type: ignore[assignment]
+
+
+async def test_one_native_read_is_one_session_whatever_the_catalog_size():
+    """The guard for #530 F4: a native load-state read is one request to the engine and one
+    database session, not one per model it reports.
+
+    The engine here reports four models, and the fleet's machines report up to fourteen, so the
+    difference is four checkouts per read against fourteen — on the admission path, every
+    `warm_state_cache_s`, for every server whose family publishes load state.
+    """
+    models = ["multi-a", "multi-b", "multi-c", "multi-d"]
+    states = {m: "not-loaded" for m in models}
+    hits: list[str] = []
+    port = _free_port()
+    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    warmth.reset()
+    try:
+        admin_id = await _admin_id()
+        sid = await _server(admin_id, port, "multi-read")
+        assert await discover_server(sid)
+        for m in models:
+            assert await _status(sid, m) == ModelStatus.unloaded
+
+        # Two loaded, two still cold: the one read has different things to say about each.
+        states["multi-a"] = "loaded"
+        states["multi-c"] = "loading"
+        with _SessionCounter() as sessions:
+            assert await warmth._native_map(await _server_row(sid)) == {
+                "multi-a": "loaded", "multi-b": "not-loaded",
+                "multi-c": "loading", "multi-d": "not-loaded"}
+
+        assert sessions.opened == 1, (
+            f"one load-state read published its four verdicts in {sessions.opened} sessions; "
+            "the point of the batched writer is that it costs one (#530 F4)")
+        assert await _status(sid, "multi-a") == ModelStatus.ready
+        assert await _status(sid, "multi-c") == ModelStatus.loading
+        assert await _status(sid, "multi-b") == ModelStatus.unloaded, \
+            "the models a read says nothing new about must keep the verdict they had"
+        assert await _status(sid, "multi-d") == ModelStatus.unloaded
+    finally:
+        warmth.reset()
+        await _shutdown(engine)
+
+
+async def test_a_group_in_which_nothing_moved_reports_no_change_and_writes_nothing():
+    """The batched writer keeps the per-row comparison it was called with: re-observing a
+    catalog that has not moved is a read, not fourteen writes, and it says so by returning no
+    changed ids. That return value is how a caller tells the two apart."""
+    models = ["group-a", "group-b"]
+    states = {m: "not-loaded" for m in models}
+    hits: list[str] = []
+    port = _free_port()
+    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    try:
+        admin_id = await _admin_id()
+        sid = await _server(admin_id, port, "group-noop")
+        assert await discover_server(sid)
+
+        same = {m: ModelStatus.unloaded for m in models}
+        assert await publish_model_statuses(sid, same) == [], \
+            "a group that matches the stored verdicts reported a transition"
+        assert await publish_model_statuses(sid, {}) == [], "an empty group opened a session"
+
+        changed = await publish_model_statuses(
+            sid, {"group-a": ModelStatus.ready, "group-b": ModelStatus.unloaded})
+        assert changed == ["group-a"], f"expected exactly the moved row, got {changed}"
+        assert await _status(sid, "group-a") == ModelStatus.ready
+        assert await _status(sid, "group-b") == ModelStatus.unloaded
+    finally:
+        await _shutdown(engine)
+
+
+async def test_a_tombstoned_model_is_still_left_alone_by_a_group_write():
+    """#88's rule survives the batching: an engine that stopped advertising a model keeps the
+    row tombstoned and its status frozen, even when the same read names that id. Resurrecting
+    it would advertise a verdict for a model nobody can route to."""
+    models = ["live-model", "gone-model"]
+    states = {m: "not-loaded" for m in models}
+    hits: list[str] = []
+    port = _free_port()
+    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    try:
+        admin_id = await _admin_id()
+        sid = await _server(admin_id, port, "group-tombstone")
+        assert await discover_server(sid)
+        async with get_session_factory()() as session:
+            row = (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == sid,
+                                          ServerModel.model_id == "gone-model")
+            )).first()
+            assert row is not None
+            row.deleted_at = utcnow()
+            row.status = ModelStatus.unloaded
+            session.add(row)
+            await session.commit()
+
+        changed = await publish_model_statuses(
+            sid, {"live-model": ModelStatus.ready, "gone-model": ModelStatus.ready})
+        assert changed == ["live-model"], (
+            f"a group write resurrected a tombstone: {changed}")
+        async with get_session_factory()() as session:
+            row = (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == sid,
+                                          ServerModel.model_id == "gone-model")
+            )).first()
+            assert row is not None and row.status == ModelStatus.unloaded, \
+                "a tombstoned row's verdict was rewritten by an observation"
+    finally:
+        await _shutdown(engine)
+
+
+async def test_a_swap_publishes_the_model_and_every_rival_it_pushed_out_in_one_session():
+    """The synchronous half of #530 F4. A served dispatch on a single-model engine is one
+    observation with several verdicts — this model resident, each rival it displaced not — and
+    `confirm` used to schedule one task, and therefore one session, per row."""
+    models = ["swap-a", "swap-b", "swap-c"]
+    states = {m: "loaded" for m in models}
+    hits: list[str] = []
+    port = _free_port()
+    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    warmth.reset()
+    try:
+        admin_id = await _admin_id()
+        sid = await _server(admin_id, port, "swap-group")
+        assert await discover_server(sid)
+        # Warm two rivals first, so the swap has something to push out. They are confirmed with
+        # `single_model=False`, which is the honest way to get two models flagged warm at once:
+        # confirming either as single-model would infer that it had already pushed the other out.
+        warmth.confirm(sid, "swap-b", single_model=False)
+        warmth.confirm(sid, "swap-c", single_model=False)
+        await warmth.flush_verdicts()
+        assert await _status(sid, "swap-b") == ModelStatus.ready
+        assert await _status(sid, "swap-c") == ModelStatus.ready
+
+        with _SessionCounter() as sessions:
+            warmth.confirm(sid, "swap-a", single_model=True)
+            await warmth.flush_verdicts()
+
+        assert sessions.opened == 1, (
+            f"one swap published its three verdicts in {sessions.opened} sessions (#530 F4)")
+        assert await _status(sid, "swap-a") == ModelStatus.ready
+        assert await _status(sid, "swap-b") == ModelStatus.unloaded, \
+            "the rival the swap pushed out is still warm in the stored verdict"
+        assert await _status(sid, "swap-c") == ModelStatus.unloaded
     finally:
         warmth.reset()
         await _shutdown(engine)

@@ -21,6 +21,7 @@ server, which is the #139 lesson about not dressing up a misconfiguration as a c
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime
 
 import httpx
@@ -228,23 +229,51 @@ async def publish_model_status(server_id: int, model_id: str, status: ModelStatu
     Returns whether the stored row actually changed, which is how the caller can tell a
     repeated observation from a real transition.
     """
+    changed = await publish_model_statuses(server_id, {model_id: status})
+    return bool(changed)
+
+
+async def publish_model_statuses(
+    server_id: int, statuses: Mapping[str, ModelStatus]
+) -> list[str]:
+    """Persist a group of load verdicts for one server in **one** session (#530 F4).
+
+    Same two writers, same no-invented-verdict rule as `publish_model_status`; the difference
+    is only how many pool checkouts an observation costs. Warmth's observations arrive in
+    groups: a native read covers every model the engine reports, and a swap on a single-model
+    engine is one verdict for the model that arrived plus one for every rival it pushed out.
+    With the per-row writer each of those cost a session of its own, so the served path paid
+    `len(models)` checkouts and `len(models)` SELECTs per native read — measured at 6.9 %
+    inclusive on the tunnel arm, on a fleet whose machines advertise up to fourteen models.
+
+    The row comparison still happens per row, so a group in which nothing moved writes nothing
+    and costs one SELECT. Returns the model ids whose stored verdict actually changed, which is
+    how a caller tells a repeated observation from a real transition.
+    """
+    if not statuses:
+        return []
     factory = get_session_factory()
+    changed: list[str] = []
     async with factory() as session:
-        row = (
+        rows = (
             await session.exec(
                 select(ServerModel).where(
                     ServerModel.server_id == server_id,
-                    ServerModel.model_id == model_id,
-                    ServerModel.deleted_at.is_(None),
+                    ServerModel.model_id.in_(tuple(statuses)),
+                    ServerModel.deleted_at.is_(None),  # #88: a tombstone is left alone
                 )
             )
-        ).first()
-        if row is None or row.status == status:
-            return False
-        row.status = status
-        session.add(row)
-        await session.commit()
-        return True
+        ).all()
+        for row in rows:
+            want = statuses[row.model_id]
+            if row.status == want:
+                continue
+            row.status = want
+            session.add(row)
+            changed.append(row.model_id)
+        if changed:
+            await session.commit()
+    return changed
 
 
 async def _refuse_nested_router(
