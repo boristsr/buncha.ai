@@ -37,6 +37,7 @@ from buncha_ai.reasoning import (
     levels_from_template_caps,
     levels_json,
     levels_view,
+    offered_levels,
     parse_levels,
     validate_levels,
 )
@@ -486,3 +487,80 @@ def test_an_admins_levels_declaration_on_a_foreign_model_names_old_and_new_in_th
                 return any(r.source == EDIT_SOURCE_REST for r in rows)
 
         assert asyncio.run(_notice_exists())
+
+
+# --------------------------------------------------------------------------- #503: the client-facing menu
+
+# In-memory rows: `offered_levels` reads two columns and nothing else, so these tests need no server,
+# no database and no engine — they are testing a rule, not a round trip.
+def _row(levels: list[str] | None, *, rejected: list[str] | None = None,
+         source: str = "engine-read") -> ServerModel:
+    """A model row holding one levels blob. `levels` None means the row says nothing at all."""
+    blob = "{}" if levels is None else levels_json(levels, None, rejected, source)
+    return ServerModel(server_id=1, model_id="m", reasoning_levels_json=blob)
+
+
+def test_an_id_spanning_two_hosts_offers_only_the_level_both_take():
+    """The menu is an intersection, because the client cannot choose which host gets its request.
+
+    This is the rule #503 cannot borrow from `advertised_view`, which merges a capability the other
+    way on purpose: any host claiming `tools` makes the id offer tools, since a request needing tools
+    can be routed to the host that has them. A thinking level is not like that — routing does not ask
+    the client which machine it wants — so a menu unioned from two hosts is a variant that fails on
+    whichever host does not take it.
+    """
+    a = _row(["low", "medium", "xhigh"])
+    b = _row(["low", "high"])
+    menu, off = offered_levels([a, b])
+    assert menu == ["low"], f"only the shared level survives: {menu}"
+    assert off is False
+
+
+def test_one_host_that_says_nothing_withdraws_the_whole_menu():
+    """Absence is unknown, not agreement (#64), so an unprobed host is not a silent yes.
+
+    Skipping the unknown row would promise `#medium` on behalf of a machine that may raise on it. The
+    strict version costs a client a variant it might have used; the lenient version sends it a request
+    the engine refuses, and the refusal arrives as a failed turn in somebody's conversation. Deliberate.
+    """
+    known, silent = _row(["low", "medium"]), _row(None)
+    assert offered_levels([known, silent]) == ([], False)
+    assert offered_levels([silent, known]) == ([], False), "row order must not decide"
+    # The same row alone still offers its menu: the strictness is about *spanning* hosts.
+    assert offered_levels([known]) == (["low", "medium"], False)
+
+
+def test_a_level_every_host_rejects_is_withdrawn_even_if_every_host_lists_it():
+    """`levels` and `rejected` are different reads, and a name in both means the engine raises on it.
+
+    llama.cpp #32763 lists candidates and probes them, so a name can reach the row as both an offered
+    candidate and a confirmed rejection. Offering it anyway is exactly the failure #502 exists to
+    remove — a picker that advertises a level the template 400s on — and here the picker would be the
+    router itself.
+    """
+    both = _row(["low", "minimal"], rejected=["minimal"])
+    same = _row(["low", "minimal"], rejected=["minimal"])
+    assert offered_levels([both, same]) == (["low"], False)
+    # Rejection on one host withdraws it for the id, though: the other host's yes does not cover it.
+    assert offered_levels([both, _row(["low", "minimal"])]) == (["low"], False)
+
+
+def test_the_off_spelling_becomes_a_flag_and_never_a_level_of_its_own():
+    """`none` is evidence about switching thinking off, and the card says that with `toggle` (#503).
+
+    Left in the menu it would arrive as a `#none` variant *and* a toggle, so the picker would offer
+    one fact twice — the same reason #502 derives `supports_off` from the list instead of storing a
+    second field beside it.
+    """
+    menu, off = offered_levels([_row(["none", "low", "medium"])])
+    assert off is True and menu == ["low", "medium"], (menu, off)
+
+    # One host without the spelling is enough: a toggle that fails on half the pool is not a toggle.
+    assert offered_levels([_row(["none", "low"]), _row(["low"])]) == (["low"], False)
+    # …and a host that *rejects* it does not count as evidencing it either.
+    assert offered_levels([_row(["none", "low"]),
+                           _row(["none", "low"], rejected=["none"])]) == (["low"], False)
+
+
+def test_rows_nothing_at_all_offer_nothing_at_all():
+    assert offered_levels([]) == ([], False)

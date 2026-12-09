@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 import re
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -55,6 +55,7 @@ from ..models import ClientKey, Server, ServerModel, User
 from ..proxy.advertised import advertised_entries, advertised_view, servers_at_door
 from ..proxy.eligibility import authorized_servers
 from ..proxy.protocols import OPENAI
+from ..reasoning import offered_levels
 
 # Shown where a concrete model id belongs when the caller did not name one; the snippets
 # themselves tell the user how to list the ids the key can actually use.
@@ -253,6 +254,11 @@ class ClientModel:
     reasoning: bool | None
     vision: bool | None
     audio: bool | None
+    # #503: the menu of thinking levels this id may be offered, in the engine's own spellings, with
+    # the off-spelling kept out of it, and a separate flag for whether thinking can be turned off at
+    # all. Empty menu means *no menu offered*, not *no levels exist*.
+    levels: list[str] = field(default_factory=list)
+    levels_off: bool = False
 
     def opencode_entry(self) -> dict[str, Any]:
         """The v1 `provider.<id>.models.<id>` entry: a display name and the known flags."""
@@ -289,11 +295,48 @@ class ClientModel:
             if self.audio:
                 modalities.append("audio")
             capabilities["input"] = modalities
-        if self.reasoning is not None:
-            capabilities["reasoning"] = {"supported": self.reasoning}
+        reasoning = self.reasoning_block()
+        if reasoning is not None:
+            capabilities["reasoning"] = reasoning
         if capabilities:
             entry["capabilities"] = capabilities
         return entry
+
+    def reasoning_block(self) -> dict[str, Any] | None:
+        """v2's `capabilities.reasoning`, in the only two shapes that schema accepts (#503).
+
+        `https://opencode.ai/config.json` defines it as an `anyOf` of two objects, both with
+        `additionalProperties: false`: `{supported: false}` standing **alone**, and
+        `{supported: true, toggle?, effort?, budget?}`. So the menu is not merely useless beside a
+        `false` — it makes the entry invalid, which after the `limit` lesson (#193: a half-filled
+        `limit` did not lose a number, it deleted the model from the picker) is not a risk worth
+        taking on a guess. `budget` is never emitted: it bounds thinking *tokens*, and the router
+        measures a model's speed, not its token ceilings, so there is no honest number to put there.
+
+        **A menu is offered only where the router would route the request that menu implies.**
+        A request carrying `reasoning_effort` requires the `reasoning` capability
+        (`proxy/requirements.py:145`, `:280`), so a row whose capability says `false` has its
+        thinking requests refused. Offering `#low` for such a model would be the picker advertising
+        a variant the router itself turns away — a worse version of the half-fact #502 exists to
+        remove — which is why an explicit `false` outranks a menu even when a menu was read or
+        declared. When the capability was never reported the menu stands on its own: a template that
+        names thinking levels is itself evidence the model reasons.
+
+        `effort` holds the levels in the engine's **own** spellings, for the same reason the router
+        forwards those spellings rather than renaming them: OpenCode turns a variant id into the wire
+        value it sends, so a rename here would need a bridge back, and the bridge would need a
+        mapping nobody measured.
+        """
+        if self.reasoning is False:
+            return {"supported": False}
+        if self.reasoning is None and not self.levels:
+            return None  # nothing known at all — #64's silence, not a denial
+        block: dict[str, Any] = {"supported": True}
+        if self.levels:
+            block["effort"] = list(self.levels)
+        if self.levels_off:
+            block["toggle"] = True
+        return block
 
 
 def _engine_name(entry_rows: list[ServerModel]) -> str | None:
@@ -345,6 +388,10 @@ async def catalog_models(db: AsyncSession, principal: KeyPrincipal) -> list[Clie
         # A concrete row may carry the engine's own name; a pool's rows are its members, whose names
         # describe a member model rather than the pool, so a profile keeps its own name (#350).
         name = _engine_name(entry.rows) if entry.model_id else None
+        # #502's menus are per row, and an id a client pastes can span rows, so the menu comes from
+        # the intersection rule rather than from `advertised_view` — which merges a capability the
+        # other way on purpose. The same `entry.rows` the flags and the window are read from.
+        levels, levels_off = offered_levels(entry.rows)
         models.append(
             ClientModel(
                 public_id=entry.public_id,
@@ -354,6 +401,8 @@ async def catalog_models(db: AsyncSession, principal: KeyPrincipal) -> list[Clie
                 reasoning=capabilities.get("reasoning"),
                 vision=capabilities.get("vision"),
                 audio=capabilities.get("audio"),
+                levels=levels,
+                levels_off=levels_off,
             )
         )
     return models

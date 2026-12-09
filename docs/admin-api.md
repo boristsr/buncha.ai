@@ -1369,7 +1369,20 @@ answers `restore_skipped` — see §6a)
   cards' `models` map — OpenCode discovers nothing for a custom OpenAI-compatible provider, so that
   map is all its picker has to offer — each entry carrying the router's own capability verdict (#64),
   with an unreported flag omitted rather than written `false` because OpenCode turns a model's tools
-  and attachments off on a `false`. The context window is deliberately **not** emitted as `limit`:
+  and attachments off on a `false`. A model whose row carries thinking levels (#502) also gets them in
+  the v2 card as `capabilities.reasoning.effort` (#503), in the **engine's own spellings** so what the
+  picker offers is what the engine is asked for: `toggle: true` appears where an off-spelling is
+  evidenced, and `supported: false` stands **alone** where this router would itself refuse the
+  thinking request — a request carrying `reasoning_effort` requires the `reasoning` capability, so a
+  menu beside a `false` would advertise a variant the router turns away, and that shape forbids the
+  siblings besides. The menu is the **intersection** across the hosts serving an id, not the any-true
+  merge the capability flags use: a client cannot choose which host its request lands on, so a level
+  only one host takes is a variant the other refuses, and a host that reported no menu withdraws it
+  rather than agreeing silently. OpenCode's `reasoning` shape has no field for a *default* level and
+  no token bounds, so neither is emitted; and v1's shape carries `reasoning` as a plain boolean with
+  `variants` taking only `{disabled}`, which cannot define a variant at all, so the v1 card keeps its
+  boolean and an operator on that shape gets the verdict without the menu.
+  The context window is deliberately **not** emitted as `limit`:
   OpenCode's `limit` wants both `context` and `output`, no engine reports its maximum output, and
   measured on OpenCode 2.1.4 a half-filled `limit` drops the model from the picker entirely. That
   catalog is the key's, not the caller's — `authorized_servers` → `advertised_entries` at the OpenAI

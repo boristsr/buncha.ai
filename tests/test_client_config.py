@@ -14,6 +14,7 @@ import os
 import re
 import uuid
 from html import unescape as html_unescape
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -138,6 +139,7 @@ def _seed_fixture(
     caps: str | None = None,
     context: int | None = None,
     meta: str | None = None,
+    levels: str | None = None,
 ) -> dict[str, object]:
     """One normal user, a direct server with a discovered model (so the config page can bake in
     a real ``<server>/<model>`` id), and keys: admin-owned, user-owned, user-owned revoked, and a
@@ -173,7 +175,8 @@ def _seed_fixture(
                                 params_json=pinned or "{}",
                                 capabilities_json=caps or "{}",
                                 context_length=context,
-                                meta_json=meta or "{}")
+                                meta_json=meta or "{}",
+                                reasoning_levels_json=levels or "{}")
             session.add(model)
 
             if profile:
@@ -550,6 +553,121 @@ def test_include_models_writes_every_id_the_key_can_address():
     assert json.loads(without["opencode"])["provider"]["buncha-ai"]["models"] == {
         "gpu1/llama-3:8b": {"options": PINNED}}
     assert "models" not in json.loads(without["opencode-v2"])["providers"]["buncha-ai"]
+
+
+# --------------------------------------------------------------------------- #503: thinking variants
+
+
+def _card(levels: list[str], off: bool, *, reasoning: bool | None = True) -> dict[str, Any]:
+    """The v2 entry for one advertised id carrying `levels`, in the engine's own spellings."""
+    return ClientModel(public_id="gpu1/m", name="m", context=None, tool_call=None,
+                       reasoning=reasoning, vision=None, audio=None,
+                       levels=levels, levels_off=off).opencode_v2_entry()
+
+
+def test_a_card_with_levels_offers_them_in_the_engines_own_spelling():
+    """#503: the picker gets the menu, spelled exactly as the engine will be asked for it.
+
+    Before this, a router-served reasoning model reached OpenCode as `{"supported": true}` and the
+    operator hand-wrote the levels into their own config. `effort` is what turns that verdict into
+    `#low` / `#medium` variants, and the strings are forwarded unchanged rather than normalised:
+    OpenCode turns a variant id into the wire value it sends, so a rename here would need a mapping
+    back that nobody measured.
+    """
+    entry = _card(["low", "medium", "xhigh"], False)
+    assert entry["capabilities"]["reasoning"] == {
+        "supported": True, "effort": ["low", "medium", "xhigh"]}
+
+
+def test_a_toggle_only_appears_where_an_off_spelling_is_evidenced():
+    """`toggle` is the card's word for "thinking can be turned off", so it is only written on proof.
+
+    `off` arrives from #502's derived `supports_off` — the menu containing the off-spelling — and the
+    spelling itself is *not* repeated in `effort`. Both keys describe one fact, and a picker offering
+    `#none` beside a thinking-off switch would be the same doubled fact the accessor refused to store.
+    """
+    assert _card(["low", "medium"], True)["capabilities"]["reasoning"] == {
+        "supported": True, "effort": ["low", "medium"], "toggle": True}
+    assert "toggle" not in _card(["low", "medium"], False)["capabilities"]["reasoning"]
+
+
+def test_a_model_this_router_would_refuse_for_thinking_offers_no_menu():
+    """The menu is only offered where the request it implies would actually be routed.
+
+    A request carrying `reasoning_effort` requires the `reasoning` capability
+    (`proxy/requirements.py:145`, `:280`), so a row whose capability says `false` has its thinking
+    requests refused by this router. A menu beside that would be the picker advertising a variant the
+    router turns away — a worse half-fact than the one #502 exists to remove, because here the router
+    would have advertised it itself.
+
+    The schema agrees for a separate reason: `Config.Model.Reasoning` is an `anyOf` of
+    `{supported: false}` standing **alone** and `{supported: true, toggle?, effort?}`, both with
+    `additionalProperties: false`. Siblings are not inert there; they invalidate the entry. Measured
+    precedent for what an invalid entry costs: a half-filled `limit` deleted the model from the picker
+    rather than losing the number (#193).
+    """
+    entry = _card(["low", "high"], True, reasoning=False)
+    assert entry["capabilities"]["reasoning"] == {"supported": False}
+    assert set(entry["capabilities"]["reasoning"]) == {"supported"}
+
+
+def test_a_model_with_nothing_known_still_says_nothing():
+    """#64's silence survives: no levels read, no capability flag, no `reasoning` block at all.
+
+    Absence is not denial, and writing `{"supported": false}` here would tell OpenCode a model does
+    not think on the strength of nobody having asked it.
+    """
+    assert ClientModel(public_id="gpu1/m", name=None, context=None, tool_call=None,
+                       reasoning=None, vision=None, audio=None).opencode_v2_entry() == {}
+
+
+def test_v1_cannot_carry_the_menu_at_all_so_stays_a_boolean():
+    """The menu lands in v2 only: v1's shape has nowhere to put levels (#503).
+
+    `ProviderConfig.models.<id>` offers `reasoning` as a plain boolean, and its `variants` map takes
+    only `{disabled: true|false}` — it configures or switches off variants the provider already knows,
+    and cannot define one. So there is no honest v1 rendering, and the v1 card keeps exactly the
+    boolean it had. An operator on the v1 shape gets the verdict, not the menu.
+    """
+    model = ClientModel(public_id="gpu1/m", name=None, context=None, tool_call=None,
+                        reasoning=True, vision=None, audio=None,
+                        levels=["low", "medium"], levels_off=True)
+    v1 = model.opencode_entry()
+    assert v1 == {"reasoning": True}
+    assert "variants" not in v1
+
+
+def test_a_declared_menu_reaches_the_card_through_the_walk_from_the_stored_row():
+    """End to end: the column #502 added is what #503's card is built from.
+
+    Everything above tests the emission; this tests that `catalog_models` reads the right thing, since
+    the pool rule and the provenance both live in that walk and not in `ClientModel`.
+    """
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    fx = _seed_fixture(tag, shared=True, profile=True, caps='{"reasoning": true}',
+                       levels=json.dumps({"levels": ["none", "low", "medium", "xhigh"],
+                                          "default": "medium", "source": "declared"}))
+    model, profile_id = str(fx["public_model"]), f"{fx['username']}/{fx['profile_name']}"
+    user = TestClient(app)
+    _login_as(user, str(fx["username"]), "passw0rd123")
+    # The user's own key, so the catalog holds both the concrete id and the profile over it. The
+    # admin's key routes the shared server but not somebody else's pool, exactly as routing does.
+    tools = user.get(f"/admin/api/v1/keys/{fx['user_key_id']}/snippets",
+                     params={"include_models": True}).json()["tools"]
+    v2 = json.loads(next(t for t in tools if t["id"] == "opencode-v2")["snippet"])
+    cards = v2["providers"]["buncha-ai"]["models"]
+    assert cards[model]["capabilities"]["reasoning"] == {
+        "supported": True, "effort": ["low", "medium", "xhigh"], "toggle": True}
+    # The off-spelling is a toggle, not a variant, and `default` has no field in the shape at all.
+    assert "none" not in cards[model]["capabilities"]["reasoning"]["effort"]
+    assert "default" not in json.dumps(cards[model])
+    # A pool id goes through the same rule: one member, so the menu is its member's menu.
+    assert cards[profile_id]["capabilities"]["reasoning"] == {
+        "supported": True, "effort": ["low", "medium", "xhigh"], "toggle": True}
+    # v1 keeps the boolean it always had — the shape has nowhere for levels to go.
+    v1 = json.loads(next(t for t in tools if t["id"] == "opencode")["snippet"])
+    assert v1["provider"]["buncha-ai"]["models"][model]["reasoning"] is True
 
 
 def test_include_models_on_a_key_that_routes_nothing_still_renders_the_other_tools():

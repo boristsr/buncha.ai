@@ -47,6 +47,11 @@ MAX_LEVELS_JSON_CHARS = 2048
 # `chat_template_caps`; `declared` is an operator's word on the model card, and outranks it.
 SOURCE_ENGINE = "engine-read"
 SOURCE_DECLARED = "declared"
+
+# The one spelling of "thinking off" a level list can contain (#502). Named here rather than repeated
+# as a literal, because the picker rule that reads it (#503) has to agree with the property that
+# derives it, and a second copy of the word is a second thing to disagree about.
+OFF_LEVEL = "none"
 LEVEL_SOURCES = (SOURCE_ENGINE, SOURCE_DECLARED)
 
 # A level name is a slug: a template's effort spelling, lowercased. Bounded in length and in count so
@@ -96,7 +101,7 @@ class ReasoningLevels:
         `none` is a level like any other on an engine since llama.cpp #32763, so the list already says
         it. A caller that renders a "thinking off" toggle asks this rather than reading a second field.
         """
-        return "none" in self.levels
+        return OFF_LEVEL in self.levels
 
 
 def parse_levels(raw: str | None) -> ReasoningLevels:
@@ -287,6 +292,47 @@ def declared_levels_json(blob: object) -> str:
     )
     levels_size_ok(stored)
     return stored
+
+
+def offered_levels(rows: list[ServerModel]) -> tuple[list[str], bool]:
+    """The thinking levels one advertised id may offer a client, and whether thinking can be off.
+
+    Returns `(menu, off)` — the menu in the engine's own spellings with the off-spelling removed,
+    and `off` saying whether that spelling is evidenced on **every** host serving the id. An empty
+    menu means *nothing to offer*, which a caller leaves out of its config rather than writing as an
+    empty list, because an empty list reads to a client as "this model takes no thinking levels" —
+    an answer about the model, not the absence of one.
+
+    #502 stores a menu per model row, but a client's id is not always one row: a bare id hosted on
+    several servers, or a virtual profile's pool, spreads it over machines whose templates answer
+    differently. The client cannot choose which machine its request lands on — routing does not ask
+    it — so the only menu it is safe to offer is the one every host accepts. `advertised_view`'s
+    any-true rule is the opposite of this and cannot be reused: offering `#medium` because *one* host
+    takes it is a variant the other host refuses, the exact half-fact #502 exists to stop, except
+    this time advertised by the picker itself.
+
+    A host that has said nothing withdraws the menu rather than being skipped, for #64's reason:
+    absence is unknown, not agreement, and skipping unknown rows would promise a level on behalf of a
+    machine that may raise on it. That is strict — one unprobed box suppresses thinking variants
+    across a whole pool — and it fails in the cheaper direction: the client loses a variant it might
+    have used, rather than sending a request the engine refuses.
+    """
+    if not rows:
+        return [], False
+    views = [stored_levels(row) for row in rows]
+    if any(not view.known for view in views):
+        return [], False
+    refused = {name for view in views for name in view.rejected}
+    menu = list(views[0].levels)
+    for view in views[1:]:
+        menu = [name for name in menu if name in view.levels]
+    menu = [name for name in menu if name not in refused]
+    # `off` is read *before* the off-spelling is removed from the menu. Being in `menu` at this
+    # point already means every host lists it and no host rejects it — that is what the two filters
+    # above just enforced — so no separate per-host check is needed.
+    off = OFF_LEVEL in menu
+    menu = [name for name in menu if name != OFF_LEVEL]
+    return menu, off
 
 
 def levels_phrase(levels: ReasoningLevels) -> str:
