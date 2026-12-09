@@ -1562,6 +1562,61 @@ class SchedulerRegistry:
         if sched is not None:
             sched.fail_all(exc)
 
+    def release_unreachable(self, server_id: int, exc: BaseException) -> tuple[int, int]:
+        """#406: a machine that can no longer answer lets go of the waiters it can never serve.
+
+        `fail_server` is the tunnel path's terminal answer, and the tunnel path is the only one the rest of
+        the fleet reaches. A **direct** engine that stops answering — marked `degraded` by the health loop
+        (§11), switched off, refusing its connection — leaves its parked waiters in the queue, each paying
+        the whole `queue_wait_timeout_s` (600 s since #409) before `504 queue_timeout`, while machines that
+        could have answered it sat idle. The router already knows a machine going away is a terminal answer
+        for a waiter; it only acts on that knowledge when a tunnel socket tells it.
+
+        #497's award is why this is not simply `fail_server` for the direct case too: a parked waiter is no
+        longer bound to the machine it parked on, so most of these waiters *can* still be served — a freed
+        slot on any machine in their `allowed` set can hand them out. What they cannot do is be served by
+        the machine that is gone. So this fails exactly the population with no way out — an entry whose
+        `allowed` set names no other live scheduler, which includes an entry that recorded no rule at all
+        (#66: an unknown rule is not a promise that somewhere else can serve it) — and leaves every other
+        waiter in the line, where #386's ruling says a waiter waits until an award or its own patience ends
+        it. Ending a wait that could not have been served is not a change to who is served ahead of whom.
+
+        `fail_parked` is deliberately not reused: it is all-or-nothing for one machine, and the whole point
+        here is the distinction between "nowhere to go" and "somewhere else, still waiting".
+
+        Returns `(failed, kept)`. The counts are not decoration — "the fix ran" and "there was nobody to
+        rescue" are the same line in a log without them, and #406's live read needs to tell them apart.
+        """
+        sched = self._by_server.get(server_id)
+
+        def _elsewhere(entry: QueueEntry) -> bool:
+            for other_id in entry.allowed:
+                if other_id == server_id:
+                    continue
+                other = self._by_server.get(other_id)
+                if other is not None and not other.closed:
+                    return True
+            return False
+
+        failed = kept = 0
+        for entry in self.wait_queue.waiting(server_id):
+            if _elsewhere(entry):
+                kept += 1
+                continue
+            # The same three steps `fail_parked` makes for each entry it takes.
+            entry.cancelled = True
+            if not entry.future.done():
+                entry.future.set_exception(exc)
+            self.wait_queue.discard(entry)
+            if sched is not None:
+                # `queued` counts the waiters this machine admitted (#497's `_unpark`), and this one is
+                # leaving without an award, so the depth it occupied has to go with it. Left behind, it
+                # would keep `queue_full()` and #362's `Retry-After` turning callers away from a line
+                # nothing is waiting in.
+                sched.queued = max(0, sched.queued - 1)
+            failed += 1
+        return failed, kept
+
     def drop(self, server_id: int) -> None:
         sched = self._by_server.pop(server_id, None)
         if sched is not None:

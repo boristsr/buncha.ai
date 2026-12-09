@@ -46,6 +46,7 @@ from ..models import (
     utcnow,
 )
 from ..notify import ServerStatusChanged, emit
+from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import invalidate_server, note_native_residency
 from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
@@ -196,6 +197,20 @@ async def set_server_status(server_id: int, status: ServerStatus) -> None:
                 )
     if change is not None:  # #110: a real status flip is a notification event (emit outside the session)
         emit(change)
+        if status in (ServerStatus.degraded, ServerStatus.offline):
+            # #406: the status the router publishes is the status it routes on, so a flip to
+            # non-routable is the moment a parked waiter's fate is decided. Every machine whose health
+            # cycle fails, whatever its connect mode, comes through here — and until now the only
+            # release path was the tunnel socket closing, which a dead **direct** engine never does.
+            # The re-home half of #406 is still open: a waiter with another live machine in its
+            # `allowed` set keeps waiting for the award that can take it there. What this does is end
+            # the waits with nowhere to go, instead of 600 s from now.
+            failed, kept = scheduler_registry.release_unreachable(
+                server_id, ConnectionError(f"server went {status.value}"))
+            if failed or kept:
+                get_logger("discovery").info(
+                    "waiters_released", server_id=server_id, status=status.value,
+                    failed=failed, kept=kept)
 
 
 async def publish_model_status(server_id: int, model_id: str, status: ModelStatus) -> bool:
