@@ -97,6 +97,7 @@
             <th title="{% trans trimmed %}Why a row cannot be requested here, stated rather than hidden — this view exists to answer that question: the server is offline or switched off, the model availability control hides it, the engine stopped advertising it, the door does not speak it, or a privacy rule excludes it. An em dash means the row is requestable at this door.{% endtrans %}">{% trans %}Why not{% endtrans %}</th>
             <th title="{% trans trimmed %}What the engine itself says this model can do. An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
             <th title="{% trans trimmed %}How this row answers a capability question: what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
+            <th title="{% trans trimmed %}Which thinking levels this model's chat template accepts, and who said so. An operator's declaration outranks what an engine answered, and the source is named because the two mean different things: an engine read says this template was probed, a declaration says someone asserted it. An em dash means nothing has ever said — which is not the same as a model that takes none.{% endtrans %}">{% trans %}Thinking levels{% endtrans %}</th>
             <th></th>
           </tr>
         </thead>
@@ -115,6 +116,7 @@
               <td>{% if m.reasons %}{{ m.reasons | join('; ') }}{% else %}—{% endif %}</td>
               <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
               <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+              <td>{{ (m.reasoning_levels_json | reasoning_notes) or '—' }}</td>
               {# Only a requestable id gets a copy control: handing out an id that 404s is the bug (#238). #}
               <td>{% if m.requestable %}<button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">{% trans %}Copy{% endtrans %}</button>{% endif %}</td>
             </tr>
@@ -161,6 +163,7 @@
             <th title="{% trans trimmed %}The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.{% endtrans %}">{% trans %}Context{% endtrans %}</th>
             <th title="{% trans trimmed %}What the engine itself says this model can do. An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
             <th title="{% trans trimmed %}How this row answers a capability question: what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
+            <th title="{% trans trimmed %}Which thinking levels this model's chat template accepts, and who said so. An operator's declaration outranks what an engine answered, and the source is named because the two mean different things: an engine read says this template was probed, a declaration says someone asserted it. An em dash means nothing has ever said — which is not the same as a model that takes none.{% endtrans %}">{% trans %}Thinking levels{% endtrans %}</th>
             <th class="num" title="{% trans trimmed %}The mean of each served request's own rate for this model on this server, written prefill / decode. &#8220;cold&#8221; means the sample gate is not met and &#8220;no text&#8221; that too few replies were long enough to measure generation — neither is a zero.{% endtrans %}">{% trans %}Tok/s avg{% endtrans %}</th>
             <th></th>
           </tr>
@@ -175,6 +178,7 @@
               <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
               <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
               <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+              <td>{{ (m.reasoning_levels_json | reasoning_notes) or '—' }}</td>
               {# #202: the per-(server, model) average the model catalog already reports (#86),
                  #216: with the missing gate named rather than three dashes. #}
               {% set sp = model_speeds.get((m.server_id, m.model_id)) %}

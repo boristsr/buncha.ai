@@ -1500,7 +1500,12 @@ Anthropic door is `false` by wire rule: the Messages API has no embeddings endpo
 `embeddings_probe_names_a_model`, `embeddings_probe_offline`).
 
 - `GET /model-capabilities` → `ModelCapabilitiesOut` rows `{id, server_id, server, model, reported,
-  declared, protocols}`: every live model on servers you own (all servers for an admin).
+  declared, protocols, reasoning_levels, reasoning_default, reasoning_rejected, reasoning_source}`:
+  every live model on servers you own (all servers for an admin). The last four are #502's thinking
+  levels, reported apart from the three boolean layers because a level list carries its own provenance:
+  `reasoning_source` is `declared` when the operator's word is what the list shows, `engine-read` when it
+  came from that model's own `chat_template_caps`, and `null` when nothing has ever said — which is
+  *unknown*, deliberately not an empty list.
 - `GET /model-capabilities/fields` → the vocabulary: `key`, `label`, and the `hint` an operator
   declares from. Known flags are `tools`, `vision`, `audio`, `embedding`, `reasoning`,
   `structured_output` — the last of which no engine endpoint the router reads reports today, so
@@ -1511,6 +1516,20 @@ Anthropic door is `false` by wire rule: the Messages API has no embeddings endpo
   A value must be a real boolean and a name must be in the vocabulary — a typo is a `400`, not a
   silently dropped fact, because `{"structured_ouput": true}` would store something nobody can read
   back. A scope that is not an object at all is a `422` (schema error).
+
+  The same route declares thinking levels (#502) with
+  `{reasoning: {"levels": ["low", "medium", "xhigh"], "default": "xhigh", "rejected": ["minimal"]}}`.
+  A present `reasoning` **replaces** the whole blob rather than merging into it, `{}` is the only clear
+  (putting the row back to *unknown*, which hands the column to an engine read on the next cycle that
+  learns one), and an omitted or `null` key leaves it alone — the identical rule as the two scopes above.
+  `levels` is required unless the object is empty: a declared default with no menu is precisely the
+  half-fact that lets a picker offer a level the engine answers `400` for. `default` must appear in
+  `levels`, names are bounded, and `source` is **not** accepted — writing here *is* the declaration, so
+  the route records `declared` and refuses a caller who tries to name the provenance themselves. This is
+  the path that works today: `apoc`, oMLX and most hosted engines advertise no levels at all, so the
+  engine read is empty on them and an operator's word is the only fact the row can carry. A declared menu
+  is what a `scripts/loadtest reasoning` run can be checked against — its `SKIPPED (knob 4xx)` bucket is a
+  level the model refuses, so the two lists should agree.
 
   Declare `embedding` in `declared`, not inside a door map: that key within `protocols` belongs to
   discovery's battery, which rewrites it when it proves a door cannot embed and withdraws it when it
@@ -2667,7 +2686,8 @@ Document shape (`version: 2`):
   "model_capabilities": [
     {"server": "gpu1", "model": "llama-3.1-8b",
      "declared": {"tools": true, "structured_output": false},
-     "protocols": {"anthropic": {"tools": false}}}
+     "protocols": {"anthropic": {"tools": false}},
+     "reasoning": {"levels": ["low", "medium", "xhigh"], "default": "xhigh"}}
   ]
 }
 ```
@@ -2763,6 +2783,20 @@ candidate (#298). The vocabulary is closed on both sides, six flags and the know
 document can reach that bound today; it is enforced anyway so a widened vocabulary cannot grow a blob
 into the column a request parses. Import reports `capabilities_updated` /
 `capabilities_skipped`.
+
+An entry may also carry **`reasoning`** (#502): that model's declared thinking levels, as
+`{"levels": [...], "default": "...", "rejected": [...]}`. It rides this section rather than its own
+because it is the same kind of fact — what no engine endpoint can be relied on to report, and therefore
+what an exported fleet otherwise loses. `apoc`, oMLX and most hosted backends advertise no levels at
+all, so on those boxes a declared menu is the only thing the row will ever know. A present `reasoning`
+**replaces** the stored menu exactly as `PATCH /model-capabilities/{row_id}` does, `{}` is the only
+clear, and an omitted key leaves it alone; both surfaces run one implementation, so they cannot drift.
+Export carries it **only when the row's menu is `declared`**: an `engine-read` menu is re-derived by the
+next health cycle, and a document that wrote one would pose a machine's observation as a human claim —
+the same rule that keeps discovery's `embedding` verdict out of a door map. An entry whose menu is
+malformed is skipped whole like an unknown flag, leaving that model's declared tags and stored menu
+untouched rather than half-applied. `CONFIG_VERSION` is unchanged: the key is additive, a version-2
+document without it still imports, and an older router ignores a key it does not know.
 
 **A capability entry lands on a foreign server and records itself** (#273), unlike a price entry
 directly above. #243 makes prices strictly the owner's, and this section was the one place that

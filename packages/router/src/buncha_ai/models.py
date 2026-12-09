@@ -420,6 +420,14 @@ class ServerModel(SQLModel, table=True):
     # always win. Like the cost columns, discovery never rewrites it, so a stored default
     # survives health-check refreshes.
     params_json: str = Field(default="{}", sa_column=Column(Text))
+    # Which thinking levels this model's chat template accepts, with provenance inside the blob (#502):
+    # `{"levels": [...], "default": "...", "rejected": [...], "source": "engine-read" | "declared"}`.
+    # A list, which is why it is not a capability flag — `capabilities.py` is boolean end to end. Levels
+    # are per model on purpose: a Strata box swaps its resident model and rewrites its effort table with
+    # the family. Discovery writes `engine-read` on a cycle that learned something and never overwrites a
+    # `declared` blob, so an operator's word survives every health cycle (the params/cost precedent); an
+    # empty blob means *unknown*, never *none*. See `reasoning.py`.
+    reasoning_levels_json: str = Field(default="{}", sa_column=Column(Text))
     # Soft-delete tombstone (#88): a model that vanished from a re-online server is kept (for
     # analytics and its stored context/cost/capabilities) but stops being routed or presented.
     # Set when it disappears; cleared when the engine advertises it again ("may be available later").

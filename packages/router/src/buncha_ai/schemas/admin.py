@@ -1084,6 +1084,15 @@ class ModelCapabilitiesOut(BaseModel):
     reported: dict[str, bool] = Field(default_factory=dict)
     declared: dict[str, bool] = Field(default_factory=dict)
     protocols: dict[str, dict[str, bool]] = Field(default_factory=dict)
+    # Which thinking levels this model takes, and who said so (#502). Reported apart from the three
+    # capability layers above because it is a list with its own provenance, not another boolean:
+    # ``reasoning_source`` is ``declared`` when the operator's word is what ``reasoning_levels`` shows,
+    # ``engine-read`` when it came from an engine's ``chat_template_caps``, and ``null`` when nothing has
+    # ever said — which is *unknown*, and deliberately not an empty list.
+    reasoning_levels: list[str] = Field(default_factory=list)
+    reasoning_default: str | None = None
+    reasoning_rejected: list[str] = Field(default_factory=list)
+    reasoning_source: str | None = None
 
 
 class ModelCapabilitiesUpdate(BaseModel):
@@ -1100,6 +1109,13 @@ class ModelCapabilitiesUpdate(BaseModel):
 
     declared: dict[str, Any] | None = None
     protocols: dict[str, Any] | None = None
+    # Thinking levels (#502), on the same card because an operator's word is the only path that works on
+    # the engines that advertise nothing. Shape is ``{"levels": [...], "default": "...",
+    # "rejected": [...]}``; a present key **replaces** the whole blob, ``{}`` clears it back to unknown,
+    # and an omitted or null key leaves it alone — exactly the ``declared``/``protocols`` rule above.
+    # ``source`` is not accepted: writing here *is* the declaration, so the route records it as
+    # ``declared``, and a cycle that later reads the engine's own menu will not overwrite it.
+    reasoning: dict[str, Any] | None = None
 
 
 class CapabilityFieldOut(BaseModel):

@@ -112,6 +112,7 @@ from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
 from ..proxy.route_matrix import load_matrices, matrix_view
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
 from ..security import (
@@ -274,6 +275,22 @@ def _cap_overlay_notes(raw: str | None) -> str:
 
 
 templates.env.filters["cap_overlay_notes"] = _cap_overlay_notes
+
+
+def _reasoning_notes(raw: str | None) -> str:
+    """Render a ``ServerModel.reasoning_levels_json`` blob (#502) as one line for a model card.
+
+    The source is named for the same reason the overlay's two scopes are: the two ways a row can know
+    its menu mean different things to the person reading it. ``declared`` is what an operator asserted
+    on the card and outranks any engine read; ``engine-read`` is what this model's own template
+    answered, and it is what a machine that publishes levels at all would say. An unknown row renders as
+    an empty string so the template falls back to an em dash — that absence is *nothing has said*, and
+    printing "no levels" here would read as an answer.
+    """
+    return levels_view(parse_levels(raw))
+
+
+templates.env.filters["reasoning_notes"] = _reasoning_notes
 
 
 def _engine_label(raw: str | None) -> str:
@@ -4510,6 +4527,7 @@ async def models_page(
                 "engine_type": server.engine_type,
                 "capabilities_json": sm.capabilities_json,
                 "capability_overlay_json": sm.capability_overlay_json,
+                "reasoning_levels_json": sm.reasoning_levels_json,
                 "status": sm.status.value,
                 "context_length": sm.context_length,
                 "requestable": not reasons,
@@ -4542,6 +4560,7 @@ async def models_page(
                 # the engine's answer above — they outrank it, and a declared `false` is why a
                 # request needing that flag is refused rather than routed.
                 "capability_overlay_json": row.capability_overlay_json,
+                "reasoning_levels_json": row.reasoning_levels_json,
                 "status": row.status.value,
                 "context_length": row.context_length,
             })

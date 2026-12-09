@@ -47,6 +47,7 @@ from ..models import (
     utcnow,
 )
 from ..notify import ServerStatusChanged, emit
+from ..reasoning import SOURCE_DECLARED, levels_from_template_caps, levels_json, parse_levels
 from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import invalidate_server, note_native_residency
 from ..tunnel.registry import registry
@@ -133,6 +134,31 @@ def _observed_status(
     if enrich is not None and enrich.get("state"):
         return _status_from_native(str(enrich["state"]))
     return None
+
+
+def reasoning_for_cycle(stored: str | None, template_caps: object) -> str:
+    """What this discovery cycle leaves in `ServerModel.reasoning_levels_json` (#502).
+
+    Three states, and the difference between them is the whole point of the column:
+
+    * an operator's ``declared`` blob is **never** rewritten, whatever the engine now says. #64's
+      precedence is declared > engine-read, and a health cycle that quietly overwrote a declaration with
+      the empty answer of an engine that publishes nothing would make that column useless on exactly the
+      deployment that needs it (oMLX reports no capability data at all, #64 comment 5206).
+    * a cycle that learned nothing — no `template_caps`, or one carrying only the boolean flags — keeps
+      the stored blob as it was. Absence is *nothing learned*, not *this model takes no levels*, which is
+      the same discipline #218 applies to a context length the OpenAI list omits.
+    * a cycle that read a menu stores it as ``engine-read``.
+
+    A new row passes `stored` as None and gets an empty blob when the engine answered nothing, which is
+    what *unknown* looks like on a row.
+    """
+    if parse_levels(stored).source == SOURCE_DECLARED:
+        return stored or "{}"
+    learned = levels_from_template_caps(template_caps)
+    if learned is None:
+        return stored or "{}"
+    return levels_json(learned.levels, learned.default, learned.rejected, learned.source or "")
 
 
 def _context_length(entry: dict) -> int | None:
@@ -747,15 +773,19 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             seen.add(model_id)
             ctx = _context_length(entry)
             caps = normalize_capabilities(entry.get("capabilities"))
+            template_caps: object = None
             enrich = enrichment.get(model_id)
             if enrich:
                 if enrich.get("context_length") is not None:
                     ctx = enrich["context_length"]
                 if enrich.get("capabilities"):
                     caps = enrich["capabilities"]
-                # `template_caps` (#501) is read and deliberately stops here: no column holds it until
-                # #502, and it must not be squeezed into `caps`, which is boolean — "which thinking
-                # levels does this model take" is a list, and a list squeezed to a flag is a guess.
+                # `template_caps` (#501) is the engine's `chat_template_caps` for *this* model, and #502
+                # gives it the column it was held out of. It stays out of `caps`, which is boolean: "which
+                # thinking levels does this template take" is a list, and a list squeezed to a flag is a
+                # guess. None here means the engine said nothing, which is not the same as a menu of none,
+                # so a cycle that learns nothing leaves a stored blob alone rather than clearing it.
+                template_caps = enrich.get("template_caps")
             # #103 + #227 rule 3: a status is written only when this cycle observed one. LM Studio
             # reports per-model load state on its native endpoint and omits it from the OpenAI
             # list, so a cycle that reads neither used to compute §6.9's `ready` default from the
@@ -778,6 +808,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     capability_overlay_json=(
                         merge_probe_observations(None, door_caps) if door_caps is not None else "{}"
                     ),
+                    reasoning_levels_json=reasoning_for_cycle(None, template_caps),
                     status=verdict or ModelStatus.ready,
                     source=(ServerModelSource.inferred if model_id in inferred_ids
                             else ServerModelSource.advertised),
@@ -796,6 +827,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     row.status = verdict
                 if caps:  # only overwrite when we actually learned something
                     row.capabilities_json = json.dumps(caps)
+                # #502: the levels follow their own rule rather than #218's, because the two failure
+                # shapes differ. A context length this cycle omitted was once known and must survive; a
+                # menu this cycle did not read may never have been read at all, and what protects the
+                # stored answer in both cases is the same thing — write only what this cycle learned, and
+                # never over an operator's declaration, which `reasoning_for_cycle` decides.
+                row.reasoning_levels_json = reasoning_for_cycle(
+                    row.reasoning_levels_json, template_caps)
                 if door_caps is not None:
                     # #64: only a fingerprint cycle rewrites the observation scope, and only the
                     # keys the probe owns — the operator's `declared` tags and their own door words

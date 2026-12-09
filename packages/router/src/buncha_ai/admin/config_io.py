@@ -66,6 +66,14 @@ from ..proxy.discovery import (
     nested_router_verdict,
 )
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..reasoning import (
+    SOURCE_DECLARED,
+    ReasoningError,
+    ReasoningLevels,
+    declared_levels_json,
+    levels_phrase,
+    parse_levels,
+)
 from ..settings_runtime import (
     POSTURE_SETTINGS,
     SECRET_RUNTIME_SETTINGS,
@@ -328,13 +336,30 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
         overlay = parse_overlay(row.capability_overlay_json)
         declared = _in_vocab_order(overlay.declared)
         protocols = _operator_door_words(overlay.protocols)
-        if not declared and not protocols:
+        # #502: an operator's declared menu of thinking levels travels with the flags it sits beside on
+        # the card, for the same reason the flags do — a fleet exported without it would have to be
+        # re-declared by hand, and on the engines that advertise nothing (apoc, oMLX, most hosted
+        # backends) that declaration is the *only* thing the row knows. An `engine-read` blob is not
+        # exported at all: it is a probe's answer, and `_operator_door_words` already states why a
+        # document must not carry a fact the next cycle re-derives — an import would read as a human
+        # claim and then be silently overwritten.
+        levels = parse_levels(row.reasoning_levels_json)
+        if levels.source != SOURCE_DECLARED:
+            levels = ReasoningLevels()
+        if not declared and not protocols and not levels.known:
             continue
         cap_entry: dict[str, Any] = {"server": name, "model": row.model_id}
         if declared:
             cap_entry["declared"] = declared
         if protocols:
             cap_entry["protocols"] = protocols
+        if levels.known:
+            reasoning: dict[str, Any] = {"levels": levels.levels}
+            if levels.default:
+                reasoning["default"] = levels.default
+            if levels.rejected:
+                reasoning["rejected"] = levels.rejected
+            cap_entry["reasoning"] = reasoning
         caps_out.append(cap_entry)
     caps_out.sort(key=lambda e: (str(e["server"]), str(e["model"])))
 
@@ -1137,7 +1162,16 @@ async def _apply_capabilities(
                         if entry.get("declared") is not None else None)
             protocols = (validate_protocol_map(entry["protocols"], field="protocols")
                          if entry.get("protocols") is not None else None)
-        except CapabilitiesError as exc:
+            # #502: a declared menu of thinking levels rides the same entry as the flags it sits beside
+            # on the card, for the same reason — an exported fleet whose declared menus did not travel
+            # would have to have them re-typed by hand, and on the engines that advertise nothing that
+            # declaration is the only thing the row will ever know. `declared_levels_json` is what the
+            # REST PATCH calls too, so replace-not-merge, `{}` as the only clear, and provenance set by
+            # the route rather than the caller are one implementation. A blob that fails any of it skips
+            # the entry like an unknown flag does, leaving the row's stored menu untouched.
+            levels_stored = (declared_levels_json(entry["reasoning"])
+                             if entry.get("reasoning") is not None else None)
+        except (CapabilitiesError, ReasoningError) as exc:
             log.warning("config_model_capabilities_skipped", server=server_name, model=model,
                         reason=str(exc))
             result["capabilities_skipped"] += 1
@@ -1168,6 +1202,18 @@ async def _apply_capabilities(
         for row, before, stored in staged:
             row.capability_overlay_json = stored
             db.add(row)
+            if levels_stored is not None:
+                # Diffed per row like the flags beside it: two rows for one model id on one server are
+                # rare but possible, and each may have held a different answer (one engine-read, one
+                # nothing), so a single entry-wide sentence would misstate at least one of them.
+                before_levels = parse_levels(row.reasoning_levels_json)
+                after_levels = parse_levels(levels_stored)
+                if after_levels != before_levels:
+                    summary.append(
+                        f"{model}: declared thinking levels changed from "
+                        f"{levels_phrase(before_levels)} to {levels_phrase(after_levels)}"
+                    )
+                row.reasoning_levels_json = levels_stored
             if server.owner_id != actor_id:
                 # Diffed per row, then merged into one line for the entry: an owner reading their
                 # card wants "this declaration landed on my model", not one row per stored row.

@@ -39,6 +39,13 @@ from ..capabilities import (
 )
 from ..db import session_scope
 from ..models import EDIT_SOURCE_REST, Server, ServerModel, User
+from ..reasoning import (
+    ReasoningError,
+    declared_levels_json,
+    levels_phrase,
+    parse_levels,
+    stored_levels,
+)
 from ..schemas.admin import (
     CapabilityFieldOut,
     ModelCapabilitiesOut,
@@ -68,6 +75,7 @@ async def _visible_row(db: AsyncSession, user: User, row_id: int) -> tuple[Serve
 
 def _to_out(row: ServerModel, server: Server) -> ModelCapabilitiesOut:
     overlay = parse_overlay(row.capability_overlay_json)
+    levels = stored_levels(row)
     return ModelCapabilitiesOut(
         id=row.id,
         server_id=row.server_id,
@@ -76,6 +84,10 @@ def _to_out(row: ServerModel, server: Server) -> ModelCapabilitiesOut:
         reported=parse_flags(row.capabilities_json),
         declared=overlay.declared,
         protocols=overlay.protocols,
+        reasoning_levels=levels.levels,
+        reasoning_default=levels.default,
+        reasoning_rejected=levels.rejected,
+        reasoning_source=levels.source,
     )
 
 
@@ -141,6 +153,7 @@ async def update_model_capabilities(
     declared = overlay.declared
     protocols = overlay.protocols
     before = overlay_scopes(row.capability_overlay_json)
+    before_levels = parse_levels(row.reasoning_levels_json)
     try:
         if body.declared is not None:
             declared = validate_flags(body.declared, field="declared")
@@ -148,18 +161,34 @@ async def update_model_capabilities(
             protocols = validate_protocol_map(body.protocols, field="protocols")
         stored = overlay_json(declared, protocols)
         overlay_size_ok(stored)
-    except CapabilitiesError as exc:
+        # #502: a present `reasoning` declares this model's thinking levels. `{}` is the only clear,
+        # `levels` is required otherwise, and provenance is set to `declared` here rather than taken
+        # from the caller — all three rules live in `declared_levels_json`, shared with a config
+        # document's `model_capabilities` entry so the two surfaces cannot drift apart.
+        levels_stored: str | None = None
+        if body.reasoning is not None:
+            levels_stored = declared_levels_json(body.reasoning)
+    except (CapabilitiesError, ReasoningError) as exc:
         raise HTTPException(400, str(exc)) from exc
     row.capability_overlay_json = stored
+    if levels_stored is not None:
+        row.reasoning_levels_json = levels_stored
     db.add(row)
     await db.commit()
     await db.refresh(row)
     # #273: an accepted write by somebody who is not the server's owner stops being silent, like a
     # params retune before it (#243 D). Rights are unchanged — owner-or-admin stays right, see
     # `CAPABILITY_RULE` — so the control is this record and the notice that goes with it.
-    await record_edit(
-        db, server, user,
-        describe_capability_changes(before, overlay_scopes(stored), model=row.model_id),
-        source=EDIT_SOURCE_REST,
-    )
+    changes = describe_capability_changes(before, overlay_scopes(stored), model=row.model_id)
+    # A levels write joins the same sentence list, for the same reason a flag does: a declared menu
+    # decides what a picker offers this model on every door, so an administrator changing it on someone
+    # else's machine is a change its owner has to be told about. Naming the old and new menu is what
+    # makes the line actionable; "levels changed" on a three-model server is not.
+    after_levels = parse_levels(levels_stored) if levels_stored is not None else before_levels
+    if after_levels != before_levels:
+        changes.append(
+            f"{row.model_id}: declared thinking levels changed from "
+            f"{levels_phrase(before_levels)} to {levels_phrase(after_levels)}"
+        )
+    await record_edit(db, server, user, changes, source=EDIT_SOURCE_REST)
     return _to_out(row, server)
