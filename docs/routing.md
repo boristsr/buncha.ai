@@ -1103,6 +1103,22 @@ Analytics reads those groups as three exclusions, each for a different reason:
   `analytics.most_used_models` and `analytics.median_warm_gate_ms` — the pre-warm's demand reader and
   its price reader — exclude them too, so the loop cannot rank or price its own work.
 
+A fourth word carries the same kind of rule, and it is the one every effectiveness figure divides by:
+**served** means *an engine answered this request* — `status < 400` **and** no `error_class`
+(`analytics._SERVED_ROWS`, with `_is_served` as the twin the in-memory readers use). It was spelled four
+ways before #614, and two of the spellings were `status < 400` alone. A failed engine attempt is written
+with `status = 0`, because 0 is this ledger's word for "nothing came back" rather than an HTTP code, so
+`0 < 400` quietly counted it: a per-server row read `requests 4 · served 3 · errors 2` on a window where
+two attempts never got an answer, and `avg_latency_ms` — taken over *served* rows, while a status-0 row
+carries the whole attempt's wall time — put #432's 300-second wait in a machine's mean latency as though
+it had been served. One exclusion is visible from the page: #231's `unsupported_error_body` is the gap row
+written with a real `200`, and it is no longer served. That engine did answer, with an error body the
+router read as "no such route"; the walk failed over and the caller never received that reply, so the row
+was being counted as both served and a route gap. A per-server row's three counts now partition its
+attempts: answered, its own faults, route gaps. Served is not the same as **got a slot**: an attempt that
+queued, entered, and then failed is slotted and not served, and the digest reports the slotted population
+as its wait histogram's `count − refused` rather than under a second name.
+
 The routing readers worth naming: `queue_backlog` (live, per model, with #333's swap counters per
 machine), `errors_by_class`, `refusals_by_model` (grouped by class **and** `admission_note`, #341),
 `_routing_metrics`' pin and model-status buckets and its mean queue-wait / TTFT / decode / prefill

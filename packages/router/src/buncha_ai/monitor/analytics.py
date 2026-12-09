@@ -284,6 +284,42 @@ def _failed(conds: list, *, include_router_work: bool = False) -> list:
     return conds
 
 
+# #614: the one spelling of **served** — an engine answered this request.
+#
+# It was spelled three ways, and two of them were `status < 400` alone. A failed engine attempt is
+# recorded with `status = 0` (`proxy/router.py`'s `_record_failure`, and #432's `upstream_timeout` row),
+# because 0 is this ledger's sentinel for "nothing came back" rather than an HTTP code; `0 < 400` is
+# true, so a per-server row could read `requests 4 · served 3 · errors 2` on a window where two of the
+# four attempts never got an answer. `avg_latency_ms` is taken over *served* rows and a status-0 row
+# carries the whole attempt's wall time, which is how #432's 300-second wait landed in a machine's mean
+# latency as though it were a served request.
+#
+# `error_class IS NULL` is the condition that does the work, and it is the spelling this module already
+# ruled on: the two #334 pre-warm readers documented themselves as counting "only *served* attempts
+# (`error_class IS NULL`)" before anything else did. Adopting it everywhere is the #234 rule — a row's
+# class is decided once and every aggregate reads the same decision — applied to the word *served*.
+#
+# What it therefore excludes, and why each one belongs out:
+#
+# * status 0: no answer, so nothing was served, whatever the row's latency says;
+# * `499 client_cancelled` (#322): the caller left, the engine may have finished, and the row is
+#   server-attributed — it is neither served nor a fault, which is the same place `_faults` puts it;
+# * a `prewarm_load` row (#334): the router asked itself, and these rows carry `status = 200` on a
+#   successful load, so the loose spelling counted the router's housekeeping as traffic it served;
+# * #231's `unsupported_error_body`, the one gap row written with a real `200`. This is the change a
+#   reader will notice: that attempt *was* an engine answering, but it answered with an error body the
+#   router read as "no such route", the walk failed over, and the caller never got that reply. Under the
+#   loose spelling the same row was counted as served *and* as `unsupported`; now a per-server row's
+#   three counts partition its attempts — answered + its own faults + route gaps.
+#
+# The population *near* this one is not this one. "An attempt that got a slot" is
+# `server_id IS NOT NULL` — every server-attributed row, answered or not — and the digest reports it
+# directly: its wait histograms carry `count` (every row) beside `refused` (the null-server rows), so
+# `count - refused` is the slotted population without a second name for it. #393 sizes its depth bounds
+# against that number, and this predicate is not it.
+_SERVED_ROWS = and_(RequestLog.status < 400, RequestLog.error_class.is_(None))
+
+
 # #234: an engine's "no such route" answer is capability vocabulary, not a fault. Routing has
 # always excluded it from the server's health verdict (`_record_failure(..., count_error=False)`),
 # and the promise in that comment and `docs/api.md` §5 was "not counted in the server's error
@@ -361,6 +397,17 @@ def _is_fault(status: int, error_class: str | None) -> bool:
         _is_gap(error_class) or _is_caller_gone(error_class) or _is_router_owned(error_class)
         or _is_engine_patience(error_class)
     )
+
+
+def _is_served(status: int, error_class: str | None) -> bool:
+    """Python-side twin of `_SERVED_ROWS` (#614): an engine answered this request.
+
+    The in-memory readers (`_routing_metrics`, `_speed_metrics`) bucket rows by hand, so without this
+    twin they kept their own `status < 400` test and disagreed with the SQL readers about the same rows —
+    which is what #614 was filed about. A row with `status = 0` has no answer in it, and a row with an
+    `error_class` says what went wrong, so neither was served however the status compares.
+    """
+    return status < 400 and error_class is None
 
 
 def _faults(conds: list) -> list:
@@ -1153,19 +1200,19 @@ def _mean(values: list[float]) -> float | None:
 
 # --------------------------------------------------------------------------- #334's pre-warm readers
 # Two reads over the ledger for a decision the router makes about itself, off the request path and
-# once per pre-warm cadence. Both deliberately count only *served* attempts (`error_class IS NULL`):
+# once per pre-warm cadence. Both take the module's one spelling of *served* (`_SERVED_ROWS`, #614) plus
+# server attribution:
 #
 # * Demand must be what clients actually ran. A refusal or a route gap is not evidence a model is
 #   popular, and #334's whole rule is that the target is measured rather than guessed.
 # * The two readers must not see the router's own pre-warm rows. Otherwise a load the router paid for
 #   reports itself as demand and as load history, and a model nobody asks for keeps earning its next
-#   pre-warm — a feedback loop wearing a measurement.
+#   pre-warm — a feedback loop wearing a measurement. These two calls are the only ledger reads here
+#   that skip `_window`, which is where that exclusion normally lives, so it has to be inside the
+#   predicate: the `error_class IS NULL` half of `_SERVED_ROWS` is what keeps a `prewarm_load` row out,
+#   and it does so whether or not that load succeeded.
 
-_SERVED = and_(
-    RequestLog.server_id.is_not(None),
-    RequestLog.status < 400,
-    RequestLog.error_class.is_(None),
-)
+_SERVED = and_(RequestLog.server_id.is_not(None), _SERVED_ROWS)
 
 
 async def most_used_models(
@@ -1297,12 +1344,14 @@ def _derived(
 def _routing_metrics(rows: list[tuple]) -> dict:
     """Pin/warmth effectiveness and latency/throughput breakdown over request rows.
 
-    Effectiveness is measured over *served* dispatches (status < 400) so a failed pinned
-    attempt does not masquerade as a warm hit. `errors` are faults and `unsupported` are route
-    gaps (#234), so every view built here — fleet, per-server, per-model, per-(server,model) —
+    Effectiveness is measured over *served* dispatches — `_is_served`, the Python twin of `_SERVED_ROWS`
+    (#614), so an attempt whose engine never answered is in no denominator here — because a failed pinned
+    attempt must not masquerade as a warm hit, and because `avg_latency_ms` is taken over this same list
+    while a status-0 row carries the whole attempt's wall time. `errors` are faults and `unsupported` are
+    route gaps (#234), so every view built here — fleet, per-server, per-model, per-(server,model) —
     quotes the same two numbers the fleet aggregates do.
     """
-    served = [r for r in rows if r[_ST] < 400]
+    served = [r for r in rows if _is_served(r[_ST], r[_ERRCLS])]
     # #204: the failed-attempt count and token totals join the same report. Errors follow
     # `_faults`'s predicate, so a status-0 transport failure (error_class set, engine never
     # answered) counts here exactly as it does in the fleet aggregates. #234: the gap-shaped
@@ -1906,8 +1955,10 @@ def _bucket_flag(column: Any, lo: int | None, hi: int | None) -> ColumnElement[A
 # mutators, so one query can count all of them at once. They are the *same* predicates every other view
 # in this module uses — `_failed` and `_faults` build theirs by appending these to a list — so the
 # digest's `failed` and `faults` are the numbers the Analytics page prints, not a second definition of
-# "failed" that a reviewer would have to reconcile (#204's drift this module exists to prevent).
-_SERVED_ROWS = RequestLog.status < 400
+# "failed" that a reviewer would have to reconcile (#204's drift this module exists to prevent). The
+# digest's `served` flag is `_SERVED_ROWS` from above for the same reason (#614): it used to be
+# `status < 400` here, which counted an attempt whose engine never answered as served, and a digest row
+# could then read as served *and* as a fault at once.
 _FAILED_ROWS = or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None))
 # The fault predicate as one expression, so a grouped reader cannot re-derive it: #234's gap rows,
 # #322's abandonments, #334's pre-warm rows and #432's wait-that-ran-out rows are all out, and a
@@ -1981,11 +2032,15 @@ async def _histogram(
     """The same column split into named buckets in one query, with the served and refused share.
 
     One row of sums, so a window with a hundred thousand refusals costs the same as a quiet one. Each
-    bucket reports `count` (every row in the population), `served` (the ones that got a slot) and
-    `refused` (the ones the router answered without a server, #133). A bucket's `count` is the number
-    the queue's depth bounds are sized against; the split inside it says whether deep waiting is paying
-    for itself or only postponing a refusal, which is the whole question #393's increment 1 is built to
-    answer.
+    bucket reports `count` (every row in the population), `served` (the ones an engine answered,
+    `_SERVED_ROWS` — #614 made that one word mean one thing here too) and `refused` (the ones the router
+    answered without a server, #133). A bucket's `count` is the number the queue's depth bounds are
+    sized against; the split inside it says whether deep waiting is paying for itself or only
+    postponing a refusal, which is the whole question #393's increment 1 is built to answer.
+
+    The population #393 actually sizes against — an attempt that got a slot, whether or not the engine
+    then answered — is `count - refused`, not `served`: a `transport_error` row waited, got in, and
+    failed. Saying it here is the reason there is no third name for it, which is what #614 is about.
 
     `split=False` drops the two share columns for a population that is already one class — the load
     buckets are served rows by construction, so a `served` column that always equals `count` would be
@@ -2159,10 +2214,12 @@ async def routing_digest(
     out["engine_errors"] = await _classes(refusals=False)
 
     # --- the two windows the ledger already times (#211): the queue and the warm gate. Quantiles are
-    # over served rows, because a refusal's wait is a fixed ceiling rather than a distribution — every
-    # `queue_timeout` row waited exactly `queue_wait_timeout_s` — while the histogram covers every row so
-    # a depth bound can be sized against the whole population, split by whether the deep wait bought a
-    # slot or only postponed a refusal.
+    # over served rows (`_SERVED_ROWS`, #614), because a refusal's wait is a fixed ceiling rather than a
+    # distribution — every `queue_timeout` row waited exactly `queue_wait_timeout_s` — while the histogram
+    # covers every row so a depth bound can be sized against the whole population, split by whether the
+    # deep wait bought a slot or only postponed a refusal. An attempt that got a slot and then failed is
+    # in `all` and in the buckets, and not in `served`: after #614 the word means an engine answered, and
+    # nothing that waited here is hidden, only re-labelled.
     quantiles = (0.5, 0.9, 0.99)
     out["queue_wait"] = {
         "all": await _distribution(db, RequestLog.queue_wait_ms, conds, quantiles=quantiles),
@@ -2448,8 +2505,12 @@ _SPEED_COLS = (
     RequestLog.prompt_tokens, RequestLog.completion_tokens,
     # #486: cached prompt tokens, so the prefill rate counts only what the engine computed.
     RequestLog.cached_tokens,
+    # #614: appended for the same reason — every index above still points at the same column — and it is
+    # what lets this reader test *served* the same way the SQL readers do. A status-0 attempt has a
+    # `latency_ms` and no answer in it, and a rate built from those rows measures the router's patience.
+    RequestLog.error_class,
 )
-_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL, _SP_CACHED = range(6)
+_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL, _SP_CACHED, _SP_ERRCLS = range(7)
 
 
 def _speed_metrics(
@@ -2477,7 +2538,7 @@ def _speed_metrics(
     whole prompt over TTFT, the pre-#486 figure, and the page has to say so rather than quietly
     mixing two kinds of number.
     """
-    served = [r for r in rows if r[_SP_ST] < 400]
+    served = [r for r in rows if _is_served(r[_SP_ST], r[_SP_ERRCLS])]
     prefill_vals: list[float] = []
     prefill_measured = 0
     prefill_cached_reported = 0

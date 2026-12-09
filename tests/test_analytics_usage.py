@@ -19,6 +19,7 @@ from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import (
     CLIENT_CANCELLED,
+    PREWARM_LOAD,
     UPSTREAM_TIMEOUT,
     ClientKey,
     ConnectMode,
@@ -476,11 +477,10 @@ def test_a_wait_that_ran_out_is_listed_and_charges_nothing_to_the_machine():
     per_server = _run(lambda db: analytics.routing_by_server(db, since=since, user_id=uid,
                                                              limit=1000))
     r = next(x for x in per_server if x["server_id"] == info["server_id"])
-    # Asked four times, failing twice. The wait is a request on the machine, and not an error of it.
-    # (`served` is not asserted here: this view counts a status-0 row as served, because its predicate
-    # is `status < 400` and `0 < 400` — #614's finding about what the word *served* means, and not
-    # what this ticket rules on.)
-    assert (r["requests"], r["errors"]) == (4, 2), r
+    # Asked four times, failing twice, answered once. The wait is a request on the machine, and not an
+    # error of it — and it is not a served request either (`served` is asserted in full, reader by
+    # reader, in `test_the_word_served_means_one_thing_in_every_reader`, #614).
+    assert (r["requests"], r["served"], r["errors"]) == (4, 1, 2), r
 
     classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
     waited = next(c for c in classes if c["error_class"] == UPSTREAM_TIMEOUT), classes
@@ -591,11 +591,14 @@ def test_faults_and_route_gaps_split_in_every_aggregate():
     per_server = _run(lambda db: analytics.routing_by_server(db, since=since, user_id=uid,
                                                              limit=1000))
     r = next(x for x in per_server if x["server_id"] == info["server_id"])
-    # Served is 2 rather than 1: #231's lied-200 attempt carries the engine's real success status, so
-    # it is a served dispatch by status even though the router read it as a gap (#234 counts it as a
-    # gap in `unsupported`, and never in `errors`).
+    # Served is 1, not the 2 this assertion held before #614. #231's lied-200 attempt carries the engine's
+    # real success status, which is why `status < 400` alone let it through — but the router read that body
+    # as "no such route", failed the walk over, and never delivered that answer, so the attempt served
+    # nothing. What the three counts now say is a partition of the five attempts on this machine: answered
+    # 1, its own faults 2, route gaps 2 — where the loose spelling double-counted the gap row as both
+    # served and unsupported.
     assert (r["requests"], r["served"], r["errors"], r["unsupported"], r["error_rate"]) == (
-        5, 2, 2, 2, 0.4,
+        5, 1, 2, 2, 0.4,
     )
 
 
@@ -1067,3 +1070,170 @@ def test_analytics_rest_takes_a_period_and_refuses_a_bad_one():
             r = c.get(f"{base}/summary?{query}")
             assert r.status_code == 422, query
             assert phrase in r.json()["detail"], query
+
+
+# --------------------------------------------------------------------------- #614: one word, one predicate
+def _seed_served_shapes() -> dict:
+    """One account, five client attempts, exactly one of which an engine answered.
+
+    Five rows in one window, each a different thing a reader has to keep apart:
+
+      `200` served · `upstream_5xx` 500 · `transport_error` 0 · `upstream_timeout` 0 ·
+      `queue_full` 503 on a null server (#133) — plus one `prewarm_load` row at `200` (#334).
+
+    The first four are #614's measured witness, all on one machine. The timings are chosen so a reader
+    that got the word wrong cannot hide it: the served row's latency is 900 ms and the wait that ran out
+    carries 300,000 ms, so the fingerprint of `status < 400` standing alone is a mean served latency of
+    100,313 ms instead of 900 ms. The refusal row is here because `served` is not the same population as
+    **got a slot** — four attempts queued and entered, one was answered. The pre-warm row is here because
+    it is written with `status = 200`, so a loose predicate counts the router's own housekeeping as
+    traffic it served. Every row carries a `queue_wait_ms` (the refusal at 0) so the digest's wait
+    readers can be compared with each other rather than with an empty population.
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner = f"served-word-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add(u)
+            await session.commit()
+            await session.refresh(u)
+            owner_id = u.id
+            assert owner_id is not None
+
+            srv = Server(owner_id=owner_id, name=f"served-word-{tag}", connect_mode=ConnectMode.tunnel,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            key = ClientKey(user_id=owner_id, name=f"served-word-key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-sw")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+
+            model = f"served-word-{tag}"
+
+            def log(status: int, error_class: str | None, server_id: int | None,
+                    latency_ms: int | None, queue_wait_ms: int) -> RequestLog:
+                return RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model,
+                    user_id=owner_id, key_id=key.id, server_id=server_id, status=status,
+                    latency_ms=latency_ms, error_class=error_class, queue_wait_ms=queue_wait_ms,
+                    prompt_tokens=100, completion_tokens=20, warm_gate_ms=0,
+                )
+
+            session.add_all([
+                log(200, None, srv.id, 900, 10),
+                log(500, "upstream_5xx", srv.id, 60, 20),
+                log(0, "transport_error", srv.id, 40, 30),
+                log(0, UPSTREAM_TIMEOUT, srv.id, 300_000, 60),
+                log(503, "queue_full", None, None, 0),
+            ])
+            # #334's own row: the router asked this machine, the load succeeded, and no client made it
+            # happen. Its identity columns stay NULL exactly as `routing/prewarm.py` writes them, and it
+            # is written with `status = 200` — which is the whole reason a loose `status < 400` is wrong
+            # for the pre-warm's own demand reader.
+            session.add(RequestLog(
+                ts=utcnow(), model_requested=model, model_resolved=model, user_id=None,
+                key_id=None, server_id=srv.id, status=200, latency_ms=1_500,
+                error_class=PREWARM_LOAD, queue_wait_ms=0, warm_gate_ms=1_500,
+                model_status="ready",
+            ))
+            await session.commit()
+            info.update(server_id=srv.id, key_name=key.name, model=model, owner_id=owner_id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_the_word_served_means_one_thing_in_every_reader():
+    """#614: `served` is `status < 400` **and** no `error_class` — in the SQL flag, the digest, the
+    in-memory readers, and the pre-warm's demand reader.
+
+    The ticket was filed on a measured witness — `requests 4 · served 3 · errors 2` on a window where
+    three of four attempts never got an answer — and the cause was that the module spelled the word four
+    ways and two of them were `status < 400` alone. A failed engine attempt is written with `status = 0`,
+    because 0 is this ledger's word for "nothing came back" rather than an HTTP code, and `0 < 400` is
+    true. So one row read as **served** and as a **fault** at once, and `avg_latency_ms` — taken over
+    served rows, while a status-0 row carries the whole attempt's wall time — put #432's 300-second wait
+    in a machine's mean served latency.
+
+    Every reader is asserted on one seeding, because the finding was a disagreement *between* readers,
+    and a check on any one of them would have missed it.
+    """
+    info = _seed_served_shapes()
+    since = utcnow() - timedelta(hours=1)
+    uid = info["owner_id"]
+
+    # The Python twin, shape by shape.
+    assert analytics._is_served(200, None) is True
+    assert analytics._is_served(0, "transport_error") is False, "no answer in the row, so nothing was served"
+    assert analytics._is_served(0, UPSTREAM_TIMEOUT) is False, "a wait that ran out is not an answer"
+    assert analytics._is_served(500, "upstream_5xx") is False
+    assert analytics._is_served(200, PREWARM_LOAD) is False, (
+        "the router asked itself: #334's row is in no traffic figure, and served is a traffic figure")
+    assert analytics._is_served(499, CLIENT_CANCELLED) is False, (
+        "#322 put a caller that hung up outside both served and fault; `status < 400` alone read it in")
+
+    # The SQL spelling the digest and the grouped views sum, and the pre-warm's derived one.
+    sql = str(analytics._SERVED_ROWS.compile(compile_kwargs={"literal_binds": True}))
+    assert "status < 400" in sql and "error_class IS NULL" in sql, sql
+    demand = str(analytics._SERVED.compile(compile_kwargs={"literal_binds": True}))
+    assert "error_class IS NULL" in demand, demand
+
+    # Per-server: the witness. Four attempts on the machine, one answered, two faults, and the mean
+    # served latency is the answered attempt's own 900 ms.
+    per_server = _run(lambda db: analytics.routing_by_server(db, since=since, user_id=uid, limit=1000))
+    r = next(x for x in per_server if x["server_id"] == info["server_id"])
+    assert (r["requests"], r["served"], r["errors"]) == (4, 1, 2), r
+    assert r["avg_latency_ms"] == 900.0, (
+        "100,313 ms here is the fingerprint of the loose spelling: the 300 s wait averaged in as served")
+
+    # Per-model groups the null-server refusal too, so its denominator is five, its served is still 1, and
+    # its faults are three because a refusal is the router's own failure (#133) — the number a per-server
+    # row cannot show, since the refusal named no machine.
+    per_model = _run(lambda db: analytics.routing_by_model(db, since=since, user_id=uid, limit=1000))
+    m = next(x for x in per_model if x["model"] == info["model"])
+    assert (m["requests"], m["served"], m["errors"]) == (5, 1, 3), m
+
+    # The digest's flags over the same rows. Its window excludes the router's own pre-warm (#334).
+    digest = _run(lambda db: analytics.routing_digest(db, since=since, user_id=uid,
+                                                      server_limit=100, model_limit=100))
+    totals = digest["totals"]
+    assert (totals["requests"], totals["served"], totals["failed"], totals["faults"]) == (5, 1, 4, 3), totals
+    assert (totals["refusals"], totals["unsupported"]) == (1, 0), totals
+    drow = next(x for x in digest["per_server"] if x["server_id"] == info["server_id"])
+    assert (drow["requests"], drow["served"], drow["faults"]) == (4, 1, 2), drow
+    dmodel = next(x for x in digest["per_model"] if x["model"] == info["model"])
+    assert (dmodel["requests"], dmodel["served"], dmodel["faults"]) == (5, 1, 3), dmodel
+
+    # Served is not "got a slot", and the digest names the slotted population without coining a third
+    # word for it: every row, minus the ones the router answered with no server. Four client attempts
+    # entered a queue; exactly one of them got an answer.
+    buckets = digest["queue_wait"]["buckets"]
+    assert sum(b["count"] for b in buckets) == 5, buckets
+    assert sum(b["served"] for b in buckets) == 1, buckets
+    assert sum(b["refused"] for b in buckets) == 1, buckets
+    assert sum(b["count"] - b["refused"] for b in buckets) == 4, (
+        "the slotted population #393 sizes its depth bounds against: it keeps the attempts that got in "
+        "and then failed, which is exactly why it is not the served count")
+    assert digest["queue_wait"]["all"]["rows"] == 5, digest["queue_wait"]
+    assert digest["queue_wait"]["served"]["rows"] == 1, digest["queue_wait"]
+
+    # The speed reader buckets rows in Python, so it is the one that needed the twin rather than the flag.
+    speed = _run(lambda db: analytics.speed_report(db, since=since, user_id=uid, min_samples=1))
+    group = next(x for x in speed["models"] if x["model"] == info["model"])
+    assert group["samples"] == 1, (
+        "four of these rows carry latency_ms and token counts; only one has an answer in it")
+
+    # #334's demand reader: the router's own successful load must not earn its next load.
+    used = _run(lambda db: analytics.most_used_models(db, since=since, limit=10_000))
+    assert dict(used)[info["model"]] == 1, used

@@ -2482,9 +2482,13 @@ that is not on a page is a figure nobody has.
 - The classes do not blend: refusals (null-server rows, #133) are listed apart from engine errors
   (server-attributed rows), route gaps stay out of fault counts (#234), a caller that hung up is counted
   as departed rather than as a fault (#322), and the router's own pre-warm rows are in no figure at all
-  (#334). The wait histogram covers **every** waiting row and splits each bucket into the ones the wait
-  bought a slot for and the ones it only postponed a refusal for, which is the split #393's increment 1
-  is sized against.
+  (#334). **`served` means an engine answered** — `status < 400` with no `error_class` (#614; before that
+  one rule it was spelled four ways, and two of them counted a `status 0` attempt whose engine never
+  answered as served, so the same row read as served *and* as a fault; #231's `200`-whose-body-was-an-error
+  is out too, because that walk failed over and the caller never got that reply). The wait histogram covers
+  **every** waiting row and splits each bucket into the ones an engine answered and the ones the router
+  refused without a server (#133): the ones the wait bought a **slot** for is `count − refused`, which is
+  the split #393's increment 1 is sized against, and it includes the attempts that got in and then failed.
 - `GET /requests/{log_id}` is the digest's counterpart for a single row: everything the router recorded
   about one attempt — the shadow verdicts, the full `admission_note`, the conversation identity, the
   per-stage timings. The ledger's row id is the Requests page's first column and links to it.
