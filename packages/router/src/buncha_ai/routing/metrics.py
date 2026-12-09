@@ -39,6 +39,17 @@ class ServerRuntime:
     ewma_latency_ms: float | None = None
     ewma_tps: float | None = None
     outcomes: deque[tuple[float, bool]] = field(default_factory=deque)
+    # Running `(ok, bad)` counts of `outcomes` (#627). `window_counts()` used to answer them by
+    # scanning the whole deque: the window is an hour of completions, and `scoring.py` calls
+    # `error_rate_1h()` for every candidate on every request, so #530 F2 measured the scan at 5.98 %
+    # of GIL self time — the largest router-code leaf in its profile — and the mechanism behind
+    # throughput *falling* as offered load rises (busier box, longer window, later requests scan
+    # more). The scan is now only the recovery path below. These two fields are the same measurement
+    # as `outcomes` seen two ways, so the invariant is `ok_count + bad_count == len(outcomes)`;
+    # every mutation of the deque is required to move them, and `window_counts` checks them against
+    # it anyway — see that method for what happens when they disagree.
+    ok_count: int = 0
+    bad_count: int = 0
 
     @staticmethod
     def _ewma(cur: float | None, sample: float) -> float:
@@ -70,12 +81,20 @@ class ServerRuntime:
             return
         now = time.monotonic()
         self.outcomes.append((now, ok))
+        if ok:
+            self.ok_count += 1
+        else:
+            self.bad_count += 1
         self._trim(now)
 
     def _trim(self, now: float) -> None:
         cutoff = now - _ERROR_WINDOW_S
         while self.outcomes and self.outcomes[0][0] < cutoff:
-            self.outcomes.popleft()
+            _, ok = self.outcomes.popleft()
+            if ok:
+                self.ok_count -= 1
+            else:
+                self.bad_count -= 1
 
     def window_counts(self) -> tuple[int, int]:
         """`(ok, bad)` inside the rolling window — the measurement `error_rate_1h` is a ratio of.
@@ -84,10 +103,28 @@ class ServerRuntime:
         "30 % failed" without saying whether that was 3 of 10 requests or 300 of 1000, and it says
         nothing about how much traffic has to arrive before the figure is superseded. Persisted as
         `ServerMetrics.ok_1h`/`bad_1h` (#491), so the window can be rebuilt after a restart.
+
+        O(trimmed), not O(window) (#627): the counts are kept beside the deque and this only
+        reconciles them against it. That check is the two integer comparisons the fix shape would
+        otherwise leave unsaid — `outcomes` is a public field, read and in principle appendable
+        outside this class, and the way a running counter breaks is not a crash but a ratio that
+        quietly stops describing the window it claims to measure, feeding the score that decides
+        where traffic goes. A disagreement resyncs by scanning and says so: a wrong ranking is worse
+        than one late scan, and louder than a silent correction.
         """
         self._trim(time.monotonic())
-        bad = sum(1 for _, ok in self.outcomes if not ok)
-        return len(self.outcomes) - bad, bad
+        if self.ok_count + self.bad_count != len(self.outcomes):
+            get_logger("metrics").warning(
+                "error_window_counters_desynced",
+                server_id=self.server_id,
+                ok=self.ok_count,
+                bad=self.bad_count,
+                outcomes=len(self.outcomes),
+            )
+            bad = sum(1 for _, ok in self.outcomes if not ok)
+            self.bad_count = bad
+            self.ok_count = len(self.outcomes) - bad
+        return self.ok_count, self.bad_count
 
     def error_rate_1h(self) -> float:
         ok, bad = self.window_counts()
@@ -128,7 +165,15 @@ class ServerRuntime:
             # Bresenham over the bad count: spreads the failures evenly through the successes so any
             # prefix of the window is a proportional sample of both.
             is_bad = ((i + 1) * bad_1h) // total > (i * bad_1h) // total
-            self.outcomes.append((start + (i + 0.5) * step, not is_bad))
+            ok = not is_bad
+            self.outcomes.append((start + (i + 0.5) * step, ok))
+            # The running counts travel with the append (#627) — including here, where the window is
+            # built by the thousand at boot. `_trim` below decrements the entries that fall off the
+            # old end, which is what keeps the restored counts describing the survivors.
+            if ok:
+                self.ok_count += 1
+            else:
+                self.bad_count += 1
         self._trim(time.monotonic())
         return len(self.outcomes)
 
