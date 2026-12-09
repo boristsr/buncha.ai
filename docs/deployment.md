@@ -1070,6 +1070,14 @@ tags the metadata step actually produced rather than trusting the template.
   SQLite, and disposes the engine pool. Give orchestrators a **≥ 30s** stop grace period so
   in-flight inference and SSE streams can complete.
 
+**Measuring an outage across a restart (#623).** Note what the two routes do and do not say about a
+restart: `/healthz` keeps answering `200` right up until the process is told to stop — it stays `200`
+*while draining* — so the last healthy probe an outside poller sees is the moment before `SIGTERM`, and
+the first unhealthy one is whenever the orchestrator actually takes the container away. A deploy call
+that returns quickly is therefore not evidence about the outage; the recreate can land twenty seconds
+later. A poller that stops after N consecutive healthy probes will exit before the gap and report no
+gap. Run it for a fixed wall clock and report first-non-`200` and first-`200`-back from the log.
+
 ---
 
 ## 8. Backup and restore

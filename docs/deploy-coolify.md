@@ -257,6 +257,58 @@ curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admi
 **Settings needs an admin account**, so a token minted for a normal user gets `403 Admin privileges required`
 from Settings reads and writes, and the natural reading of that is "the panel is broken".
 
+### Measuring the outage, the boot, and the fleet (#623)
+
+Three things an operator reasonably wants out of a deploy, and the way each has to be taken for the number to
+mean anything. All three cost real time on the two Coolify deploys this was learned on, because each was
+measured in a way that could not produce the figure it asked for.
+
+**1. How long was the panel down — poll for a duration, not a count.** Start the poller just before the
+deploy call, but run it for a **fixed wall clock of at least 120 s**, whatever it has seen by then, and report
+the first non-`200` and the first `200` back out of that log:
+
+```bash
+( while true; do
+    printf '%s %s\n' "$(date -u +%H:%M:%S.%N)" \
+      "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 https://router.example.com/healthz)"
+    sleep 0.3
+  done ) > deploy-probe.log &
+```
+
+Do **not** stop it after N consecutive healthy probes. A poller that stopped at "25 healthy" exited 226 ms
+after the deploy call returned, and the container was replaced **5–22 s later** — after the poller was gone.
+Two deploys in a row therefore ended with the outage unmeasured: one reported 14.61 s by luck, the next could
+only say "between 0 and 21 seconds". The gap is real and is the thing you are trying to see: Coolify's deploy
+call returns as soon as it has queued the work, and the app keeps answering `200` right up until its own
+`SIGTERM` (§8). Only a poller still running when the recreate lands can tell you when that was.
+
+**2. The boot log has a two-minute shelf life; if you miss it, write that down.** The Coolify log API returns
+at most **500 lines**, and on a quiet panel 500 lines covers roughly **5–8 minutes**. A read 2½ minutes after
+the deploy call returned 500 lines whose oldest line was **41 s after** the new container's `updated_at` — the
+schema gate, the alembic run, Uvicorn's startup and the old container's `SIGTERM` had all scrolled out. So
+capture it within two minutes of the call, and when you did not, record the miss
+("boot logs not captured; this claim rests on the git diff") rather than reporting a check you could not
+perform. A missing boot log does not block a deploy: a range with no migrations in it is proved from the tree,
+`git diff <from>..<to> -- packages/router/alembic/versions`, and that proof is better than a log line.
+
+**3. A model census must name the account its key belongs to.** `GET /v1/models` answers **per caller** (§3 of
+[`api.md`](api.md)), so on the same instant there are several correct totals. Measured once: **51** entries for
+a key owned by the admin account, **55** model rows on the admin side, and **60** for the previous deploy's
+key. Read side by side, that looks like ten models lost. It was not: the two TTS/STT boxes have
+`share_scope: owner`, so the seven models on them were never visible to the admin-owned key at all, and the
+previous census's key belonged to someone else. So next to every census number write the key's `id` and its
+owning `username`, and prefer the **admin-side per-server `model_count` diff** as the deploy-to-deploy
+invariant — that read does not depend on who is asking, and on the same deploy it was clean at **17 servers,
+55 rows, identical either side of the call**.
+
+```bash
+curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admin/api/v1/servers \
+  | python3 -c "import json,sys; print(sorted((s['id'], s['name'], s.get('model_count')) for s in json.load(sys.stdin)))"
+```
+
+The same rule applies to a key you mint for the check: mint it, name it, and revoke it when the deploy is
+signed off, so the next deploy's census is not compared against a key nobody can account for.
+
 Which build the *container* is, independent of what it claims about itself, is Coolify's image field plus the
 digest — and note what that field cannot say when you pointed the box at `:dev`: it shows the tag you typed,
 which never changes, while the tag itself moves. A `:dev` box therefore answers `0.1.1` at `/openapi.json`
