@@ -49,9 +49,9 @@ from buncha_ai.models import (
     Server,
     ServerModel,
     ServerStatus,
-    utcnow,
     ShareScope,
     User,
+    utcnow,
 )
 from buncha_ai.proxy import discovery
 from buncha_ai.proxy.discovery import discover_server, publish_model_status, publish_model_statuses
@@ -463,11 +463,11 @@ class _SessionCounter:
         self.opened = 0
         self._real = discovery.get_session_factory
 
-    def __call__(self):  # noqa: ANN204 - the factory's own signature is what it is
+    def __call__(self):
         self.opened += 1
         return self._real()
 
-    def __enter__(self) -> "_SessionCounter":
+    def __enter__(self) -> _SessionCounter:
         discovery.get_session_factory = self  # type: ignore[assignment]
         return self
 
@@ -484,7 +484,7 @@ async def test_one_native_read_is_one_session_whatever_the_catalog_size():
     `warm_state_cache_s`, for every server whose family publishes load state.
     """
     models = ["multi-a", "multi-b", "multi-c", "multi-d"]
-    states = {m: "not-loaded" for m in models}
+    states = dict.fromkeys(models, "not-loaded")
     hits: list[str] = []
     port = _free_port()
     engine = await _start(_lmstudio_multi_app(models, states, hits), port)
@@ -522,7 +522,7 @@ async def test_a_group_in_which_nothing_moved_reports_no_change_and_writes_nothi
     catalog that has not moved is a read, not fourteen writes, and it says so by returning no
     changed ids. That return value is how a caller tells the two apart."""
     models = ["group-a", "group-b"]
-    states = {m: "not-loaded" for m in models}
+    states = dict.fromkeys(models, "not-loaded")
     hits: list[str] = []
     port = _free_port()
     engine = await _start(_lmstudio_multi_app(models, states, hits), port)
@@ -531,7 +531,7 @@ async def test_a_group_in_which_nothing_moved_reports_no_change_and_writes_nothi
         sid = await _server(admin_id, port, "group-noop")
         assert await discover_server(sid)
 
-        same = {m: ModelStatus.unloaded for m in models}
+        same = dict.fromkeys(models, ModelStatus.unloaded)
         assert await publish_model_statuses(sid, same) == [], \
             "a group that matches the stored verdicts reported a transition"
         assert await publish_model_statuses(sid, {}) == [], "an empty group opened a session"
@@ -550,7 +550,7 @@ async def test_a_tombstoned_model_is_still_left_alone_by_a_group_write():
     row tombstoned and its status frozen, even when the same read names that id. Resurrecting
     it would advertise a verdict for a model nobody can route to."""
     models = ["live-model", "gone-model"]
-    states = {m: "not-loaded" for m in models}
+    states = dict.fromkeys(models, "not-loaded")
     hits: list[str] = []
     port = _free_port()
     engine = await _start(_lmstudio_multi_app(models, states, hits), port)
@@ -589,7 +589,7 @@ async def test_a_swap_publishes_the_model_and_every_rival_it_pushed_out_in_one_s
     observation with several verdicts — this model resident, each rival it displaced not — and
     `confirm` used to schedule one task, and therefore one session, per row."""
     models = ["swap-a", "swap-b", "swap-c"]
-    states = {m: "loaded" for m in models}
+    states = dict.fromkeys(models, "loaded")
     hits: list[str] = []
     port = _free_port()
     engine = await _start(_lmstudio_multi_app(models, states, hits), port)
