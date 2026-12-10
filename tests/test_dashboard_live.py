@@ -262,7 +262,7 @@ def test_hour_graph_svg_renders_bars_errors_and_latency_line():
     assert float(gap.group(1)) < float(err.group(1))  # stacked above the red slice, not over it
     assert 'class="graph-latency"' in svg and "polyline" in svg  # >=2 timed minutes → line
     assert "peak 4 req/min" in svg and "latency ≤ 120 ms" in svg
-    assert "last 3 min → now" in svg
+    assert "last 3 min, ending now" in svg
     assert "faults, route gaps" in svg  # the aria says what the three slices are
 
     single = _hour_graph_svg([{"count": 1, "errors": 1, "unsupported": 0, "avg_latency_ms": 33.0}])

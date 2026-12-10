@@ -1222,7 +1222,10 @@ def _hour_graph_svg(series: list[dict]) -> str:
             f'<text class="graph-peak graph-peak-latency" x="{_GRAPH_W // 2}" y="14" '
             f'text-anchor="middle">latency ≤ {max_lat:.0f} ms</text>'
         )
-    parts.append(f'<text class="graph-axis" x="{_GRAPH_W - 2}" y="14" text-anchor="end">last {n} min → now</text>')
+    # #640: plain words where the axis label used to spend a glyph on the arrow — "last N min,
+    # ending now" says the same span without the markup-ish `→`, which the LLM-UI-smells audit read
+    # as decoration rather than meaning.
+    parts.append(f'<text class="graph-axis" x="{_GRAPH_W - 2}" y="14" text-anchor="end">last {n} min, ending now</text>')
     for i, b in enumerate(series):
         x = i * slot + (slot - bw) / 2
         eh = 0.0  # the fault slice's height: the gap slice stacks above it, so it needs a value

@@ -2403,10 +2403,6 @@ msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "Some of this page is still English: that copy has no translation yet."
 
 #: packages/router/src/buncha_ai/templates/dashboard.html:16
-msgid "Welcome,"
-msgstr "Welcome,"
-
-#: packages/router/src/buncha_ai/templates/dashboard.html:16
 msgid "admin (all activity)"
 msgstr "admin (all activity)"
 
@@ -4808,13 +4804,17 @@ msgstr "buying about %(saved)s s of warm prefix"
 msgid ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "
-"back in time; `window-elapsed` means it had already owned the machine for "
-"its whole run."
+"back in time; `window-elapsed` means that conversation had already owned "
+"the machine for its whole run; `turns-elapsed` means its run ended at its "
+"reply count with time still left; `pair-contended` means another "
+"conversation was waiting for this machine and model."
 msgstr ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "
-"back in time; `window-elapsed` means it had already owned the machine for "
-"its whole run."
+"back in time; `window-elapsed` means that conversation had already owned "
+"the machine for its whole run; `turns-elapsed` means its run ended at its "
+"reply count with time still left; `pair-contended` means another "
+"conversation was waiting for this machine and model."
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:318
 msgid "Hold declined by"

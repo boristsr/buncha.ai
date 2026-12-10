@@ -26,8 +26,9 @@
       out.push('<text class="graph-peak graph-peak-latency" x="' + (W / 2) +
         '" y="14" text-anchor="middle">latency \u2264 ' + Math.round(maxLat) + " ms</text>");
     }
+    // #640: same label as the server-rendered graph, in plain words instead of an arrow.
     out.push('<text class="graph-axis" x="' + (W - 2) + '" y="14" text-anchor="end">last ' +
-      n + " min \u2192 now</text>");
+      n + " min, ending now</text>");
     series.forEach(function (b, i) {
       var x = i * slot + (slot - bw) / 2;
       var eh = 0;

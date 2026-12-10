@@ -58,7 +58,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 # Copy that comes straight out of the templates' own `{% trans %}` bodies. If the English page stops
 # containing these, wrapping changed the source language rather than only marking it up.
 ENGLISH_MARKERS = {
-    "/": ["Dashboard", "Welcome,", "Requests in flight", "No servers yet.", "Recent activity"],
+    "/": ["Dashboard", "admin (all activity)", "Requests in flight", "No servers yet.", "Recent activity"],
     "/keys": ["Client Keys", "Create a key", "Your keys", "Sign out"],
     "/profile": ["Profile", "Change password", "Save language"],
 }

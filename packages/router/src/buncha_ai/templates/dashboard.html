@@ -12,8 +12,10 @@
      dash around the username have to stay markup the template owns — a translator cannot be given a
      message id containing an element they might break. Merging them into one message with the name
      passed as a `trans` variable is the follow-up that costs a byte change. #}
+  {# #640: the line opens with the scope, not a greeting — the maintainer ruled the
+     `Welcome,` clause out after auditing the page against an external LLM-UI-smells list. #}
   <p class="muted">
-    {% trans %}Welcome,{% endtrans %} <strong>{{ user.username }}</strong>{% if user.is_admin %} — {% trans %}admin (all activity){% endtrans %}{% else %} — {% trans %}your activity{% endtrans %}{% endif %}.
+    {% if user.is_admin %}{% trans %}admin (all activity){% endtrans %}{% else %}{% trans %}your activity{% endtrans %}{% endif %}: <strong>{{ user.username }}</strong>.
     {% trans %}Metrics below cover the last 24 hours.{% endtrans %}
   </p>
 
