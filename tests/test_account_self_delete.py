@@ -717,8 +717,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # **on**, and it moves traffic, since an arrival that outranks the weakest waiter in a full queue now
     # takes that place rather than being refused. It sits on the queueing card, not in the Advanced tier,
     # and its three ledger columns cost no field of their own.
+    # #632's borrower residency cap takes it to (140, 116): the same shape again — one field, default
+    # **on**, in the Advanced tier on the residency card, and it moves traffic, since a machine's owner
+    # held out by another account's conversation stops waiting after 20 s of cumulative held-out time
+    # and goes through the queue behind the turn it was waiting on.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (139, 115)
+    assert (fields, runtime) == (140, 116)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

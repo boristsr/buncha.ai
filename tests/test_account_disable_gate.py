@@ -1076,8 +1076,14 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # refused — so it sits on the queueing card rather than in the Advanced tier, the same shape as
     # #355's re-home above. It needed no second field: the three columns a displacement writes are
     # ledger columns, not settings.
+    # #632's borrower residency cap takes it to (140, 116): one field, default **on**, in the Advanced
+    # tier on the residency card. It moves traffic — a machine's owner held out by another account's
+    # conversation stops waiting once its cumulative held-out time reaches 20 s and goes to the
+    # scheduler's queue — but it is the one residency rule that asks *who* is waiting, and it asks only
+    # to cap, never to reorder, so residency itself stays owner-blind. One field and no second knob:
+    # 0 turns the bound off and restores every population's behaviour from before the rule existed.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (139, 115)
+    assert (fields, runtime) == (140, 116)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")
