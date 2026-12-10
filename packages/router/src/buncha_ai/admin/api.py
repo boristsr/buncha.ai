@@ -58,6 +58,7 @@ from .config_io import (
     apply_config,
     apply_scoped_config,
     build_config,
+    entry_value_refusal,
     section_shape_refusal,
 )
 
@@ -704,6 +705,13 @@ async def _read_config_document(request: Request, format: str) -> dict[str, Any]
     # wanted a list iterates its keys, misses every entry's isinstance guard, and answers 200 while
     # importing nothing. Both are this router refusing to tell the caller what it received.
     refusal = section_shape_refusal(cfg)
+    if refusal is not None:
+        raise HTTPException(status_code=422, detail=refusal)
+    # And one level down again (#658): a well-shaped entry whose value no applier could parse. Same
+    # reason the shapes are checked here — both routes pass this door, and the refusal has to precede
+    # any apply, because the appliers commit per entry. Without it `node_type: gpu` answered 500 with
+    # the entries before it already written, breaking the promise this docstring makes about 422.
+    refusal = entry_value_refusal(cfg)
     if refusal is not None:
         raise HTTPException(status_code=422, detail=refusal)
     return cfg

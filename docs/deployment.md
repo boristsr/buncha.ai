@@ -262,6 +262,14 @@ still seeds. `POST /admin/api/v1/config` refuses the same document whole with a 
 there is a caller watching that import and nobody watching this one — a file edited on the box
 it seeds used to raise inside the applier, and uvicorn exited with `Application startup failed`.
 
+One level down, the same rule per entry (#658): a server row naming `node_type: gpu`, a profile
+naming a strategy that does not exist, or a price that is not a number is a value no applier can
+parse, and it used to brick the boot the same way. That one entry is dropped — the file's other
+rows say nothing about each other — logged as `config_seed_entry_skipped` naming the section,
+entry, field and value, and the box boots on the rest. `POST /admin/api/v1/config` refuses the
+whole document instead, naming every such field at once; both doors check values before anything
+is applied, so a bad value no longer leaves the entries before it written.
+
 The section worth writing is a starter pool, which is the reason to seed a file at all:
 
 ```yaml

@@ -1,0 +1,433 @@
+"""#658: a config entry value that cannot be parsed is refused, and never takes the router down.
+
+#656 closed the section *shape* hole. This is the sibling: a document whose sections are exactly the
+shape asked for, holding an entry whose **value** no applier can parse — `node_type: gpu`, a strategy
+called `roundrobin`, a price of `"free"`. Three faces were measured on a throwaway router before any
+of this was fixed:
+
+* **both import doors answered 500**, from `ValueError: 'gpu' is not a valid NodeType` inside
+  `_apply_servers`, where the route's own contract promises a refusal.
+* **and the document half-applied.** The appliers commit per entry, so in a document carrying a valid
+  server and then a bad one, the valid one was created before the exception climbed out — which is
+  precisely what #325's whole-document refusal exists to make impossible.
+* **at first boot the router would not start at all.** `seed_config_from_yaml` calls the appliers
+  from `main.py`'s lifespan, so the same typo printed `Application startup failed. Exiting.`: a
+  one-character edit to `data/config.yaml` bricked a box, recoverable only with shell access.
+
+The fix follows #656's shape rather than inventing one: a table of tracked fields
+(`CONFIG_ENTRY_VALUE_KINDS`), the shared door refusing the document whole, and the seed degrading one
+entry at a time. The check *is* the cast each applier performs, which is what keeps it honest — it
+cannot refuse a value the applier would have accepted, so `max_concurrent: "8"` and this router's own
+`GET /config` export keep working.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import inspect
+import os
+import uuid
+
+import yaml
+from fastapi.testclient import TestClient
+from sqlmodel import SQLModel, delete, select
+from structlog.testing import capture_logs
+
+from buncha_ai.admin import config_io
+from buncha_ai.admin.config_io import (
+    CONFIG_ENTRY_VALUE_KINDS,
+    entry_value_problems,
+    entry_value_refusal,
+    malformed_entry_values,
+    seed_config_from_yaml,
+)
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import Server
+
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
+ADMIN_POST = "/admin/api/v1/config?format=json"
+SCOPED_POST = "/admin/api/v1/config/account?format=json"
+
+# The eight fields measured on 2026-12-11 answering 500 on both doors, each with the value an
+# operator's typo actually looks like and the sentence the refusal has to contain.
+BAD_FIELDS = [
+    ("servers", "connect_mode", "proxy", "one of: tunnel, direct"),
+    ("servers", "node_type", "gpu", "one of: fast, slow, auto"),
+    ("servers", "share_scope", "everyone", "one of: owner, specific, all"),
+    ("servers", "model_access_mode", "only", "one of: blocklist, allowlist, disabled"),
+    ("servers", "max_concurrent", "eight", "a whole number"),
+    ("virtual_profiles", "strategy", "roundrobin", "one of: any, best, fastest, custom"),
+    ("virtual_profiles", "share_scope", "everyone", "one of: owner, specific, all"),
+    ("model_costs", "cost_in_per_mtok", "free", "a number"),
+]
+
+
+def _entry(section: str, field: str, value) -> dict:
+    """A minimal entry of the named section carrying one field, plus whatever names it needs."""
+    if section == "model_costs":
+        return {"server": "gpu1", "model": "m1", field: value}
+    entry = {"name": _name()}
+    if section == "servers":
+        entry["connect_mode"] = "tunnel"
+    entry[field] = value
+    return entry
+
+
+def _name(prefix: str = "entryval") -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+# --------------------------------------------------------------------------- helpers
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    csrf = client.cookies.get("lr_csrf")
+    assert client.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS,
+                                       "csrf_token": csrf},
+                       follow_redirects=False).status_code == 303
+
+
+def _tables_ready() -> None:
+    """The schema this module reads, recreated after another module's `drop_all`."""
+    async def _go() -> None:
+        async with get_engine().begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+
+    asyncio.run(_go())
+
+
+def _wipe_servers() -> None:
+    """Empty the server table: the seed's server section is guarded by `_table_empty(Server)`, so a
+    leftover row would silently stop the path under test from running at all."""
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            await s.exec(delete(Server))
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+def _server_names() -> set[str]:
+    async def _go() -> set[str]:
+        async with get_session_factory()() as s:
+            return {r.name for r in (await s.exec(select(Server))).all()}
+
+    return asyncio.run(_go())
+
+
+def _write_seed(document: dict) -> None:
+    get_settings().config_yaml_path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+
+def _remove_seed() -> None:
+    get_settings().config_yaml_path.unlink(missing_ok=True)
+
+
+def _entry_skips(logs: list[dict]) -> list[dict]:
+    return [e for e in logs if e["event"] == "config_seed_entry_skipped"]
+
+
+# --------------------------------------------------------------------------- the check itself
+def test_every_measured_field_is_named_with_what_it_wanted():
+    """All eight fields, in one pass over the table rather than eight requests.
+
+    The expectation text is asserted because it is the whole product: `node_type: gpu` is a mistake
+    the caller can only fix if the answer says which values exist, and the list is read off the enum
+    itself, so it cannot go stale when a value is added.
+    """
+    for section, field, value, expectation in BAD_FIELDS:
+        problems = entry_value_problems(section, _entry(section, field, value))
+        assert [p[0] for p in problems] == [field], (section, field, problems)
+        assert problems[0][2] == expectation, (field, problems[0][2])
+
+        refusal = entry_value_refusal({"version": 2, section: [_entry(section, field, value)]})
+        assert refusal is not None and f"`{field}`" in refusal, field
+        assert expectation in refusal, field
+
+
+def test_one_document_names_every_mistake_it_carries():
+    """Two bad fields, one answer (#656's reason, restated because it applies identically here): a
+    caller told about one mistake and left to discover the second by re-posting is being charged a
+    round trip for nothing. The sections are also both covered, so the walk is not stopping after the
+    first section it finds a problem in."""
+    doc = {
+        "version": 2,
+        "servers": [_entry("servers", "node_type", "gpu"),
+                    _entry("servers", "max_concurrent", "eight")],
+        "virtual_profiles": [_entry("virtual_profiles", "strategy", "roundrobin")],
+    }
+    found = {(s, f) for s, _e, f, _v, _x in malformed_entry_values(doc)}
+    assert found == {("servers", "node_type"), ("servers", "max_concurrent"),
+                     ("virtual_profiles", "strategy")}, found
+    refusal = entry_value_refusal(doc)
+    assert refusal.count("cannot parse") == 1  # one sentence, not three refusals glued together
+
+
+def test_silence_is_not_a_bad_value():
+    """`null` means "this entry says nothing about the field", and a falsy enum value is skipped by
+    the applier's own truthiness test — both import today, and both must keep importing. Refusing
+    them would turn a working 200 into a 422, and this router's own export writes `null` for a
+    section it has nothing to say about."""
+    assert entry_value_problems("servers", {"name": "a", "node_type": None}) == []
+    assert entry_value_problems("servers", {"name": "a", "node_type": ""}) == []
+    assert entry_value_problems("servers", {"name": "a", "connect_mode": ""}) == []
+    assert entry_value_problems("virtual_profiles", {"name": "a", "strategy": None}) == []
+    # ...and the entry that simply omits every tracked field is the common case, not a problem.
+    assert entry_value_problems("servers", {"name": "a"}) == []
+
+
+def test_values_the_appliers_parse_are_not_refused():
+    """The check is the applier's cast, so it cannot dislike what the applier accepts.
+
+    `max_concurrent: "8"` and `cost_in_per_mtok: "0.5"` are what a YAML file and a hand-edited JSON
+    document both write, and both parsed before this ticket; a negative price parses and stores (the
+    question of whether it should is a pricing-policy question, deliberately not settled here). A
+    value that fails *this* test means the door has grown a policy the appliers do not share.
+    """
+    assert entry_value_problems("servers", {"name": "a", "max_concurrent": "8"}) == []
+    assert entry_value_problems("servers", {"name": "a", "max_concurrent": 8}) == []
+    assert entry_value_problems("model_costs", {
+        "server": "s", "model": "m", "cost_in_per_mtok": -5}) == []
+    assert entry_value_problems("model_costs", {
+        "server": "s", "model": "m", "cost_out_per_mtok": "0.5"}) == []
+    assert entry_value_refusal({"version": 2, "servers": [{"name": "a", "max_concurrent": "8"}]}) is None
+
+
+def test_a_numeric_field_that_cannot_parse_is_refused_even_when_falsy():
+    """The one place the door is *not* uniformly permissive, and it follows the appliers: the enum
+    fields are read behind `if entry.get(k)` (so `""` never reaches the constructor), while
+    `max_concurrent` is read behind `is not None` and goes straight into `int("")` — which 500s
+    today. Parity means refusing it, not waving it through because it happens to be falsy."""
+    assert [p[0] for p in entry_value_problems("servers", {"name": "a", "max_concurrent": ""})] == [
+        "max_concurrent"]
+    assert entry_value_problems("model_costs", {
+        "server": "s", "model": "m", "cost_in_per_mtok": ""})
+
+
+# --------------------------------------------------------------------------- the admin door
+def test_the_admin_route_answers_422_for_each_unparsable_value():
+    """Face 1, as the ticket measured it: all eight fields were 500s on this route.
+
+    The cost field is included even though a price entry names a server this test does not have: the
+    refusal happens at the door, before any row is looked up, so a 500 from deeper in the applier
+    would fail this test rather than excuse it.
+    """
+    _tables_ready()
+    with TestClient(app) as client:
+        _login(client)
+        for section, field, value, expectation in BAD_FIELDS:
+            r = client.post(ADMIN_POST, json={"version": 2, section: [_entry(section, field, value)]})
+            assert r.status_code == 422, (field, r.status_code, r.text)
+            detail = r.json()["detail"]
+            assert f"`{field}`" in detail, (field, detail)
+            assert expectation in detail, (field, detail)
+
+
+def test_the_scoped_route_answers_422_for_the_same_document():
+    """Both doors, from one shared check (#336's door) — the reason the refusal lives in
+    `_read_config_document` rather than in `import_config`. A scoped account typoing `node_type` was
+    measured answering 500 exactly like the admin route, and it is the account least able to read a
+    stack trace as a typo."""
+    _tables_ready()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(SCOPED_POST, json={
+            "version": 2, "servers": [_entry("servers", "connect_mode", "proxy")]})
+        assert r.status_code == 422, r.text
+        assert "`connect_mode`" in r.json()["detail"]
+
+
+def test_a_refused_document_creates_nothing_even_after_a_valid_entry():
+    """Face 2, the one that made this more than a status-code ticket.
+
+    Before the fix the same document answered 500 **and created the first server**: `_apply_servers`
+    commits per entry, so the good row had landed before `NodeType('gpu')` raised. The route's
+    docstring promises 422 "rather than a partial apply", and #325 says a refused document leaves the
+    router exactly as it was — asserted here by reading the table rather than trusting the counter,
+    because a counter in a response the request never returns is not evidence."""
+    _tables_ready()
+    good, bad = _name(), _name()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(ADMIN_POST, json={"version": 2, "servers": [
+            {"name": good, "connect_mode": "tunnel", "max_concurrent": 3},
+            {"name": bad, "connect_mode": "proxy"},
+        ]})
+        assert r.status_code == 422, r.text
+        names = _server_names()
+        assert good not in names, "the document was refused, so its valid entry must not exist"
+        assert bad not in names
+
+
+def test_valid_values_still_import_after_the_check_landed():
+    """The refusal must not become a config import that does nothing.
+
+    A numeric string for `max_concurrent` and an empty enum are both measured 200s on the pre-fix
+    router, so they are the regression guard for over-refusal; the stored value is read back because
+    a 200 whose entry was skipped for an unrelated reason would pass this test otherwise."""
+    _tables_ready()
+    name = _name()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(ADMIN_POST, json={"version": 2, "servers": [
+            {"name": name, "connect_mode": "tunnel", "max_concurrent": "8", "node_type": ""}]})
+        assert r.status_code == 200, r.text
+        assert r.json()["servers_created"] + r.json()["servers_updated"] == 1, r.json()
+
+        async def _row():
+            async with get_session_factory()() as s:
+                return (await s.exec(select(Server).where(Server.name == name))).first()
+
+        server = asyncio.run(_row())
+        assert server is not None and server.max_concurrent == 8
+
+
+def test_this_routers_own_export_round_trips():
+    """The strongest no-over-refusal check available: the document this router writes is the one
+    artifact guaranteed to be re-imported, and it carries every tracked field with its real value —
+    including `null`s and empty enums for fields a row does not have. If the door grows a preference
+    the appliers do not share, this is where it surfaces."""
+    _tables_ready()
+    with TestClient(app) as client:
+        _login(client)
+        exported = client.get("/admin/api/v1/config?format=json")
+        assert exported.status_code == 200
+        doc = exported.json()
+        assert entry_value_refusal(doc) is None, entry_value_refusal(doc)
+        r = client.post(ADMIN_POST, json=doc)
+        assert r.status_code == 200, r.text
+
+
+# --------------------------------------------------------------------------- first-boot seed
+def test_the_seed_boots_past_an_unparsable_entry_value():
+    """Face 3. Measured with a throwaway data dir whose one-server `config.yaml` said
+    `node_type: gpu`: `ValueError: 'gpu' is not a valid NodeType` and
+    `ERROR: Application startup failed. Exiting.` — #656's Face 2 one level down, in a file whose
+    sections were all the right shape, so #656's fix could not see it.
+
+    What is asserted is that `main.py`'s lifespan ran to completion with that file in place. The log
+    line and the good-row half are the next test's job: entering `TestClient` re-runs
+    `configure_logging()`, which replaces structlog's processors and disarms any `capture_logs()`
+    opened before it, so asserting a log line inside this block would pass vacuously.
+    """
+    _tables_ready()
+    _wipe_servers()
+    _write_seed({"version": 2, "servers": [
+        {"name": _name(), "connect_mode": "tunnel", "node_type": "gpu"}]})
+    try:
+        with TestClient(app) as client:
+            assert client.get("/login").status_code == 200
+    finally:
+        _remove_seed()
+
+
+def test_the_seed_names_the_entry_it_dropped_and_keeps_the_good_one():
+    """The granularity: a typo in one server row says nothing about the file's other rows, so the
+    entry is dropped and the section keeps seeding. `config_seed_section_skipped` (#656) drops a whole
+    section because a section of the wrong shape has no salvageable entries; this one names a field.
+
+    Driven through `seed_config_from_yaml()` directly so the log capture is still armed, for the
+    reason above."""
+    _tables_ready()
+    _wipe_servers()
+    bad, good = _name("seedbad"), _name("seedgood")
+    _write_seed({"version": 2, "servers": [
+        {"name": bad, "connect_mode": "tunnel", "node_type": "gpu"},
+        {"name": good, "connect_mode": "tunnel", "max_concurrent": 2},
+    ]})
+    try:
+        with capture_logs() as logs:
+            asyncio.run(seed_config_from_yaml())
+        skips = _entry_skips(logs)
+        assert [e["section"] for e in skips] == ["servers"], skips
+        assert skips[0]["field"] == "node_type"
+        assert skips[0]["found"] == "'gpu'"
+        assert "fast" in skips[0]["expected"]
+        assert bad in skips[0]["entry"]
+        names = _server_names()
+        assert good in names, "the bad row must not cost the good one"
+        assert bad not in names
+    finally:
+        _remove_seed()
+
+
+def test_a_clean_seed_seeds_without_the_skip_line():
+    """A well-formed seed is not slowed, skipped, or announced: if this fails, the validator is
+    rejecting what it should accept and the box is silently not seeding."""
+    _tables_ready()
+    _wipe_servers()
+    name = _name("seedclean")
+    _write_seed({"version": 2, "settings": {}, "servers": [
+        {"name": name, "connect_mode": "tunnel", "max_concurrent": 2, "node_type": "auto"}]})
+    try:
+        with capture_logs() as logs:
+            asyncio.run(seed_config_from_yaml())
+        assert _entry_skips(logs) == []
+        assert name in _server_names()
+    finally:
+        _remove_seed()
+
+
+# --------------------------------------------------------------------------- drift guard
+def test_every_cast_an_applier_performs_is_tracked():
+    """A field this table forgot is a 500 this door would wave through, and the omission would only
+    show up as a live import.
+
+    So read the appliers' own source instead of trusting this comment: every enum constructor or
+    numeric cast applied to a value read out of an entry — directly (`NodeType(entry["node_type"])`)
+    or through one local (`cin = entry.get("cost_in_per_mtok")` … `float(cin)`) — has to appear in
+    `CONFIG_ENTRY_VALUE_KINDS`. Adding a field to an applier without adding it to the table turns
+    this test red, which is the point: the table and the appliers are not allowed to be two facts.
+    """
+    casts = _entry_casts_in(config_io, {"_apply_servers", "_apply_virtual", "_apply_costs"})
+    tracked = {(kind.__name__, field)
+               for fields in CONFIG_ENTRY_VALUE_KINDS.values() for field, kind in fields.items()}
+    untracked = sorted(casts - tracked)
+    assert not untracked, f"applier casts the door does not know about: {untracked}"
+
+
+def _entry_casts_in(module, func_names: set[str]) -> set[tuple[str, str]]:
+    """(constructor name, entry field) for every cast of an entry value inside the named functions."""
+    tree = ast.parse(inspect.getsource(module))
+    found: set[tuple[str, str]] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.FunctionDef) and node.name in func_names):
+            continue
+        locals_: dict[str, str] = {}  # cin -> "cost_in_per_mtok"
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(
+                    sub.targets[0], ast.Name):
+                key = _literal_key(sub.value)
+                if key:
+                    locals_[sub.targets[0].id] = key
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
+                name = sub.func.id
+                if name not in {"ConnectMode", "NodeType", "ShareScope", "ModelAccessMode",
+                                "VirtualStrategy", "int", "float", "bool"}:
+                    continue
+                if not sub.args:
+                    continue
+                field = _literal_key(sub.args[0])
+                if field is None and isinstance(sub.args[0], ast.Name):
+                    field = locals_.get(sub.args[0].id)
+                if field and name != "bool":
+                    found.add((name, field))
+    return found
+
+
+def _literal_key(node) -> str | None:
+    """The entry key an expression reads: `entry["k"]`, `entry.get("k", …)`, or either inside a
+    boolean default (`entry.get("k") or Default.value`, which is how the appliers spell "absent")."""
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+        return node.slice.value if isinstance(node.slice.value, str) else None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+        return _literal_key(node.args[0]) if node.args else None
+    if isinstance(node, ast.BoolOp):
+        for value in node.values:
+            key = _literal_key(value)
+            if key:
+                return key
+        return None
+    return None

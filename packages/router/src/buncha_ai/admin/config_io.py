@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from enum import Enum
 from typing import Any
 
 import yaml
@@ -169,6 +170,156 @@ def section_shape_refusal(cfg: dict[str, Any]) -> str | None:
         f"Config document sections are the wrong shape: {details}. Nothing in this document was "
         "applied; `GET /config` shows what each section looks like."
     )
+
+
+# The entry-level counterpart of `CONFIG_SECTION_SHAPES` (#658): the fields whose value each applier
+# hands straight to an enum constructor, `int()` or `float()`. A document can hold the right shapes
+# and still name `node_type: gpu`, and until this table existed that answer was a 500 — with the
+# entries before it already committed, and at first boot a router that would not start.
+#
+# The table is the validator's whole world on purpose: a tracked field is refused here only if the
+# value would raise at the cast, so `max_concurrent: "8"` and `cost_in_per_mtok: 0.5` — strings a
+# YAML operator writes and the appliers parse happily — keep importing. The classes and casts listed
+# here are exactly the ones the appliers perform; `tests/test_config_entry_values.py` pins that
+# against the source, because a field this table forgot is a 500 this door would wave through.
+CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
+    "servers": {
+        "connect_mode": ConnectMode,
+        "node_type": NodeType,
+        "share_scope": ShareScope,
+        "model_access_mode": ModelAccessMode,
+        "max_concurrent": int,
+    },
+    "virtual_profiles": {
+        "strategy": VirtualStrategy,
+        "share_scope": ShareScope,
+    },
+    "model_costs": {
+        "cost_in_per_mtok": float,
+        "cost_cached_in_per_mtok": float,
+        "cost_out_per_mtok": float,
+    },
+}
+
+
+def _is_enum(kind: Any) -> bool:
+    return isinstance(kind, type) and issubclass(kind, Enum)
+
+
+def _value_expectation(kind: Any) -> str:
+    if _is_enum(kind):
+        return "one of: " + ", ".join(str(member.value) for member in kind)
+    return "a whole number" if kind is int else "a number"
+
+
+def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """(field, value as written, expectation) for every tracked field this entry cannot parse.
+
+    "Says nothing" follows each applier's own presence test, not a rule invented here. The enum
+    fields are read behind a truthiness check (`NodeType(entry["node_type"]) if entry.get(...)`),
+    so `""` is an omission and imports today — refusing it would turn a working 200 into a 422.
+    The numeric fields are read behind `is not None`, so `""` reaches `int()` and 500s today, and
+    is refused here like any other value that cannot parse. A present key with anything else in it
+    must survive exactly the cast the applier will perform — which is why the check *is* the cast,
+    and cannot disagree with it.
+    """
+    problems: list[tuple[str, str, str]] = []
+    for field, kind in CONFIG_ENTRY_VALUE_KINDS.get(section, {}).items():
+        if field not in entry:
+            continue
+        value = entry[field]
+        if value is None:
+            continue  # the entry says nothing about this field
+        if _is_enum(kind) and not value:
+            continue  # "" is an omission under the applier's truthiness test, not a value
+        try:
+            kind(value)
+        except (TypeError, ValueError):
+            problems.append((field, repr(value), _value_expectation(kind)))
+    return problems
+
+
+def _entry_label(section: str, entry: dict[str, Any], index: int) -> str:
+    name = entry.get("name")
+    if name:
+        return f"entry {name!r}"
+    if section == "model_costs":
+        return f"entry {entry.get('server', '?')}/{entry.get('model', '?')}"
+    return f"entry #{index + 1}"
+
+
+def malformed_entry_values(cfg: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
+    """Every (section, entry, field, value, expectation) this document cannot have applied (#658).
+
+    Sections of the wrong shape are not walked here — the shape door answers those first, and a
+    section that is not a list has no entries to read.
+    """
+    bad: list[tuple[str, str, str, str, str]] = []
+    for section in CONFIG_ENTRY_VALUE_KINDS:
+        entries = cfg.get(section)
+        if not isinstance(entries, list):
+            continue
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            for field, found, expected in entry_value_problems(section, entry):
+                bad.append((section, _entry_label(section, entry, index), field, found, expected))
+    return bad
+
+
+def entry_value_refusal(cfg: dict[str, Any]) -> str | None:
+    """The sentence for a document carrying a value no applier could parse, or None (#658).
+
+    All of them, in one answer, for #656's reason: a caller told about one mistake and left to
+    discover the second by re-posting is being charged a round trip for nothing.
+    """
+    bad = malformed_entry_values(cfg)
+    if not bad:
+        return None
+    details = "; ".join(
+        f"`{field}` in `{section}` {entry} is {found}, not {expected}"
+        for section, entry, field, found, expected in bad
+    )
+    return (
+        f"Config document entries carry values this router cannot parse: {details}. Nothing in this "
+        "document was applied; `GET /config` shows what each field looks like."
+    )
+
+
+def _drop_unparsable_seed_entries(cfg: dict[str, Any], log) -> None:
+    """Drop the seed entries whose values cannot be parsed, in place, and say so (#658).
+
+    The section-shape drop above is whole-section, and right there: a section of the wrong shape has
+    no entries to salvage. This granularity is one level down on purpose — one typoed value in one
+    server row says nothing about the other rows of a file that otherwise seeds this box, and the
+    alternative is the failure this function exists to remove: `_apply_servers` feeding `"gpu"` to
+    `NodeType` inside `main.py`'s lifespan, so `Application startup failed. Exiting.` and the only
+    recovery is shell access on a box whose one-line file edit nobody can walk back.
+
+    The route refuses the same document whole, which is the opposite rule and also correct: there is
+    a caller watching, and a partial apply would leave them diffing their fleet against their file.
+    """
+    for section in CONFIG_ENTRY_VALUE_KINDS:
+        entries = cfg.get(section)
+        if not isinstance(entries, list):
+            continue
+        kept = []
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                kept.append(entry)
+                continue
+            problems = entry_value_problems(section, entry)
+            if not problems:
+                kept.append(entry)
+                continue
+            for field, found, expected in problems:
+                log.warning(
+                    "config_seed_entry_skipped", path=str(get_settings().config_yaml_path),
+                    section=section, entry=_entry_label(section, entry, index), field=field,
+                    found=found, expected=expected,
+                    rule="a seed entry this router cannot parse is skipped so the box still boots",
+                )
+        cfg[section] = kept
 
 
 def _load_yaml(settings) -> dict[str, Any] | None:
@@ -704,7 +855,11 @@ async def _apply_servers(
         name = str(entry.get("name") or "").strip()
         if not name:
             continue
-        connect_mode = ConnectMode(entry.get("connect_mode", ConnectMode.tunnel.value))
+        # #658: truthy presence, like every other enum read in this module — an explicit `null` or
+        # `""` is the entry saying nothing, not a value to feed the constructor. `.get(k, default)`
+        # returned the null/"" whenever the key was present, and the constructor's `ValueError` was
+        # the 500 (and the first-boot brick) that door now refuses before any row moves.
+        connect_mode = ConnectMode(entry.get("connect_mode") or ConnectMode.tunnel.value)
         existing = (
             await db.exec(
                 select(Server).where(Server.name == name, Server.deleted_at.is_(None))
@@ -750,8 +905,8 @@ async def _apply_servers(
                 # so the log line says the row has none rather than implying a leaked credential.
                 insecure_transport=bool(entry_verdict and entry_verdict.insecure_transport),
                 max_concurrent=int(entry.get("max_concurrent") or 8),
-                node_type=NodeType(entry.get("node_type", NodeType.auto.value)),
-                share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
+                node_type=NodeType(entry.get("node_type") or NodeType.auto.value),
+                share_scope=ShareScope(entry.get("share_scope") or ShareScope.owner.value),
                 # #98: single-model mode at creation (default False = historical interleaving).
                 # #255: a config document that names the key is an explicit human statement about
                 # this machine, so it stamps the flag as owned and inference never runs. An entry
@@ -952,11 +1107,14 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
         name = str(entry.get("name") or "").strip()
         if not name or not is_slug(name):
             continue
-        strategy = VirtualStrategy(entry.get("strategy", VirtualStrategy.any.value))
+        strategy = VirtualStrategy(entry.get("strategy") or VirtualStrategy.any.value)
         entries_json = json.dumps([{"model": str(m)} for m in (entry.get("entries") or [])])
-        # Presence, not truthiness: `"entries": []` is the statement "this pool is empty" and must
-        # still clear it, while an entry that omits the key is editing something else (#301).
-        has_strategy = "strategy" in entry
+        # Presence, not truthiness, for `entries`: `"entries": []` is the statement "this pool is
+        # empty" and must still clear it, while an entry that omits the key is editing something
+        # else (#301). `strategy` is the opposite, and matches how it is read above: a falsy value
+        # is the entry saying nothing (#658), so it leaves the profile's strategy alone rather than
+        # writing a default it never named.
+        has_strategy = bool(entry.get("strategy"))
         has_entries = "entries" in entry
         existing = (
             await db.exec(select(VirtualProfile).where(
@@ -1630,6 +1788,7 @@ async def seed_config_from_yaml() -> dict[str, Any]:
             rule="a malformed seed section is skipped so the box still boots",
         )
         cfg.pop(name)
+    _drop_unparsable_seed_entries(cfg, log)
     # No price or capability counters: a first boot has no discovered rows to attach either to, so
     # both sections are skipped here by design and only round-trip through `POST /config`.
     result = import_result(model_sections=False)

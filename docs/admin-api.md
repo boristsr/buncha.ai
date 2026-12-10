@@ -2614,6 +2614,20 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
      section, logs `config_seed_section_skipped` naming the section and the type found, and boots with
      the rest of the file, because a seed has no caller to answer and a router that will not start is
      worse than one that seeded half a file.
+  - **a well-shaped entry whose value cannot be parsed is refused whole too** (#658): `422` naming every
+    `(section, entry, field)` with the value found and what it wanted — for the enum fields that is the
+    list of allowed values, so `node_type: gpu` says `not one of: fast, slow, auto`. The tracked fields
+    are the ones an applier hands straight to an enum constructor or a numeric cast:
+    `servers[].{connect_mode,node_type,share_scope,model_access_mode,max_concurrent}`,
+    `virtual_profiles[].{strategy,share_scope}`, and the three `model_costs[].cost_*` prices. The check
+    *is* the applier's own cast, so it cannot refuse a value the applier would have taken:
+    `max_concurrent: "8"` and a negative price still import, `null` and `""` on an enum field mean the
+    entry says nothing, and this router's own export round-trips. Checked at the same shared door as the
+    shapes, before any section is applied — which is also what makes the refusal mean what #325 says it
+    means, since the appliers commit per entry and a 500 half-way through a document used to leave the
+    entries before it written. The seed again degrades rather than refusing: it drops that **entry**
+    (a typo in one server row says nothing about the file's other rows), logs
+    `config_seed_entry_skipped` naming section, entry, field and the value found, and boots.
   - **the document is capped at 2 MiB** (#258), refused with 413 `Config document exceeds the 2 MB
     import limit` before it is read, so an oversized or crafted document never reaches `yaml.safe_load`.
     A fleet export is a few hundred KB, so a real import is nowhere near the bound.
