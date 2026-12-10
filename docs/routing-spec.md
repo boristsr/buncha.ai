@@ -915,7 +915,15 @@ plus #341's `admission_note`.
 so the cap never fired and no ledger row named it. Measured at the scheduler instead: the design test
 above was xfail before this commit and passes after, which is the only instrument that ever reached the
 cap. What is still open under this id is not the machine's cap but the **per-model** bound #393's
-ruling deferred to its own ticket and its own name.
+ruling deferred to its own ticket and its own name: that ticket is **#641**, and its instrument shipped
+while the ruling waits. SPEC-R1's guard read now reports how much of a window's depth refusals the one
+asked-for model took, and the deepest crowd #446 ever priced for a single (machine, model) pair, so the
+number exists before anyone argues about bounding it. `tests/test_queue_guard_model_exposure.py` pins what
+that read reports, including the two ways it is blind — a router that carried no requested model, and a
+fleet with residency off, where the depth sample was never taken — and pins that a lopsided distribution
+is **never** a `gap` on its own, because no ruling has admitted a per-model bound. What #641 still needs
+is the decision: whether an admission bound belongs there at all, and whether it counts a model fleet-wide
+or a model on one machine.
 
 ## SPEC-R2 — a cold load is waited out, and a doomed load is paid once
 

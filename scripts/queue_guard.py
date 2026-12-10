@@ -252,6 +252,14 @@ class Row:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     cached_tokens: int | None = None
+    # #641: the model its caller **asked for**, which is not always the one that served. Needed because
+    # the population this file was missing a read for — the requests a depth bound turned away — is
+    # precisely the population with no machine, and so no `model_resolved` (#133's silence). Reading
+    # exposure off the resolved name would drop every refusal from its own denominator. Defaulted like
+    # the optional columns above, since the API path spells this column `model` and a reader built
+    # before this read has no value for it; None then means "this reader carried nothing", not "the
+    # caller named no model", which `model_requested` is not nullable for anyway.
+    model_requested: str | None = None
 
     @property
     def served(self) -> bool:
@@ -355,6 +363,10 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 id=int(log.id or 0), ts=_aware(log.ts), server_id=log.server_id,
                 server_name=server_name, model_resolved=log.model_resolved, status=log.status,
                 error_class=log.error_class, queue_wait_ms=log.queue_wait_ms,
+                # #641: the name the caller asked for, straight off the row. The ledger always has it —
+                # the column is not nullable — so unlike the API path this reader never answers None for
+                # a current build, and the refusal concentration this feeds is complete here.
+                model_requested=log.model_requested,
                 residency_wait_ms=log.residency_wait_ms, residency_saved_ms=log.residency_saved_ms,
                 residency_declined_by=log.residency_declined_by,
                 residency_asked_server_id=log.residency_asked_server_id,
@@ -453,6 +465,11 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                 row = Row(
                     id=int(item["id"]), ts=_aware(item["ts"]), server_id=item.get("server_id"),
                     server_name=item.get("server_name"), model_resolved=item.get("model_resolved"),
+                    # #641: the listing spells this column `model` (the name the request line carried),
+                    # not `model_requested`, so the key differs from the column it comes from. Read with
+                    # `.get` like the others: a router older than this read answers None, and that is
+                    # "this reader carried nothing", never "the caller asked for no model".
+                    model_requested=item.get("model"),
                     status=int(item["status"]), error_class=item.get("error_class"),
                     queue_wait_ms=item.get("queue_wait_ms"),
                     residency_wait_ms=item.get("residency_wait_ms"),
@@ -946,6 +963,80 @@ def check_start_or_wait(rows: list[Row]) -> Check:
 
 
 # --------------------------------------------------------------------------- SPEC-R1
+def _model_exposure(rows: list[Row]) -> dict[str, Any]:
+    """How much of the fleet's line one asked-for model holds, and whether the read can say (#641).
+
+    SPEC-R1's retirement of the per-machine cap said what replaces it for **exposure**: `config.py`'s
+    `queue_global_depth` block reads *"The bound that replaces it for exposure is `queue_per_key_depth`
+    below; what remains open is the per-model bound, which gets its own ticket and its own name."* That
+    ticket is #641, and no gate anywhere reads a model's depth — so this is the instrument, not the
+    gate. The number has to exist before a bound is worth arguing about, and #473's monopoly read is the
+    precedent for measuring a shape the admission path does not enforce.
+
+    Counted by **requested** name, for the reason that column was added to `Row`: a refusal at a depth
+    bound resolved no machine, so `model_resolved` is NULL on exactly this population (#133's silence),
+    and measuring exposure on the resolved name would drop every refusal out of its own denominator. The
+    cost of that choice is not hidden here: a virtual profile is its own bucket, so a fleet whose traffic
+    arrives under a profile measures the *profile's* line — which is the thing a caller can flood, and so
+    the thing a per-model bound would have to bound. #641 is the ticket that rules which unit counts.
+
+    `with_a_requested_model` is the denominator's health, and the number a reader must check before
+    believing `top_model_share`. A router older than this read carries no requested name on the API path,
+    and a share built from it would read as "no model dominates" when the truth is "this reader is blind" —
+    the #66 discipline every other optional column in this file follows.
+    """
+    attributed = [r for r in rows if r.model_requested]
+    by_model: dict[str, int] = {}
+    for r in attributed:
+        by_model[r.model_requested] = by_model.get(r.model_requested, 0) + 1
+    top_model, top_count = max(by_model.items(), key=lambda kv: kv[1], default=(None, 0))
+    return {
+        "depth_refusals": len(rows),
+        "with_a_requested_model": len(attributed),
+        "models": len(by_model),
+        "top_model": top_model,
+        "top_model_refusals": top_count,
+        # None, never 0: a window whose rows carry no model name did not measure a model taking 0 % of the
+        # refusals, it measured nothing at all, and the two read the same way on a tablet if the second is
+        # written as the first (#66). `_share` only answers None for an empty denominator, which is the
+        # wrong denominator here — the refusals exist, the attribution does not.
+        "top_model_share": _share(top_count, len(rows)) if top_model is not None else None,
+    }
+
+
+def _deepest_pair(rows: list[Row]) -> dict[str, Any]:
+    """The most others ever standing for one machine and model together (#446's column, read for #641).
+
+    No ledger column records a queue's length. A refusal row says a bound was reached and not how far
+    past it the crowd was, and `queued` is a live counter that never survives into a row. The one place
+    the admission path *did* write down a simultaneous depth is #446's `residency_pair_waiters`: the
+    count of other callers standing for the same pair at the instant a hold was priced, taken while the
+    queue was in front of it. That makes it the only direct depth figure the ledger has, and the closest
+    witness to what #641's missing bound would have bounded.
+
+    Attributed by **resolved** engine model, which is deliberately the opposite unit to
+    `_model_exposure`: a residency pair is (machine, engine model), so a virtual profile that fans onto
+    two machines has its depth split across them here. That is the unit a gate would have to count, and
+    the two reads disagreeing about the unit is the finding, not a mistake to average away — it is why
+    this returns the unit it counted.
+
+    A fleet with residency switched off answers `rows_with_the_sample: 0`, which means "not measured",
+    never "nobody queued": the sample is only taken on a hold, so this read is blind to exactly the
+    machines #473's monopoly read was written for.
+    """
+    seen = [r for r in rows if r.residency_pair_waiters]
+    if not seen:
+        return {"rows_with_the_sample": 0}
+    deepest = max(seen, key=lambda r: r.residency_pair_waiters)
+    return {
+        "rows_with_the_sample": len(seen),
+        "deepest_pair_others": int(deepest.residency_pair_waiters),
+        "deepest_pair_model": deepest.model_resolved,
+        "deepest_pair_median_others": round(statistics.median(
+            [r.residency_pair_waiters for r in seen]), 1),
+    }
+
+
 def check_refusals(rows: list[Row]) -> Check:
     """SPEC-R1: a caller should be turned away only when an admitted bound is reached.
 
@@ -978,6 +1069,8 @@ def check_refusals(rows: list[Row]) -> Check:
     # `queue_full` in that note means the *fleet* bound or #342's per-key bound answered while the
     # request was walking candidates — it no longer says anything about one machine's line.
     noted = sum(1 for r in refusals if r.admission_note and "queue_full" in r.admission_note)
+    exposure = _model_exposure(depth_refusals)
+    deepest = _deepest_pair(rows)
     metrics = {
         "refusals": len(refusals),
         "by_error_class": by_class,
@@ -986,6 +1079,11 @@ def check_refusals(rows: list[Row]) -> Check:
         "queue_timeout": len(timeout_refusals),
         "rows_naming_a_depth_refusal": noted,
         "waited_ms_on_depth_refusal": _pct(depth_refusals, lambda r: r.waited_ms),
+        # #641: the exposure the two admitted bounds do not bound. Read-only, and reported whatever the
+        # posture is, because the ruling that would set a bound has not arrived and the number is the
+        # only thing that can arrive first.
+        "model_exposure_on_depth_refusal": exposure,
+        "deepest_pair_as_residency_saw_it": deepest,
     }
     # MATCH is the shipped posture, not a claim about this window: the mechanism the ruling objected to
     # is gone, so no number read out of the ledger can put it back. A non-trivial refusal rate is
@@ -999,9 +1097,30 @@ def check_refusals(rows: list[Row]) -> Check:
         verdict=MATCH,
         summary=(f"{len(refusals)} refusals, {len(depth_refusals)} at a depth bound and "
                  f"{len(timeout_refusals)} at the patience bound; the per-machine cap that once "
-                 f"answered here is retired"),
+                 f"answered here is retired"
+                 # #641: and then the question the two surviving bounds do not answer. Said on the same
+                 # line the operator already reads, because an instrument nobody sees is the same as no
+                 # instrument, and this one exists to make #641's ruling an easy call rather than a
+                 # speculative one.
+                 + (f". Nothing bounds one model's share of those {len(depth_refusals)}: "
+                    f"{exposure['top_model']} took {exposure['top_model_refusals']} "
+                    f"({exposure['top_model_share'] * 100:.1f} %) of them across "
+                    f"{exposure['models']} model(s) that were refused at all"
+                    if exposure["top_model"] is not None else
+                    ". No depth refusal in this window carried a model name the guard could read, so "
+                      "the per-model exposure this file cannot yet measure stays unmeasured")
+                 + (f"; the deepest residency-sized crowd for one pair was "
+                    f"{deepest['deepest_pair_others']} other caller(s) standing for {deepest['deepest_pair_model']}"
+                    if deepest["rows_with_the_sample"] else "")),
         metrics=metrics,
-        hints=[f"{by_class} by class"] if len(by_class) > 1 else [],
+        hints=([f"{by_class} by class"] if len(by_class) > 1 else [])
+              + (["#641: no bound counts one model's waiting depth — `queue_global_depth` is the whole "
+                  "fleet's line and `queue_per_key_depth` one credential's share of it, so one warm "
+                  "model's crowd spends the fleet bound and every other model's traffic is refused "
+                  "beside it. The share above is what that unbounded exposure measured this window; "
+                  "whether it should be bounded, and per model fleet-wide or per model-on-machine "
+                  "(the unit #473 measures and SPEC-R1 retired as a cap), is the ruling #641 asks for"
+                  if depth_refusals else []]),
     )
 
 

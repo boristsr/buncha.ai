@@ -364,7 +364,13 @@ class Settings(BaseSettings):
     # A deployment that saved a value under the old name gets it read at boot, told out loud as
     # `setting_retired`, and dropped — `settings_runtime.py`, the way #494 treats
     # `fleet_wide_queue_enabled`. The bound that replaces it for exposure is `queue_per_key_depth`
-    # below; what remains open is the per-model bound, which gets its own ticket and its own name.
+    # below; what remains open is the per-model bound, which is **#641**. #641 is not built, and its
+    # first half is not a gate: `scripts/queue_guard.py`'s SPEC-R1 check now reports how much of a
+    # window's depth refusals one asked-for model took, and the deepest crowd #446 ever priced for one
+    # (machine, model) pair, so the number exists before anyone argues about bounding it. What #641
+    # still waits on is the ruling — whether an admission bound belongs there at all, and whether it
+    # counts a model fleet-wide or a model on one machine, which is the unit #473 measures and the unit
+    # this retirement explicitly rejected as a cap. Nothing below the sentence changes routing.
     #
     # #342, approved 2026-11-18: a bound on **how many requests one key may have waiting at once**. It is
     # not a rate limit — it bounds how much *line* one caller occupies, never how often they may ask, so a
