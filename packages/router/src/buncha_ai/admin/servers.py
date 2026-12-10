@@ -27,6 +27,7 @@ from ..command import container_name, generate_docker_command, tunnel_ws_url
 from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import encrypt_engine_key
+from ..logging_config import get_logger
 from ..models import (
     EDIT_SOURCE_REST,
     ConnectMode,
@@ -39,7 +40,7 @@ from ..models import (
     utcnow,
 )
 from ..names import SLUG_HINT, is_slug, public_id
-from ..proxy.discovery import discover_server, nested_router_verdict
+from ..proxy.discovery import discover_server, engine_can_be_asked_now, nested_router_verdict
 from ..proxy.eligibility import model_is_available
 from ..proxy.protocols import stored_protocols
 from ..proxy.route_matrix import (
@@ -81,6 +82,7 @@ from .server_authority import (
 from .sharing import sharing_widen_check, validate_share_targets
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
+log = get_logger("servers")
 
 
 async def _close_live(server_id: int) -> None:
@@ -811,11 +813,21 @@ async def update_server(
     # #197's route battery. A cached verdict — e.g. a nested-router refusal — must not follow the
     # server onto its corrected URL, and the #139 override drives the same probe in either
     # direction: True routes an explicitly-nested server immediately, False reinstates the refusal
-    # (models tombstoned, failed-probe backoff resumes). Tunnel servers have no eager probe; their
-    # next discovery cycle (§4.5) honors whatever changed.
-    if engine_answers_may_have_moved(before, server) and server.connect_mode == ConnectMode.direct:
-        await discover_server(server_id, force_reprobe=True)
-        await db.refresh(server)
+    # (models tombstoned, failed-probe backoff resumes).
+    #
+    # The gate is reachability, not `connect_mode` (#636). A tunnel engine is reachable whenever its
+    # agent is connected — that is the path the *Refresh models* button already uses on those cards —
+    # and gating on direct instead meant an operator who loaded a model on a tunnel host and saved
+    # the row kept routing on the cached list until they pressed the button themselves. With the
+    # agent away there is genuinely nobody to ask, and the row is saved anyway: the edit lands, and
+    # the log line below is what says the engine was not re-asked and why.
+    if engine_answers_may_have_moved(before, server):
+        if engine_can_be_asked_now(server):
+            await discover_server(server_id, force_reprobe=True)
+            await db.refresh(server)
+        else:
+            log.info("reprobe_deferred_agent_offline", server_id=server_id,
+                     server_name=server.name, source="rest-patch")
     # #243 D: an accepted change to someone else's server leaves a record and a notification. The
     # snapshot was taken before the write, so the summary states old → new rather than guessing.
     await record_edit(db, server, user, describe(before, changes), source=EDIT_SOURCE_REST)
@@ -969,7 +981,9 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
     # them current. The off direction asks nothing: no request routes to a disabled server, so a probe
     # would spend engine time (and on a single-model-mode card, a model swap) for nothing. Tunnel
-    # servers keep no eager probe, as everywhere else: their agent's next cycle honours the change.
+    # servers ask nothing in either direction, and that is not #636's bug: while a tunnel row is
+    # disabled its agent's discovery cycles keep running and keep the model rows current (#245), so
+    # an enable has nothing left to learn, and with the agent away there is nobody to ask.
     if enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)

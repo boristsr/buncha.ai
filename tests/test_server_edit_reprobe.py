@@ -18,13 +18,17 @@ Everything here is about that condition and nothing else:
   `upstream_api_key` in the payload is not the same statement as `upstream_api_key` *changed*;
 * **the same path on both surfaces** — the REST PATCH, the web settings form and the enable switch
   all call `discover_server(..., force_reprobe=True)`, and the MCP tool reaches the REST one;
-* **tunnel servers stay unprobed** — no eager probe synchronously, as before #328, because the
-  agent is the only thing that can reach that engine;
+* **what gates a probe is reachability, not `connect_mode`** (#636) — a tunnel engine is asked from
+  a save while its agent is connected, because the probe travels the tunnel the *Refresh models*
+  button already uses, and nothing is dialled while the agent is away because nobody is there to
+  answer. The enable switch keeps asking nothing of a tunnel row: its agent's cycles keep the rows
+  fresh while it is disabled (#245), so the switch has nothing left to learn;
 * **answers are re-asked, never written from the form** (#239): a save that re-probes replaces the
   matrix from the origin's replies, and `protocols` still has no writer but discovery.
 """
 from __future__ import annotations
 
+import asyncio
 import socket
 import threading
 import time
@@ -41,6 +45,7 @@ from buncha_ai.admin import servers as servers_api
 from buncha_ai.admin import web as web_pages
 from buncha_ai.main import app
 from buncha_ai.proxy.route_matrix import ROUTES, SUPPORTED, UNMEASURED
+from buncha_ai.tunnel.registry import TunnelConnection, registry
 
 ADMIN_USER = "admin"
 ADMIN_PASS = "admin-pass-123"
@@ -360,12 +365,68 @@ def test_enabling_a_server_re_probes_and_disabling_it_does_not(monkeypatch):
         assert recorder.forced_for(sid) == 1, recorder.calls
 
 
-def test_a_tunnel_save_never_probes_synchronously(monkeypatch):
-    """Tunnel servers keep no eager probe (#328 scope 3) — the agent is the only route to that engine.
+class _StubAgent:
+    """The socket half of a connected tunnel agent: present and open, never sent on.
 
-    Before #328 this fell out of the condition by accident (a tunnel row's URL change skipped the
-    probe on the `connect_mode` check). It has to keep falling out of it now that more edits reach
-    the check, so it is asserted directly: a save that changes answers asks nothing synchronously.
+    `registry.is_online` asks only that a connection is registered and not closed, and the probe
+    itself is recorded by `ProbeRecorder` rather than run, so this is the whole rig #636's
+    reachability gate needs to tell a live host from an absent one.
+    """
+
+    async def send_json(self, msg: dict) -> None:  # pragma: no cover - nothing is sent here
+        pass
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:  # pragma: no cover
+        pass
+
+
+def _connect_agent(server_id: int) -> TunnelConnection:
+    conn = TunnelConnection(_StubAgent(), server_id=server_id)
+    asyncio.run(registry.register(conn))
+    return conn
+
+
+def test_a_tunnel_save_re_probes_while_its_agent_is_connected(monkeypatch):
+    """#636: a tunnel engine behind a connected agent is asked, exactly as a direct one is.
+
+    #328's carve-out read "the router does not dial this machine" as "nobody can be asked", and the
+    two are not the same: while the agent holds the socket, a probe travels the same route the
+    *Refresh models* button already travels on that card. The cost of the misreading was live — a
+    model loaded on a tunnel host, the row saved, a virtual profile pointed at it, and every request
+    still landing on the old cached id until the operator pressed the button by hand.
+    """
+    recorder = ProbeRecorder()
+    recorder.install(monkeypatch)
+    with TestClient(app) as c:
+        _login(c)
+        sid = _create(c, "http://127.0.0.1:59994/", mode="tunnel")
+        conn = _connect_agent(sid)
+        try:
+            recorder.calls.clear()
+
+            assert c.patch(f"/admin/api/v1/servers/{sid}", json={
+                "upstream_api_key": ENGINE_KEY, "max_concurrent": 5}).status_code == 200
+            assert recorder.forced_for(sid) == 1, recorder.calls
+
+            _form(c, sid, "http://127.0.0.1:59994/", max_concurrent="6")
+            assert recorder.forced_for(sid) == 2, recorder.calls
+
+            # The switch is the one save that still asks nothing of a tunnel row (#245): its agent's
+            # cycles keep the model rows current while the row is off, so an enable learns nothing.
+            _switch(c, sid, "false")
+            _switch(c, sid, "true")
+            assert recorder.forced_for(sid) == 2, recorder.calls
+        finally:
+            registry.unregister(sid, conn)
+
+
+def test_a_tunnel_save_asks_nothing_while_its_agent_is_offline(monkeypatch):
+    """The half of #328's carve-out that #636 leaves standing: nobody is away to be asked.
+
+    The gate is reachability rather than mode, so what survives is the case the carve-out was really
+    protecting — a save that would otherwise spend its timeouts discovering the tunnel is down. The
+    edit lands anyway (this is a change about who is asked, not about whether the row saves), and the
+    settings page says out loud that the engine was not re-tested.
     """
     recorder = ProbeRecorder()
     recorder.install(monkeypatch)
@@ -378,9 +439,14 @@ def test_a_tunnel_save_never_probes_synchronously(monkeypatch):
             "upstream_api_key": ENGINE_KEY, "max_concurrent": 5}).status_code == 200
         assert recorder.any_for(sid) == 0, recorder.calls
 
+        _form(c, sid, "http://127.0.0.1:59994/", max_concurrent="6")
+        assert recorder.any_for(sid) == 0, recorder.calls
+        page = c.get("/servers").text
+        assert "Its agent is not connected, so the engine was not re-tested" in page
+
         assert c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": False}).status_code == 200
         assert c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True}).status_code == 200
-        assert recorder.any_for(sid) == 0, "an enable re-probes a direct engine, not an agent-backed one"
+        assert recorder.any_for(sid) == 0, "an enable re-probes an askable engine, not an absent agent"
 
 
 def test_a_re_probe_rewrites_answers_and_never_stores_them_from_the_form(monkeypatch):

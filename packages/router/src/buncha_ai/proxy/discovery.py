@@ -963,6 +963,25 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     return True
 
 
+def engine_can_be_asked_now(server: Server) -> bool:
+    """Whether a probe started this moment could reach this server's engine.
+
+    A direct server is dialled by the router itself, so it can always be asked. A tunnel server is
+    reached through its agent, so the question is the agent's: with the socket up, a probe travels
+    the same path an inference request does and the engine answers; with it down there is nobody to
+    ask, and `discover_server` would spend its timeouts learning what the registry already knows.
+
+    #636 is why this is a question at all rather than a `connect_mode` check. The admin save paths
+    (#328) gated their forced re-probe on `connect_mode == direct`, which read "we do not dial a
+    tunnel engine from a save" when what it meant was "we cannot dial one while its agent is away":
+    an operator who loaded a model on a tunnel host and saved the row kept routing on the cached
+    list until they pressed *Refresh models*, even with the agent connected and able to answer now.
+    """
+    if server.connect_mode != ConnectMode.tunnel:
+        return True
+    return registry.is_online(server.id)
+
+
 async def run_discovery_cycle() -> int:
     """Discover every reachable server once (tunnel: only if online; direct: always).
     Returns the number of servers probed successfully."""
@@ -972,7 +991,7 @@ async def run_discovery_cycle() -> int:
         servers = (await session.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     total = 0
     for server in servers:
-        if server.connect_mode == ConnectMode.tunnel and not registry.is_online(server.id):
+        if not engine_can_be_asked_now(server):
             continue
         try:
             if await discover_server(server.id):

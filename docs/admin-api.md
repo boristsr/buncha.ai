@@ -1144,9 +1144,19 @@ gate, and an enable. A relabelling (#207), a share grant (#141), and a save that
 not dial the engine: the comparison is against the saved row rather than against the fields a form
 posts, because the settings form resubmits every control and a read-modify-write `PATCH` names every
 field. The #99 model set is compared as a set, and a disable deliberately asks nothing — nothing
-routes to a disabled server, so probing it would spend engine time no request can use. **Tunnel
-servers are never probed synchronously**, as before #328: only their agent can reach that engine, and
-its next discovery cycle honours the change.
+routes to a disabled server, so probing it would spend engine time no request can use.
+
+**What gates the probe is whether the engine can be asked, not how the row is wired (#636).** A
+tunnel engine is reachable while its agent is connected — the probe travels the same route the
+*Refresh models* button uses on that card — so an accepted save re-probes it there exactly as it
+would a direct engine. Gating it on `connect_mode` instead read "the router does not dial this
+machine" as "nobody can be asked", and cost an operator who loaded a model on a tunnel host: the row
+saved, the profile dropdown listed the new model, and routing stayed on the cached list until they
+pressed the button. With the agent away there is genuinely nobody to ask, so nothing is dialled and
+nothing is lost: the row saves, the settings page says the engine was not re-tested, and the agent's
+next discovery cycle (§4.5) reads whatever changed. The enable switch keeps asking nothing of a tunnel
+row — its agent's cycles keep running while the row is disabled (#245), so the switch has nothing
+left to learn — and `POST /servers/{id}/refresh` remains the unconditional act on both modes.
 
 The cost is stated rather than hidden: a save that triggers the probe costs the engine the
 fingerprint requests, the model list, the per-model enrichment, one native load-state GET on the

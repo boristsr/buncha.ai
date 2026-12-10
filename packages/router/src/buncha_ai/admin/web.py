@@ -95,6 +95,7 @@ from ..proxy.advertised import advertised_entries, servers_at_door
 from ..proxy.discovery import (
     NESTED_REFUSED,
     discover_server,
+    engine_can_be_asked_now,
     nested_router_notice,
     nested_router_verdict,
 )
@@ -2592,13 +2593,23 @@ async def servers_update(
                 db.add(ServerUser(server_id=server.id, user_id=uid))
     await db.commit()
 
-    if engine_answers_may_have_moved(before, server) and server.connect_mode == ConnectMode.direct:
-        # #328: any accepted edit that could have moved the engine's answers re-runs the full
-        # forced re-probe, exactly as *Refresh models* does — fingerprint, models, context and
-        # capabilities, and #197's route battery. #139's nested-router override is one of those
-        # answers: checked routes the detected nesting, unchecked reinstates the refusal.
-        await discover_server(server.id, force_reprobe=True)
-        await db.refresh(server)  # the verdict this probe just wrote, for the flash below
+    # #636: the gate is whether the engine can be asked, not how the row is wired. A tunnel engine
+    # is reachable while its agent is connected — the same route the *Refresh models* button takes on
+    # that card — so a save that moved the answers re-probes it now instead of waiting on the
+    # multi-minute cycle and leaving the operator to press the button. With the agent away there is
+    # nobody to ask, and the flash says so: the row is saved, and its answers arrive on the agent's
+    # next cycle (§4.5).
+    reprobe_deferred = False
+    if engine_answers_may_have_moved(before, server):
+        if engine_can_be_asked_now(server):
+            # #328: any accepted edit that could have moved the engine's answers re-runs the full
+            # forced re-probe, exactly as *Refresh models* does — fingerprint, models, context and
+            # capabilities, and #197's route battery. #139's nested-router override is one of those
+            # answers: checked routes the detected nesting, unchecked reinstates the refusal.
+            await discover_server(server.id, force_reprobe=True)
+            await db.refresh(server)  # the verdict this probe just wrote, for the flash below
+        else:
+            reprobe_deferred = True
     # #243 D: an admin's accepted reduction of someone else's server is recorded and announced, with
     # the old → new values read from the snapshot taken before the write.
     await record_edit(db, server, user, describe(before, changes), source=EDIT_SOURCE_WEB)
@@ -2608,6 +2619,17 @@ async def servers_update(
     # nesting must be able to see it applied rather than infer it from a card that looks healthy.
     verdict = nested_router_verdict(server)
     notice = nested_router_notice(verdict)
+    if reprobe_deferred:
+        # #636: the edit changed something only the engine can answer, and its agent was not
+        # connected to be asked. Saying so here is the point — a save that quietly did not re-read
+        # the model list is what had the operator pressing *Refresh models* and wondering whether
+        # the row had saved at all, with nothing on the page naming the agent as the reason.
+        deferred = ("Server updated. Its agent is not connected, so the engine was not re-tested: "
+                    "the model list updates when the agent reconnects.")
+        return await _redirect(
+            request, "/servers", category="warn",
+            message=deferred if notice is None else f"{deferred} {notice}",
+        )
     if notice is None:
         return await _redirect(request, "/servers", category="success", message="Server updated.")
     if verdict == NESTED_REFUSED:
@@ -2766,7 +2788,9 @@ async def servers_set_enabled(
     # models, context lengths and route verdicts are all as old as the switch — and putting it back
     # into rotation is the moment the operator wants them current. The other direction is not a
     # question for the engine: nothing routes to a disabled server, so probing it would spend
-    # engine time no request can use. Tunnel servers have no eager probe, as everywhere else.
+    # engine time no request can use. A tunnel row is not probed by the switch in either direction,
+    # and that is not #636: its agent's discovery cycles keep running while the row is disabled
+    # (#245), so the switch has nothing left to learn, and with the agent away there is nobody to ask.
     if want_enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
         await discover_server(server.id, force_reprobe=True)
         await db.refresh(server)
