@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: buncha-ai 0.1.1\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-10 18:46+1100\n"
+"POT-Creation-Date: 2026-12-10 22:16+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -27,7 +27,7 @@ msgid "online"
 msgstr "online"
 
 #: packages/router/src/buncha_ai/admin/display.py:44
-#: packages/router/src/buncha_ai/admin/web.py:383
+#: packages/router/src/buncha_ai/admin/web.py:384
 msgid "offline"
 msgstr "offline"
 
@@ -101,23 +101,23 @@ msgstr ""
 "running or already waiting in this server's queue finish on their own — "
 "disabling drains it rather than cutting it off%(owner)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:360
+#: packages/router/src/buncha_ai/admin/web.py:361
 msgid "ready"
 msgstr "ready"
 
-#: packages/router/src/buncha_ai/admin/web.py:362
+#: packages/router/src/buncha_ai/admin/web.py:363
 msgid "loading"
 msgstr "loading"
 
-#: packages/router/src/buncha_ai/admin/web.py:364
+#: packages/router/src/buncha_ai/admin/web.py:365
 msgid "unloaded"
 msgstr "unloaded"
 
-#: packages/router/src/buncha_ai/admin/web.py:381
+#: packages/router/src/buncha_ai/admin/web.py:382
 msgid "ok"
 msgstr "ok"
 
-#: packages/router/src/buncha_ai/admin/web.py:385
+#: packages/router/src/buncha_ai/admin/web.py:386
 msgid "unknown"
 msgstr "unknown"
 
@@ -188,7 +188,7 @@ msgstr ""
 "and not a rate the window failed to measure."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:87
-#: packages/router/src/buncha_ai/templates/dashboard.html:173
+#: packages/router/src/buncha_ai/templates/dashboard.html:175
 #: packages/router/src/buncha_ai/templates/requests.html:86
 msgid "In / Out tok"
 msgstr "In / Out tok"
@@ -301,9 +301,9 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:152
 #: packages/router/src/buncha_ai/templates/analytics.html:521
-#: packages/router/src/buncha_ai/templates/dashboard.html:141
-#: packages/router/src/buncha_ai/templates/dashboard.html:169
-#: packages/router/src/buncha_ai/templates/leaderboard.html:104
+#: packages/router/src/buncha_ai/templates/dashboard.html:143
+#: packages/router/src/buncha_ai/templates/dashboard.html:171
+#: packages/router/src/buncha_ai/templates/leaderboard.html:116
 #: packages/router/src/buncha_ai/templates/models.html:93
 #: packages/router/src/buncha_ai/templates/models.html:160
 #: packages/router/src/buncha_ai/templates/request_detail.html:88
@@ -334,7 +334,7 @@ msgstr ""
 "status alone."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:153
-#: packages/router/src/buncha_ai/templates/dashboard.html:170
+#: packages/router/src/buncha_ai/templates/dashboard.html:172
 #: packages/router/src/buncha_ai/templates/keys.html:78
 #: packages/router/src/buncha_ai/templates/keys.html:133
 #: packages/router/src/buncha_ai/templates/models.html:162
@@ -398,7 +398,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:387
 #: packages/router/src/buncha_ai/templates/base.html:101
 #: packages/router/src/buncha_ai/templates/leaderboard.html:86
-#: packages/router/src/buncha_ai/templates/leaderboard.html:108
+#: packages/router/src/buncha_ai/templates/leaderboard.html:120
 msgid "Requests"
 msgstr "Requests"
 
@@ -454,7 +454,7 @@ msgstr ""
 "reply was shorter than %(tokens)s tokens measures no generation at all."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:170
-#: packages/router/src/buncha_ai/templates/dashboard.html:143
+#: packages/router/src/buncha_ai/templates/dashboard.html:145
 #: packages/router/src/buncha_ai/templates/models.html:167
 #: packages/router/src/buncha_ai/templates/models.html:214
 #: packages/router/src/buncha_ai/templates/servers.html:731
@@ -829,19 +829,19 @@ msgstr ""
 "numerator, so this reads as how often the fleet actually failed."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:93
-#: packages/router/src/buncha_ai/templates/dashboard.html:67
+#: packages/router/src/buncha_ai/templates/dashboard.html:69
 msgid "Error rate"
 msgstr "Error rate"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:94
 #: packages/router/src/buncha_ai/templates/analytics.html:213
 #: packages/router/src/buncha_ai/templates/analytics.html:249
-#: packages/router/src/buncha_ai/templates/dashboard.html:71
+#: packages/router/src/buncha_ai/templates/dashboard.html:73
 msgid "Avg latency (ms)"
 msgstr "Avg latency (ms)"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:95
-#: packages/router/src/buncha_ai/templates/dashboard.html:75
+#: packages/router/src/buncha_ai/templates/dashboard.html:77
 msgid "Avg TTFT (ms)"
 msgstr "Avg TTFT (ms)"
 
@@ -985,9 +985,9 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:187
 #: packages/router/src/buncha_ai/templates/analytics.html:386
 #: packages/router/src/buncha_ai/templates/analytics.html:437
-#: packages/router/src/buncha_ai/templates/dashboard.html:140
-#: packages/router/src/buncha_ai/templates/dashboard.html:168
-#: packages/router/src/buncha_ai/templates/leaderboard.html:106
+#: packages/router/src/buncha_ai/templates/dashboard.html:142
+#: packages/router/src/buncha_ai/templates/dashboard.html:170
+#: packages/router/src/buncha_ai/templates/leaderboard.html:118
 #: packages/router/src/buncha_ai/templates/model_costs.html:91
 #: packages/router/src/buncha_ai/templates/requests.html:78
 #: packages/router/src/buncha_ai/templates/servers.html:724
@@ -1024,7 +1024,7 @@ msgstr ""
 "counted rather than named."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:204
-#: packages/router/src/buncha_ai/templates/leaderboard.html:103
+#: packages/router/src/buncha_ai/templates/leaderboard.html:115
 #: packages/router/src/buncha_ai/templates/request_detail.html:76
 #: packages/router/src/buncha_ai/templates/requests.html:77
 msgid "User"
@@ -1126,7 +1126,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:212
 #: packages/router/src/buncha_ai/templates/analytics.html:248
 #: packages/router/src/buncha_ai/templates/leaderboard.html:86
-#: packages/router/src/buncha_ai/templates/leaderboard.html:110
+#: packages/router/src/buncha_ai/templates/leaderboard.html:122
 msgid "Total tokens"
 msgstr "Total tokens"
 
@@ -1191,7 +1191,7 @@ msgstr ""
 "admitted by policy, or a row an older router left unattributed."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:240
-#: packages/router/src/buncha_ai/templates/leaderboard.html:105
+#: packages/router/src/buncha_ai/templates/leaderboard.html:117
 msgid "API key"
 msgstr "API key"
 
@@ -1248,7 +1248,7 @@ msgstr ""
 " unknown rather than 'nothing was cached'."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:248
-#: packages/router/src/buncha_ai/templates/leaderboard.html:110
+#: packages/router/src/buncha_ai/templates/leaderboard.html:122
 msgid ""
 "Prompt plus completion tokens. The cached slice is already inside the "
 "prompt total, so nothing is counted twice."
@@ -1360,7 +1360,7 @@ msgstr ""
 "the same rows one by one."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:295
-#: packages/router/src/buncha_ai/templates/dashboard.html:171
+#: packages/router/src/buncha_ai/templates/dashboard.html:173
 #: packages/router/src/buncha_ai/templates/requests.html:81
 #: packages/router/src/buncha_ai/templates/servers.html:858
 msgid "Error class"
@@ -2325,7 +2325,7 @@ msgid "Dashboard"
 msgstr "Dashboard"
 
 #: packages/router/src/buncha_ai/templates/base.html:82
-#: packages/router/src/buncha_ai/templates/dashboard.html:110
+#: packages/router/src/buncha_ai/templates/dashboard.html:112
 #: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:5
 #: packages/router/src/buncha_ai/templates/servers.html:10
@@ -2423,85 +2423,85 @@ msgstr ""
 msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "Some of this page is still English: that copy has no translation yet."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:16
+#: packages/router/src/buncha_ai/templates/dashboard.html:18
 msgid "admin (all activity)"
 msgstr "admin (all activity)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:16
+#: packages/router/src/buncha_ai/templates/dashboard.html:18
 msgid "your activity"
 msgstr "your activity"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:17
+#: packages/router/src/buncha_ai/templates/dashboard.html:19
 msgid "Metrics below cover the last 24 hours."
 msgstr "Metrics below cover the last 24 hours."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:23
+#: packages/router/src/buncha_ai/templates/dashboard.html:25
 msgid "Live counts and the graph refresh every 5 s without a reload."
 msgstr "Live counts and the graph refresh every 5 s without a reload."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:31
+#: packages/router/src/buncha_ai/templates/dashboard.html:33
 msgid "Requests in flight"
 msgstr "Requests in flight"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:31
-#: packages/router/src/buncha_ai/templates/dashboard.html:35
+#: packages/router/src/buncha_ai/templates/dashboard.html:33
+#: packages/router/src/buncha_ai/templates/dashboard.html:37
 msgid "on your servers"
 msgstr "on your servers"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:35
+#: packages/router/src/buncha_ai/templates/dashboard.html:37
 msgid "Requests queued"
 msgstr "Requests queued"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:39
+#: packages/router/src/buncha_ai/templates/dashboard.html:41
 msgid "Realtime sessions"
 msgstr "Realtime sessions"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:39
+#: packages/router/src/buncha_ai/templates/dashboard.html:41
 msgid "from your keys"
 msgstr "from your keys"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:45
-#: packages/router/src/buncha_ai/templates/dashboard.html:49
+#: packages/router/src/buncha_ai/templates/dashboard.html:47
+#: packages/router/src/buncha_ai/templates/dashboard.html:51
 msgid "Realtime sessions by key:"
 msgstr "Realtime sessions by key:"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:55
+#: packages/router/src/buncha_ai/templates/dashboard.html:57
 msgid "Requests (24h)"
 msgstr "Requests (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:59
+#: packages/router/src/buncha_ai/templates/dashboard.html:61
 msgid "Errors (24h)"
 msgstr "Errors (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:63
+#: packages/router/src/buncha_ai/templates/dashboard.html:65
 msgid "Unsupported routes (24h)"
 msgstr "Unsupported routes (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:82
+#: packages/router/src/buncha_ai/templates/dashboard.html:84
 msgid "Input (24h)"
 msgstr "Input (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:86
+#: packages/router/src/buncha_ai/templates/dashboard.html:88
 msgid "Cached input (24h)"
 msgstr "Cached input (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:90
+#: packages/router/src/buncha_ai/templates/dashboard.html:92
 msgid "Uncached input (24h)"
 msgstr "Uncached input (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:94
+#: packages/router/src/buncha_ai/templates/dashboard.html:96
 msgid "Output (24h)"
 msgstr "Output (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:98
+#: packages/router/src/buncha_ai/templates/dashboard.html:100
 msgid "Total tokens (24h)"
 msgstr "Total tokens (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:102
+#: packages/router/src/buncha_ai/templates/dashboard.html:104
 msgid "Last hour"
 msgstr "Last hour"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:105
+#: packages/router/src/buncha_ai/templates/dashboard.html:107
 msgid ""
 "Bars: requests per minute (red = faults, amber = attempts an engine "
 "answered \"no such route\" to, which the router failed over rather than "
@@ -2513,27 +2513,27 @@ msgstr ""
 "treating as a failure of that server) · dashed line: mean latency, own "
 "scale · minute buckets include the current (partial) minute."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:111
+#: packages/router/src/buncha_ai/templates/dashboard.html:113
 msgid "Servers your keys can route to: ones you own, plus ones shared with you"
 msgstr "Servers your keys can route to: ones you own, plus ones shared with you"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:111
+#: packages/router/src/buncha_ai/templates/dashboard.html:113
 msgid "a server you don't own is configured by its owner"
 msgstr "a server you don't own is configured by its owner"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:118
+#: packages/router/src/buncha_ai/templates/dashboard.html:120
 msgid "No servers yet."
 msgstr "No servers yet."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:118
+#: packages/router/src/buncha_ai/templates/dashboard.html:120
 msgid "Register one"
 msgstr "Register one"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:125
+#: packages/router/src/buncha_ai/templates/dashboard.html:127
 msgid "Model speeds"
 msgstr "Model speeds"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:127
+#: packages/router/src/buncha_ai/templates/dashboard.html:129
 #, python-format
 msgid ""
 "<em>Tok/s avg</em> is this model's mean per-request rate on that server "
@@ -2554,11 +2554,11 @@ msgstr ""
 "%(speed_min_text_tokens)s tokens — a shorter reply measures scheduling, not"
 " generation. Neither is a zero: a measured rate prints as a number."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:142
+#: packages/router/src/buncha_ai/templates/dashboard.html:144
 msgid "Served"
 msgstr "Served"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:159
+#: packages/router/src/buncha_ai/templates/dashboard.html:161
 msgid ""
 "No models are advertised yet. Register a server and its models will appear "
 "here."
@@ -2566,26 +2566,26 @@ msgstr ""
 "No models are advertised yet. Register a server and its models will appear "
 "here."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:162
+#: packages/router/src/buncha_ai/templates/dashboard.html:164
 msgid "Recent activity"
 msgstr "Recent activity"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:167
+#: packages/router/src/buncha_ai/templates/dashboard.html:169
 #: packages/router/src/buncha_ai/templates/requests.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:855
 msgid "Time"
 msgstr "Time"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:172
+#: packages/router/src/buncha_ai/templates/dashboard.html:174
 msgid "Latency"
 msgstr "Latency"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:174
+#: packages/router/src/buncha_ai/templates/dashboard.html:176
 #: packages/router/src/buncha_ai/templates/request_detail.html:94
 msgid "Streamed"
 msgstr "Streamed"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:193
+#: packages/router/src/buncha_ai/templates/dashboard.html:195
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2593,7 +2593,7 @@ msgstr "Streamed"
 msgid "yes"
 msgstr "yes"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:193
+#: packages/router/src/buncha_ai/templates/dashboard.html:195
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2601,7 +2601,7 @@ msgstr "yes"
 msgid "no"
 msgstr "no"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:199
+#: packages/router/src/buncha_ai/templates/dashboard.html:201
 msgid "No requests logged yet."
 msgstr "No requests logged yet."
 
@@ -3253,11 +3253,20 @@ msgid "Rank by:"
 msgstr "Rank by:"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:86
-#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+#: packages/router/src/buncha_ai/templates/leaderboard.html:121
 msgid "Tokens out"
 msgstr "Tokens out"
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:92
+#: packages/router/src/buncha_ai/templates/leaderboard.html:97
+#, python-format
+msgid "Narrowed to <strong>%(model)s</strong>."
+msgstr "Narrowed to <strong>%(model)s</strong>."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:98
+msgid "Show the whole fleet"
+msgstr "Show the whole fleet"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:104
 #, python-format
 msgid ""
 "Your account is opted out of the leaderboard: your user row, your servers "
@@ -3268,11 +3277,11 @@ msgstr ""
 "and your keys are hidden from every board. <a "
 "href=\"%(profile_url)s\">Change this on your Profile page</a>."
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:101
+#: packages/router/src/buncha_ai/templates/leaderboard.html:113
 msgid "#"
 msgstr "#"
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:108
+#: packages/router/src/buncha_ai/templates/leaderboard.html:120
 msgid ""
 "Logged attempts over this range, failures included. This column is not the "
 "ranking unless the Requests metric is selected — the ranked column is the "
@@ -3282,7 +3291,7 @@ msgstr ""
 "ranking unless the Requests metric is selected — the ranked column is the "
 "one whose metric is highlighted above."
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+#: packages/router/src/buncha_ai/templates/leaderboard.html:121
 msgid ""
 "Tokens generated in replies, as the engines reported them. A 0 means no "
 "engine reported usage on these rows, not that the replies were empty."
@@ -3290,11 +3299,11 @@ msgstr ""
 "Tokens generated in replies, as the engines reported them. A 0 means no "
 "engine reported usage on these rows, not that the replies were empty."
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:124
+#: packages/router/src/buncha_ai/templates/leaderboard.html:137
 msgid "Nothing was logged for this board over this range."
 msgstr "Nothing was logged for this board over this range."
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:128
+#: packages/router/src/buncha_ai/templates/leaderboard.html:141
 msgid ""
 "An account that opts out on its <a href=\"/profile\">Profile page</a> is "
 "hidden from every board — its user row, its servers and its keys together."

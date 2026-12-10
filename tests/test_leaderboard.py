@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from datetime import timedelta
 
@@ -363,6 +364,48 @@ def test_visible_by_default():
     assert models.User.model_fields["hide_from_leaderboard"].default is False
 
 
+def test_a_tombstoned_account_is_off_every_board_even_without_the_flag():
+    """An erasure excludes on its own; ``deactivate_user`` never sets the opt-out flag.
+
+    ``cascade.deactivate_user`` stamps ``deleted_at``, anonymises the username and clears the
+    credentials, but leaves ``hide_from_leaderboard`` alone — the row survives on purpose so
+    ``RequestLog.user_id`` keeps its attribution. So a board that filtered only on the flag would
+    rank an erased account under its tombstone name, which is the one outcome an erasure exists to
+    prevent. The exclusion is therefore ``deleted_at`` *or* the flag, in SQL rather than in Python,
+    so the ``LIMIT`` still cuts visible rows.
+    """
+    info = _seed()
+    since = _since()
+    tag = info["model"].split("-")[-1]
+    _tombstone(info["ids"]["alice"])
+    rows = _run(lambda s: analytics.leaderboard_users(s, since=since, limit=100, model=info["model"]))
+    assert info["names"]["alice"] not in {r["label"] for r in rows}, rows
+    assert f"srv-alice-{tag}" not in {
+        r["label"] for r in _run(lambda s: analytics.leaderboard_servers(s, since=since, limit=100, model=info["model"]))
+    }
+    assert f"key-alice-{tag}" not in {
+        r["label"] for r in _run(lambda s: analytics.leaderboard_keys(s, since=since, limit=100, model=info["model"]))
+    }
+    # And the model board loses their traffic, exactly as an opt-out does.
+    models_board = _run(lambda s: analytics.leaderboard_models(s, since=since, limit=100, model=info["model"]))
+    assert models_board[0]["count"] == 5, models_board
+
+
+def _tombstone(user_id: int) -> None:
+    """Stamp ``deleted_at`` the way ``cascade.deactivate_user`` does, without the rest of it.
+
+    Written against the column rather than calling the cascade, so the test fails if the exclusion
+    stops reading ``deleted_at`` and not if some unrelated part of erasure changes shape.
+    """
+    async def _go(session) -> None:
+        u = await session.get(User, user_id)
+        assert u is not None
+        u.deleted_at = utcnow()
+        session.add(u)
+        await session.commit()
+
+    _run(_go)
+
 # --------------------------------------------------------------------------- the page
 def test_page_renders_the_board_and_the_metric_links():
     info = _seed()
@@ -403,6 +446,31 @@ def test_page_says_when_it_fell_back_off_an_unknown_metric():
         r = client.get("/leaderboard?metric=nonsense")
         assert r.status_code == 200
         assert "nonsense" in r.text, "a rejected metric is named rather than silently replaced"
+
+
+def test_a_model_narrow_is_stated_and_carried_by_every_link():
+    """`?model=` narrows the boards, says so on the page, and survives a click.
+
+    Two halves, because each fails on its own. The page has to *name* the narrow — a board that
+    silently showed one model's traffic under the fleet-wide heading would be lying about its range —
+    and every link on the page has to carry it, or the first click on a window, board or metric would
+    answer a wider question than the reader asked. The narrow is reached from a model's own row
+    elsewhere, not typed here, so there is deliberately no control that sets it.
+    """
+    info = _seed()
+    with TestClient(app) as client:
+        _login(client)
+        fleet = client.get("/leaderboard")
+        assert "model=" not in fleet.text, "a fleet-wide board carries no dangling model param"
+
+        r = client.get(f"/leaderboard?model={info['model']}")
+        assert r.status_code == 200, r.text
+        assert info["model"] in r.text, "the narrow is named on the page"
+        assert "Show the whole fleet" in r.text, "and there is a way back off it"
+        # Every filter link on the page keeps it: window chips, boards and metrics.
+        for frag in ("window=1", "board=servers", "metric=requests"):
+            link = next(h for h in re.findall(r'href="[^"]*"', r.text) if frag in h)
+            assert f"model={info['model']}" in link, f"{frag} dropped the narrow: {link}"
 
 
 def test_page_tells_an_opted_out_account_it_is_off_the_board():

@@ -1703,12 +1703,20 @@ async def leaderboard_page(
         board = "users"
     board_label, reader = boards[board]
     # `?model=` narrows every board to one model's traffic, the same narrow question the model board
-    # answers for the whole fleet. Blank means fleet-wide, which is what the page opens on.
+    # answers for the whole fleet. Blank means fleet-wide, which is what the page opens on. There is
+    # no control that sets it — it is reached from a model's own row elsewhere in the app — but once
+    # it is in the query the page says so and every link on it carries it, so a narrowed board cannot
+    # be clicked back to a wider one by accident.
     narrowed = model.strip() or None
     rows = await reader(db, since=since, until=until, metric=metric, limit=50, model=narrowed)
     # Which metric the reader asked for, and whether the page had to fall back. `metric_asked` is
     # the raw value so the note can name what was rejected rather than only that something was.
     metric_asked = (request.query_params.get("metric") or "").strip()
+    # `?model=` survives every in-page link, the same way the period does through `_bounds_query`:
+    # a board reached narrowed stays narrowed when the reader clicks a window, a board or a metric,
+    # or the first of those clicks would answer a wider question than the one they asked. Empty when
+    # the board is fleet-wide, so no link carries a dangling `&model=`.
+    model_query = f"&amp;model={quote(narrowed, safe='')}" if narrowed else ""
     return render(
         request, "leaderboard.html", user=user, window=window, metric=metric,
         metric_asked=metric_asked, metric_fell_back=bool(metric_asked) and metric_asked != metric,
@@ -1718,6 +1726,7 @@ async def leaderboard_page(
         period_scope=_period_scope(since, until, window),
         view_query=_bounds_query(since, until, window),
         narrowed_model=narrowed,
+        model_query=model_query,
         opt_out=user.hide_from_leaderboard,
         profile_url="/profile#leaderboard",
     )

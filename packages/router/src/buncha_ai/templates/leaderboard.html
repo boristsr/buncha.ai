@@ -51,13 +51,13 @@
   <p class="muted">
     {% trans %}Window:{% endtrans %}
     <a class="{{ 'active' if window == 1 and not period else '' }}"
-       href="/leaderboard?window=1&amp;board={{ board }}&amp;metric={{ metric }}">1h</a> ·
+       href="/leaderboard?window=1&amp;board={{ board }}&amp;metric={{ metric }}{{ model_query }}">1h</a> ·
     <a class="{{ 'active' if window == 24 and not period else '' }}"
-       href="/leaderboard?window=24&amp;board={{ board }}&amp;metric={{ metric }}">24h</a> ·
+       href="/leaderboard?window=24&amp;board={{ board }}&amp;metric={{ metric }}{{ model_query }}">24h</a> ·
     <a class="{{ 'active' if window == 168 and not period else '' }}"
-       href="/leaderboard?window=168&amp;board={{ board }}&amp;metric={{ metric }}">7d</a> ·
+       href="/leaderboard?window=168&amp;board={{ board }}&amp;metric={{ metric }}{{ model_query }}">7d</a> ·
     <a class="{{ 'active' if window == 720 and not period else '' }}"
-       href="/leaderboard?window=720&amp;board={{ board }}&amp;metric={{ metric }}">30d</a>
+       href="/leaderboard?window=720&amp;board={{ board }}&amp;metric={{ metric }}{{ model_query }}">30d</a>
   </p>
 
   {# The board and the metric, as two link rows rather than one dropdown each: a reader can see
@@ -70,7 +70,7 @@
        accepts. #}
     {% for key in ["users", "servers", "keys", "models"] %}
       <a class="{{ 'active' if key == board else '' }}"
-         href="/leaderboard?{{ view_query }}&amp;board={{ key }}&amp;metric={{ metric }}"
+         href="/leaderboard?{{ view_query }}&amp;board={{ key }}&amp;metric={{ metric }}{{ model_query }}"
          >{% if key == 'users' %}{% trans %}Users{% endtrans %}{% elif key == 'servers' %}{% trans %}Servers{% endtrans %}{% elif key == 'keys' %}{% trans %}Keys{% endtrans %}{% else %}{% trans %}Models{% endtrans %}{% endif %}</a>{% if not loop.last %} · {% endif %}
     {% endfor %}
   </p>
@@ -82,10 +82,22 @@
        `analytics.LEADERBOARD_METRICS` accepts. #}
     {% for key in metrics %}
       <a class="{{ 'active' if key == metric else '' }}"
-         href="/leaderboard?{{ view_query }}&amp;board={{ board }}&amp;metric={{ key }}"
+         href="/leaderboard?{{ view_query }}&amp;board={{ board }}&amp;metric={{ key }}{{ model_query }}"
          >{% if key == 'total_tokens' %}{% trans %}Total tokens{% endtrans %}{% elif key == 'tokens_out' %}{% trans %}Tokens out{% endtrans %}{% else %}{% trans %}Requests{% endtrans %}{% endif %}</a>{% if not loop.last %} · {% endif %}
     {% endfor %}
   </p>
+
+  {# The model narrow, when one is in the query. Every filter on this page is a link, so the narrow
+     has to be too: a board reached through `?model=` keeps it across the window, board and metric
+     links, or the first click would silently drop the reader back to the whole fleet. There is no
+     control that *sets* the narrow — it is reached from a model's own row elsewhere in the app, and
+     a text box here would be the one filter on the page a reader has to type into. #}
+  {% if narrowed_model %}
+    <p class="muted">
+      {% trans trimmed model=narrowed_model %}Narrowed to <strong>{{ model }}</strong>.{% endtrans %}
+      <a href="/leaderboard?{{ view_query }}&amp;board={{ board }}&amp;metric={{ metric }}">{% trans %}Show the whole fleet{% endtrans %}</a>
+    </p>
+  {% endif %}
 
   {% if opt_out %}
     <div class="flash flash-warn" role="status">

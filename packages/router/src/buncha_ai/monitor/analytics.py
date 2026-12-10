@@ -3258,10 +3258,10 @@ DEFAULT_LEADERBOARD_METRIC = "total_tokens"
 # choice is made here, in Python, by picking one of three fixed expressions: the metric name never
 # reaches SQL as a value, only as the expression it selects.
 #
-# The `0` inside `coalesce` is `sa.literal`, not a plain int, for the same reason from the other
-# direction: a plain int becomes a bound parameter, and a parameter inside an aggregate in an
-# `ORDER BY` makes SQLite discard the ordering rather than evaluate it. A literal renders as `0` in
-# the SQL text, so the expression is an expression the database can actually sort on.
+# The `0` inside `coalesce` is `sa.literal` rather than a plain int so the expression reads the same
+# way in the SQL text as it does in the source: a literal renders as `0`, an int would render as a
+# bound `?`. Measured, the plain int orders identically on this stack — `literal` here is a choice
+# about what the emitted SQL looks like in a slow query log, not a fix for a SQLite behaviour.
 _LEADERBOARD_ORDER: dict[str, ColumnElement[Any]] = {
     "total_tokens": func.coalesce(func.sum(RequestLog.prompt_tokens), literal(0))
     + func.coalesce(func.sum(RequestLog.completion_tokens), literal(0)),
@@ -3284,16 +3284,28 @@ def parse_leaderboard_metric(value: str | None) -> str:
 
 
 async def _leaderboard_hidden_user_ids(db: AsyncSession) -> set[int]:
-    """The accounts that asked to be off the boards.
+    """The accounts that must not appear on the boards.
 
     One query, read fresh per call rather than cached: the set is small, the page is not hot, and a
     cache would mean an account can opt out and still see its name on the board until it expires.
-    Tombstoned accounts are included — an erasure is stronger than an opt-out, and the anonymised
-    row it leaves must not be ranked either.
+
+    Two groups, and they are not the same fact. An **opt-out** is the account's own choice
+    (``hide_from_leaderboard``, set on the profile page). A **tombstone** is ``deleted_at``, which
+    ``cascade.deactivate_user`` stamps when an account is erased: it anonymises the username and
+    clears the credentials but leaves the row in place so ``RequestLog.user_id`` stays attributed,
+    and it does *not* touch ``hide_from_leaderboard``. So an erasure alone would leave the
+    anonymised row ranked under its tombstone name — an erasure is the stronger act, and the row it
+    leaves must not be on a board either.
     """
     rows = (
         await db.exec(
-            select(User.id).where(User.hide_from_leaderboard.is_(True), User.id.is_not(None))
+            select(User.id).where(
+                or_(
+                    User.hide_from_leaderboard.is_(True),
+                    User.deleted_at.is_not(None),
+                ),
+                User.id.is_not(None),
+            )
         )
     ).all()
     return {uid for uid in rows if uid is not None}

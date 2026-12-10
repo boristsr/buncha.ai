@@ -17,7 +17,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-10 18:46+1100\n"
+"POT-Creation-Date: 2026-12-10 22:16+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh_Hans\n"
@@ -37,7 +37,7 @@ msgid "online"
 msgstr "在线"
 
 #: packages/router/src/buncha_ai/admin/display.py:44
-#: packages/router/src/buncha_ai/admin/web.py:383
+#: packages/router/src/buncha_ai/admin/web.py:384
 msgid "offline"
 msgstr "离线"
 
@@ -101,23 +101,23 @@ msgstr ""
 "已被所有者禁用：在此期间不再向此处路由新请求，直到此服务器队列中正在运行或正在排队的请求自行结束 —— 禁用操作是排空队列而非直接切断 "
 "%(owner)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:360
+#: packages/router/src/buncha_ai/admin/web.py:361
 msgid "ready"
 msgstr "就绪"
 
-#: packages/router/src/buncha_ai/admin/web.py:362
+#: packages/router/src/buncha_ai/admin/web.py:363
 msgid "loading"
 msgstr "加载中"
 
-#: packages/router/src/buncha_ai/admin/web.py:364
+#: packages/router/src/buncha_ai/admin/web.py:365
 msgid "unloaded"
 msgstr "已卸载"
 
-#: packages/router/src/buncha_ai/admin/web.py:381
+#: packages/router/src/buncha_ai/admin/web.py:382
 msgid "ok"
 msgstr "正常"
 
-#: packages/router/src/buncha_ai/admin/web.py:385
+#: packages/router/src/buncha_ai/admin/web.py:386
 msgid "unknown"
 msgstr "未知"
 
@@ -173,7 +173,7 @@ msgid ""
 msgstr "不向你展示：此数值属于他人的引擎运行情况，因此路由不会将其发送给你。这是被隐藏了，而非零，也不代表该窗口未能测量出速率。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:87
-#: packages/router/src/buncha_ai/templates/dashboard.html:173
+#: packages/router/src/buncha_ai/templates/dashboard.html:175
 #: packages/router/src/buncha_ai/templates/requests.html:86
 msgid "In / Out tok"
 msgstr "输入 / 输出令牌"
@@ -269,9 +269,9 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:152
 #: packages/router/src/buncha_ai/templates/analytics.html:521
-#: packages/router/src/buncha_ai/templates/dashboard.html:141
-#: packages/router/src/buncha_ai/templates/dashboard.html:169
-#: packages/router/src/buncha_ai/templates/leaderboard.html:104
+#: packages/router/src/buncha_ai/templates/dashboard.html:143
+#: packages/router/src/buncha_ai/templates/dashboard.html:171
+#: packages/router/src/buncha_ai/templates/leaderboard.html:116
 #: packages/router/src/buncha_ai/templates/models.html:93
 #: packages/router/src/buncha_ai/templates/models.html:160
 #: packages/router/src/buncha_ai/templates/request_detail.html:88
@@ -297,7 +297,7 @@ msgstr ""
 "是引擎地址防护。仅凭状态并不能保证这台机器可以接收请求：禁用操作会保留其当前的健康状态。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:153
-#: packages/router/src/buncha_ai/templates/dashboard.html:170
+#: packages/router/src/buncha_ai/templates/dashboard.html:172
 #: packages/router/src/buncha_ai/templates/keys.html:78
 #: packages/router/src/buncha_ai/templates/keys.html:133
 #: packages/router/src/buncha_ai/templates/models.html:162
@@ -353,7 +353,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:387
 #: packages/router/src/buncha_ai/templates/base.html:101
 #: packages/router/src/buncha_ai/templates/leaderboard.html:86
-#: packages/router/src/buncha_ai/templates/leaderboard.html:108
+#: packages/router/src/buncha_ai/templates/leaderboard.html:120
 msgid "Requests"
 msgstr "请求"
 
@@ -398,7 +398,7 @@ msgstr ""
 "个已服务的请求时，单元格显示冷启动，而回复长度短于 %(tokens)s 令牌的请求则不进行生成测量。 (, )"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:170
-#: packages/router/src/buncha_ai/templates/dashboard.html:143
+#: packages/router/src/buncha_ai/templates/dashboard.html:145
 #: packages/router/src/buncha_ai/templates/models.html:167
 #: packages/router/src/buncha_ai/templates/models.html:214
 #: packages/router/src/buncha_ai/templates/servers.html:731
@@ -696,19 +696,19 @@ msgid ""
 msgstr "所有已记录尝试中的错误。分子不包含路由缺失，因此此项反映的是集群实际失败的频率。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:93
-#: packages/router/src/buncha_ai/templates/dashboard.html:67
+#: packages/router/src/buncha_ai/templates/dashboard.html:69
 msgid "Error rate"
 msgstr "失败率"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:94
 #: packages/router/src/buncha_ai/templates/analytics.html:213
 #: packages/router/src/buncha_ai/templates/analytics.html:249
-#: packages/router/src/buncha_ai/templates/dashboard.html:71
+#: packages/router/src/buncha_ai/templates/dashboard.html:73
 msgid "Avg latency (ms)"
 msgstr "平均延迟 (ms)"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:95
-#: packages/router/src/buncha_ai/templates/dashboard.html:75
+#: packages/router/src/buncha_ai/templates/dashboard.html:77
 msgid "Avg TTFT (ms)"
 msgstr "平均 TTFT (ms)"
 
@@ -840,9 +840,9 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:187
 #: packages/router/src/buncha_ai/templates/analytics.html:386
 #: packages/router/src/buncha_ai/templates/analytics.html:437
-#: packages/router/src/buncha_ai/templates/dashboard.html:140
-#: packages/router/src/buncha_ai/templates/dashboard.html:168
-#: packages/router/src/buncha_ai/templates/leaderboard.html:106
+#: packages/router/src/buncha_ai/templates/dashboard.html:142
+#: packages/router/src/buncha_ai/templates/dashboard.html:170
+#: packages/router/src/buncha_ai/templates/leaderboard.html:118
 #: packages/router/src/buncha_ai/templates/model_costs.html:91
 #: packages/router/src/buncha_ai/templates/requests.html:78
 #: packages/router/src/buncha_ai/templates/servers.html:724
@@ -875,7 +875,7 @@ msgid ""
 msgstr "这些请求背后的账号。&#8220;匿名&#8221;行表示完全没有提供凭证，或旧版路由器从未将其归属于某个账号；脱敏行则表示其他账号在你拥有的服务器上运行的所有数据，仅进行计数而不显示名称。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:204
-#: packages/router/src/buncha_ai/templates/leaderboard.html:103
+#: packages/router/src/buncha_ai/templates/leaderboard.html:115
 #: packages/router/src/buncha_ai/templates/request_detail.html:76
 #: packages/router/src/buncha_ai/templates/requests.html:77
 msgid "User"
@@ -959,7 +959,7 @@ msgstr "输入 Tokens 加上输出 Tokens。由于「缓存输入」列已是输
 #: packages/router/src/buncha_ai/templates/analytics.html:212
 #: packages/router/src/buncha_ai/templates/analytics.html:248
 #: packages/router/src/buncha_ai/templates/leaderboard.html:86
-#: packages/router/src/buncha_ai/templates/leaderboard.html:110
+#: packages/router/src/buncha_ai/templates/leaderboard.html:122
 msgid "Total tokens"
 msgstr "总计 Tokens"
 
@@ -1013,7 +1013,7 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/analytics.html:240
-#: packages/router/src/buncha_ai/templates/leaderboard.html:105
+#: packages/router/src/buncha_ai/templates/leaderboard.html:117
 msgid "API key"
 msgstr "API 密钥"
 
@@ -1057,7 +1057,7 @@ msgid ""
 msgstr "在这些输入 Tokens 中，通过引擎提示词缓存提供的部分。此处显示 0 表示该密钥路径上的引擎均未发布缓存计数，属于「未知」而非「未缓存」。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:248
-#: packages/router/src/buncha_ai/templates/leaderboard.html:110
+#: packages/router/src/buncha_ai/templates/leaderboard.html:122
 msgid ""
 "Prompt plus completion tokens. The cached slice is already inside the "
 "prompt total, so nothing is counted twice."
@@ -1143,7 +1143,7 @@ msgstr ""
 " 或 `queue_timeout`。这些类别在窗口内的所有服务器和密钥中进行分组；「请求」页面会逐行列出相同的行。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:295
-#: packages/router/src/buncha_ai/templates/dashboard.html:171
+#: packages/router/src/buncha_ai/templates/dashboard.html:173
 #: packages/router/src/buncha_ai/templates/requests.html:81
 #: packages/router/src/buncha_ai/templates/servers.html:858
 msgid "Error class"
@@ -1954,7 +1954,7 @@ msgid "Dashboard"
 msgstr "概览"
 
 #: packages/router/src/buncha_ai/templates/base.html:82
-#: packages/router/src/buncha_ai/templates/dashboard.html:110
+#: packages/router/src/buncha_ai/templates/dashboard.html:112
 #: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:5
 #: packages/router/src/buncha_ai/templates/servers.html:10
@@ -2048,85 +2048,85 @@ msgstr "你的账户已停用，因此你拥有的任何内容都无法路由：
 msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "本页部分内容仍为英文：该部分尚未翻译。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:16
+#: packages/router/src/buncha_ai/templates/dashboard.html:18
 msgid "admin (all activity)"
 msgstr "管理员（全部活动）"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:16
+#: packages/router/src/buncha_ai/templates/dashboard.html:18
 msgid "your activity"
 msgstr "你的活动"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:17
+#: packages/router/src/buncha_ai/templates/dashboard.html:19
 msgid "Metrics below cover the last 24 hours."
 msgstr "下方指标涵盖最近 24 小时。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:23
+#: packages/router/src/buncha_ai/templates/dashboard.html:25
 msgid "Live counts and the graph refresh every 5 s without a reload."
 msgstr "实时计数和图表每 5 s 自动刷新，无需重新加载。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:31
+#: packages/router/src/buncha_ai/templates/dashboard.html:33
 msgid "Requests in flight"
 msgstr "进行中的请求"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:31
-#: packages/router/src/buncha_ai/templates/dashboard.html:35
+#: packages/router/src/buncha_ai/templates/dashboard.html:33
+#: packages/router/src/buncha_ai/templates/dashboard.html:37
 msgid "on your servers"
 msgstr "在你的服务器上"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:35
+#: packages/router/src/buncha_ai/templates/dashboard.html:37
 msgid "Requests queued"
 msgstr "排队中的请求"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:39
+#: packages/router/src/buncha_ai/templates/dashboard.html:41
 msgid "Realtime sessions"
 msgstr "实时会话"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:39
+#: packages/router/src/buncha_ai/templates/dashboard.html:41
 msgid "from your keys"
 msgstr "来自你的密钥"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:45
-#: packages/router/src/buncha_ai/templates/dashboard.html:49
+#: packages/router/src/buncha_ai/templates/dashboard.html:47
+#: packages/router/src/buncha_ai/templates/dashboard.html:51
 msgid "Realtime sessions by key:"
 msgstr "按密钥划分的实时会话："
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:55
+#: packages/router/src/buncha_ai/templates/dashboard.html:57
 msgid "Requests (24h)"
 msgstr "请求 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:59
+#: packages/router/src/buncha_ai/templates/dashboard.html:61
 msgid "Errors (24h)"
 msgstr "错误 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:63
+#: packages/router/src/buncha_ai/templates/dashboard.html:65
 msgid "Unsupported routes (24h)"
 msgstr "不支持的路由 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:82
+#: packages/router/src/buncha_ai/templates/dashboard.html:84
 msgid "Input (24h)"
 msgstr "输入 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:86
+#: packages/router/src/buncha_ai/templates/dashboard.html:88
 msgid "Cached input (24h)"
 msgstr "缓存输入 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:90
+#: packages/router/src/buncha_ai/templates/dashboard.html:92
 msgid "Uncached input (24h)"
 msgstr "非缓存输入 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:94
+#: packages/router/src/buncha_ai/templates/dashboard.html:96
 msgid "Output (24h)"
 msgstr "输出 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:98
+#: packages/router/src/buncha_ai/templates/dashboard.html:100
 msgid "Total tokens (24h)"
 msgstr "24 小时总计 Tokens"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:102
+#: packages/router/src/buncha_ai/templates/dashboard.html:104
 msgid "Last hour"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:105
+#: packages/router/src/buncha_ai/templates/dashboard.html:107
 msgid ""
 "Bars: requests per minute (red = faults, amber = attempts an engine "
 "answered \"no such route\" to, which the router failed over rather than "
@@ -2136,27 +2136,27 @@ msgstr ""
 "柱状图：每分钟请求数（红色 = 故障，琥珀色 = 引擎回答「无此路由」的尝试，此类请求由路由器进行故障切换而非视为该服务器的失败） · "
 "虚线：平均延迟，独立刻度 · 分钟分桶包含当前（部分）分钟。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:111
+#: packages/router/src/buncha_ai/templates/dashboard.html:113
 msgid "Servers your keys can route to: ones you own, plus ones shared with you"
 msgstr "你的密钥可路由到的服务器：你拥有的服务器，以及与你共享的服务器"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:111
+#: packages/router/src/buncha_ai/templates/dashboard.html:113
 msgid "a server you don't own is configured by its owner"
 msgstr "非你所有的服务器由其所有者配置"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:118
+#: packages/router/src/buncha_ai/templates/dashboard.html:120
 msgid "No servers yet."
 msgstr "这里还没有服务器。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:118
+#: packages/router/src/buncha_ai/templates/dashboard.html:120
 msgid "Register one"
 msgstr "注册一个"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:125
+#: packages/router/src/buncha_ai/templates/dashboard.html:127
 msgid "Model speeds"
 msgstr "模型速度"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:127
+#: packages/router/src/buncha_ai/templates/dashboard.html:129
 #, python-format
 msgid ""
 "<em>Tok/s avg</em> is this model's mean per-request rate on that server "
@@ -2169,36 +2169,36 @@ msgid ""
 " generation. Neither is a zero: a measured rate prints as a number."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:142
+#: packages/router/src/buncha_ai/templates/dashboard.html:144
 msgid "Served"
 msgstr "已服务"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:159
+#: packages/router/src/buncha_ai/templates/dashboard.html:161
 msgid ""
 "No models are advertised yet. Register a server and its models will appear "
 "here."
 msgstr "尚未有模型发布。注册服务器后，其模型将显示在这里。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:162
+#: packages/router/src/buncha_ai/templates/dashboard.html:164
 msgid "Recent activity"
 msgstr "最近活动"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:167
+#: packages/router/src/buncha_ai/templates/dashboard.html:169
 #: packages/router/src/buncha_ai/templates/requests.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:855
 msgid "Time"
 msgstr "时间"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:172
+#: packages/router/src/buncha_ai/templates/dashboard.html:174
 msgid "Latency"
 msgstr "延迟"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:174
+#: packages/router/src/buncha_ai/templates/dashboard.html:176
 #: packages/router/src/buncha_ai/templates/request_detail.html:94
 msgid "Streamed"
 msgstr "流式输出"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:193
+#: packages/router/src/buncha_ai/templates/dashboard.html:195
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2206,7 +2206,7 @@ msgstr "流式输出"
 msgid "yes"
 msgstr "是"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:193
+#: packages/router/src/buncha_ai/templates/dashboard.html:195
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2214,7 +2214,7 @@ msgstr "是"
 msgid "no"
 msgstr "否"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:199
+#: packages/router/src/buncha_ai/templates/dashboard.html:201
 msgid "No requests logged yet."
 msgstr "尚未记录请求。"
 
@@ -2791,11 +2791,20 @@ msgid "Rank by:"
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:86
-#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+#: packages/router/src/buncha_ai/templates/leaderboard.html:121
 msgid "Tokens out"
 msgstr "输出 Tokens"
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:92
+#: packages/router/src/buncha_ai/templates/leaderboard.html:97
+#, python-format
+msgid "Narrowed to <strong>%(model)s</strong>."
+msgstr "已缩小至 <strong>%(model)s</strong>。"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:98
+msgid "Show the whole fleet"
+msgstr "显示整个集群"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:104
 #, python-format
 msgid ""
 "Your account is opted out of the leaderboard: your user row, your servers "
@@ -2803,29 +2812,29 @@ msgid ""
 "href=\"%(profile_url)s\">Change this on your Profile page</a>."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:101
+#: packages/router/src/buncha_ai/templates/leaderboard.html:113
 msgid "#"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:108
+#: packages/router/src/buncha_ai/templates/leaderboard.html:120
 msgid ""
 "Logged attempts over this range, failures included. This column is not the "
 "ranking unless the Requests metric is selected — the ranked column is the "
 "one whose metric is highlighted above."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+#: packages/router/src/buncha_ai/templates/leaderboard.html:121
 #, fuzzy
 msgid ""
 "Tokens generated in replies, as the engines reported them. A 0 means no "
 "engine reported usage on these rows, not that the replies were empty."
 msgstr "引擎报告的回复中所生成的令牌数。数字 0 表示未报告，并不代表回复内容为空。"
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:124
+#: packages/router/src/buncha_ai/templates/leaderboard.html:137
 msgid "Nothing was logged for this board over this range."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/leaderboard.html:128
+#: packages/router/src/buncha_ai/templates/leaderboard.html:141
 msgid ""
 "An account that opts out on its <a href=\"/profile\">Profile page</a> is "
 "hidden from every board — its user row, its servers and its keys together."
@@ -4235,8 +4244,8 @@ msgid ""
 "conversation was waiting for this machine and model."
 msgstr ""
 "尽管会话占用了机器，但允许该请求通过的规则。`grace-elapsed` 表示其回复已完成且未及时返回；`window-elapsed` "
-"表示该会话在整个运行期间一直占用机器；`turns-elapsed` 表示其运行在回复数达到上限时结束，时间尚有剩余；"
-"`pair-contended` 表示另一会话正在等待此机器和模型。"
+"表示该会话在整个运行期间一直占用机器；`turns-elapsed` 表示其运行在回复数达到上限时结束，时间尚有剩余；`pair-contended`"
+" 表示另一会话正在等待此机器和模型。"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:318
 msgid "Hold declined by"
