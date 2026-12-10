@@ -602,7 +602,7 @@ class ResidencyPlanner:
             # boundary becomes visible. Reporting a figure derived from an unmeasured turn count would be
             # reporting a wait the router invented.
             wait_ms, bound_by = _tightest(
-                ((HOLD_BOUND_WINDOW, window_ms - owned_ms),) + _borrower_bounds(borrower_left_ms), cap_ms)
+                ((HOLD_BOUND_WINDOW, window_ms - owned_ms), *_borrower_bounds(borrower_left_ms)), cap_ms)
             return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
                                  bound_by=bound_by, pair_waiters=pair_waiters,
                                  holder_same_account=holder_same, holder_owns_asked=holder_owner,
@@ -643,7 +643,7 @@ class ResidencyPlanner:
             # told to wait longer than the grace or the cap, whichever is sooner — the floor holds a
             # claim, it does not invent time for it.
             wait_ms, bound_by = _tightest(
-                ((HOLD_BOUND_GRACE, grace_left_ms),) + _borrower_bounds(borrower_left_ms), cap_ms)
+                ((HOLD_BOUND_GRACE, grace_left_ms), *_borrower_bounds(borrower_left_ms)), cap_ms)
             _report_floor(resident, server_id=server_id, model=model,
                           floor_replies=settings.conv_residency_slice_floor_replies,
                           slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
@@ -653,8 +653,8 @@ class ResidencyPlanner:
             # boundary — whichever comes first. Reporting a bound longer than the claim would be reporting
             # a wait the caller might have to pay for a reason that has already expired.
             wait_ms, bound_by = _tightest(
-                ((HOLD_BOUND_GRACE, grace_left_ms), (HOLD_BOUND_WINDOW, window_ms - owned_ms))
-                + _borrower_bounds(borrower_left_ms), cap_ms)
+                ((HOLD_BOUND_GRACE, grace_left_ms), (HOLD_BOUND_WINDOW, window_ms - owned_ms),
+                 *_borrower_bounds(borrower_left_ms)), cap_ms)
         if settings.conv_residency_enforce_ratio > 0 and saved_ms < (
             settings.conv_residency_enforce_ratio * wait_ms
         ):
@@ -1042,7 +1042,7 @@ def _turn_bound(resident: _Resident, cap_ms: float,
     """
     if resident.turn_ms is None:
         return _tightest(extra_bounds, cap_ms)
-    return _tightest(((HOLD_BOUND_TURN, resident.turn_ms),) + extra_bounds, cap_ms)
+    return _tightest(((HOLD_BOUND_TURN, resident.turn_ms), *extra_bounds), cap_ms)
 
 
 def _tightest(bounds: tuple[tuple[str, float], ...], cap_ms: float) -> tuple[int, str]:

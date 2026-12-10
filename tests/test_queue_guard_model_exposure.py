@@ -197,7 +197,8 @@ def test_the_deepest_crowd_residency_ever_priced_is_named_with_the_model_it_was_
              residency_pair_waiters=7),
         _row(id=3, status=200, error_class=None, server_id=2, model_resolved="qwen-4b",
              residency_pair_waiters=1),
-    ] + _depth(2, "qwen-4b")
+        *_depth(2, "qwen-4b"),
+    ]
     check = check_refusals(rows)
     deepest = check.metrics["deepest_pair_as_residency_saw_it"]
     assert deepest["rows_with_the_sample"] == 3
