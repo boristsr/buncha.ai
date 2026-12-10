@@ -90,6 +90,7 @@ from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import (
     HOLD_DECLINED_AWARD_ELSEWHERE,
+    HOLD_DECLINED_BORROWER,
     HOLD_DECLINED_HOLD_CAP,
     EvictionDecision,
     ResidencyHold,
@@ -458,7 +459,8 @@ class HoldWait(NamedTuple):
 async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
                                 cap_ms: int,
                                 disconnect_check: Callable[[], Awaitable[bool]] | None,
-                                stand: ResidencyStand | None = None) -> HoldWait:
+                                stand: ResidencyStand | None = None,
+                                borrower_ms: int | None = None) -> HoldWait:
     """Wait out a residency hold (#439), in slices, **re-asking**, and stop the moment the pair frees.
 
     #441 is why this re-asks rather than sleeping one number. The first version asked once and slept
@@ -492,6 +494,17 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
     The other two fields are the last answer that **imposed** a wait — `bound_by` for what bounded it
     and `pair_waiters` for who else was standing for the pair — recorded for the reasons `HoldWait`
     gives, which are #446's whole instrument.
+
+    `borrower_ms` (#632, #570's ruled owner clause) is what is left of the total a **borrower's** warm
+    claim may keep this caller out of the machine its own account owns. It arrives from the planner's first
+    answer rather than being re-derived here, so the number that can end this wait and the bound that names
+    it are one evaluation of one rule. Enforced against the wall clock like `cap_ms`, and ending the wait
+    the same way — with a reason the row can read, `borrower-cap-spent` — because a caller the ruling gave
+    20 s of must not pay 300 s simply because the slices it was told to sleep happen to be shorter. The
+    two ceilings answer different questions and both have to hold: `cap_ms` says "the router could not price
+    this wait, so it stops counting here", this says "the wait was priced, and this account has already
+    given this box enough". Nothing about the resident changes either way: its turn in flight runs to its
+    end, and what ends is the caller's claim to wait for it.
 
     `stand` (#473 item 1) is the caller's place in the queue, stamped here with the instant it will next
     re-ask. A machine holding its next slot for this waiter has no other way to know when the release it
@@ -546,10 +559,26 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
         if elapsed_ms >= cap_ms:
             return HoldWait(elapsed_ms, HOLD_DECLINED_HOLD_CAP, bound_by, waiters,
                             same_account, owns_asked)
+        if borrower_ms is not None and elapsed_ms >= borrower_ms:
+            # #632 (#570's ruled owner clause): this caller has now been kept out of the machine its own
+            # account owns for the ruled total against a borrower's warm claim. The pair is still held and
+            # the resident's turn is still running — what ends is the caller's claim to wait for it, and the
+            # caller goes to the queue behind that turn. Reported with its own `ended_by` for the reason
+            # #446 gives the ceiling: without it a reader sees `residency_wait_ms` 20,000 and cannot tell
+            # "the borrower's run finished" from "this account was cut off", which is the exact question the
+            # ruling was written to be able to answer.
+            # `bound_by` stays the last answer's, exactly as #473 left it for `hold-cap-reached`: the column
+            # says what the router thought would end the wait, and this column says what actually did.
+            return HoldWait(elapsed_ms, HOLD_DECLINED_BORROWER, bound_by, waiters,
+                            same_account, owns_asked)
         if disconnect_check is not None and await disconnect_check():
             return HoldWait(int((time.monotonic() - started) * 1000), None, bound_by, waiters,
                             same_account, owns_asked)
         pause_ms = min(_HOLD_POLL_MS, cap_ms - elapsed_ms)
+        if borrower_ms is not None:
+            # The borrower bound is a deadline like the ceiling, so the caller does not sleep past it and
+            # wake into a wait the ruling already ended.
+            pause_ms = min(pause_ms, borrower_ms - elapsed_ms)
         if stand is not None:
             stand.reask_at = time.monotonic() + pause_ms / 1000.0
         if stand is not None and stand.wake is not None:
@@ -3261,6 +3290,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # is the box the seconds are being spent defending, not the box that will serve.
                     caller_account_id=principal.user_id,
                     asked_owner_id=asked.server.owner_id,
+                    # #632 (#570 ¶1): the borrower bound is a **total**, and `spent_ms` is what an earlier
+                    # residency ask already made this caller wait — the only case being a request the fleet
+                    # award moved and is now asking about a second machine. Handed in rather than read from
+                    # the ledger, for the same reason `pair_waiters` is: the planner reaches into neither the
+                    # request context nor the database.
+                    held_ms=spent_ms,
                 )
             except Exception:  # never let a residency decision break a request
                 hold = None
@@ -3320,8 +3355,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # The instant the hold is guaranteed to end, whatever the re-asks say: #439 rules a
                         # caller that paid the ceiling is admitted. It is the outer bound on how long a
                         # machine may reserve its next slot for this waiter, and since #531 it is the part
-                        # of that ceiling this request has left, not the whole of it.
-                        cap_at=time.monotonic() + cap_ms / 1000.0,
+                        # of that ceiling this request has left, not the whole of it. Since #632 it can be
+                        # sooner still for one population: where a borrower's warm claim is keeping the
+                        # machine's own owner out, #570's ruled total is also a deadline the router
+                        # enforces, and a reservation a caller could not be made to pay for is exactly the
+                        # stall #165 says a guard must never become. Nothing about the resident's claim
+                        # changes — only how long this box may hold its next slot for this waiter.
+                        cap_at=time.monotonic() + (
+                            cap_ms if hold.borrower_left_ms is None
+                            else min(cap_ms, hold.borrower_left_ms)) / 1000.0,
                         # #572: the caller's own wake-up for the one release its re-ask can never see — a
                         # slot granted on another machine. Created here because the caller owns the hold loop
                         # that waits on it, and the scheduler only sets it.
@@ -3354,6 +3396,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                 # #570's cap has to be sized from.
                                 caller_account_id=principal.user_id,
                                 asked_owner_id=asked.server.owner_id,
+                                # #632: the same cumulative figure on every slice. The planner cannot see
+                                # this hold's own elapsed time, so what it prices is the allowance this
+                                # caller had when the hold began; the wall-clock check in
+                                # `_await_residency_hold` is what ends the wait at the ruled total, and the
+                                # slice the planner offers is only ever an outer bound (#441).
+                                held_ms=spent_ms,
                             )
                         except Exception:
                             return None
@@ -3373,6 +3421,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             disconnect_check=(request.is_disconnected
                                               if get_settings().cancel_queued_on_disconnect else None),
                             stand=stand,
+                            # #632 (#570's ruled owner clause): what the planner said is left of the total a
+                            # borrower's warm claim may keep this caller out of the machine its own account
+                            # owns. Carried from the answer that imposed the wait rather than recomputed
+                            # here, so the number that can end this wait and the bound that names it are one
+                            # evaluation of one rule. None everywhere the population does not apply — which
+                            # is the point: nothing in this path re-derives who owns what.
+                            borrower_ms=hold.borrower_left_ms,
                         )
                         # #531: a request the fleet award moved can be asked twice, once of the machine
                         # it queued on and once of the machine that granted. The column counts what the

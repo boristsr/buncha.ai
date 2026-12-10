@@ -75,10 +75,13 @@ from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.residency import (
     DECLINED_BY,
     DECLINED_BY_LEGACY,
+    HOLD_BOUND_BORROWER,
     HOLD_BOUND_CAP,
     HOLD_BOUND_GRACE,
     HOLD_BOUND_TURN,
+    HOLD_BOUND_WINDOW,
     HOLD_DECLINED_BELOW_FLOOR,
+    HOLD_DECLINED_BORROWER,
     HOLD_DECLINED_CAP_SPENT,
     HOLD_DECLINED_CAPACITY,
     HOLD_DECLINED_CONTENDED,
@@ -88,6 +91,7 @@ from buncha_ai.routing.residency import (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
     HOLD_DECLINED_TURNS,
     HOLD_DECLINED_WINDOW,
+    HOLD_WAIT_BOUNDS,
     ResidencyHold,
     residency_planner,
 )
@@ -198,6 +202,11 @@ def _enforce(**overrides) -> dict:
         # replies, and never before 3.
         "conv_residency_slice_replies": 8, "conv_residency_slice_floor_replies": 3,
         "conv_residency_deficit_turns": 0, "conv_residency_hold_cap_s": 300,
+        # #632 (#570's ruled owner clause) at the shipped value rather than switched off: the tests in
+        # this file hand in no accounts, so the bound cannot apply to any of them, and pinning it to what
+        # an operator gets means a predicate that started firing without accounts present would be caught
+        # here instead of on a live fleet. The borrower-cap tests name their own values.
+        "conv_residency_borrower_cap_s": 20,
         "conv_prefill_ms_per_kchar": 250.0, "conv_residency_enforce_ratio": 0.0,
         "conv_residency_credit_turns": 1.0, "conv_ttl_s": 1_800,
     }
@@ -1189,6 +1198,225 @@ def test_enforcement_off_leaves_the_columns_null():
     rows = asyncio.run(_go())
     assert len(rows) == 2
     assert all(r.residency_wait_ms is None for r in rows)
+
+
+# ---------------------------------------------------- #632: #570's ruled cap on a borrower's claim
+
+# The three accounts the borrower-cap matrix is built from, named for the relation each one shows.
+_BOX_OWNER = 7       # owns the machine the question is asked about
+_HOLDER = 3          # the conversation that holds the pair
+_THIRD = 11          # an account that is neither
+
+
+def _borrower(**overrides) -> dict:
+    """The enforcement knobs with #632's bound switched on and short enough to bite a unit test."""
+    return _enforce(**{**overrides, "conv_residency_borrower_cap_s": overrides.get(
+        "conv_residency_borrower_cap_s", 2)})
+
+
+def _borrower_hold(**overrides):
+    """A pair owned by `_HOLDER`, in flight and inside every other bound, for the matrix to ask about.
+
+    Every case in the matrix asks the same question of the same in-flight resident and differs only in
+    **which accounts are named**, which is the whole content of the ruling: #570 caps one pair of
+    relations, so anything that varies the machine's load instead of its people proves nothing.
+    """
+    residency_planner.note_dispatch(1, "m", _conv("holder", 40_000),
+                                    account_id=_HOLDER, now=1_000.0)
+
+
+def test_the_box_owner_behind_a_borrower_is_bounded_by_the_ruled_total():
+    """#632, the population: caller owns the box, the holder is another account, and the bound bites.
+
+    `conv_residency_borrower_cap_s` is 2 s here and the other bounds are long (a 60 s window, a run
+    inside its floor), so without this rule the answer would be the remainder of the window. That it is
+    2,000 ms with `borrower-cap` named is the mechanism; that the bound is a **figure and not a guess**
+    is what #446's column exists to make visible.
+    """
+    with _planner(**_borrower(conv_residency_window_s=60)):
+        _borrower_hold()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.declined_by is None
+        assert h.wait_ms == 2_000, (
+            f"the owner's wait is {h.wait_ms} ms, not the ruled 2,000 — the bound is not being applied")
+        assert h.bound_by == HOLD_BOUND_BORROWER
+        # The two relations that identify the population ride the answer that was bounded by them, so a
+        # reader of the row can see the cap fired on the right people and not merely on the right clock.
+        assert h.holder_same_account is False and h.holder_owns_asked is False
+        assert h.borrower_left_ms == 2_000
+
+
+def test_the_borrower_cap_is_the_caller_s_total_and_not_one_slice():
+    """¶1 of the ruling: the clock is what this caller has already been kept out, summed.
+
+    `residency_wait_ms` already adds every residency ask a request has answered to, so a bound applied to
+    each slice separately would be a bound on nothing — #531 lets one request be asked twice, and ¶1 says
+    the total is what the 20 s was chosen against. `held_ms` is how the acting path says "this much is
+    already spent", and the answer has to shrink by exactly that.
+    """
+    with _planner(**_borrower(conv_residency_window_s=60)):
+        _borrower_hold()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER, held_ms=1_500)
+        assert h is not None and h.wait_ms == 500 and h.bound_by == HOLD_BOUND_BORROWER
+        assert h.borrower_left_ms == 500
+
+        # The allowance spent by an earlier ask: the arrival is admitted now rather than told to wait
+        # longer, and the reason names which of the two clocks expired. `hold-cap-reached` is the other
+        # one, and a reader who cannot tell them apart cannot tell a bounded wait from an unbounded one.
+        spent = residency_planner.hold_before_dispatch(
+            1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER, held_ms=2_000)
+        assert spent is not None and spent.wait_ms is None
+        assert spent.declined_by == HOLD_DECLINED_BORROWER
+        assert spent.borrower_left_ms is None, "a wait-free answer does not carry a bound"
+        assert spent.holder_same_account is False and spent.holder_owns_asked is False
+
+
+def test_every_other_pair_of_accounts_keeps_today_s_bounds():
+    """¶3 of the ruling, read as the matrix it is: five non-populations, and none of them is capped.
+
+    The ruling is explicit that *"borrower-vs-borrower keep today's rules unchanged"* and that what was
+    ruled is one clause about one pair of relations. Each case below differs from the capped one by a
+    single account, and each must answer exactly as the build before #632 did — which is the only way to
+    know the bound was narrowed to the population rather than quietly turned into "the owner gets a
+    shorter queue", the thing #570 refused.
+    """
+    # Each case is which account owns the box asked about, which account the caller is, and which account
+    # the conversation holding the pair belongs to. The capped population needs all three to line up one
+    # particular way; moving exactly one of them must undo the cap.
+    cases = {
+        # The caller is not the box's owner: a stranger waiting behind a borrower keeps the window.
+        "a third account behind a borrower": (_THIRD, _BOX_OWNER, _HOLDER),
+        # Borrower behind borrower: neither party owns the box, and the ruling says these keep today's
+        # rules unchanged — this is the pair a wider reading of #570 would have caught.
+        "a third account behind another stranger": (_THIRD, _BOX_OWNER, _BOX_OWNER + 100),
+        # The holder belongs to the caller's own account: one account interrupting itself on a box it
+        # does not own. `holder_same_account` is the relation that decides this, not the box's owner.
+        "the caller's own account holds the pair": (_BOX_OWNER, _THIRD, _BOX_OWNER),
+    }
+    with _planner(**_borrower(conv_residency_window_s=60)):
+        for why, (caller, owner, holder) in cases.items():
+            residency_planner.clear()
+            residency_planner.note_dispatch(1, "m", _conv("holder", 40_000),
+                                            account_id=holder, now=1_000.0)
+            h = residency_planner.hold_before_dispatch(
+                1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+                caller_account_id=caller, asked_owner_id=owner)
+            assert h is not None and h.declined_by is None, (
+                f"{why}: the population predicate let the cap fire here")
+            assert h.borrower_left_ms is None, f"{why}: a bound was derived for a population out of scope"
+            assert h.bound_by == HOLD_BOUND_WINDOW, (
+                f"{why}: the wait was bounded by {h.bound_by!r} instead of the window it always was")
+
+    # The holder is the owner of the box it is holding — the ordinary case, a machine warmed by its own
+    # account — with a stranger waiting behind it. Same three columns, no cap.
+    with _planner(**_borrower(conv_residency_window_s=60)):
+        residency_planner.note_dispatch(1, "m", _conv("holder", 40_000),
+                                        account_id=_BOX_OWNER, now=1_000.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+            caller_account_id=_THIRD, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.borrower_left_ms is None and h.bound_by == HOLD_BOUND_WINDOW
+        assert h.holder_owns_asked is True, (
+            "the holder-side ownership relation stopped being recorded, which is the column #570's cap "
+            "is sized from")
+
+    # And the three unknowns. #66 rules that an unknown is never a no: a resident first recorded by a
+    # router that did not note accounts, a caller with no account of its own under #208, and an ask that
+    # cannot say who owns the box must all keep the pre-#632 answer rather than be capped by a rule the
+    # ruling cannot speak about.
+    for why, (caller, owner) in {
+            "no caller account": (None, _BOX_OWNER),
+            "no asked-box owner": (_BOX_OWNER, None),
+    }.items():
+        with _planner(**_borrower(conv_residency_window_s=60)):
+            _borrower_hold()
+            h = residency_planner.hold_before_dispatch(
+                1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+                caller_account_id=caller, asked_owner_id=owner)
+            assert h is not None and h.borrower_left_ms is None, (
+                f"{why}: a bound was derived from an unknown, which #66 forbids")
+            assert h.bound_by == HOLD_BOUND_WINDOW
+
+    with _planner(**_borrower(conv_residency_window_s=60)):
+        # A resident nobody could attribute: #569 leaves both relations NULL, and `is False` is what
+        # keeps that NULL from reading as "a stranger".
+        residency_planner.note_dispatch(1, "m", _conv("holder", 40_000), now=1_000.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.holder_same_account is None and h.holder_owns_asked is None
+        assert h.borrower_left_ms is None and h.bound_by == HOLD_BOUND_WINDOW
+
+
+def test_the_borrower_cap_switched_off_restores_every_answer():
+    """0 means *off*, not *zero seconds*: the shipped default caps one population, and switching it off
+    must put every population back the way it was, not end every hold against a stranger at once."""
+    with _planner(**_borrower(conv_residency_window_s=60, conv_residency_borrower_cap_s=0)):
+        _borrower_hold()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.borrower_left_ms is None
+        assert h.bound_by == HOLD_BOUND_WINDOW and h.wait_ms == 59_000
+
+
+def test_the_borrower_cap_reaches_the_window_bound_of_an_uncontested_run():
+    """The bound is folded into every answer that puts time in front of the caller, not one of them.
+
+    A floor-held run and an in-flight run with room in its slice are different branches with different
+    figures, and #570's seconds are about the caller rather than the branch, so a cap that applied on one
+    path and not the other would be a cap on however many arrivals happened to ask at the right moment.
+    """
+    with _planner(**_borrower(conv_residency_window_s=60, conv_residency_slice_replies=1,
+                              conv_residency_slice_floor_replies=3)):
+        # One reply served and a second in flight: the reply boundary has fired but the floor has not,
+        # so the bound would be a measured turn of the holder's, or the caller's ceiling.
+        residency_planner.note_dispatch(1, "m", _conv("holder", 40_000),
+                                        account_id=_HOLDER, now=1_000.0)
+        residency_planner.note_completion(1, "m", "holder", ok=True, latency_ms=9_000, now=1_009.0)
+        residency_planner.note_dispatch(1, "m", _conv("holder", 40_000),
+                                        account_id=_HOLDER, now=1_010.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_011.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.declined_by is None
+        assert h.wait_ms == 2_000 and h.bound_by == HOLD_BOUND_BORROWER, (
+            f"a floor-held run answered {h.wait_ms} ms / {h.bound_by!r}: the bound is applied on the "
+            "plain path only, which is three quarters of the mechanism")
+
+
+def test_the_borrower_vocabulary_is_writable_and_named():
+    """Both new ids are in the writable vocabulary sets, and `hold-cap` stays the last word."""
+    assert HOLD_DECLINED_BORROWER in DECLINED_BY
+    assert HOLD_BOUND_BORROWER in HOLD_WAIT_BOUNDS
+    # `hold-cap` remains the ceiling's own entry. #632 adds a bound *inside* it, and an operator who set
+    # the borrower cap past `conv_residency_hold_cap_s` would find the ceiling still answers.
+    assert HOLD_WAIT_BOUNDS[-1] == HOLD_BOUND_CAP
+
+
+def test_a_hold_cut_by_the_borrower_deadline_says_so():
+    """The acting path ends the wait at the ruled total even when every re-ask still offers more.
+
+    The planner prices the allowance from what the caller had spent when the hold began; only the wall
+    clock here can see the seconds the hold itself is spending. Without this check a caller the ruling
+    gave 20 s would pay 300, because the slices it was told to sleep happen to be short.
+    """
+    from buncha_ai.proxy.router import _await_residency_hold
+
+    async def _go():
+        return await _await_residency_hold(
+            lambda: ResidencyHold(5_000, None, None, None),  # never releases
+            cap_ms=300_000, disconnect_check=None, borrower_ms=300)
+
+    held = asyncio.run(_go())
+    assert held.ended_by == HOLD_DECLINED_BORROWER
+    assert held.waited_ms < 1_000, (
+        f"the hold ran {held.waited_ms} ms past a 300 ms allowance")
 
 
 # --------------------------------------------------------------------------- ownership (#141)

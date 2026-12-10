@@ -2142,7 +2142,16 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     # reply bound but not its name, and the endings column understates it.
     ends = {k: declined.get(k, 0) for k in
             ("grace-elapsed", "window-elapsed", "turns-elapsed", "cap-spent", "hold-cap-reached",
-             "pair-contended", "award-elsewhere")}
+             "pair-contended", "award-elsewhere", "borrower-cap-spent")}
+    # #632 (#570's ruled cap): how many holds this window actually ended at the borrower bound, and what
+    # that saved. `ends` alone cannot say — a capped hold is a *short* hold, so it shows up as one fewer
+    # long one rather than as anything, and the mechanism's own evidence is the wait that did not happen.
+    # `borrower_left_ms` is not on the ledger (no new column: #632 reuses `residency_wait_ms` and the two
+    # #569 relations), so the sparing is measured the way #570 measured the cost it capped — the row's own
+    # wait, against the borrower bound the router was configured with at the time of the read.
+    borrower_ended = [r for r in holds if r.residency_declined_by == "borrower-cap-spent"]
+    borrower_ms = sum(r.residency_wait_ms or 0 for r in borrower_ended)
+    borrower_cap_ms = int(float(knobs.get("conv_residency_borrower_cap_s") or 0) * 1000)
     # #572: how much of this window's hold time was paid against a machine that **did not serve** the
     # request. SPEC-Q1's fleet award can grant a slot on a box the walk never asked, and until #572 the
     # caller finished the hold it was paying on the box it had asked and then walked away from it. A hold
@@ -2337,7 +2346,17 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                         f"different account held the pair, and {holder_owner['not_machine_owner']} of "
                         f"those ({holder_owner_ms / 1000.0:.1f} s) were a stranger's claim against the "
                         f"box's own owner — #570's capped population"
-                        if holder_owner["not_machine_owner"] or holder_owner["machine_owner"] else "")),
+                        if holder_owner["not_machine_owner"] or holder_owner["machine_owner"] else "")
+                      # #632: whether the cap that population was ruled to have is actually firing. A
+                      # capped hold is a *short* hold, so it hides in the wait distribution instead of
+                      # announcing itself the way an at-cap row does — this clause is the only read in the
+                      # guard that names it, and its absence is what tells an operator the cap is not built
+                      # on the box they are reading rather than merely unused.
+                      + (f"; #632's cap ended {len(borrower_ended)} of them at the ruled total, after "
+                         f"{borrower_ms / 1000.0:.1f} s had been paid against them"
+                         if borrower_ended else
+                         (f"; #632's cap is on ({borrower_cap_ms / 1000.0:.0f} s) and nothing ended at it "
+                          f"in this window" if borrower_cap_ms else ""))),
             metrics=h1_metrics,
             hints=([f"{len(at_cap)} hold(s) reached the cap ({cap_meaning}). {fault}"]
                    if at_cap else

@@ -90,6 +90,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_residency_slice_floor_replies": (int, 0, 100),  # #480 replies a run must get before it yields
     "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the SHADOW horizon (#441)
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
+    # #632 (#570's ruled owner clause): the total a borrower's warm claim may keep the machine's own owner
+    # out of it, counted cumulatively over this caller's holds. 0 turns it off, which restores every
+    # population's pre-#632 behaviour rather than ending every hold against a stranger at once — which is
+    # why the lower bound is 0 and not 1 like the ceiling above, whose off value would be a stall.
+    "conv_residency_borrower_cap_s": (int, 0, 3600),
     "conv_residency_grace_s": (int, 0, 3600),  # #441 claim kept while the resident thinks (0 = release now)
     "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
     # #439: the acting half of the rule above. Read per dispatch, like the switches beside it, so a

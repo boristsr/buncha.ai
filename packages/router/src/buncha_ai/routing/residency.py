@@ -171,6 +171,14 @@ class ResidencyHold:
     pair_waiters: int | None = None
     holder_same_account: bool | None = None
     holder_owns_asked: bool | None = None
+    # #632 (#570's ruled owner clause): what is left, in ms, of the total a **borrower's** warm claim may
+    # keep this caller out of the machine its own account owns — `conv_residency_borrower_cap_s` less
+    # whatever this caller has already been held for. None says *this evaluation is not that population*:
+    # the caller is not the box's owner, the holder is the caller's own account, the holder is the box's
+    # owner, or any of the three accounts was unknown. The caller's await reads this field rather than
+    # re-deriving the population, so the number that ends a wait and the bound that names it come from one
+    # evaluation of one rule — which is the same reason `bound_by` and `pair_waiters` travel together (#446).
+    borrower_left_ms: int | None = None
 
 
 HOLD_DECLINED_RESIDENT_BELOW_FLOOR = "resident-below-floor"  # the resident's prefix is cheap (§3)
@@ -224,12 +232,24 @@ HOLD_DECLINED_AWARD_ELSEWHERE = "award-elsewhere"
 # deleted: rows an older build wrote stay readable, and a reader who sees `below-floor` is reading
 # history, which `scripts/queue_guard.py` SPEC-H2 says out loud instead of guessing at it.
 HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # retired name for the verdict above (#465): never written
+# #632 (#570's ruled cap, maintainer answer 2026-12-05 comment 16107): this caller's hold against a
+# **borrower's** warm claim on the machine its own account owns ran the ruled total —
+# `conv_residency_borrower_cap_s`, 20 s — and it was let through anyway. Read beside `hold-cap-reached`,
+# which is the same story against the fleet-wide ceiling: `hold-cap-reached` says "the router could not
+# bound this wait, so it stopped counting at 300 s", this says "the wait was bounded, measured, and the
+# bound expired — the borrower's claim was ended as #570 ruled and the caller went to the queue".
+# Written from two places, both about *this* caller's wait rather than the resident's claim: the planner,
+# when a fresh ask finds the allowance already spent by an earlier ask (#531's second question), and
+# `_await_residency_hold`, when the wall clock runs out mid-slice. The distinction from `cap-spent` is
+# the same one #473 drew: `cap-spent` is about the resident's stale in-flight claim, this is about how
+# long this account was kept out of its own machine.
+HOLD_DECLINED_BORROWER = "borrower-cap-spent"
 
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
     HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_CONTENDED, HOLD_DECLINED_AWARD_ELSEWHERE,
-    HOLD_DECLINED_TURNS,
+    HOLD_DECLINED_TURNS, HOLD_DECLINED_BORROWER,
 )
 # What a reader may find in the column, written by this build or by one older than #465. Kept apart
 # from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one
@@ -255,8 +275,16 @@ HOLD_BOUND_TURN = "turn"            # one measured turn of the conversation hold
 HOLD_BOUND_WINDOW = "window"        # the remaining ownership slice (`conv_residency_window_s`)
 HOLD_BOUND_GRACE = "grace"          # the remaining think-gap (`conv_residency_grace_s`)
 HOLD_BOUND_CAP = "hold-cap"         # nothing measured bounds it; only the caller's ceiling does
+# #632 (#570's ruled owner clause): what is left of the ruled total a **borrower's** warm claim may keep
+# this caller out of the machine its own account owns — `conv_residency_borrower_cap_s`, 20 s, minus what
+# this caller has already been held for. Written only for the one population the ruling speaks about: the
+# caller owns the machine asked about and the conversation holding it belongs to another account. A
+# borrower's claim on a box its own account owns, and a claim against a caller who is not that box's
+# owner, are bounded by the three rules above exactly as before — that is ¶3 of the ruling, and it is
+# what keeps this bound from becoming "the owner gets a shorter queue", which #570 refused.
+HOLD_BOUND_BORROWER = "borrower-cap"
 HOLD_WAIT_BOUNDS: tuple[str, ...] = (
-    HOLD_BOUND_TURN, HOLD_BOUND_WINDOW, HOLD_BOUND_GRACE, HOLD_BOUND_CAP,
+    HOLD_BOUND_TURN, HOLD_BOUND_WINDOW, HOLD_BOUND_GRACE, HOLD_BOUND_BORROWER, HOLD_BOUND_CAP,
 )
 
 
@@ -372,7 +400,8 @@ class ResidencyPlanner:
     def hold_before_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None, *,
                              context_length: int | None = None, pair_waiters: int = 0,
                              now: float | None = None, caller_account_id: int | None = None,
-                             asked_owner_id: int | None = None) -> ResidencyHold | None:
+                             asked_owner_id: int | None = None,
+                             held_ms: int = 0) -> ResidencyHold | None:
         """The acting path (#439, corrected by #441): may this arrival take the pair, or wait.
 
         #441 measured what the first shape of this function did on a live fleet and it was not what
@@ -475,6 +504,14 @@ class ResidencyPlanner:
         cap_ms = settings.conv_residency_hold_cap_s * 1000.0
         window_ms = settings.conv_residency_window_s * 1000.0
         owned_ms = (now - resident.owner_since) * 1000.0
+        # #632 (#570's ruled owner clause): how much longer *this* warm claim may keep *this* caller out
+        # of the machine its own account owns, after everything the caller has already waited. None when
+        # the evaluation is not that population — see `_borrower_left_ms`. This is the one bound on this
+        # path that is a fact about the caller and the holder together rather than about the machine, and
+        # it is deliberately the narrowest thing in the file: ¶3 of the ruling caps what a borrower may
+        # spend against the owner and leaves every other pair of accounts exactly as it was.
+        borrower_left_ms = _borrower_left_ms(settings, caller_account_id, asked_owner_id,
+                                             holder_same, holder_owner, held_ms)
         # #446 (SPEC-H1, ruled 2026-11-29): **is anyone else standing for this pair?** 0 means this
         # caller is alone behind the owner, and the full slice still applies — defending a warm prefix
         # against one patient caller is the entire point of the mechanism. Above 0 the pair is
@@ -523,6 +560,15 @@ class ResidencyPlanner:
                 return ResidencyHold(None, None, None, _slice_decline(slice_bound),
                                      pair_waiters=pair_waiters, holder_same_account=holder_same,
                                      holder_owns_asked=holder_owner)
+            # #632 (#570 ¶3/¶4): the caller's total against *this* borrower's claim is spent. The run
+            # keeps the pair — it is the caller's claim on the machine that ends, not the resident's, and
+            # the turn in flight still runs to its end — and the caller goes to the scheduler's queue,
+            # behind that turn and ahead of the borrower's next turn, exactly as #446's release works.
+            # Placed after `cap-spent` and after `released` on purpose: ¶4 rules that a stale in-flight
+            # claim, and a run the clock, the reply count or a queue already ended, are each the earlier
+            # news about this pair, and the row should blame the first of them.
+            if borrower_left_ms is not None and borrower_left_ms <= 0:
+                return _borrower_decline(pair_waiters, holder_same, holder_owner)
             if slice_bound is not None:
                 # #480's floor: a boundary has fired — the clock, the reply count, or #446's queue — but
                 # this run has not yet been given the turns the ruling says a run must get before its
@@ -540,24 +586,27 @@ class ResidencyPlanner:
                 # standing in for a turn. That substitution is what #441 found at the horizon (a 584 KB
                 # chain pricing its own turn at 146 s, pinning every hold to 300 s) and what #446 closes
                 # on the floor half.
-                wait_ms, bound_by = _turn_bound(resident, cap_ms)
+                wait_ms, bound_by = _turn_bound(resident, cap_ms, _borrower_bounds(borrower_left_ms))
                 _report_floor(resident, server_id=server_id, model=model,
                               floor_replies=settings.conv_residency_slice_floor_replies,
                               slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
                               pair_waiters=pair_waiters)
                 return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
                                      bound_by=bound_by, pair_waiters=pair_waiters,
-                                     holder_same_account=holder_same, holder_owns_asked=holder_owner)
+                                     holder_same_account=holder_same, holder_owns_asked=holder_owner,
+                                     borrower_left_ms=borrower_left_ms)
             # Never preempted mid-message, and the run still has room in every half: the bound reported
             # is the clock half, because it is the only half with a timestamp — the reply half ends at a
             # turn, and a turn has no time until it is measured. That is not a loss: `wait_ms` is an outer
             # bound on *this* evaluation, the caller re-asks at it, and the re-ask is where a reply
             # boundary becomes visible. Reporting a figure derived from an unmeasured turn count would be
             # reporting a wait the router invented.
-            wait_ms, bound_by = _tightest(((HOLD_BOUND_WINDOW, window_ms - owned_ms),), cap_ms)
+            wait_ms, bound_by = _tightest(
+                ((HOLD_BOUND_WINDOW, window_ms - owned_ms),) + _borrower_bounds(borrower_left_ms), cap_ms)
             return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
                                  bound_by=bound_by, pair_waiters=pair_waiters,
-                                 holder_same_account=holder_same, holder_owns_asked=holder_owner)
+                                 holder_same_account=holder_same, holder_owns_asked=holder_owner,
+                                 borrower_left_ms=borrower_left_ms)
 
         grace_left_ms = (resident.finished_at + settings.conv_residency_grace_s) * 1000.0 - now * 1000.0
         if grace_left_ms <= 0:
@@ -581,6 +630,11 @@ class ResidencyPlanner:
             return ResidencyHold(None, None, None, _slice_decline(slice_bound),
                                  pair_waiters=pair_waiters, holder_same_account=holder_same,
                                  holder_owns_asked=holder_owner)
+        # #632: read again between the resident's turns, for the same reason the boundaries above are
+        # read twice — the ruling speaks about the seconds a caller is *kept out*, and a caller that
+        # arrived during the gap can exhaust them without the run ever changing hands.
+        if borrower_left_ms is not None and borrower_left_ms <= 0:
+            return _borrower_decline(pair_waiters, holder_same, holder_owner)
 
         saved_ms = _saved_ms(resident, settings)
         if slice_bound is not None:
@@ -588,7 +642,8 @@ class ResidencyPlanner:
             # run keeps the pair, and the only boundary still in front of it is the grace. No arrival is
             # told to wait longer than the grace or the cap, whichever is sooner — the floor holds a
             # claim, it does not invent time for it.
-            wait_ms, bound_by = _tightest(((HOLD_BOUND_GRACE, grace_left_ms),), cap_ms)
+            wait_ms, bound_by = _tightest(
+                ((HOLD_BOUND_GRACE, grace_left_ms),) + _borrower_bounds(borrower_left_ms), cap_ms)
             _report_floor(resident, server_id=server_id, model=model,
                           floor_replies=settings.conv_residency_slice_floor_replies,
                           slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
@@ -598,7 +653,8 @@ class ResidencyPlanner:
             # boundary — whichever comes first. Reporting a bound longer than the claim would be reporting
             # a wait the caller might have to pay for a reason that has already expired.
             wait_ms, bound_by = _tightest(
-                ((HOLD_BOUND_GRACE, grace_left_ms), (HOLD_BOUND_WINDOW, window_ms - owned_ms)), cap_ms)
+                ((HOLD_BOUND_GRACE, grace_left_ms), (HOLD_BOUND_WINDOW, window_ms - owned_ms))
+                + _borrower_bounds(borrower_left_ms), cap_ms)
         if settings.conv_residency_enforce_ratio > 0 and saved_ms < (
             settings.conv_residency_enforce_ratio * wait_ms
         ):
@@ -607,7 +663,7 @@ class ResidencyPlanner:
                                  holder_owns_asked=holder_owner)
         return ResidencyHold(wait_ms, saved_ms, resident.conv_id, None, bound_by=bound_by,
                              pair_waiters=pair_waiters, holder_same_account=holder_same,
-                             holder_owns_asked=holder_owner)
+                             holder_owns_asked=holder_owner, borrower_left_ms=borrower_left_ms)
 
     def _live_resident(self, server_id: int, model: str, now: float) -> _Resident | None:
         """The resident this pair still has a cache for, with #165's idle-expiry applied.
@@ -898,7 +954,73 @@ def _saved_ms(resident: _Resident, settings: Settings) -> int:
 # shadow counterfactual, and its history stays comparable precisely because it did not change.
 
 
-def _turn_bound(resident: _Resident, cap_ms: float) -> tuple[int, str]:
+def _borrower_left_ms(settings: Settings, caller_account_id: int | None, asked_owner_id: int | None,
+                      holder_same_account: bool | None, holder_owns_asked: bool | None,
+                      held_ms: int) -> float | None:
+    """What is left of the ruled total a borrower's warm claim may keep this caller out of its own
+    machine, or None when this evaluation is not that population (#632, #570's ruling ¶3).
+
+    The population is three facts, and the ruling is precise about all three: the **caller** is the owner
+    of the machine the question was asked about, the **holder** is a different known account, and the
+    total is the caller's held-out time rather than one slice of it. So:
+
+    * `caller_account_id == asked_owner_id`, both present — ¶3: *"arrival is the machine's owner, resident
+      belongs to another account"*, and the same paragraph rules that *"borrower-vs-borrower keep today's
+      rules unchanged"*. That last sentence is why the caller's side is tested here and not just the two
+      holder relations: `holder_same_account is False and holder_owns_asked is False` is true of a third
+      account waiting behind a different third account on the owner's box, and the ruling does not reach
+      that row. It is still what a reader of the ledger sees on the rows that *are* capped — with the
+      caller as the box's owner, the two relations cannot be anything but False — so the columns stay the
+      instrument and this predicate stays the rule that decides.
+    * `holder_same_account is False` **and** `holder_owns_asked is False` — the two relations #569 added,
+      read as `is False` rather than `not …`, because #66 rules that an unknown is never a no. A resident
+      first recorded by a router that did not note accounts, and a caller with no account of its own under
+      #208, must not be capped by a bound the ruling cannot speak about.
+    * `held_ms` is what this caller has already been held for, summed over every residency ask it has
+      answered to — including an ask of a machine the fleet award later moved it off. ¶1 of the ruling is
+      explicit that the total is what counts, because `residency_wait_ms` already sums slices and *"a
+      bound applied to each slice would change nothing"*.
+
+    The cap switching itself off (`conv_residency_borrower_cap_s` at 0) answers None rather than 0 ms, so
+    switching it off restores every population's pre-#632 behaviour instead of ending every hold against
+    a stranger immediately.
+    """
+    cap_ms = settings.conv_residency_borrower_cap_s * 1000.0
+    if cap_ms <= 0:
+        return None
+    if caller_account_id is None or asked_owner_id is None or caller_account_id != asked_owner_id:
+        return None
+    if holder_same_account is not False or holder_owns_asked is not False:
+        return None
+    return cap_ms - max(0, held_ms)
+
+
+def _borrower_bounds(borrower_left_ms: float | None) -> tuple[tuple[str, float], ...]:
+    """The borrower allowance as a `_tightest` candidate, or empty when it puts nothing in front of the
+    caller (#632). Empty rather than 0 ms: a bound of zero is a release, and the release is a separate
+    answer — `_borrower_decline` — because a row that was never held does not carry a bound."""
+    if borrower_left_ms is None or borrower_left_ms <= 0:
+        return ()
+    return ((HOLD_BOUND_BORROWER, borrower_left_ms),)
+
+
+def _borrower_decline(pair_waiters: int | None, holder_same_account: bool | None,
+                      holder_owns_asked: bool | None) -> ResidencyHold:
+    """The answer that ends the caller's wait when its borrower allowance is spent (#632).
+
+    No wait, no saving claimed, and the reason named: `borrower-cap-spent`. The resident keeps the pair
+    and its turn in flight runs to its end — what ends is the caller's claim to wait for it, and the
+    caller goes to the scheduler's queue behind that turn, which is the same mechanic #446 introduced for
+    a run a queue ended. The two holder relations travel with it for the reason #569 gave: the row's
+    reader must be able to see that this decline was the capped population, and not infer it from which
+    branch produced it.
+    """
+    return ResidencyHold(None, None, None, HOLD_DECLINED_BORROWER, pair_waiters=pair_waiters,
+                         holder_same_account=holder_same_account, holder_owns_asked=holder_owns_asked)
+
+
+def _turn_bound(resident: _Resident, cap_ms: float,
+                extra_bounds: tuple[tuple[str, float], ...] = ()) -> tuple[int, str]:
     """What a floor-held run puts in front of the caller: one turn of the conversation holding the pair
     (#480), *measured*, and the name of the bound that produced the figure (#446).
 
@@ -911,10 +1033,16 @@ def _turn_bound(resident: _Resident, cap_ms: float) -> tuple[int, str]:
     ceiling all along and the row did not say which number had produced it. The caller re-asks at the
     figure, so a wait that turns out to be short ends short; what must not happen is a wait whose length
     the router made up.
+
+    `extra_bounds` carries a bound the caller brings that is not a fact about this resident — today only
+    #632's borrower allowance, which is about *who* is waiting and how long they have already waited. It
+    is folded in here rather than at the call site because a floor-held run is still a wait, and a bound
+    that quietly vanished on one of the four answer paths would mean one ruling enforced three times out
+    of four.
     """
     if resident.turn_ms is None:
-        return _tightest((), cap_ms)
-    return _tightest(((HOLD_BOUND_TURN, resident.turn_ms),), cap_ms)
+        return _tightest(extra_bounds, cap_ms)
+    return _tightest(((HOLD_BOUND_TURN, resident.turn_ms),) + extra_bounds, cap_ms)
 
 
 def _tightest(bounds: tuple[tuple[str, float], ...], cap_ms: float) -> tuple[int, str]:

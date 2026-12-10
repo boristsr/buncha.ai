@@ -460,6 +460,19 @@ class Settings(BaseSettings):
     conv_residency_slice_floor_replies: int = 3
     conv_residency_deficit_turns: int = 3  # missing turns in the SHADOW horizon only (unused since #441)
     conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold
+    # #632 (#570's ruled owner clause, maintainer answer 2026-12-05 comment 16107): the total a
+    # **borrower's** warm claim may keep the machine's own owner out of it. The ruling is narrower than
+    # the ceiling beside it and it is deliberately so — residency stays **owner-blind** (nobody is
+    # reordered because of who they are), and what was ruled instead is this one bound on one population:
+    # the caller owns the machine asked about, the conversation holding it belongs to a different account,
+    # and the clock is the caller's **cumulative** held-out time, not one slice of it (`residency_wait_ms`
+    # already sums slices, so a per-slice bound would change nothing). 20 s was chosen against #570's
+    # measurement: 463 paid holds in 24 h, 460 of them against the holder's own account, and the 3
+    # stranger-held holds accounting for 167.7 s — 1.3 % of the day's hold seconds. It never cuts a turn in
+    # flight: the bound ends the *claim to wait*, and the caller goes to the scheduler's queue behind that
+    # turn, which is #446's release mechanic. 0 turns the bound off and restores every population's
+    # pre-#632 behaviour, rather than ending every hold against a stranger at once.
+    conv_residency_borrower_cap_s: int = 20
     # #441: how long a conversation whose turn has FINISHED keeps its claim on the pair. This is the
     # gap an agent naturally leaves between calls — the time between receiving an answer and sending
     # the next request — and holding across it is what makes a warm prefix survive an agent session.

@@ -542,9 +542,10 @@ def test_the_documented_rules_match_the_code():
     # (138, 114), one field defaulting on that **does** move traffic, which is also why it is the one
     # control on its card that is not in the Advanced tier — and #513's queue rank displacement to
     # (139, 115), the same shape again: one field defaulting on that moves traffic, on the queueing
-    # card rather than in the Advanced tier — which is what `test_docs_currency.py`
-    # derives).
-    assert "Of the 139 settings fields, 115 are runtime-editable" in deployment
+    # card rather than in the Advanced tier — and #632's borrower residency cap to (140, 116), one field
+    # defaulting on that moves traffic, in the Advanced tier on the residency card — which is what
+    # `test_docs_currency.py` derives).
+    assert "Of the 140 settings fields, 116 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

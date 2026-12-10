@@ -265,3 +265,52 @@ async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -
             f"{guest_row.residency_holder_owns_asked!r}, not True — this is the case the ruled cap "
             "must NOT apply to, and a row that reads it wrong would cap the owner's own traffic")
         await asyncio.gather(turn)
+
+
+async def test_the_ruled_cap_ends_the_owner_s_wait_and_the_row_names_it() -> None:
+    """#632 end to end: the owner's wait against a stranger's claim stops at the ruled total, and the row
+    says so in both columns.
+
+    #570 ruled a **cap**, not an exemption, and sized it at 20 s from 24 h of this fleet. That figure is
+    far above any wait this rig can produce, so the knob is shortened to 1 s — the mechanism under test is
+    "a narrower bound fires first inside the ceiling and the row names which one", not the 20 itself, which
+    the guard reads from the live ledger. The stranger's turn here is 1.8 s, so an uncapped owner would pay
+    the whole turn; the capped one is released into the scheduler's queue and still gets served.
+
+    This is the witness the two tests above cannot be: they pin the *relations* that identify the
+    population, and a population nobody ever ends is not a mechanism.
+    """
+    rig = _rig()
+    rig["settings"] = {**KNOBS, "conv_residency_borrower_cap_s": 1}
+    async with sim_fleet(**rig) as fleet:
+        resid = await _assert_owner_holds_the_box(fleet)
+
+        first = await _ask(fleet, "guest", chain="stranger", turn=1)
+        assert first.status_code == 200, await first.aread()
+        turn = asyncio.create_task(_ask(fleet, "guest", chain="stranger", turn=2))
+        await _in_flight(fleet, "stranger")
+
+        resp = await _ask(fleet, "boss", chain="owner", turn=1)
+        await asyncio.gather(turn)
+        assert resp.status_code == 200, await resp.aread()
+
+        row = await _row_for(fleet, fleet.users[OWNER])
+        assert row.residency_asked_server_id == resid
+        # Cut short of the stranger's turn (1.8 s), and the hold figure is the time actually spent, not the
+        # bound the caller was offered — so a wait here above the 1 s cap plus one poll slice would mean
+        # the deadline was read but not enforced.
+        assert row.residency_wait_ms is not None and row.residency_wait_ms > 0
+        assert row.residency_wait_ms < 1_500, (
+            f"the owner paid {row.residency_wait_ms} ms against a 1,000 ms borrower cap: the bound is "
+            "recorded but the hold still runs its length, which is #570's complaint in one number")
+        # Both columns: which bound was in front of the wait, and that this caller's claim on the machine
+        # expired rather than the pair coming round. `residency_declined_by` stays the answer to "why was
+        # this arrival not held", and #473 item 2 already made an ending writable — this is the second.
+        assert row.residency_wait_bound == "borrower-cap", (
+            f"the wait was bounded by {row.residency_wait_bound!r}, not the ruled borrower total")
+        assert row.residency_declined_by == "borrower-cap-spent", (
+            f"a wait ended at the borrower cap reads {row.residency_declined_by!r}: without the verdict a "
+            "reader cannot tell this from a hold the pair released on its own, which is the whole reason "
+            "#446 could not be answered from the wait figure")
+        assert row.residency_holder_same_account is False
+        assert row.residency_holder_owns_asked is False

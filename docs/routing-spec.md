@@ -455,12 +455,20 @@ first (`slice_state: contention`, and a caller that never waited reads `pair-con
 path re-asks on every poll so the answer is re-priced whenever the queue changes. With nobody standing for
 the pair the full `conv_residency_window_s` still applies — defending a warm prefix from one patient caller
 is what the mechanism is for. Which bound produced a wait is on the row: `residency_wait_bound` is `turn` /
-`window` / `grace` / `hold-cap`, and `residency_pair_waiters` counts the requests parked on that machine
-excluding the pair's own owner and the caller asking (the first is the traffic residency exists to serve;
-counting the second makes every row non-zero). `conv_residency_hold_cap_s` is a starvation floor and never a
-service length, so a wait nothing measured is bounded by the caller's own ceiling rather than by an estimate:
-`routing/residency.py`'s invented `_turn_ms` — one re-prefill figure standing in for a whole turn — is
-removed from the acting path. `routing/residency.py`; #446's ruling is comment 15333.
+`window` / `grace` / `borrower-cap` / `hold-cap`, and `residency_pair_waiters` counts the requests parked on
+that machine excluding the pair's own owner and the caller asking (the first is the traffic residency exists
+to serve; counting the second makes every row non-zero). `conv_residency_hold_cap_s` is a starvation floor and
+never a service length, so a wait nothing measured is bounded by the caller's own ceiling rather than by an
+estimate: `routing/residency.py`'s invented `_turn_ms` — one re-prefill figure standing in for a whole turn —
+is removed from the acting path. #632 adds the one bound on this path that is a fact about the *people* rather
+than the machine, and it is a cap, not the exemption #570 refused: residency stays owner-blind, and
+`conv_residency_borrower_cap_s` (20 s) bounds what **another account's** warm claim may keep the machine's own
+owner out of it, counted over that caller's cumulative holds — `held_ms` carries what an earlier ask already
+made it wait, because a bound applied to each slice would change nothing. It fires only where the caller owns
+the machine asked about and the holder is a different known account (`_borrower_left_ms`, reading #569's two
+relations as `is False` so an unknown is never a no); every other pair of accounts keeps the three bounds
+above unchanged. `borrower-cap-spent` on a row names the ending, and 0 turns the bound off.
+`routing/residency.py`; #446's ruling is comment 15333, #570's is comment 16107.
 **Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
 router being measured and the endings recorded on the rows, and since #446 also reports the `bound_by`
 distribution plus the two readings the cap-only view could not tell apart — a cap-length wait behind a queue
@@ -472,7 +480,17 @@ is the same arrival answered two ways, waiters present and absent;
 `tests/test_residency_enforcement.py::test_a_boundary_the_clock_already_ran_is_still_recorded_as_the_clocks`
 keeps contention from rewriting an ending that already happened; and
 `tests/test_residency_enforcement.py::test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling`
-is the invented figure's absence — an unmeasured wait names its own ceiling. The ledger half is
+is the invented figure's absence — an unmeasured wait names its own ceiling. #632's cap is held by
+`tests/test_residency_enforcement.py::test_the_box_owner_behind_a_borrower_is_bounded_by_the_ruled_total`,
+whose siblings `test_every_other_pair_of_accounts_keeps_today_s_bounds` and
+`test_the_borrower_cap_switched_off_restores_every_answer` turn into the matrix the ruling actually is — five
+non-populations, none of them capped — and
+`test_the_borrower_cap_reaches_the_window_bound_of_an_uncontested_run` checks the bound is folded into every
+wait-bearing answer rather than one of them; the acting path's own deadline is
+`tests/test_residency_enforcement.py::test_a_hold_cut_by_the_borrower_deadline_says_so`. End to end,
+`tests/test_residency_owner_blind.py::test_the_ruled_cap_ends_the_owner_s_wait_and_the_row_names_it` shows the
+cut wait and both columns on one ledger row, beside the two witnesses above that pin the relations the cap
+selects on. The ledger half is
 `tests/test_warm_gate_ledger.py::test_the_requests_listing_keeps_which_bound_ran_apart_from_who_was_waiting`,
 which is where the guard's two readings are proved to survive the API.
 `tests/sim_fleet.py` charges an agent for holding a machine (`cold_chain_ms` per new conversation), so

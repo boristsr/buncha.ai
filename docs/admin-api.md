@@ -1859,9 +1859,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 115 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 116 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **115 of the 139 settings fields**, and
+  **116 of the 140 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2364,11 +2364,14 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `hold-cap-reached`, which is not a
   refusal at the door but an ending: this caller was held for the whole of `conv_residency_hold_cap_s`
   and admitted because it had paid it (#473 item 2, which is also what lets
-  `scripts/queue_guard.py` read that ending instead of inferring it from the wait figure); and since
+  `scripts/queue_guard.py` read that ending instead of inferring it from the wait figure); since
   #572 `award-elsewhere`, the other ending the column now names — this caller was held by a machine the
-  fleet award moved it off, so its wait stopped at the instant another box granted it a slot. Both land
-  in `declines` because the bucket is read off the column rather than enumerated, and both still count in
-  `holds` and `wait_ms`: the waiting happened, and what these two names add is *why it stopped*. The root
+  fleet award moved it off, so its wait stopped at the instant another box granted it a slot; and since
+  #632 `borrower-cap-spent`, the third — this caller had already spent `conv_residency_borrower_cap_s`
+  against **another account's** warm claim on the machine its own account owns (#570's ruled cap), so its
+  wait stopped there rather than running the resident's turn. All three land
+  in `declines` because the bucket is read off the column rather than enumerated, and all three still count in
+  `holds` and `wait_ms`: the waiting happened, and what these names add is *why it stopped*. The root
   adds `servers`, the names of the
   machines
   consulted at all, because #438 measured the economics per box and a blended fleet figure would hide

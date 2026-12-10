@@ -805,12 +805,19 @@ class RequestLog(SQLModel, table=True):
     # caller was held by a machine the fleet award then moved it off, so the wait stopped at the instant
     # another box granted it a slot rather than running to the bound its ask named. Without that value a
     # short cross-machine hold and a hold that defended its box look alike except in the two ids below;
-    # with it, 4,562 s of one day's 8,909 hold seconds name themselves as waits that bought nothing. It
-    # is written only where the release is the row's last residency answer — #531's re-ask of the
-    # granting box overwrites the column with its own verdict, so a request asked twice still describes
+    # with it, 4,562 s of one day's 8,909 hold seconds name themselves as waits that bought nothing. And
+    # since #632 a third ending of the same kind, `borrower-cap-spent`: this caller had already been kept
+    # out of the machine its own account owns for the whole of `conv_residency_borrower_cap_s` against a
+    # **different account's** warm claim, and was admitted because it had paid that ruled total (#570's
+    # cap). Kept apart from `hold-cap-reached` because the two answer different questions — that one says
+    # the router could not price the wait and stopped counting at its ceiling, this one says the wait was
+    # priced, bounded, and the bound expired — and a reader judging #570's 20 s needs the capped rows on
+    # their own. It is written only where the release is the row's last residency answer — #531's re-ask of
+    # the granting box overwrites the column with its own verdict, so a request asked twice still describes
     # the box that answered last. Since #465 each reason says which conversation it measured: the reasons
-    # that speak for the pair name it (`resident-below-floor`, `cap-spent`), and the one this caller
-    # can read as being about itself is `hold-cap-reached`. A build older than #465 wrote the first as
+    # that speak for the pair name it (`resident-below-floor`, `cap-spent`), and the ones this caller
+    # can read as being about itself are `hold-cap-reached` and `borrower-cap-spent`. A build older than
+    # #465 wrote the first as
     # `below-floor`, which read as a verdict on the arrival's own size; rows carrying that spelling
     # are pre-#465 history, not a current verdict. All three are NULL when residency enforcement was
     # never asked — a
@@ -819,7 +826,9 @@ class RequestLog(SQLModel, table=True):
     # admitted" (#66). `residency_saved_ms` is the re-prefill the hold was buying.
     # `residency_wait_bound` (#446) names **which rule produced this row's wait**: `turn` for one
     # measured turn of the conversation holding the pair, `window` for the rest of its ownership slice,
-    # `grace` for the rest of its think-gap, and `hold-cap` when nothing measured bounded it and only
+    # `grace` for the rest of its think-gap, `borrower-cap` for what was left of the ruled total another
+    # account's warm claim may keep this caller out of the machine its own account owns (#632), and
+    # `hold-cap` when nothing measured bounded it and only
     # `conv_residency_hold_cap_s` did. Non-NULL exactly where a wait was imposed, so it never
     # contradicts `residency_wait_ms`: 300 s with `hold-cap` is a pair the router could not price, 300 s
     # with `grace` is a grace configured past the ceiling, and a short wait is a bound doing its job.
