@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{# The leaderboard: four boards, one selectable metric. Every user-visible string is a message id
+   (#391), and the board and metric labels are message ids too — they are the words a reader picks
+   from, not data.
+
+   Three shape decisions worth naming, because each is a choice about what the page says:
+
+   - **One board at a time, re-ranked in place.** Four boards × three metrics is twelve tables, and
+     a reader comparing accounts wants one list under one heading. The metric changes the *ranking*;
+     the board changes *who is ranked*. So the board is a set of links and the metric a set of links,
+     and the page never renders a table it is not showing.
+   - **The filters are links, not a form.** Every other filter on a page in this app that keeps the
+     reader on the same data is a link carrying the range it read (`requests.html`'s All / Errors
+     only, `analytics.html`'s window chips), so a bookmarked board and a clicked one arrive at the
+     same URL. A GET form would have needed the period carried in a hidden input to survive a
+     submit, which is the same information in a place a reader cannot see it.
+   - **The opt-out is stated on the page, not only on Profile.** An account that has opted out reads
+     its own absence here rather than wondering whether the board is broken, and an account that has
+     not is told the control exists before it goes looking for it. #}
+{% block title %}{% trans %}Leaderboard{% endtrans %} — Buncha.AI{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+  <h1>{% trans %}Leaderboard{% endtrans %}</h1>
+
+  {% if note %}
+    {# A period the router could not honour is named rather than quietly replaced (#229), the same
+       as on the Analytics page. `note` is the handler's own sentence, so it prints untranslated
+       like every other flash on a wrapped page. #}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+
+  <p class="muted">
+    {% if period %}
+      {% trans trimmed when=period %}Ranking <strong>{{ when }}</strong>.{% endtrans %}
+    {% elif window == 1 %}
+      {% trans trimmed hours=window %}Ranking the last {{ hours }} hour.{% endtrans %}
+    {% else %}
+      {% trans trimmed hours=window %}Ranking the last {{ hours }} hours.{% endtrans %}
+    {% endif %}
+    {% if metric_fell_back %}
+      {# #229: a metric this board does not rank on is named rather than silently substituted, so a
+         stale link does not read as the reader's own choice. #}
+      {% trans trimmed asked=metric_asked, chosen=metric %}<strong>{{ asked }}</strong> is not a
+      metric this board ranks on — showing <strong>{{ chosen }}</strong> instead.{% endtrans %}
+    {% endif %}
+  </p>
+
+  {# The window chips, in the shape every other windowed page in this app uses. The range labels
+     (`1h`, `24h`, `7d`, `30d`) are unit abbreviations rather than words, so they stay literal —
+     #353's rule is that a catalog holds copy, not every glyph. #}
+  <p class="muted">
+    {% trans %}Window:{% endtrans %}
+    <a class="{{ 'active' if window == 1 and not period else '' }}"
+       href="/leaderboard?window=1&amp;board={{ board }}&amp;metric={{ metric }}">1h</a> ·
+    <a class="{{ 'active' if window == 24 and not period else '' }}"
+       href="/leaderboard?window=24&amp;board={{ board }}&amp;metric={{ metric }}">24h</a> ·
+    <a class="{{ 'active' if window == 168 and not period else '' }}"
+       href="/leaderboard?window=168&amp;board={{ board }}&amp;metric={{ metric }}">7d</a> ·
+    <a class="{{ 'active' if window == 720 and not period else '' }}"
+       href="/leaderboard?window=720&amp;board={{ board }}&amp;metric={{ metric }}">30d</a>
+  </p>
+
+  {# The board and the metric, as two link rows rather than one dropdown each: a reader can see
+     every option at once, and the URL a board is bookmarked at is the URL it was clicked to. #}
+  <p class="muted">
+    {% trans %}Board:{% endtrans %}
+    {# The board labels are message ids written here rather than passed in from the handler, so a
+       locale translates the words a reader picks from and the keys stay the keys the query reads.
+       `users` / `servers` / `keys` / `models` are the same four names the handler's `boards` dict
+       accepts. #}
+    {% for key in ["users", "servers", "keys", "models"] %}
+      <a class="{{ 'active' if key == board else '' }}"
+         href="/leaderboard?{{ view_query }}&amp;board={{ key }}&amp;metric={{ metric }}"
+         >{% if key == 'users' %}{% trans %}Users{% endtrans %}{% elif key == 'servers' %}{% trans %}Servers{% endtrans %}{% elif key == 'keys' %}{% trans %}Keys{% endtrans %}{% else %}{% trans %}Models{% endtrans %}{% endif %}</a>{% if not loop.last %} · {% endif %}
+    {% endfor %}
+  </p>
+  <p class="muted">
+    {% trans %}Rank by:{% endtrans %}
+    {# The metric labels are message ids written here rather than passed in from the handler, so a
+       locale translates the words a reader picks from and the keys stay the keys the query reads.
+       `total_tokens` / `tokens_out` / `requests` are the same three names
+       `analytics.LEADERBOARD_METRICS` accepts. #}
+    {% for key in metrics %}
+      <a class="{{ 'active' if key == metric else '' }}"
+         href="/leaderboard?{{ view_query }}&amp;board={{ board }}&amp;metric={{ key }}"
+         >{% if key == 'total_tokens' %}{% trans %}Total tokens{% endtrans %}{% elif key == 'tokens_out' %}{% trans %}Tokens out{% endtrans %}{% else %}{% trans %}Requests{% endtrans %}{% endif %}</a>{% if not loop.last %} · {% endif %}
+    {% endfor %}
+  </p>
+
+  {% if opt_out %}
+    <div class="flash flash-warn" role="status">
+      {% trans trimmed %}Your account is opted out of the leaderboard: your user row, your servers
+      and your keys are hidden from every board. <a href="{{ profile_url }}">Change this on your
+      Profile page</a>.{% endtrans %}
+    </div>
+  {% endif %}
+
+  {% if rows %}
+    <table class="data">
+      <thead><tr>
+        <th>{% trans %}#{% endtrans %}</th>
+        <th>
+          {% if board == 'users' %}{% trans %}User{% endtrans %}
+          {% elif board == 'servers' %}{% trans %}Server{% endtrans %}
+          {% elif board == 'keys' %}{% trans %}API key{% endtrans %}
+          {% else %}{% trans %}Model{% endtrans %}{% endif %}
+        </th>
+        <th title="{% trans trimmed %}Logged attempts over this range, failures included. This column is not the ranking unless the Requests metric is selected — the ranked column is the one whose metric is highlighted above.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
+        <th title="{% trans trimmed %}Tokens generated in replies, as the engines reported them. A 0 means no engine reported usage on these rows, not that the replies were empty.{% endtrans %}">{% trans %}Tokens out{% endtrans %}</th>
+        <th title="{% trans trimmed %}Prompt plus completion tokens. The cached slice is already inside the prompt total, so nothing is counted twice.{% endtrans %}">{% trans %}Total tokens{% endtrans %}</th>
+      </tr></thead>
+      <tbody>
+        {% for row in rows %}
+          <tr>
+            <td>{{ loop.index }}</td>
+            <td>{{ row.label }}{% if row.label_id is not none %} <span class="muted">#{{ row.label_id }}</span>{% endif %}</td>
+            <td{{ ' class="num strong"' if metric == 'requests' else ' class="num"' }}>{{ row.count | nsep }}</td>
+            <td{{ ' class="num strong"' if metric == 'tokens_out' else ' class="num"' }}>{{ row.completion_tokens | nsep }}</td>
+            <td{{ ' class="num strong"' if metric == 'total_tokens' else ' class="num"' }}>{{ row.total_tokens | nsep }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">{% trans %}Nothing was logged for this board over this range.{% endtrans %}</p>
+  {% endif %}
+
+  <p class="hint">
+    {% trans trimmed %}An account that opts out on its <a href="/profile">Profile page</a> is hidden
+    from every board — its user row, its servers and its keys together.{% endtrans %}
+  </p>
+{% endblock %}

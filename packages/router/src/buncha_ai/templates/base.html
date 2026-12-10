@@ -93,6 +93,11 @@
         <a href="/model-costs">{% trans %}Costs{% endtrans %}</a>
         <a href="/virtual">{% trans %}Virtual{% endtrans %}</a>
         <a href="/analytics">{% trans %}Analytics{% endtrans %}</a>
+        {# The leaderboard sits beside Analytics rather than in the admin block: it answers "who used
+           the most", which is the same question Analytics answers for one viewer, and the figures on
+           it are counts and token totals — not another account's configuration. The one privacy rule
+           it carries is an account's own opt-out, set on its Profile page. #}
+        <a href="/leaderboard">{% trans %}Leaderboard{% endtrans %}</a>
         <a href="/requests">{% trans %}Requests{% endtrans %}</a>
         {# #292: administrative authority goes with the account's live state, not with the flag —
            a suspended admin keeps the pages about their own objects and loses the two that act on

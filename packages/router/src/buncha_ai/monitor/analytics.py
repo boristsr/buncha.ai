@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, case, func, or_
+from sqlalchemy import ColumnElement, and_, case, func, literal, or_
 from sqlalchemy.orm import aliased
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -3236,3 +3236,263 @@ async def request_detail(
         log, key_name=key_name, username=username, server_name=server_name,
         pinned_name=pinned_name, server_owner_id=server_owner_id, user_id=user_id,
     )
+
+
+# The leaderboard's four metrics, one spelling each. `total_tokens` and `tokens_out` are the two
+# figures the feature was asked for; `requests` is the third, and it counts *attempts* the way every
+# other view in this module counts them rather than served requests, because a leaderboard that
+# ranked on successful completions would hide the accounts whose traffic was refused — which is the
+# load picture an operator most wants to see.
+LEADERBOARD_METRICS: tuple[str, ...] = ("total_tokens", "tokens_out", "requests")
+# The default the page opens on and the one a `?metric=` it does not recognise falls back to.
+DEFAULT_LEADERBOARD_METRIC = "total_tokens"
+
+# The columns each metric orders by, as SQL expressions. `tokens_out` is the completion sum and
+# nothing else: a reader asking "who generated the most text" is asking about output, and folding
+# prompt tokens in would rank the accounts that send the largest prompts rather than the ones that
+# produce the most.
+#
+# These are *aggregate* expressions, and an aggregate cannot be bound as a parameter — SQLite parses
+# `ORDER BY ? desc` as an ordering on a constant and silently ignores it, which is how a first cut of
+# this ranked every metric identically and the board looked like it had one ranking forever. So the
+# choice is made here, in Python, by picking one of three fixed expressions: the metric name never
+# reaches SQL as a value, only as the expression it selects.
+#
+# The `0` inside `coalesce` is `sa.literal`, not a plain int, for the same reason from the other
+# direction: a plain int becomes a bound parameter, and a parameter inside an aggregate in an
+# `ORDER BY` makes SQLite discard the ordering rather than evaluate it. A literal renders as `0` in
+# the SQL text, so the expression is an expression the database can actually sort on.
+_LEADERBOARD_ORDER: dict[str, ColumnElement[Any]] = {
+    "total_tokens": func.coalesce(func.sum(RequestLog.prompt_tokens), literal(0))
+    + func.coalesce(func.sum(RequestLog.completion_tokens), literal(0)),
+    "tokens_out": func.coalesce(func.sum(RequestLog.completion_tokens), literal(0)),
+    "requests": func.count(),
+}
+
+
+def parse_leaderboard_metric(value: str | None) -> str:
+    """Resolve a `?metric=` into one of `LEADERBOARD_METRICS`, falling back to the default.
+
+    An unrecognised value is not an error and not a refusal: the leaderboard is a page, and a link
+    with a stale metric in it should show the board rather than a 400. #229's rule is kept in the
+    other direction — the page says which metric it fell back to rather than pretending the choice
+    was the reader's.
+    """
+    if value and value in LEADERBOARD_METRICS:
+        return value
+    return DEFAULT_LEADERBOARD_METRIC
+
+
+async def _leaderboard_hidden_user_ids(db: AsyncSession) -> set[int]:
+    """The accounts that asked to be off the boards.
+
+    One query, read fresh per call rather than cached: the set is small, the page is not hot, and a
+    cache would mean an account can opt out and still see its name on the board until it expires.
+    Tombstoned accounts are included — an erasure is stronger than an opt-out, and the anonymised
+    row it leaves must not be ranked either.
+    """
+    rows = (
+        await db.exec(
+            select(User.id).where(User.hide_from_leaderboard.is_(True), User.id.is_not(None))
+        )
+    ).all()
+    return {uid for uid in rows if uid is not None}
+
+
+def _leaderboard_conds(
+    conds: list, since: datetime, until: datetime | None, hidden: set[int],
+    *, owner_column: Any = None, model: str | None = None,
+) -> list:
+    """`_window` plus the opt-out filter, for the boards.
+
+    The leaderboard is an admin-wide read, so `user_id` is None here and the scope filter is not
+    applied: a board that showed only the viewer's own corner would not be a board. What it does
+    apply is the opt-out, and it applies it to **every** board through the owning account — an
+    opted-out account's user row, its servers and its keys all leave together, which is the whole
+    point of the flag. `owner_column` is the `user_id`/`owner_id` column whose value names the
+    account behind the row being grouped; rows whose owner opted out are excluded in SQL, not
+    filtered out in Python afterwards, so the `LIMIT` cuts the visible rows rather than the top of a
+    list that then loses its head.
+
+    Rows with no account at all (a keyless request, a NULL `user_id`) are kept: there is no account
+    to opt out, and the anonymous row is the router's own picture of traffic it admitted without a
+    credential (#208).
+
+    `model` narrows every board to one model's traffic. It exists for the same reason the other
+    grouped readers take a `user_id`: a caller that wants one model's picture should be able to ask
+    for it, and a board that could only be read fleet-wide would make the model board the one place
+    a narrow question has no answer.
+    """
+    conds = _window(conds, since, None, until)
+    if hidden and owner_column is not None:
+        conds.append(or_(owner_column.is_(None), owner_column.not_in(tuple(hidden))))
+    if model is not None:
+        conds.append(RequestLog.model_requested == model)
+    return conds
+
+
+def _leaderboard_row_dict(
+    label: str, label_id: Any, cnt: int, ptok: Any, ctok: Any,
+) -> dict:
+    """The one row shape the four boards share, so a template reads the same keys off all of them."""
+    return {
+        "label": label,
+        "label_id": label_id,
+        "count": int(cnt),
+        "prompt_tokens": int(ptok or 0),
+        "completion_tokens": int(ctok or 0),
+        "total_tokens": int((ptok or 0) + (ctok or 0)),
+    }
+
+
+async def leaderboard_users(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+    metric: str = DEFAULT_LEADERBOARD_METRIC, limit: int = 20, model: str | None = None,
+) -> list[dict]:
+    """Accounts ranked by one metric, opted-out accounts excluded.
+
+    Admin-wide by construction: this is the board, not the viewer's scoped view, so it does not go
+    through `_window`'s `user_id` arm and does not mask. The one identity rule it keeps is the
+    opt-out — and it keeps it here rather than in the template, because a row the page renders is a
+    row a screen reader, a copy-paste and a screenshot all keep.
+    """
+    hidden = await _leaderboard_hidden_user_ids(db)
+    conds = _leaderboard_conds([], since, until, hidden, owner_column=RequestLog.user_id, model=model)
+    rows = (
+        await db.exec(
+            select(
+                RequestLog.user_id,
+                User.username,
+                func.count(),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+            )
+            .outerjoin(User, RequestLog.user_id == User.id)
+            .where(*conds)
+            .group_by(RequestLog.user_id, User.username)
+            .order_by(_LEADERBOARD_ORDER[metric].desc(), RequestLog.user_id)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        _leaderboard_row_dict(
+            username if username else ANONYMOUS_LABEL, uid, cnt, ptok, ctok
+        )
+        for uid, username, cnt, ptok, ctok in rows
+    ]
+
+
+async def leaderboard_servers(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+    metric: str = DEFAULT_LEADERBOARD_METRIC, limit: int = 20, model: str | None = None,
+) -> list[dict]:
+    """Servers ranked by one metric, with the servers of opted-out accounts excluded.
+
+    The server board names machines, and a machine's name carries its owner's account with it — so
+    the opt-out has to reach this board through `Server.owner_id`, not only through the request's
+    `user_id`. A server that served traffic for *other* accounts is still out: the flag says the
+    account is off the boards, and a board that ranked its machine under a different label would be
+    answering a question nobody asked.
+
+    #133's rule is kept: null-server rows are out-of-queue refusals, not a server's load, so they
+    never enter a per-server board.
+    """
+    hidden = await _leaderboard_hidden_user_ids(db)
+    conds = _leaderboard_conds([], since, until, hidden, owner_column=Server.owner_id, model=model)
+    conds.append(RequestLog.server_id.is_not(None))
+    rows = (
+        await db.exec(
+            select(
+                Server.id,
+                Server.name,
+                func.count(),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+            )
+            .join(Server, RequestLog.server_id == Server.id)
+            .where(*conds)
+            .group_by(Server.id, Server.name)
+            .order_by(_LEADERBOARD_ORDER[metric].desc(), Server.id)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        _leaderboard_row_dict(name, sid, cnt, ptok, ctok)
+        for sid, name, cnt, ptok, ctok in rows
+    ]
+
+
+async def leaderboard_keys(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+    metric: str = DEFAULT_LEADERBOARD_METRIC, limit: int = 20, model: str | None = None,
+) -> list[dict]:
+    """Keys ranked by one metric, with the keys of opted-out accounts excluded.
+
+    A key is only ever as private as its owner, so the opt-out is read through `ClientKey.user_id`
+    and a key belonging to an opted-out account is out even when the traffic it carried ran on
+    somebody else's server. A keyless row (#208) has no key and no owner, so it is not on this
+    board at all rather than on it as an anonymous row: the board ranks credentials, and there is no
+    credential here.
+    """
+    hidden = await _leaderboard_hidden_user_ids(db)
+    conds = _leaderboard_conds([], since, until, hidden, owner_column=ClientKey.user_id, model=model)
+    conds.append(RequestLog.key_id.is_not(None))
+    rows = (
+        await db.exec(
+            select(
+                ClientKey.id,
+                ClientKey.name,
+                func.count(),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+            )
+            .join(ClientKey, RequestLog.key_id == ClientKey.id)
+            .where(*conds)
+            .group_by(ClientKey.id, ClientKey.name)
+            .order_by(_LEADERBOARD_ORDER[metric].desc(), ClientKey.id)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        _leaderboard_row_dict(name, kid, cnt, ptok, ctok)
+        for kid, name, cnt, ptok, ctok in rows
+    ]
+
+
+async def leaderboard_models(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+    metric: str = DEFAULT_LEADERBOARD_METRIC, limit: int = 20, model: str | None = None,
+) -> list[dict]:
+    """Models ranked by one metric, with the traffic of opted-out accounts excluded.
+
+    The model board is the one board with no owner of its own — a model is shared fleet-wide — but
+    the accounts that *drove* it have opted out, and their requests are part of the figure. So the
+    opt-out is applied to the rows rather than the groups: an opted-out account's requests do not
+    count toward the model's total, which is the only reading under which "this model is the most
+    used" stays true after the flag is set.
+
+    Grouped on `model_requested`, the name the client asked for, because that is the name on the
+    board a reader recognises; `model_resolved` would name an engine model behind a virtual profile
+    and put a different thing on the page than the one the request asked for.
+    """
+    hidden = await _leaderboard_hidden_user_ids(db)
+    conds = _leaderboard_conds([], since, until, hidden, owner_column=RequestLog.user_id, model=model)
+    conds.append(RequestLog.model_requested.is_not(None))
+    rows = (
+        await db.exec(
+            select(
+                RequestLog.model_requested,
+                func.count(),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+            )
+            .where(*conds)
+            .group_by(RequestLog.model_requested)
+            .order_by(_LEADERBOARD_ORDER[metric].desc(), RequestLog.model_requested)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        _leaderboard_row_dict(model, None, cnt, ptok, ctok)
+        for model, cnt, ptok, ctok in rows
+    ]

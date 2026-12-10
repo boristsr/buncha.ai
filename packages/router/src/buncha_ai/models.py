@@ -179,6 +179,16 @@ class User(SQLModel, table=True):
     # earlier than this is refused: the row survives, so per-key statistics (#168) and
     # `RequestLog.key_id` attribution stay intact. Nullable, like #276's column.
     credentials_invalidated_at: datetime | None = None
+    # The leaderboard opt-out. Every other usage figure in this product is scoped to the reader — an
+    # account reads its own, an admin reads everyone's, and #206 masks the accounts in between — so a
+    # leaderboard is the first surface that ranks accounts against each other *by name*, on a page
+    # anyone signed in can reach. This column is the account's own answer to that, and opting out is
+    # whole-account: the user row, the servers it owns and its keys leave the boards together, because
+    # a server board that still names an opted-out owner's machine answers the question the flag was
+    # asked to avoid. Deliberately not `ClientKey.privacy_mode` (#141): that is the routing rule about
+    # a key's identity in flight, this is about a report about an account. Visible by default — an
+    # opt-in board would ship empty and read as broken.
+    hide_from_leaderboard: bool = False
     # Soft-delete tombstone (§16.8): set instead of hard-deleting so request history
     # keeps its user attribution. Anonymized on delete (username/email/password wiped).
     deleted_at: datetime | None = Field(default=None, index=True)

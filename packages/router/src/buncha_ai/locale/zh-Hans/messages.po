@@ -17,7 +17,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-10 04:12+1100\n"
+"POT-Creation-Date: 2026-12-10 18:46+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh_Hans\n"
@@ -271,6 +271,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:521
 #: packages/router/src/buncha_ai/templates/dashboard.html:141
 #: packages/router/src/buncha_ai/templates/dashboard.html:169
+#: packages/router/src/buncha_ai/templates/leaderboard.html:104
 #: packages/router/src/buncha_ai/templates/models.html:93
 #: packages/router/src/buncha_ai/templates/models.html:160
 #: packages/router/src/buncha_ai/templates/request_detail.html:88
@@ -350,7 +351,9 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:205
 #: packages/router/src/buncha_ai/templates/analytics.html:241
 #: packages/router/src/buncha_ai/templates/analytics.html:387
-#: packages/router/src/buncha_ai/templates/base.html:96
+#: packages/router/src/buncha_ai/templates/base.html:101
+#: packages/router/src/buncha_ai/templates/leaderboard.html:86
+#: packages/router/src/buncha_ai/templates/leaderboard.html:108
 msgid "Requests"
 msgstr "请求"
 
@@ -639,6 +642,7 @@ msgstr "这些尝试，每行一个"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:63
 #: packages/router/src/buncha_ai/templates/digest.html:20
+#: packages/router/src/buncha_ai/templates/leaderboard.html:52
 #: packages/router/src/buncha_ai/templates/requests.html:27
 msgid "Window:"
 msgstr "窗口："
@@ -838,6 +842,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:437
 #: packages/router/src/buncha_ai/templates/dashboard.html:140
 #: packages/router/src/buncha_ai/templates/dashboard.html:168
+#: packages/router/src/buncha_ai/templates/leaderboard.html:106
 #: packages/router/src/buncha_ai/templates/model_costs.html:91
 #: packages/router/src/buncha_ai/templates/requests.html:78
 #: packages/router/src/buncha_ai/templates/servers.html:724
@@ -870,6 +875,7 @@ msgid ""
 msgstr "这些请求背后的账号。&#8220;匿名&#8221;行表示完全没有提供凭证，或旧版路由器从未将其归属于某个账号；脱敏行则表示其他账号在你拥有的服务器上运行的所有数据，仅进行计数而不显示名称。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:204
+#: packages/router/src/buncha_ai/templates/leaderboard.html:103
 #: packages/router/src/buncha_ai/templates/request_detail.html:76
 #: packages/router/src/buncha_ai/templates/requests.html:77
 msgid "User"
@@ -952,6 +958,8 @@ msgstr "输入 Tokens 加上输出 Tokens。由于「缓存输入」列已是输
 
 #: packages/router/src/buncha_ai/templates/analytics.html:212
 #: packages/router/src/buncha_ai/templates/analytics.html:248
+#: packages/router/src/buncha_ai/templates/leaderboard.html:86
+#: packages/router/src/buncha_ai/templates/leaderboard.html:110
 msgid "Total tokens"
 msgstr "总计 Tokens"
 
@@ -1005,6 +1013,7 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/analytics.html:240
+#: packages/router/src/buncha_ai/templates/leaderboard.html:105
 msgid "API key"
 msgstr "API 密钥"
 
@@ -1048,6 +1057,7 @@ msgid ""
 msgstr "在这些输入 Tokens 中，通过引擎提示词缓存提供的部分。此处显示 0 表示该密钥路径上的引擎均未发布缓存计数，属于「未知」而非「未缓存」。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:248
+#: packages/router/src/buncha_ai/templates/leaderboard.html:110
 msgid ""
 "Prompt plus completion tokens. The cached slice is already inside the "
 "prompt total, so nothing is counted twice."
@@ -1945,12 +1955,14 @@ msgstr "概览"
 
 #: packages/router/src/buncha_ai/templates/base.html:82
 #: packages/router/src/buncha_ai/templates/dashboard.html:110
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:5
 #: packages/router/src/buncha_ai/templates/servers.html:10
 msgid "Servers"
 msgstr "服务器"
 
 #: packages/router/src/buncha_ai/templates/base.html:83
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 msgid "Keys"
 msgstr "密钥"
 
@@ -1960,6 +1972,7 @@ msgid "Tokens"
 msgstr "令牌"
 
 #: packages/router/src/buncha_ai/templates/base.html:89
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:332
 #: packages/router/src/buncha_ai/templates/servers.html:716
 msgid "Models"
@@ -1977,45 +1990,53 @@ msgstr "费用"
 msgid "Virtual"
 msgstr "虚拟档案"
 
-#: packages/router/src/buncha_ai/templates/base.html:102
+#: packages/router/src/buncha_ai/templates/base.html:100
+#: packages/router/src/buncha_ai/templates/leaderboard.html:20
+#: packages/router/src/buncha_ai/templates/leaderboard.html:23
+#: packages/router/src/buncha_ai/templates/profile.html:40
+msgid "Leaderboard"
+msgstr "排行榜"
+
+#: packages/router/src/buncha_ai/templates/base.html:107
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/users.html:26
 #: packages/router/src/buncha_ai/templates/users.html:28
 msgid "Users"
 msgstr "用户"
 
-#: packages/router/src/buncha_ai/templates/base.html:103
+#: packages/router/src/buncha_ai/templates/base.html:108
 #: packages/router/src/buncha_ai/templates/settings.html:2
 #: packages/router/src/buncha_ai/templates/settings.html:87
 msgid "Settings"
 msgstr "设置"
 
-#: packages/router/src/buncha_ai/templates/base.html:109
+#: packages/router/src/buncha_ai/templates/base.html:114
 msgid "Digest"
 msgstr "摘要"
 
-#: packages/router/src/buncha_ai/templates/base.html:114
+#: packages/router/src/buncha_ai/templates/base.html:119
 msgid "Sign out"
 msgstr "退出登录"
 
-#: packages/router/src/buncha_ai/templates/base.html:117
+#: packages/router/src/buncha_ai/templates/base.html:122
 msgid "Home"
 msgstr "首页"
 
-#: packages/router/src/buncha_ai/templates/base.html:118
+#: packages/router/src/buncha_ai/templates/base.html:123
 #: packages/router/src/buncha_ai/templates/login.html:2
 #: packages/router/src/buncha_ai/templates/login.html:4
 #: packages/router/src/buncha_ai/templates/login.html:14
 msgid "Sign in"
 msgstr "登录"
 
-#: packages/router/src/buncha_ai/templates/base.html:119
+#: packages/router/src/buncha_ai/templates/base.html:124
 #: packages/router/src/buncha_ai/templates/signup.html:2
 #: packages/router/src/buncha_ai/templates/signup.html:8
 #: packages/router/src/buncha_ai/templates/signup.html:77
 msgid "Sign up"
 msgstr "注册"
 
-#: packages/router/src/buncha_ai/templates/base.html:136
+#: packages/router/src/buncha_ai/templates/base.html:141
 msgid ""
 "Your account is deactivated, so nothing you own routes: your servers are "
 "out of candidacy, your client keys are refused, and you cannot create or "
@@ -2023,7 +2044,7 @@ msgid ""
 "what you own. An administrator has to reactivate the account."
 msgstr "你的账户已停用，因此你拥有的任何内容都无法路由：你的服务器已不具备候选资格，你的客户端密钥已被拒绝，且你无法创建或启用任何新内容。你仍可以编辑、隐藏、禁用、撤销和删除你拥有的内容。管理员必须重新激活该账户。"
 
-#: packages/router/src/buncha_ai/templates/base.html:152
+#: packages/router/src/buncha_ai/templates/base.html:157
 msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "本页部分内容仍为英文：该部分尚未翻译。"
 
@@ -2737,6 +2758,78 @@ msgstr "统计：按用户、密钥、服务器和模型拆分的随时间变化
 #: packages/router/src/buncha_ai/templates/landing.html:209
 msgid "Analytics — usage by user, key, server, and model"
 msgstr "统计 —— 按用户、密钥、服务器和模型拆分的用量"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:34
+#, python-format
+msgid "Ranking <strong>%(when)s</strong>."
+msgstr "排名时段：<strong>%(when)s</strong>。"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:36
+#, fuzzy, python-format
+msgid "Ranking the last %(hours)s hour."
+msgstr "返回最近 %(hours)s 小时"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:38
+#, fuzzy, python-format
+msgid "Ranking the last %(hours)s hours."
+msgstr "返回最近 %(hours)s 小时"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:43
+#, python-format
+msgid ""
+"<strong>%(asked)s</strong> is not a metric this board ranks on — showing "
+"<strong>%(chosen)s</strong> instead."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:66
+#, fuzzy
+msgid "Board:"
+msgstr "概览"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:78
+msgid "Rank by:"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:86
+#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+msgid "Tokens out"
+msgstr "输出 Tokens"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:92
+#, python-format
+msgid ""
+"Your account is opted out of the leaderboard: your user row, your servers "
+"and your keys are hidden from every board. <a "
+"href=\"%(profile_url)s\">Change this on your Profile page</a>."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:101
+msgid "#"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:108
+msgid ""
+"Logged attempts over this range, failures included. This column is not the "
+"ranking unless the Requests metric is selected — the ranked column is the "
+"one whose metric is highlighted above."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+#, fuzzy
+msgid ""
+"Tokens generated in replies, as the engines reported them. A 0 means no "
+"engine reported usage on these rows, not that the replies were empty."
+msgstr "引擎报告的回复中所生成的令牌数。数字 0 表示未报告，并不代表回复内容为空。"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:124
+msgid "Nothing was logged for this board over this range."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:128
+msgid ""
+"An account that opts out on its <a href=\"/profile\">Profile page</a> is "
+"hidden from every board — its user row, its servers and its keys together."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/login.html:8
 #: packages/router/src/buncha_ai/templates/signup.html:35
@@ -3524,11 +3617,35 @@ msgid ""
 "not the number separators or the local-time rewriting."
 msgstr "数字和时间保持其当前格式：这仅改变文字，不改变数字分隔符或本地时间重写。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:40
+#: packages/router/src/buncha_ai/templates/profile.html:55
+msgid "Hide me from the leaderboard"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html:57
+msgid ""
+"Opting out hides this account's user row, its servers and its keys from "
+"every board on the <a href=\"/leaderboard\">Leaderboard</a> page — the "
+"account, the machines it owns and the credentials it issued, together. Your"
+" own usage figures are unaffected: they stay on the Analytics page and in "
+"the API, scoped to you as they are now."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html:61
+msgid ""
+"Turning this off puts the account back on the boards. History is not "
+"deleted by either choice — the boards read the same request log every other"
+" page does, and this flag decides only whether a row is ranked."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html:64
+msgid "Save leaderboard choice"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html:66
 msgid "Change password"
 msgstr "修改密码"
 
-#: packages/router/src/buncha_ai/templates/profile.html:61
+#: packages/router/src/buncha_ai/templates/profile.html:87
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) invalidated this account's "
@@ -3543,7 +3660,7 @@ msgstr ""
 "使该账户的凭证失效：%(changes)s。请在密钥页面签发新的客户端密钥，并在令牌页面签发新的代理令牌，然后重新分发这些新值。对于脚本而言，该签发操作为"
 " <code>POST /admin/api/v1/tokens</code>。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:63
+#: packages/router/src/buncha_ai/templates/profile.html:89
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) deactivated this account on "
@@ -3557,7 +3674,7 @@ msgstr ""
 "datetime=\"%(at_iso)s\">%(at_local)s</time> "
 "停用了此账户：%(changes)s。你仍可以登录并管理你的资产；但你拥有的任何资源都无法路由，且只有管理员可以重新激活账户。你的服务器未写入任何内容，因此你之前启用的服务器会自动恢复路由。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:65
+#: packages/router/src/buncha_ai/templates/profile.html:91
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) reactivated this account on "
@@ -3569,7 +3686,7 @@ msgstr ""
 "datetime=\"%(at_iso)s\">%(at_local)s</time> "
 "重新激活了此账户：%(changes)s。你已启用的服务器和客户端密钥可以再次使用。你之前关闭的服务器仍处于关闭状态 —— 你可以自行重新启用。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:67
+#: packages/router/src/buncha_ai/templates/profile.html:93
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) recorded an act on this "
@@ -3579,22 +3696,22 @@ msgstr ""
 "<strong>%(actor)s</strong>（管理员）在 <time class=\"ts\" "
 "datetime=\"%(at_iso)s\">%(at_local)s</time> 记录了此账户的一项操作：%(changes)s。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:73
+#: packages/router/src/buncha_ai/templates/profile.html:99
 msgid "Current password"
 msgstr "当前密码"
 
-#: packages/router/src/buncha_ai/templates/profile.html:76
+#: packages/router/src/buncha_ai/templates/profile.html:102
 msgid "New password"
 msgstr "新密码"
 
-#: packages/router/src/buncha_ai/templates/profile.html:78
-#: packages/router/src/buncha_ai/templates/profile.html:83
+#: packages/router/src/buncha_ai/templates/profile.html:104
+#: packages/router/src/buncha_ai/templates/profile.html:109
 #: packages/router/src/buncha_ai/templates/users.html:73
 #, python-format
 msgid "At least %(n)s characters"
 msgstr "至少 %(n)s 个字符"
 
-#: packages/router/src/buncha_ai/templates/profile.html:79
+#: packages/router/src/buncha_ai/templates/profile.html:105
 #: packages/router/src/buncha_ai/templates/signup.html:43
 #: packages/router/src/buncha_ai/templates/signup.html:58
 #: packages/router/src/buncha_ai/templates/users.html:69
@@ -3603,19 +3720,19 @@ msgstr "至少 %(n)s 个字符"
 msgid "At least %(n)s characters."
 msgstr "至少 %(n)s 个字符。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:81
+#: packages/router/src/buncha_ai/templates/profile.html:107
 msgid "Confirm new password"
 msgstr "确认新密码"
 
-#: packages/router/src/buncha_ai/templates/profile.html:84
+#: packages/router/src/buncha_ai/templates/profile.html:110
 msgid "Re-enter the new password to check for typos."
 msgstr "请重新输入新密码以检查是否有误。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:91
+#: packages/router/src/buncha_ai/templates/profile.html:117
 msgid "Require all clients to log in again"
 msgstr "要求所有客户端重新登录"
 
-#: packages/router/src/buncha_ai/templates/profile.html:93
+#: packages/router/src/buncha_ai/templates/profile.html:119
 msgid ""
 "Also invalidates every admin API token and client key issued before this "
 "change. Scripts and inference clients stop with 401 until you mint new "
@@ -3626,11 +3743,11 @@ msgstr ""
 "此操作还会使在此更改之前签发的所有管理员 API 令牌和客户端密钥失效。在重新签发并分发新凭据之前，脚本和推理客户端将因 401 "
 "错误而停止工作。浏览器都会被退出登录，且路由器已缓存的密钥在更改后最多可继续工作 60 秒。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:97
+#: packages/router/src/buncha_ai/templates/profile.html:123
 msgid "Update password"
 msgstr "更新密码"
 
-#: packages/router/src/buncha_ai/templates/profile.html:98
+#: packages/router/src/buncha_ai/templates/profile.html:124
 msgid ""
 "Changing the password signs this browser out as well, and refuses every "
 "browser session issued before the change — that is what makes it the step "
@@ -3640,11 +3757,11 @@ msgstr ""
 "修改密码也会使当前浏览器退出登录，并拒绝在此更改之前签发的所有浏览器会话 —— 这也是在账户被他人访问时应采取的操作。除非你勾选上方选项，否则管理员 "
 "API 令牌和客户端密钥将继续有效。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:103
+#: packages/router/src/buncha_ai/templates/profile.html:129
 msgid "Agent tokens"
 msgstr "代理令牌"
 
-#: packages/router/src/buncha_ai/templates/profile.html:108
+#: packages/router/src/buncha_ai/templates/profile.html:134
 msgid ""
 "<a href=\"/tokens\">Agent tokens</a> are what a program uses to drive this "
 "router — <code>Authorization: Bearer &lt;token&gt;</code> against "
@@ -3655,16 +3772,16 @@ msgid ""
 "when you revoke it."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/profile.html:114
-#: packages/router/src/buncha_ai/templates/profile.html:138
+#: packages/router/src/buncha_ai/templates/profile.html:140
+#: packages/router/src/buncha_ai/templates/profile.html:164
 msgid "Delete my account"
 msgstr "删除我的账户"
 
-#: packages/router/src/buncha_ai/templates/profile.html:125
+#: packages/router/src/buncha_ai/templates/profile.html:151
 msgid "Delete this account? It cannot be restored."
 msgstr "删除此账号？一旦删除无法恢复。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:128
+#: packages/router/src/buncha_ai/templates/profile.html:154
 msgid ""
 "A <strong>deactivated</strong> account can do this too, and this is how it "
 "removes its own records: a suspension stops its fleet and leaves its rows "
@@ -3673,17 +3790,17 @@ msgstr ""
 "一个 "
 "<strong>已停用</strong>的账号也可以执行此操作，这也是它移除自身记录的方式：停用会停止其集群并保留其行数据，且只有管理员可以解除停用。"
 
-#: packages/router/src/buncha_ai/templates/profile.html:131
+#: packages/router/src/buncha_ai/templates/profile.html:157
 msgid ""
 "Your password (required, to confirm this is you and not a borrowed "
 "credential)"
 msgstr "你的密码（必填，用于确认是你本人操作而非使用他人令牌）"
 
-#: packages/router/src/buncha_ai/templates/profile.html:136
+#: packages/router/src/buncha_ai/templates/profile.html:162
 msgid "I understand this cannot be undone"
 msgstr "我明白此操作无法撤销"
 
-#: packages/router/src/buncha_ai/templates/profile.html:139
+#: packages/router/src/buncha_ai/templates/profile.html:165
 msgid ""
 "Your browsers are signed out by this request, and every credential of this "
 "account stops authenticating: admin API tokens, client keys, and your "
@@ -4108,6 +4225,7 @@ msgid "buying about %(saved)s s of warm prefix"
 msgstr "购买约 %(saved)s 秒的预热前缀"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:317
+#, fuzzy
 msgid ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "

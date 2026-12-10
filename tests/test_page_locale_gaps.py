@@ -90,6 +90,7 @@ PAGES = {
     "/profile": "profile.html",
     "/model-params": "model_params.html",
     "/digest": "digest.html",
+    "/leaderboard": "leaderboard.html",
 }
 
 # The pages that need the id of a row this module seeded, so the fixture fills them in after the world exists.

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: buncha-ai 0.1.1\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-10 04:12+1100\n"
+"POT-Creation-Date: 2026-12-10 18:46+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -303,6 +303,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:521
 #: packages/router/src/buncha_ai/templates/dashboard.html:141
 #: packages/router/src/buncha_ai/templates/dashboard.html:169
+#: packages/router/src/buncha_ai/templates/leaderboard.html:104
 #: packages/router/src/buncha_ai/templates/models.html:93
 #: packages/router/src/buncha_ai/templates/models.html:160
 #: packages/router/src/buncha_ai/templates/request_detail.html:88
@@ -395,7 +396,9 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:205
 #: packages/router/src/buncha_ai/templates/analytics.html:241
 #: packages/router/src/buncha_ai/templates/analytics.html:387
-#: packages/router/src/buncha_ai/templates/base.html:96
+#: packages/router/src/buncha_ai/templates/base.html:101
+#: packages/router/src/buncha_ai/templates/leaderboard.html:86
+#: packages/router/src/buncha_ai/templates/leaderboard.html:108
 msgid "Requests"
 msgstr "Requests"
 
@@ -764,6 +767,7 @@ msgstr "These attempts, one row each"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:63
 #: packages/router/src/buncha_ai/templates/digest.html:20
+#: packages/router/src/buncha_ai/templates/leaderboard.html:52
 #: packages/router/src/buncha_ai/templates/requests.html:27
 msgid "Window:"
 msgstr "Window:"
@@ -983,6 +987,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:437
 #: packages/router/src/buncha_ai/templates/dashboard.html:140
 #: packages/router/src/buncha_ai/templates/dashboard.html:168
+#: packages/router/src/buncha_ai/templates/leaderboard.html:106
 #: packages/router/src/buncha_ai/templates/model_costs.html:91
 #: packages/router/src/buncha_ai/templates/requests.html:78
 #: packages/router/src/buncha_ai/templates/servers.html:724
@@ -1019,6 +1024,7 @@ msgstr ""
 "counted rather than named."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:204
+#: packages/router/src/buncha_ai/templates/leaderboard.html:103
 #: packages/router/src/buncha_ai/templates/request_detail.html:76
 #: packages/router/src/buncha_ai/templates/requests.html:77
 msgid "User"
@@ -1119,6 +1125,8 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/analytics.html:212
 #: packages/router/src/buncha_ai/templates/analytics.html:248
+#: packages/router/src/buncha_ai/templates/leaderboard.html:86
+#: packages/router/src/buncha_ai/templates/leaderboard.html:110
 msgid "Total tokens"
 msgstr "Total tokens"
 
@@ -1183,6 +1191,7 @@ msgstr ""
 "admitted by policy, or a row an older router left unattributed."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:240
+#: packages/router/src/buncha_ai/templates/leaderboard.html:105
 msgid "API key"
 msgstr "API key"
 
@@ -1239,6 +1248,7 @@ msgstr ""
 " unknown rather than 'nothing was cached'."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:248
+#: packages/router/src/buncha_ai/templates/leaderboard.html:110
 msgid ""
 "Prompt plus completion tokens. The cached slice is already inside the "
 "prompt total, so nothing is counted twice."
@@ -2316,12 +2326,14 @@ msgstr "Dashboard"
 
 #: packages/router/src/buncha_ai/templates/base.html:82
 #: packages/router/src/buncha_ai/templates/dashboard.html:110
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:5
 #: packages/router/src/buncha_ai/templates/servers.html:10
 msgid "Servers"
 msgstr "Servers"
 
 #: packages/router/src/buncha_ai/templates/base.html:83
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 msgid "Keys"
 msgstr "Keys"
 
@@ -2331,6 +2343,7 @@ msgid "Tokens"
 msgstr "Tokens"
 
 #: packages/router/src/buncha_ai/templates/base.html:89
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:332
 #: packages/router/src/buncha_ai/templates/servers.html:716
 msgid "Models"
@@ -2348,45 +2361,53 @@ msgstr "Costs"
 msgid "Virtual"
 msgstr "Virtual"
 
-#: packages/router/src/buncha_ai/templates/base.html:102
+#: packages/router/src/buncha_ai/templates/base.html:100
+#: packages/router/src/buncha_ai/templates/leaderboard.html:20
+#: packages/router/src/buncha_ai/templates/leaderboard.html:23
+#: packages/router/src/buncha_ai/templates/profile.html:40
+msgid "Leaderboard"
+msgstr "Leaderboard"
+
+#: packages/router/src/buncha_ai/templates/base.html:107
+#: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/users.html:26
 #: packages/router/src/buncha_ai/templates/users.html:28
 msgid "Users"
 msgstr "Users"
 
-#: packages/router/src/buncha_ai/templates/base.html:103
+#: packages/router/src/buncha_ai/templates/base.html:108
 #: packages/router/src/buncha_ai/templates/settings.html:2
 #: packages/router/src/buncha_ai/templates/settings.html:87
 msgid "Settings"
 msgstr "Settings"
 
-#: packages/router/src/buncha_ai/templates/base.html:109
+#: packages/router/src/buncha_ai/templates/base.html:114
 msgid "Digest"
 msgstr "Digest"
 
-#: packages/router/src/buncha_ai/templates/base.html:114
+#: packages/router/src/buncha_ai/templates/base.html:119
 msgid "Sign out"
 msgstr "Sign out"
 
-#: packages/router/src/buncha_ai/templates/base.html:117
+#: packages/router/src/buncha_ai/templates/base.html:122
 msgid "Home"
 msgstr "Home"
 
-#: packages/router/src/buncha_ai/templates/base.html:118
+#: packages/router/src/buncha_ai/templates/base.html:123
 #: packages/router/src/buncha_ai/templates/login.html:2
 #: packages/router/src/buncha_ai/templates/login.html:4
 #: packages/router/src/buncha_ai/templates/login.html:14
 msgid "Sign in"
 msgstr "Sign in"
 
-#: packages/router/src/buncha_ai/templates/base.html:119
+#: packages/router/src/buncha_ai/templates/base.html:124
 #: packages/router/src/buncha_ai/templates/signup.html:2
 #: packages/router/src/buncha_ai/templates/signup.html:8
 #: packages/router/src/buncha_ai/templates/signup.html:77
 msgid "Sign up"
 msgstr "Sign up"
 
-#: packages/router/src/buncha_ai/templates/base.html:136
+#: packages/router/src/buncha_ai/templates/base.html:141
 msgid ""
 "Your account is deactivated, so nothing you own routes: your servers are "
 "out of candidacy, your client keys are refused, and you cannot create or "
@@ -2398,7 +2419,7 @@ msgstr ""
 "enable anything new. You can still edit, hide, disable, revoke and delete "
 "what you own. An administrator has to reactivate the account."
 
-#: packages/router/src/buncha_ai/templates/base.html:152
+#: packages/router/src/buncha_ai/templates/base.html:157
 msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "Some of this page is still English: that copy has no translation yet."
 
@@ -3198,6 +3219,88 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/landing.html:209
 msgid "Analytics — usage by user, key, server, and model"
 msgstr "Analytics — usage by user, key, server, and model"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:34
+#, python-format
+msgid "Ranking <strong>%(when)s</strong>."
+msgstr "Ranking <strong>%(when)s</strong>."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:36
+#, python-format
+msgid "Ranking the last %(hours)s hour."
+msgstr "Ranking the last %(hours)s hour."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:38
+#, python-format
+msgid "Ranking the last %(hours)s hours."
+msgstr "Ranking the last %(hours)s hours."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:43
+#, python-format
+msgid ""
+"<strong>%(asked)s</strong> is not a metric this board ranks on — showing "
+"<strong>%(chosen)s</strong> instead."
+msgstr ""
+"<strong>%(asked)s</strong> is not a metric this board ranks on — showing "
+"<strong>%(chosen)s</strong> instead."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:66
+msgid "Board:"
+msgstr "Board:"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:78
+msgid "Rank by:"
+msgstr "Rank by:"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:86
+#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+msgid "Tokens out"
+msgstr "Tokens out"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:92
+#, python-format
+msgid ""
+"Your account is opted out of the leaderboard: your user row, your servers "
+"and your keys are hidden from every board. <a "
+"href=\"%(profile_url)s\">Change this on your Profile page</a>."
+msgstr ""
+"Your account is opted out of the leaderboard: your user row, your servers "
+"and your keys are hidden from every board. <a "
+"href=\"%(profile_url)s\">Change this on your Profile page</a>."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:101
+msgid "#"
+msgstr "#"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:108
+msgid ""
+"Logged attempts over this range, failures included. This column is not the "
+"ranking unless the Requests metric is selected — the ranked column is the "
+"one whose metric is highlighted above."
+msgstr ""
+"Logged attempts over this range, failures included. This column is not the "
+"ranking unless the Requests metric is selected — the ranked column is the "
+"one whose metric is highlighted above."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:109
+msgid ""
+"Tokens generated in replies, as the engines reported them. A 0 means no "
+"engine reported usage on these rows, not that the replies were empty."
+msgstr ""
+"Tokens generated in replies, as the engines reported them. A 0 means no "
+"engine reported usage on these rows, not that the replies were empty."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:124
+msgid "Nothing was logged for this board over this range."
+msgstr "Nothing was logged for this board over this range."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html:128
+msgid ""
+"An account that opts out on its <a href=\"/profile\">Profile page</a> is "
+"hidden from every board — its user row, its servers and its keys together."
+msgstr ""
+"An account that opts out on its <a href=\"/profile\">Profile page</a> is "
+"hidden from every board — its user row, its servers and its keys together."
 
 #: packages/router/src/buncha_ai/templates/login.html:8
 #: packages/router/src/buncha_ai/templates/signup.html:35
@@ -4134,11 +4237,43 @@ msgstr ""
 "Numbers and times keep their current formatting: this changes the words, "
 "not the number separators or the local-time rewriting."
 
-#: packages/router/src/buncha_ai/templates/profile.html:40
+#: packages/router/src/buncha_ai/templates/profile.html:55
+msgid "Hide me from the leaderboard"
+msgstr "Hide me from the leaderboard"
+
+#: packages/router/src/buncha_ai/templates/profile.html:57
+msgid ""
+"Opting out hides this account's user row, its servers and its keys from "
+"every board on the <a href=\"/leaderboard\">Leaderboard</a> page — the "
+"account, the machines it owns and the credentials it issued, together. Your"
+" own usage figures are unaffected: they stay on the Analytics page and in "
+"the API, scoped to you as they are now."
+msgstr ""
+"Opting out hides this account's user row, its servers and its keys from "
+"every board on the <a href=\"/leaderboard\">Leaderboard</a> page — the "
+"account, the machines it owns and the credentials it issued, together. Your"
+" own usage figures are unaffected: they stay on the Analytics page and in "
+"the API, scoped to you as they are now."
+
+#: packages/router/src/buncha_ai/templates/profile.html:61
+msgid ""
+"Turning this off puts the account back on the boards. History is not "
+"deleted by either choice — the boards read the same request log every other"
+" page does, and this flag decides only whether a row is ranked."
+msgstr ""
+"Turning this off puts the account back on the boards. History is not "
+"deleted by either choice — the boards read the same request log every other"
+" page does, and this flag decides only whether a row is ranked."
+
+#: packages/router/src/buncha_ai/templates/profile.html:64
+msgid "Save leaderboard choice"
+msgstr "Save leaderboard choice"
+
+#: packages/router/src/buncha_ai/templates/profile.html:66
 msgid "Change password"
 msgstr "Change password"
 
-#: packages/router/src/buncha_ai/templates/profile.html:61
+#: packages/router/src/buncha_ai/templates/profile.html:87
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) invalidated this account's "
@@ -4155,7 +4290,7 @@ msgstr ""
 "the new values back out. From a script, that mint is <code>POST "
 "/admin/api/v1/tokens</code>."
 
-#: packages/router/src/buncha_ai/templates/profile.html:63
+#: packages/router/src/buncha_ai/templates/profile.html:89
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) deactivated this account on "
@@ -4172,7 +4307,7 @@ msgstr ""
 "written to your servers, so the ones you had enabled route again by "
 "themselves."
 
-#: packages/router/src/buncha_ai/templates/profile.html:65
+#: packages/router/src/buncha_ai/templates/profile.html:91
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) reactivated this account on "
@@ -4185,7 +4320,7 @@ msgstr ""
 "%(changes)s. Your enabled servers and client keys work again. Servers you "
 "switched off stay off — those are yours to put back."
 
-#: packages/router/src/buncha_ai/templates/profile.html:67
+#: packages/router/src/buncha_ai/templates/profile.html:93
 #, python-format
 msgid ""
 "<strong>%(actor)s</strong> (an administrator) recorded an act on this "
@@ -4196,22 +4331,22 @@ msgstr ""
 "account, on <time class=\"ts\" datetime=\"%(at_iso)s\">%(at_local)s</time>:"
 " %(changes)s."
 
-#: packages/router/src/buncha_ai/templates/profile.html:73
+#: packages/router/src/buncha_ai/templates/profile.html:99
 msgid "Current password"
 msgstr "Current password"
 
-#: packages/router/src/buncha_ai/templates/profile.html:76
+#: packages/router/src/buncha_ai/templates/profile.html:102
 msgid "New password"
 msgstr "New password"
 
-#: packages/router/src/buncha_ai/templates/profile.html:78
-#: packages/router/src/buncha_ai/templates/profile.html:83
+#: packages/router/src/buncha_ai/templates/profile.html:104
+#: packages/router/src/buncha_ai/templates/profile.html:109
 #: packages/router/src/buncha_ai/templates/users.html:73
 #, python-format
 msgid "At least %(n)s characters"
 msgstr "At least %(n)s characters"
 
-#: packages/router/src/buncha_ai/templates/profile.html:79
+#: packages/router/src/buncha_ai/templates/profile.html:105
 #: packages/router/src/buncha_ai/templates/signup.html:43
 #: packages/router/src/buncha_ai/templates/signup.html:58
 #: packages/router/src/buncha_ai/templates/users.html:69
@@ -4220,19 +4355,19 @@ msgstr "At least %(n)s characters"
 msgid "At least %(n)s characters."
 msgstr "At least %(n)s characters."
 
-#: packages/router/src/buncha_ai/templates/profile.html:81
+#: packages/router/src/buncha_ai/templates/profile.html:107
 msgid "Confirm new password"
 msgstr "Confirm new password"
 
-#: packages/router/src/buncha_ai/templates/profile.html:84
+#: packages/router/src/buncha_ai/templates/profile.html:110
 msgid "Re-enter the new password to check for typos."
 msgstr "Re-enter the new password to check for typos."
 
-#: packages/router/src/buncha_ai/templates/profile.html:91
+#: packages/router/src/buncha_ai/templates/profile.html:117
 msgid "Require all clients to log in again"
 msgstr "Require all clients to log in again"
 
-#: packages/router/src/buncha_ai/templates/profile.html:93
+#: packages/router/src/buncha_ai/templates/profile.html:119
 msgid ""
 "Also invalidates every admin API token and client key issued before this "
 "change. Scripts and inference clients stop with 401 until you mint new "
@@ -4246,11 +4381,11 @@ msgstr ""
 "key the router has already cached can keep working for up to 60 seconds "
 "after the change."
 
-#: packages/router/src/buncha_ai/templates/profile.html:97
+#: packages/router/src/buncha_ai/templates/profile.html:123
 msgid "Update password"
 msgstr "Update password"
 
-#: packages/router/src/buncha_ai/templates/profile.html:98
+#: packages/router/src/buncha_ai/templates/profile.html:124
 msgid ""
 "Changing the password signs this browser out as well, and refuses every "
 "browser session issued before the change — that is what makes it the step "
@@ -4262,11 +4397,11 @@ msgstr ""
 "to take when an account has been reached by somebody else. Admin API tokens"
 " and client keys keep working unless you tick the box above."
 
-#: packages/router/src/buncha_ai/templates/profile.html:103
+#: packages/router/src/buncha_ai/templates/profile.html:129
 msgid "Agent tokens"
 msgstr "Agent tokens"
 
-#: packages/router/src/buncha_ai/templates/profile.html:108
+#: packages/router/src/buncha_ai/templates/profile.html:134
 msgid ""
 "<a href=\"/tokens\">Agent tokens</a> are what a program uses to drive this "
 "router — <code>Authorization: Bearer &lt;token&gt;</code> against "
@@ -4284,16 +4419,16 @@ msgstr ""
 " once and cannot be read back; it expires when its own expiry passes, or "
 "when you revoke it."
 
-#: packages/router/src/buncha_ai/templates/profile.html:114
-#: packages/router/src/buncha_ai/templates/profile.html:138
+#: packages/router/src/buncha_ai/templates/profile.html:140
+#: packages/router/src/buncha_ai/templates/profile.html:164
 msgid "Delete my account"
 msgstr "Delete my account"
 
-#: packages/router/src/buncha_ai/templates/profile.html:125
+#: packages/router/src/buncha_ai/templates/profile.html:151
 msgid "Delete this account? It cannot be restored."
 msgstr "Delete this account? It cannot be restored."
 
-#: packages/router/src/buncha_ai/templates/profile.html:128
+#: packages/router/src/buncha_ai/templates/profile.html:154
 msgid ""
 "A <strong>deactivated</strong> account can do this too, and this is how it "
 "removes its own records: a suspension stops its fleet and leaves its rows "
@@ -4303,7 +4438,7 @@ msgstr ""
 "removes its own records: a suspension stops its fleet and leaves its rows "
 "in place, and only an administrator can lift it."
 
-#: packages/router/src/buncha_ai/templates/profile.html:131
+#: packages/router/src/buncha_ai/templates/profile.html:157
 msgid ""
 "Your password (required, to confirm this is you and not a borrowed "
 "credential)"
@@ -4311,11 +4446,11 @@ msgstr ""
 "Your password (required, to confirm this is you and not a borrowed "
 "credential)"
 
-#: packages/router/src/buncha_ai/templates/profile.html:136
+#: packages/router/src/buncha_ai/templates/profile.html:162
 msgid "I understand this cannot be undone"
 msgstr "I understand this cannot be undone"
 
-#: packages/router/src/buncha_ai/templates/profile.html:139
+#: packages/router/src/buncha_ai/templates/profile.html:165
 msgid ""
 "Your browsers are signed out by this request, and every credential of this "
 "account stops authenticating: admin API tokens, client keys, and your "

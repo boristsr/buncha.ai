@@ -314,6 +314,7 @@ row that shows why a slash there has to mean a slash.
 | `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
 | `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |
 | `Completion tokens` | 输出 Tokens | | [bailian-stream] writes 输出 Tokens |
+| `Tokens out` | 输出 Tokens | | the leaderboard's metric label; same unit sense as `Completion tokens`, so the same ruling applies |
 | `Time to first token` | 首个 Token 时间 | | [vllm-perf] glosses TTFT as 首 token 生成的时间 |
 | `Every windowed column below covers the last <strong>%(hours)s h</strong>.` | 下方所有窗口列的数据范围均为最近 <strong>%(hours)s h</strong>。 | | pilot-accepted shape; the `<strong>` span is markup, so it survives byte for byte |
 | `No servers yet.` | 这里还没有服务器。 | | pilot-accepted shape |
@@ -329,6 +330,7 @@ row that shows why a slash there has to mean a slash.
 | `Params` | 参数 | | universal |
 | `Users` | 用户 | | universal |
 | `Digest` | 摘要 | | the email digest |
+| `Leaderboard` | 排行榜 | | the nav item for the leaderboard page; a ranking of accounts, servers, keys and models by usage |
 | `Virtual` | 虚拟档案 | `virtual profile` | the nav item for the virtual-profiles page; the ruled coinage, not shortened to something that collides with 设置 |
 | `Home` | 首页 | | the landing link in the collapsed menu; 概览 names the page itself, 首页 the way back to it |
 | `Language` | 语言 | | the top bar's language control |

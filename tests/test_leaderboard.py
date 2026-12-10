@@ -1,0 +1,465 @@
+"""The leaderboard: four boards ranked on one selectable metric, and the per-account opt-out that
+hides a user row, its servers and its keys from all of them together.
+
+Two things these tests are about, and one they are not about. They are about (a) the opt-out
+reaching every board through the account that owns the row being ranked, and (b) the metric actually
+changing the ranking rather than only the column that is highlighted. They are not about the
+aggregation arithmetic — that is `test_analytics_usage.py`'s subject, and the leaderboard reads the
+same `RequestLog` columns those tests pin down.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from datetime import timedelta
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from buncha_ai import models
+from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import (
+    ClientKey,
+    ConnectMode,
+    RequestLog,
+    Server,
+    User,
+    utcnow,
+)
+from buncha_ai.monitor import analytics
+from buncha_ai.security import hash_password
+
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
+
+
+def _seed() -> dict:
+    """Three accounts, one server each, and traffic sized so the metrics disagree on the order.
+
+    The counts are chosen so that no two metrics agree on the ranking: `total_tokens` and
+    `requests` both put **alice** first, `tokens_out` puts **carol** first. That is the whole point
+    of the fixture — a test that only checked "the board has rows" would pass on a page whose metric
+    select did nothing, and a test that only checked the default metric would pass on a page that
+    ranked one way forever.
+
+    alice: 9 req, 300 in / 10 out each -> 2700 prompt, 90 out  = 2790 total, 90 out  (leads total_tokens, requests)
+    carol: 3 req, 100 in / 300 out each -> 300 prompt, 900 out = 1200 total, 900 out (leads tokens_out)
+    bob:   2 req, 100 in / 250 out each -> 200 prompt, 500 out = 700 total, 500 out  (never leads)
+    """
+    tag = uuid.uuid4().hex[:10]
+    names = {n: f"{n}-{tag}" for n in ("alice", "bob", "carol")}
+    info: dict = {"names": names, "model": f"lb-{tag}"}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                admin = User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS),
+                             is_admin=True)
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+
+            users: dict[str, User] = {}
+            for short, username in names.items():
+                u = User(username=username, password_hash=hash_password("passw0rd123"),
+                         is_admin=False)
+                session.add(u)
+                users[short] = u
+            await session.commit()
+            for u in users.values():
+                await session.refresh(u)
+
+            servers: dict[str, Server] = {}
+            keys: dict[str, ClientKey] = {}
+            for short, u in users.items():
+                srv = Server(owner_id=u.id, name=f"srv-{short}-{tag}",
+                             connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:1")
+                session.add(srv)
+                servers[short] = srv
+                k = ClientKey(user_id=u.id, name=f"key-{short}-{tag}",
+                              key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-lb")
+                session.add(k)
+                keys[short] = k
+            await session.commit()
+            for s in servers.values():
+                await session.refresh(s)
+            for k in keys.values():
+                await session.refresh(k)
+
+            def log(user_short: str, status: int, ptok: int, ctok: int) -> RequestLog:
+                u, srv, k = users[user_short], servers[user_short], keys[user_short]
+                return RequestLog(
+                    ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+                    user_id=u.id, key_id=k.id, server_id=srv.id, status=status,
+                    latency_ms=100, prompt_tokens=ptok, completion_tokens=ctok,
+                )
+
+            session.add_all([
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("alice", 200, 300, 10),
+                log("carol", 200, 100, 300),
+                log("carol", 200, 100, 300),
+                log("carol", 200, 100, 300),
+                log("bob", 200, 100, 250),
+                log("bob", 200, 100, 250),
+            ])
+            await session.commit()
+            info.update(
+                ids={short: users[short].id for short in users},
+                server_ids={short: servers[short].id for short in servers},
+                key_ids={short: keys[short].id for short in keys},
+            )
+
+    asyncio.run(_go())
+    return info
+
+
+def _run(coro_fn):
+    async def _go():
+        factory = get_session_factory()
+        async with factory() as session:
+            return await coro_fn(session)
+
+    return asyncio.run(_go())
+
+
+def _set_opt_out(user_id: int, hidden: bool) -> None:
+    async def _go(session) -> None:
+        u = await session.get(User, user_id)
+        assert u is not None
+        u.hide_from_leaderboard = hidden
+        session.add(u)
+        await session.commit()
+
+    _run(_go)
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login", data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _login_as(client: TestClient, username: str) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login", data={"username": username, "password": "passw0rd123", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _since():
+    return utcnow() - timedelta(hours=1)
+
+
+# --------------------------------------------------------------------------- metric selectivity
+def test_users_board_ranks_on_the_metric_it_was_asked_for():
+    """The metric changes the order, not only the highlighted column.
+
+    `total_tokens` and `requests` put alice first (9 requests, 2790 tokens); `tokens_out` puts carol
+    first (900 output tokens against alice's 90). A page whose metric select was decorative would
+    rank alice first on all three.
+    """
+    info = _seed()
+    since = _since()
+    total = _run(lambda s: analytics.leaderboard_users(s, since=since, metric="total_tokens",
+                                                       limit=10, model=info["model"]))
+    out = _run(lambda s: analytics.leaderboard_users(s, since=since, metric="tokens_out", limit=10,
+                                                    model=info["model"]))
+    requests = _run(lambda s: analytics.leaderboard_users(s, since=since, metric="requests",
+                                                          limit=10, model=info["model"]))
+
+    assert total[0]["label"] == info["names"]["alice"], total
+    assert total[0]["total_tokens"] == 2790 and total[0]["count"] == 9, total[0]
+    assert out[0]["label"] == info["names"]["carol"], out
+    assert out[0]["completion_tokens"] == 900, out[0]
+    assert requests[0]["label"] == info["names"]["alice"], requests
+    # The three orderings are not the same list, which is what makes the select worth having.
+    assert [r["label"] for r in total] != [r["label"] for r in out], (total, out)
+    # And the leader really does change: alice tops two of the three, carol the third.
+    assert total[0]["label"] == requests[0]["label"] != out[0]["label"], (total, requests, out)
+
+
+def test_unknown_metric_falls_back_rather_than_raising():
+    """A stale link shows a board, not a 400 — and says which metric it fell back to.
+
+    #229's rule is that a filter states what it fell back to instead of quietly answering a
+    different question; `parse_leaderboard_metric` is the half that decides the fallback, and the
+    page renders the note from the value it was given.
+    """
+    assert analytics.parse_leaderboard_metric(None) == analytics.DEFAULT_LEADERBOARD_METRIC
+    assert analytics.parse_leaderboard_metric("") == analytics.DEFAULT_LEADERBOARD_METRIC
+    assert analytics.parse_leaderboard_metric("nonsense") == analytics.DEFAULT_LEADERBOARD_METRIC
+    assert analytics.parse_leaderboard_metric("tokens_out") == "tokens_out"
+    assert analytics.parse_leaderboard_metric("total_tokens") == "total_tokens"
+    assert analytics.parse_leaderboard_metric("requests") == "requests"
+
+
+# --------------------------------------------------------------------------- the four boards
+def test_every_board_ranks_its_own_thing():
+    """One reader per board, each naming the thing the board is about."""
+    info = _seed()
+    since = _since()
+    users = _run(lambda s: analytics.leaderboard_users(s, since=since, limit=10, model=info["model"]))
+    servers = _run(lambda s: analytics.leaderboard_servers(s, since=since, limit=10, model=info["model"]))
+    keys = _run(lambda s: analytics.leaderboard_keys(s, since=since, limit=10, model=info["model"]))
+    models_board = _run(lambda s: analytics.leaderboard_models(s, since=since, limit=10, model=info["model"]))
+
+    assert {r["label"] for r in users} == set(info["names"].values())
+    assert {r["label"] for r in servers} == {
+        f"srv-{short}-{info['model'].split('-')[-1]}" for short in ("alice", "bob", "carol")
+    }
+    assert {r["label"] for r in keys} == {
+        f"key-{short}-{info['model'].split('-')[-1]}" for short in ("alice", "bob", "carol")
+    }
+    assert {r["label"] for r in models_board} == {info["model"]}
+    # Every row carries the same shape, so a template reads one set of keys off all four.
+    for row in users + servers + keys + models_board:
+        assert set(row) == {"label", "label_id", "count", "prompt_tokens",
+                            "completion_tokens", "total_tokens"}, row
+
+
+def test_servers_board_excludes_refusals_and_keys_board_excludes_keyless_rows():
+    """#133's rule on the server board, and the key board's own boundary.
+
+    A null-server row is an out-of-queue refusal, not a machine's load, so it never enters the
+    server board. A null-key row has no credential, so it is not on the key board at all rather
+    than on it as an anonymous row — the board ranks credentials.
+    """
+    info = _seed()
+    since = _since()
+
+    async def _add_unattributed(session) -> None:
+        # One refusal (no server) and one keyless request, both on the model the board reads.
+        session.add(RequestLog(
+            ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+            user_id=info["ids"]["alice"], status=503, latency_ms=0,
+            prompt_tokens=999, completion_tokens=999,
+        ))
+        await session.commit()
+
+    _run(_add_unattributed)
+    servers = _run(lambda s: analytics.leaderboard_servers(s, since=since, limit=100, model=info["model"]))
+    keys = _run(lambda s: analytics.leaderboard_keys(s, since=since, limit=100, model=info["model"]))
+
+    # The refusal's 999/999 tokens are in nobody's server row.
+    assert all(r["total_tokens"] != 1998 for r in servers), servers
+    # 14 attributed requests (9 alice + 3 carol + 2 bob); the refusal has no server so it is out.
+    assert sum(r["count"] for r in servers) == 14, servers
+    # The keyless row is on no key's row either: the 14 attributed requests are all there is.
+    assert sum(r["count"] for r in keys) == 14, keys
+
+
+# --------------------------------------------------------------------------- the opt-out
+def test_opt_out_hides_the_user_row_from_the_users_board():
+    info = _seed()
+    since = _since()
+    _set_opt_out(info["ids"]["alice"], True)
+    rows = _run(lambda s: analytics.leaderboard_users(s, since=since, limit=10, model=info["model"]))
+    assert info["names"]["alice"] not in {r["label"] for r in rows}, rows
+    assert info["names"]["bob"] in {r["label"] for r in rows}, rows
+
+
+def test_opt_out_hides_their_servers_from_the_servers_board():
+    """The server board reads the opt-out through the *owner*, not through the request.
+
+    A server that served traffic for other accounts is still out: the flag says the account is off
+    the boards, and a board that ranked its machine under a different label would answer a question
+    nobody asked.
+    """
+    info = _seed()
+    since = _since()
+    _set_opt_out(info["ids"]["bob"], True)
+    rows = _run(lambda s: analytics.leaderboard_servers(s, since=since, limit=10, model=info["model"]))
+    assert f"srv-bob-{info['model'].split('-')[-1]}" not in {r["label"] for r in rows}, rows
+    assert len(rows) == 2, rows
+
+
+def test_opt_out_hides_their_keys_from_the_keys_board():
+    info = _seed()
+    since = _since()
+    _set_opt_out(info["ids"]["carol"], True)
+    rows = _run(lambda s: analytics.leaderboard_keys(s, since=since, limit=10, model=info["model"]))
+    assert f"key-carol-{info['model'].split('-')[-1]}" not in {r["label"] for r in rows}, rows
+    assert len(rows) == 2, rows
+
+
+def test_opt_out_takes_their_requests_out_of_the_model_board():
+    """The model board has no owner of its own, so the opt-out is applied to the rows.
+
+    A model is shared fleet-wide, but the accounts that drove it have opted out and their requests
+    are part of the figure — so their rows stop counting toward the model's total. That is the only
+    reading under which "this model is the most used" stays true after the flag is set.
+    """
+    info = _seed()
+    since = _since()
+    before = _run(lambda s: analytics.leaderboard_models(s, since=since, limit=10, model=info["model"]))
+    assert before[0]["count"] == 14 and before[0]["total_tokens"] == 4690, before
+
+    _set_opt_out(info["ids"]["alice"], True)
+    after = _run(lambda s: analytics.leaderboard_models(s, since=since, limit=10, model=info["model"]))
+    assert after[0]["count"] == 5, after
+    assert after[0]["total_tokens"] == 4690 - 2790, after
+
+
+def test_opt_out_is_whole_account_not_per_board():
+    """One flag, one meaning: all four boards lose the account at once.
+
+    This is the test that would fail if a future change wired the opt-out into one board only — the
+    shape of bug the requirement was written to prevent, because a server board still naming an
+    opted-out owner's machine answers the question the flag was asked to avoid.
+    """
+    info = _seed()
+    since = _since()
+    _set_opt_out(info["ids"]["alice"], True)
+    tag = info["model"].split("-")[-1]
+    assert info["names"]["alice"] not in {
+        r["label"] for r in _run(lambda s: analytics.leaderboard_users(s, since=since, limit=100, model=info["model"]))}
+    assert f"srv-alice-{tag}" not in {
+        r["label"] for r in _run(lambda s: analytics.leaderboard_servers(s, since=since, limit=100, model=info["model"]))}
+    assert f"key-alice-{tag}" not in {
+        r["label"] for r in _run(lambda s: analytics.leaderboard_keys(s, since=since, limit=100, model=info["model"]))}
+    # And the model board loses their *traffic*, not a row: the model is still there, smaller.
+    models_board = _run(lambda s: analytics.leaderboard_models(s, since=since, limit=100, model=info["model"]))
+    assert models_board[0]["count"] == 5, models_board
+
+
+def test_opting_back_in_returns_the_account_to_every_board():
+    """The recovery is the same switch, and it is complete: no board keeps a stale exclusion."""
+    info = _seed()
+    since = _since()
+    _set_opt_out(info["ids"]["alice"], True)
+    assert info["names"]["alice"] not in {
+        r["label"] for r in _run(lambda s: analytics.leaderboard_users(s, since=since, limit=100, model=info["model"]))
+    }
+    _set_opt_out(info["ids"]["alice"], False)
+    rows = _run(lambda s: analytics.leaderboard_users(s, since=since, limit=100, model=info["model"]))
+    assert info["names"]["alice"] in {r["label"] for r in rows}, rows
+
+
+def test_visible_by_default():
+    """An opt-in board would ship empty and read as broken, so the column defaults to visible."""
+    assert models.User.model_fields["hide_from_leaderboard"].default is False
+
+
+# --------------------------------------------------------------------------- the page
+def test_page_renders_the_board_and_the_metric_links():
+    info = _seed()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.get("/leaderboard")
+        assert r.status_code == 200, r.text
+        body = r.text
+        assert info["names"]["alice"] in body
+        # Every board and every metric is offered as a link, so a bookmarked board is the board it
+        # was clicked to.
+        for board in ("users", "servers", "keys", "models"):
+            assert f"board={board}" in body, board
+        for metric in ("total_tokens", "tokens_out", "requests"):
+            assert f"metric={metric}" in body, metric
+
+
+def test_page_ranks_on_the_metric_in_the_query():
+    info = _seed()
+    with TestClient(app) as client:
+        _login(client)
+        default = client.get("/leaderboard")
+        assert default.status_code == 200
+        assert info["names"]["alice"] in default.text
+        out = client.get("/leaderboard?metric=tokens_out")
+        assert out.status_code == 200
+        assert info["names"]["carol"] in out.text
+        # The two orderings differ on the page, not only in the query layer.
+        assert default.text.index(info["names"]["alice"]) < default.text.index(
+            info["names"]["carol"]), "total_tokens must rank alice above carol"
+        assert out.text.index(info["names"]["carol"]) < out.text.index(
+            info["names"]["alice"]), "tokens_out must rank carol above alice"
+
+
+def test_page_says_when_it_fell_back_off_an_unknown_metric():
+    with TestClient(app) as client:
+        _login(client)
+        r = client.get("/leaderboard?metric=nonsense")
+        assert r.status_code == 200
+        assert "nonsense" in r.text, "a rejected metric is named rather than silently replaced"
+
+
+def test_page_tells_an_opted_out_account_it_is_off_the_board():
+    info = _seed()
+    _set_opt_out(info["ids"]["alice"], True)
+    with TestClient(app) as client:
+        _login_as(client, info["names"]["alice"])
+        r = client.get("/leaderboard")
+        assert r.status_code == 200
+        # Alice's username appears in the nav bar (she is signed in), but not as a ranked row.
+        # Check the table body specifically, not the whole page.
+        body = r.text.split("<tbody>")[1].split("</tbody>")[0] if "<tbody>" in r.text else ""
+        assert info["names"]["alice"] not in body, "alice must not appear as a ranked row"
+        assert "opted out" in r.text, "the account reads its own absence rather than guessing"
+
+
+def test_profile_card_toggles_the_opt_out():
+    info = _seed()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.get("/profile")
+        assert r.status_code == 200
+        assert "Hide me from the leaderboard" in r.text
+        token = client.cookies.get("lr_csrf")
+        post = client.post(
+            "/profile/leaderboard",
+            data={"csrf_token": token, "hide": "1"},
+            follow_redirects=False,
+        )
+        assert post.status_code == 303, post.text
+        u = _run(lambda s: s.get(User, info["ids"]["alice"]))
+        assert u.hide_from_leaderboard is False  # alice was never touched by this post
+
+        # Now tick it for the signed-in admin and read it back off the row.
+        admin = _run(lambda s: s.exec(select(User).where(User.username == ADMIN_USER))).first()
+        post = client.post(
+            "/profile/leaderboard",
+            data={"csrf_token": client.cookies.get("lr_csrf"), "hide": "1"},
+            follow_redirects=False,
+        )
+        assert post.status_code == 303
+        admin = _run(lambda s: s.get(User, admin.id))
+        assert admin.hide_from_leaderboard is True
+
+        # And untick it: an unticked checkbox posts nothing, so the field must mean "visible".
+        post = client.post(
+            "/profile/leaderboard",
+            data={"csrf_token": client.cookies.get("lr_csrf")},
+            follow_redirects=False,
+        )
+        assert post.status_code == 303
+        admin = _run(lambda s: s.get(User, admin.id))
+        assert admin.hide_from_leaderboard is False
+
+
+def test_anonymous_visitor_is_sent_to_login():
+    with TestClient(app) as client:
+        r = client.get("/leaderboard", follow_redirects=False)
+        assert r.status_code == 303
+        assert r.headers["location"] == "/login"

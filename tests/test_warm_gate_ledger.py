@@ -234,7 +234,7 @@ HOLDER_RELATION_REVISION_FILE = "d3a8c6f2b9e4_residency_holder_relation_columns.
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last.
-HEAD_REVISION = HOLDER_RELATION_REVISION
+HEAD_REVISION = "b7d4e2a9c158"
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:

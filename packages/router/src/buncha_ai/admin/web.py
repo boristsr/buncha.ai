@@ -1655,6 +1655,104 @@ async def analytics_page(
     )
 
 
+# --------------------------------------------------------------------------- leaderboard
+@router.get("/leaderboard")
+async def leaderboard_page(
+    request: Request,
+    window: int = 24 * 7,
+    metric: str = "",
+    board: str = "users",
+    model: str = "",
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Who used the most of the fleet, ranked on one selectable metric.
+
+    The page is admin-wide by construction: a board that showed only the viewer's own corner would
+    not rank anything, and the figures it prints are counts and token totals — the same numbers the
+    Analytics page already prints for an admin, on a page that exists to answer "who", not "how".
+    A non-admin sees the same board, because withholding the ranking from them would mean telling
+    them which accounts are above and below their own, and the board answers the question either way.
+
+    Two things are deliberately *not* parameterised here. The opt-out is not a query parameter: an
+    account's visibility is a fact about the account, read from its row, and a board that let a
+    caller ask for opted-out rows would be a board with no privacy rule in it. And the metric is
+    clamped to `analytics.LEADERBOARD_METRICS` rather than passed through to SQL — an unknown value
+    falls back to the default and the page says so, because a stale link should show a board rather
+    than a 400.
+
+    The window is the same rolling-window / fixed-period pair the Analytics page uses (#351), so a
+    figure on this page and a figure on that page over the same range agree rather than each
+    carrying its own idea of "the last week".
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    window = max(1, min(window, analytics.MAX_PERIOD_HOURS))
+    start, until, note = _period(request)
+    since = start or utcnow() - timedelta(hours=window)
+    metric = analytics.parse_leaderboard_metric(metric)
+    # The four boards are named here rather than derived from the query functions, so the links on
+    # the page and the reads behind them cannot drift: an unknown `board` falls back to the first.
+    boards: dict[str, tuple[str, Any]] = {
+        "users": ("users", analytics.leaderboard_users),
+        "servers": ("servers", analytics.leaderboard_servers),
+        "keys": ("keys", analytics.leaderboard_keys),
+        "models": ("models", analytics.leaderboard_models),
+    }
+    if board not in boards:
+        board = "users"
+    board_label, reader = boards[board]
+    # `?model=` narrows every board to one model's traffic, the same narrow question the model board
+    # answers for the whole fleet. Blank means fleet-wide, which is what the page opens on.
+    narrowed = model.strip() or None
+    rows = await reader(db, since=since, until=until, metric=metric, limit=50, model=narrowed)
+    # Which metric the reader asked for, and whether the page had to fall back. `metric_asked` is
+    # the raw value so the note can name what was rejected rather than only that something was.
+    metric_asked = (request.query_params.get("metric") or "").strip()
+    return render(
+        request, "leaderboard.html", user=user, window=window, metric=metric,
+        metric_asked=metric_asked, metric_fell_back=bool(metric_asked) and metric_asked != metric,
+        board=board_label,
+        metrics=list(analytics.LEADERBOARD_METRICS),
+        rows=rows, period=_period_label(since, until), note=note,
+        period_scope=_period_scope(since, until, window),
+        view_query=_bounds_query(since, until, window),
+        narrowed_model=narrowed,
+        opt_out=user.hide_from_leaderboard,
+        profile_url="/profile#leaderboard",
+    )
+
+
+@router.post("/profile/leaderboard")
+async def profile_leaderboard(
+    request: Request,
+    hide: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Set or clear this account's leaderboard opt-out.
+
+    A checkbox posts nothing when unticked, so the form's value is read as "ticked or not" rather
+    than as a boolean the browser happens to send: an unticked box has to mean *visible*, not
+    "field missing, leave it alone", or the account could never turn the flag back off.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    user.hide_from_leaderboard = hide.strip().lower() in ("1", "true", "on", "yes")
+    db.add(user)
+    await db.commit()
+    if user.hide_from_leaderboard:
+        message = (
+            "You are off the leaderboard: your user row, your servers and your keys are hidden from "
+            "every board."
+        )
+    else:
+        message = "You are back on the leaderboard."
+    return await _redirect(request, "/profile#leaderboard", category="success", message=message)
+
+
 # --------------------------------------------------------------------------- request log (§11)
 @router.get("/requests")
 async def requests_page(

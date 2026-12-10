@@ -37,6 +37,32 @@
     <p class="hint">{% trans trimmed %}Numbers and times keep their current formatting: this changes the
       words, not the number separators or the local-time rewriting.{% endtrans %}</p>
   </form>
+  <h2 id="leaderboard">{% trans %}Leaderboard{% endtrans %}</h2>
+  {# The opt-out lives on Profile rather than on the board it hides an account from, for the same
+     reason the password and the language do: a control that changes how this account is *shown* is
+     account hygiene, and an account looking for it is looking at its own settings. The board itself
+     states the consequence in one line and links here, so the two pages agree about what the flag
+     does without either of them having to be read to find out.
+
+     The consequence is written out before the button rather than only in a confirmation, because an
+     account that ticks this and then finds its name gone from four boards should have been able to
+     predict that from the page — and because turning it back on is the recovery, which the card
+     states too rather than leaving the account to discover it. #}
+  <form method="post" action="/profile/leaderboard" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="checkbox">
+      <input type="checkbox" name="hide" value="1" {% if user.hide_from_leaderboard %}checked{% endif %}>
+      {% trans %}Hide me from the leaderboard{% endtrans %}
+    </label>
+    <small class="hint">{% trans trimmed %}Opting out hides this account's user row, its servers and
+      its keys from every board on the <a href="/leaderboard">Leaderboard</a> page — the account, the
+      machines it owns and the credentials it issued, together. Your own usage figures are unaffected:
+      they stay on the Analytics page and in the API, scoped to you as they are now.{% endtrans %}</small>
+    <small class="hint">{% trans trimmed %}Turning this off puts the account back on the boards.
+      History is not deleted by either choice — the boards read the same request log every other
+      page does, and this flag decides only whether a row is ranked.{% endtrans %}</small>
+    <button type="submit">{% trans %}Save leaderboard choice{% endtrans %}</button>
+  </form>
   <h2>{% trans %}Change password{% endtrans %}</h2>
   {% if revoked %}
     {# #288: an administrator can stop this account's bearer credentials without its owner doing
