@@ -2141,6 +2141,33 @@ def _checked(value: str | None) -> bool:
     return (value or "").strip().lower() in {"on", "true", "1", "yes"}
 
 
+def _enum_choice(enum, value: str | None, label: str) -> tuple[Any, str | None]:
+    """The enum member a submitted form field names, or the sentence refusing the one that names none.
+
+    Returns `(member, None)`, `(None, None)` when the field said nothing (empty, so the caller applies
+    its own default or leaves the row alone), and `(None, sentence)` for a value that names none. The
+    sentence lists the accepted values off the enum itself, so it cannot go stale when a value is added.
+
+    This is the server settings form's guard (#141), shared: that handler wrapped each of its three enum
+    fields in `try/except ValueError` and flashed `Unknown share scope 'everyone'.`, while the profile
+    routes called the constructors bare — a bogus `strategy` was a 500 page, and a bogus `share_scope`
+    was *worse*, because it flashed "Profile updated." over a sharing change that had not happened (#660).
+    Sharing state is the last place a silent fallback earns keep.
+
+    Case and surrounding space are tolerated, following the ruling #659 made for `?format=`: a form field
+    is where a caller cannot see what it submitted, and `Fastest` names one thing. Refusing it would be a
+    refusal nobody can act on without reading the source.
+    """
+    text = (value or "").strip().lower()
+    if not text:
+        return None, None
+    try:
+        return enum(text), None
+    except ValueError:
+        accepted = " or ".join(repr(member.value) for member in enum)
+        return None, f"Unknown {label} {text!r}: expected {accepted}."
+
+
 async def _owned_server(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server | None:
@@ -4044,11 +4071,21 @@ async def virtual_create(
     ))).first():
         return await _redirect(request, "/virtual", category="error", message="You already have a profile with that name.")
     models = [m.strip() for m in entries.splitlines() if m.strip()]
-    scope = ShareScope(share_scope) if share_scope in ShareScope.__members__ else ShareScope.owner
+    # Both enum fields are refused here, before the row is built (#660). `VirtualStrategy(strategy)` used
+    # to sit bare in the constructor, so a value the select never offers was a 500 page, and a bogus
+    # `share_scope` fell back to `owner` behind a "created" flash — a pool the operator believed shared
+    # with everyone, and which was not.
+    strategy_choice, error = _enum_choice(VirtualStrategy, strategy, "pool strategy")
+    if error is not None:
+        return await _redirect(request, "/virtual", category="error", message=error)
+    scope, error = _enum_choice(ShareScope, share_scope, "share scope")
+    if error is not None:
+        return await _redirect(request, "/virtual", category="error", message=error)
     profile = VirtualProfile(
-        owner_id=user.id, name=name, strategy=VirtualStrategy(strategy),
+        owner_id=user.id, name=name,
+        strategy=strategy_choice or VirtualStrategy.any,
         entries_json=json.dumps([{"model": m} for m in models]),
-        share_scope=scope,
+        share_scope=scope or ShareScope.owner,
     )
     db.add(profile)
     await db.commit()
@@ -4083,10 +4120,32 @@ async def virtual_update(
     if profile is None:
         return await _redirect(request, "/virtual", category="error", message="Profile not found.")
     models = [m.strip() for m in entries.splitlines() if m.strip()]
-    profile.strategy = VirtualStrategy(strategy)
+    # Both enum fields are read before anything is mutated (#660), for the same reason #325 and #658
+    # refuse a config document whole: a request that changes the pool's strategy and then is refused over
+    # its sharing scope would leave a half-applied edit, and the flash would describe only one of them.
+    #
+    # `VirtualStrategy(strategy)` used to sit here bare, so a value the select never offers was a 500 page
+    # with no word about the field; and a bogus `share_scope` was guarded by `in ShareScope.__members__`,
+    # whose else-branch is "change nothing" — the handler then flashed **"Profile updated."** over a
+    # sharing change that had not happened (#660). A field the caller cannot see it is wrong is the last
+    # place a silent fallback earns keep, so both fields are now refused naming the value and the set.
+    #
+    # A field that only whitespaceed its way here says nothing, and leaves that column alone: `"  "` is a
+    # select that rendered nothing, not a caller that named a value the router refused to write. A field
+    # absent *entirely* is a different case and stays this route's `Form(...)` answer — create applies its
+    # default, update refuses — because trading a loud 422 for a quiet success would be the same mistake
+    # this ticket is fixing, in the other direction.
+    strategy_choice, error = _enum_choice(VirtualStrategy, strategy, "pool strategy")
+    if error is not None:
+        return await _redirect(request, "/virtual", category="error", message=error)
+    scope, error = _enum_choice(ShareScope, share_scope, "share scope")
+    if error is not None:
+        return await _redirect(request, "/virtual", category="error", message=error)
+    if strategy_choice is not None:
+        profile.strategy = strategy_choice
     profile.entries_json = json.dumps([{"model": m} for m in models])
-    if share_scope in ShareScope.__members__:
-        profile.share_scope = ShareScope(share_scope)
+    if scope is not None:
+        profile.share_scope = scope
     db.add(profile)
     await db.commit()
     await db.exec(delete(ProfileUser).where(ProfileUser.profile_id == profile.id))
