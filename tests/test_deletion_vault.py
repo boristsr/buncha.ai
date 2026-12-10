@@ -712,12 +712,21 @@ def test_the_table_is_declared_with_the_columns_the_purge_needs():
 
 
 def test_the_revision_chain_stays_linear():
-    """One head, and the tip is pinned rather than derived: a revision that forks the chain, or a head
-    left behind beside it, is what this catches.
+    """One head, no fork: a revision that branches the chain, or a head left behind beside it, is what
+    this catches.
 
-    The literal below moves with every migration — that is the point, and the reason the name does not
-    name the tip. Every revision's *place* in the order is guarded in `tests/test_warm_gate_ledger.py`.
+    `head_revision()` is the guard — it raises `SchemaSkewError` when `get_heads()` returns more than one,
+    the same condition that makes `alembic upgrade head` refuse to pick a branch.
+
+    What used to sit beside it was a second copy of the tip as a literal. The tip is pinned in
+    `tests/test_warm_gate_ledger.py`, which every commit runs; this module is `slow`, so #569 adding
+    `d3a8c6f2b9e4` left this copy stale and nothing in the inner loop saw it (#635). One fact, pinned in
+    one place. Every revision's *place* in the order is guarded there too.
     """
-    from buncha_ai.schema_gate import head_revision
+    from buncha_ai.schema_gate import SchemaSkewError, head_revision
 
-    assert head_revision() == "fb3c8d2a6e41"  # #609
+    try:
+        tip = head_revision()
+    except SchemaSkewError as exc:  # more than one head, which is the failure this file guards
+        pytest.fail(f"the revision chain has forked: {exc}")
+    assert tip, f"no revision chain visible: {tip!r}"
