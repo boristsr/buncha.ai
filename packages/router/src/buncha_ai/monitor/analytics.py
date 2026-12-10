@@ -3367,6 +3367,12 @@ async def leaderboard_users(
     through `_window`'s `user_id` arm and does not mask. The one identity rule it keeps is the
     opt-out — and it keeps it here rather than in the template, because a row the page renders is a
     row a screen reader, a copy-paste and a screenshot all keep.
+
+    Sitting outside #206's withholding is ruled behaviour, not an oversight: the maintainer decided on
+    #645 (2026-12-10) that the boards stay fleet-wide and named, with this opt-out as the consent
+    mechanism and visibility as the default. `docs/security.md` §4 carries the scope and its limits —
+    every other rule #206 set is still enforced here and elsewhere. The open half is that the board
+    never says opted-out rows are missing from what it presents as the fleet, which #651 tracks.
     """
     hidden = await _leaderboard_hidden_user_ids(db)
     conds = _leaderboard_conds([], since, until, hidden, owner_column=RequestLog.user_id, model=model)

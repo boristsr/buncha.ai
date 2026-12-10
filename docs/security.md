@@ -562,6 +562,20 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   load — but those rows read **another user** / **another user's key** with no `user_id`/`key_id`,
   and the aggregate tables report only how many distinct accounts or keys they cover. `client_ip`
   is deliberately kept: it identifies a network source to diagnose, not an account (#25).
+* **The Leaderboard is the one page carved out of that withholding** (#645, ruled 2026-12-10).
+  `GET /leaderboard` ranks the fleet **by name** for every signed-in account: usernames on the users
+  board, other accounts' server labels and key labels on the servers and keys boards — the very
+  identities this issue closes everywhere else. The maintainer ruled the ranking is worth the
+  exposure on the reading that a fleet here is colleagues on one deployment rather than tenants who
+  do not trust each other, and recorded it on #645 rather than letting it be inferred from the code.
+  Consent is **opt-out, not opt-in**: an account is listed until it checks *Hide me from the
+  leaderboard* on its Profile page, which removes its user row, the servers it owns and the keys it
+  issued from all four boards together, across every window — the boards read the request log live
+  and keep no snapshot, so opting out also unwrites you from historical windows. Nothing else this
+  issue decided moves for it: `sees_server_detail()` still gates per-server detail, foreign request
+  rows still read **another user** / **another user's key**, and withheld fields still come back
+  `null`, never `0`. What the page does not yet do is say that opted-out rows are missing from what
+  it presents as the fleet — an accuracy question, not a privacy one, and open on #651.
 
 ### What suspending an account stops, and what it does not (#292)
 
