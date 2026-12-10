@@ -2594,6 +2594,23 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
   One runtime setting *is* a secret (#325): `notify_gotify_token` is **dropped** from the export rather
   than masked with the page's sentinel, because a masked value in a document reads as a value to the
   importer. A backup therefore never contains the app token, and re-importing a backup cannot set it.
+  - **`format` is a checked parameter** (#659), on all four config routes: `json` (default) and `yaml`,
+    case and surrounding space ignored, with `yml` accepted as the spelling those files already have on
+    disk. Anything else is `422` naming the value and the accepted set — the rule #463 set for
+    `window=`, which this was the last config parameter to miss. It used to be free text compared with
+    `== "yaml"`, and the two consequences were not cosmetic: `?format=YAML` answered **200 with JSON**
+    (only `Content-Type` told, so a file saved from it was JSON in a `.yaml` name), and the same
+    spelling on the import door parsed a valid YAML document as JSON and refused it as
+    `Invalid YAML config: Expecting value: line 1 column 1` — naming the caller's YAML as the thing
+    that broke, when the router had never parsed YAML and the document was fine. An empty `format=` is
+    the parameter being unspecified and takes the default, as before.
+  - **the parameter is validated before the body is read**, which is what keeps that second failure
+    unreproducible rather than merely unlikely: the format chooses the parser, so an unrecognised one
+    has to be refused before anything is parsed. A body that genuinely does not parse is still refused
+    for its own sake, and the sentence now names the format the router actually used — never the
+    caller's raw string, which used to be echoed back whole (a 500-character value produced 571 bytes
+    of error body; it is named up to 40 characters now). `openapi.json` carries the accepted set, so a
+    client reads the grammar instead of discovering it.
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
   mutable fields; **never deletes**. These behaviours an agent has to know before it trusts an import:
   - **a document whose `settings` name `notify_gotify_token` is refused whole** (#325): `422` naming the

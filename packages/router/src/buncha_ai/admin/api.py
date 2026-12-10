@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import Any
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -59,6 +59,7 @@ from .config_io import (
     apply_scoped_config,
     build_config,
     entry_value_refusal,
+    parse_config_format,
     section_shape_refusal,
 )
 
@@ -556,7 +557,12 @@ async def pin_table_clear(admin: User = Depends(require_admin)) -> PinsCleared:
 # --------------------------------------------------------------------------- config import/export (§10.2)
 @router.get("/config")
 async def export_config(
-    format: str = "json",
+    format: str = Query(
+        default="json",
+        description="`json` (default) or `yaml`. `yml` is accepted as a spelling of `yaml`; "
+        "any other value is refused rather than answered as JSON (#659).",
+        json_schema_extra={"enum": ["json", "yaml", "yml"]},
+    ),
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -575,7 +581,8 @@ async def export_config(
     import, and an imported profile belongs to the account that runs the import (§6).
     """
     cfg = await build_config(db)
-    if format == "yaml":
+    fmt = _config_format(format)
+    if fmt == "yaml":
         return Response(content=yaml.safe_dump(cfg, sort_keys=False), media_type="application/x-yaml")
     return cfg
 
@@ -583,7 +590,12 @@ async def export_config(
 @router.post("/config")
 async def import_config(
     request: Request,
-    format: str = "json",
+    format: str = Query(
+        default="json",
+        description="`json` (default) or `yaml`, choosing the parser the body gets. `yml` is accepted "
+        "as a spelling of `yaml`; any other value is refused before the body is read (#659).",
+        json_schema_extra={"enum": ["json", "yaml", "yml"]},
+    ),
     acknowledge_posture: bool = False,
     restore: bool = False,
     admin: User = Depends(require_admin),
@@ -673,6 +685,20 @@ async def import_config(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _config_format(value: str) -> str:
+    """The canonical `?format=` name, or a 422 naming the value the caller actually sent (#659).
+
+    The refusal wording follows #463's rule for a value outside a small accepted table — name the
+    value, name the set — rather than FastAPI's pattern rejection, which answers with its
+    validation-error array. The value is quoted with `!r` and is never echoed into a later message:
+    this function is where the unvalidated string stops being a string and becomes one of two words.
+    """
+    try:
+        return parse_config_format(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 async def _read_config_document(request: Request, format: str) -> dict[str, Any]:
     """Parse a posted config document, refusing an oversized one before it is read (#258).
 
@@ -680,6 +706,10 @@ async def _read_config_document(request: Request, format: str) -> dict[str, Any]
     announced-or-actual 413 and the same 422 for a body that is not an object apply to a document an
     ordinary account posts, and a document is a document whichever route carries it.
     """
+    # The parameter is checked before the body is read, which is what keeps #659's Face 2 dead: the
+    # format decides which parser the body gets, so an unrecognised spelling has to be refused before
+    # anything is parsed rather than producing a parse error blamed on the caller's document.
+    fmt = _config_format(format)
     if announced_body_too_large(request):
         raise HTTPException(
             status_code=413,
@@ -692,9 +722,12 @@ async def _read_config_document(request: Request, format: str) -> dict[str, Any]
             detail=f"Config document exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} import limit",
         )
     try:
-        cfg = yaml.safe_load(raw) if format == "yaml" else json.loads(raw)
+        cfg = yaml.safe_load(raw) if fmt == "yaml" else json.loads(raw)
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid {format} config: {exc}") from exc
+        # Names the format the router actually used, and only that: `format` itself is unvalidated
+        # input, and interpolating it echoed the caller's own string — 500 characters of it, measured —
+        # into the error body (#659's Face 3). `fmt` is one of two words by construction.
+        raise HTTPException(status_code=422, detail=f"Invalid {fmt} config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise HTTPException(status_code=422, detail="Config document must be an object")
     # The same 422 one level down (#656): a named section that is not the shape `GET /config` writes.
@@ -720,7 +753,12 @@ async def _read_config_document(request: Request, format: str) -> dict[str, Any]
 # --------------------------------------------------------------------------- scoped config (§10.2, #336)
 @router.get("/config/account")
 async def export_account_config(
-    format: str = "json",
+    format: str = Query(
+        default="json",
+        description="`json` (default) or `yaml`. `yml` is accepted as a spelling of `yaml`; "
+        "any other value is refused rather than answered as JSON (#659).",
+        json_schema_extra={"enum": ["json", "yaml", "yml"]},
+    ),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -744,7 +782,8 @@ async def export_account_config(
     account its work and its authority, not its own records).
     """
     cfg = await build_config(db, owner_id=user.id)
-    if format == "yaml":
+    fmt = _config_format(format)
+    if fmt == "yaml":
         return Response(content=yaml.safe_dump(cfg, sort_keys=False),
                         media_type="application/x-yaml")
     return cfg
@@ -753,7 +792,12 @@ async def export_account_config(
 @router.post("/config/account")
 async def import_account_config(
     request: Request,
-    format: str = "json",
+    format: str = Query(
+        default="json",
+        description="`json` (default) or `yaml`, choosing the parser the body gets. `yml` is accepted "
+        "as a spelling of `yaml`; any other value is refused before the body is read (#659).",
+        json_schema_extra={"enum": ["json", "yaml", "yml"]},
+    ),
     acknowledge_posture: bool = False,
     restore: bool = False,
     user: User = Depends(require_active_account),

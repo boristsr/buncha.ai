@@ -322,6 +322,56 @@ def _drop_unparsable_seed_entries(cfg: dict[str, Any], log) -> None:
         cfg[section] = kept
 
 
+# The accepted spellings of `?format=` on the four config routes (#659). Until this table existed the
+# parameter was an unvalidated string compared with `== "yaml"`, so every other spelling meant JSON —
+# `format=YAML` exported JSON with a 200 and no word about it, and the same spelling on the import
+# door parsed a valid YAML document as JSON and then refused it as `Invalid YAML config: Expecting
+# value…`, blaming the caller's document for a parse the router had itself chosen.
+CONFIG_FORMATS = ("json", "yaml")
+CONFIG_FORMAT_ALIASES = {"yml": "yaml"}
+
+# How much of a rejected `?format=` value the refusal repeats back. Naming the value is the point of
+# #463's rule — `unsupported config format 'xml'` is actionable in a way that "bad format" is not — but
+# the value is caller-controlled and unbounded, and before this check existed a 500-character one came
+# back whole in the error body (#659's Face 3). Long enough to recognise a mistake, short enough that
+# an error body cannot be sized by the request.
+_FORMAT_ECHO_MAX = 40
+
+
+def _format_echo(value: Any) -> str:
+    text = str(value)
+    if len(text) > _FORMAT_ECHO_MAX:
+        return f"{text[:_FORMAT_ECHO_MAX]!r}… ({len(text)} characters)"
+    return repr(text)
+
+
+def parse_config_format(value: Any) -> str:
+    """The canonical format name a `?format=` value asks for, or a `ValueError` naming it (#659).
+
+    Same contract as `monitor.analytics.parse_window_hours`, which ruled this family (#463): raise on
+    a value that names nothing, and let each surface decide what that is — here, a 422. A silent
+    fallback is what the rule forbids, because the caller then holds a document it did not ask for and
+    nothing in the answer says so.
+
+    Case and surrounding space are tolerated, not because lenience is free, but because they are noise
+    the caller cannot see in a query string and the intent is unambiguous: `?format=YAML` means YAML.
+    `yml` joins them as the extension those files already have on disk. Anything else — `xml`, `proto`
+    — is refused naming the value and the accepted set. An empty value is the parameter being
+    unspecified rather than a wrong answer, so it takes the default, which is what it does today.
+    """
+    text = str(value or "").strip().lower()
+    if not text:
+        return CONFIG_FORMATS[0]
+    if text in CONFIG_FORMAT_ALIASES:
+        return CONFIG_FORMAT_ALIASES[text]
+    if text in CONFIG_FORMATS:
+        return text
+    raise ValueError(
+        f"unsupported config format {_format_echo(value)}: expected json or yaml"
+        f" (yml is accepted as a spelling of yaml)"
+    )
+
+
 def _load_yaml(settings) -> dict[str, Any] | None:
     path = settings.config_yaml_path
     if not path.exists():
