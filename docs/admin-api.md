@@ -188,6 +188,15 @@ Common codes: `401` (no/invalid credential), `403` (not admin / not owner), `404
 (unknown id), `409` (name already taken), `422` (validation, incl. the name-slug
 charset rule), `413` (body over this surface's bound — see below).
 
+A `422` quotes the value it rejected in `detail[].input`, and that quote is what makes the refusal
+actionable. Three values cannot be quoted as JSON — `NaN`, `Infinity`, `-Infinity` — and a caller can
+send all three without ever seeing them: Python's `json.dumps` emits `NaN` by default, and `1e999` is a
+well-formed JSON number that arrives as an overflow. Starlette will not encode them, so until #663 the
+router's own refusal died while rendering and the caller was answered `500` with no word about the field.
+It is a `422` again, with the value quoted as its **spelling** (`"NaN"`, `"Infinity"`, `"-Infinity"`) in
+an envelope otherwise identical to FastAPI's. The web forms share the handler; the `/v1` surface does not
+take this path at all, because it passes a body to the engine rather than validating it (#663).
+
 **Every admin write is bounded, and bounded before it is read** (#258, #600). The inference surface has
 §7's `max_request_body_bytes` (64 MB by default); the admin surfaces have a fixed **2 MiB** that is not a
 setting, because nothing an operator would tune lives there. The ceiling is enforced in the ASGI stack

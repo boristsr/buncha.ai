@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -10,6 +11,8 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -234,6 +237,35 @@ def security_txt_body(contact: str, now: datetime) -> str:
     return f"Contact: {contact}\nExpires: {expires.strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
 
 
+def _json_safe(value: Any) -> Any:
+    """Replace the three numbers JSON has no spelling for with the spelling the caller used.
+
+    `NaN`, `Infinity` and `-Infinity` are legal JavaScript and legal *input* JSON, and Python's own
+    `json.dumps` emits them by default — so a client that serialised an overflowed float, or a
+    JavaScript dashboard that stringified an `Infinity` from a zero-denominator rate, sends one without
+    ever seeing it. Pydantic quotes that value back in its 422, Starlette refuses to encode it, and the
+    refusal becomes a 500 (#663).
+
+    Substituting the string the caller sent — rather than dropping the value or nulling it — is what
+    keeps the refusal actionable: `detail[].input` is the field that tells a caller what it sent, and a
+    caller that does not know it sent `NaN` has nothing to fix. `json.loads` of the body recovers the
+    same string, so a client comparing against the value it built still matches.
+
+    Recurses through the whole structure because a validation error nests arbitrarily (`loc` lists,
+    `ctx` dicts), and returns anything it is not about unchanged: this is only the escape hatch for a
+    value the encoder cannot represent, not a re-encoding of the error.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     # `redoc_url=None`: ReDoc is registered below instead of by FastAPI's default, because the default
@@ -351,6 +383,29 @@ def create_app() -> FastAPI:
         if proxy_router.protocol_for_request(request) == ANTHROPIC:
             return refusal.to_anthropic_response()
         return refusal.to_response()
+
+    # #663: FastAPI's own 422 used to crash on the way out, turning a correct refusal into a 500.
+    #
+    # A body naming a value JSON has no spelling for — `NaN`, or `1e999` overflowing to `inf` — is
+    # rejected correctly by pydantic, whose error list quotes the offending value back so the caller can
+    # see what it actually sent. Starlette then encodes that response with `allow_nan=False`
+    # (`starlette/responses.py:203`, and rightly so: bare `NaN` is not valid JSON, so an encoder that
+    # emitted it would hand the caller a body its own parser rejects). The quote cannot be encoded, the
+    # render raises, and the caller that sent the bad body is told "Internal Server Error".
+    #
+    # Measured on the shipped build across the admin surface — `{"name": NaN}` on `/servers`, `/keys`,
+    # `/users` and `/virtual`, three of them fields that are not even numbers, because the quote is of
+    # the caller's JSON value rather than of the field's declared type. `/v1` is unaffected: it passes a
+    # body through to the engine instead of validating it, so the 422 that dies is never built.
+    #
+    # The envelope stays exactly FastAPI's — `{"detail": jsonable_encoder(exc.errors())}`, the shape
+    # every existing client and this repo's own tests already read — and only the value that cannot be
+    # encoded is replaced, with the spelling the caller used. Dropping `input` would delete the one part
+    # of a FastAPI refusal that is actionable: a caller that does not know it sent `NaN` cannot fix it.
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request, exc: RequestValidationError):
+        return JSONResponse(status_code=422,
+                            content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
 
     app.include_router(tunnel_endpoint.router)
     app.include_router(proxy_router.router)  # OpenAI-compatible /v1
