@@ -448,7 +448,7 @@ which order they are fixed. A verbatim record is needed before a residency chang
 ### SPEC-H1 — a hold should end when the machine stops changing hands
 
 **Rule.** [SPEC-H1](routing-principles.md).
-**Status:** implemented — built 2026-11-29, not yet deployed.
+**Status:** implemented, and read live — `router.example`'s deployed build (`dev-4c04327`, since 2026-12-09) carries it.
 **Today.** Contention is a bound. While another request is parked on the same machine-and-model pair, the
 resident's claim ends at `conv_residency_slice_floor_replies` or `conv_residency_grace_s`, whichever comes
 first (`slice_state: contention`, and a caller that never waited reads `pair-contended`), and the acting
@@ -482,8 +482,14 @@ which is where the guard's two readings are proved to survive the API.
 because the ending had no reason attached (#473 item 2). Read with SPEC-F1: the loneliest held caller
 watched 19 other turns from 14 conversations inside its own hold, which is what told the ruling that "the
 machine stops changing hands" is a property of who else is asking. The ruling's half — how much of that
-queue the residency rule was entitled to hold off — is now answered in code, and its own measurement needs
-`residency_wait_bound` / `residency_pair_waiters` on a deployed build.
+queue the residency rule was entitled to hold off — is answered in code, and the deployed build has now been
+read: 24 h to 2026-12-09 04:20 UTC on `router.example` is **2,419 holds, median 10,432 ms, none of them at the 300 s
+cap**, with `residency_wait_bound` populated on every row (grace 1,126 / window 342 / turn 494 / hold-cap 457)
+and `pair-contended` recorded on 29 arrivals that never waited because a queue was standing for their pair.
+The two shapes the cap-only view could not tell apart are both **0** in that window, which is the mechanism
+working: no cap-length wait happened, so none could be behind a queue. What that window does not settle is
+the two questions #446 still carries as rulings — whether a pair-level count of hands should cap a run at all,
+and what "the rule that ended the wait" means once two bounds are within milliseconds of each other.
 
 ### SPEC-H2 — the reason a hold was declined must describe the arrival
 
