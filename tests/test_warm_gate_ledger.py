@@ -231,10 +231,15 @@ QUEUE_FULL_HOP_REVISION_FILE = "fb3c8d2a6e41_queue_full_hop_ledger_column.py"
 # #471's ruling for the same #206 reason: this ledger is read by grantees.
 HOLDER_RELATION_REVISION = "d3a8c6f2b9e4"
 HOLDER_RELATION_REVISION_FILE = "d3a8c6f2b9e4_residency_holder_relation_columns.py"
+# #645's `user.hide_from_leaderboard`: the account's own answer to whether it is ranked. The column
+# rather than a filter in Python, because a board that dropped opted-out rows after the `LIMIT` would
+# return a short list whose head it had already decided was visible.
+LEADERBOARD_OPT_OUT_REVISION = "b7d4e2a9c158"
+LEADERBOARD_OPT_OUT_REVISION_FILE = "b7d4e2a9c158_user_leaderboard_opt_out.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last.
-HEAD_REVISION = "b7d4e2a9c158"
+HEAD_REVISION = LEADERBOARD_OPT_OUT_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -698,6 +703,74 @@ def test_a_database_written_before_the_holder_relation_columns_upgrades_to_rows_
         )).all()
         assert [tuple(int(v) for v in r) for r in rows] == [(0, 0), (0, 1), (1, 0)], (
             f"the holder relations did not round trip: {rows}")
+    engine.dispose()
+
+
+def test_the_opt_out_column_round_trips_on_a_database_that_predates_it(tmp_path):
+    """#645's column on a `user` table that has never heard of it.
+
+    The migration adds one nullable-with-a-default boolean, and the failure worth pinning is not the
+    add — it is the **default on the rows already there**. An account created before this column
+    existed has to come back as *visible*, because the alternative is that upgrading the router
+    silently opts every existing account out of a board they never asked to be on, and the reverse
+    reading would make the column's default a matter of migration order rather than of intent. The
+    downgrade has to give the column back too, or a rollback leaves a database the next upgrade
+    refuses to migrate.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "leaderboard_opt_out_migration", os.path.join(VERSIONS_DIR, LEADERBOARD_OPT_OUT_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'opt-out.db'}"))
+    legacy = Table(
+        "user", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("username", String, nullable=False),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        # Two accounts that existed before the column: one that will opt out afterwards, one that
+        # never will. Both must read as visible immediately after the upgrade.
+        conn.execute(legacy.insert().values(id=1, username="already-here"))
+        conn.execute(legacy.insert().values(id=2, username="another"))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("user")}
+        assert "hide_from_leaderboard" in columns, "the column is missing after the migration"
+        # NOT NULL with a server default, not a nullable boolean: a NULL here would be a third state
+        # the boards' `IS TRUE` filter reads as "not opted out", which happens to be right but for the
+        # wrong reason, and it would let a partial write leave an account's visibility undecided.
+        assert columns["hide_from_leaderboard"]["nullable"] is False, \
+            "the column is nullable, so an account's visibility could be undecided"
+        rows = conn.execute(sa.text(
+            "SELECT username, hide_from_leaderboard FROM user ORDER BY id"
+        )).all()
+        assert [tuple(r) for r in rows] == [("already-here", 0), ("another", 0)], (
+            f"an account that predates the column did not come back visible: {rows}")
+        # And it round trips down and back up: the rollback removes the column, the upgrade adds it
+        # again, and the accounts are still both here and still both visible.
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()
+        conn.commit()
+        assert "hide_from_leaderboard" not in {
+            c["name"] for c in inspect(conn).get_columns("user")
+        }, "the downgrade left the column behind"
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+        rows = conn.execute(sa.text(
+            "SELECT username, hide_from_leaderboard FROM user ORDER BY id"
+        )).all()
+        assert [tuple(r) for r in rows] == [("already-here", 0), ("another", 0)], (
+            f"the column did not survive a round trip: {rows}")
     engine.dispose()
 
 
