@@ -36,10 +36,19 @@ check: lint typecheck tycheck test ## Full gate: lint + mypy + ty + tests
 	@echo "✔ all checks passed"
 
 # The GitHub repository is a mirror, not a second place to work (#418): `origin` stays Gitea, and the
-# history that leaves this machine is the history reviewed here. **Branches only** — a release tag is a
-# deliberate act, because pushing a tag is what triggers an image build, and this repository carries at
-# least one stray tag (`clusterA-old`) that must not reach the mirror by accident. Cut a release with
-# `git tag vX.Y.Z && git push github vX.Y.Z` — the tag has to reach the **mirror**, because Gitea runs no
-# Actions runner, so a tag pushed only to `origin` builds nothing and says nothing about why.
+# history that leaves this machine is the history reviewed here. **Branches only** — never tags —
+# because a **release** tag is a deliberate act and this repository carries at least one stray tag
+# (`clusterA-old`) that must not reach the mirror by accident.
+#
+# Do not read that as "mirroring builds nothing". Gitea runs no Actions runner, so the mirror is the
+# only place `images.yml` can run, and #420 made it trigger on **two** things: a `v*` tag publishes a
+# release, and a push to `devnext` publishes the `dev` family (`:dev`, `dev-<sha>`, `dev-<UTC stamp>Z`)
+# for the code the deployed router is meant to be able to pull. So this target is what produces every
+# `dev-*` tag in the registry — a mirror left behind means no image exists for current code at all,
+# which is the measured failure in #653 (28 commits, 3 migrations, no build). See docs/deployment.md §5,
+# which has said "the push that builds is `git push github <branch>`" all along.
+#
+# Cut a release with `git tag vX.Y.Z && git push github vX.Y.Z` — the tag has to reach the **mirror**,
+# because a tag pushed only to `origin` builds nothing and says nothing about why.
 mirror: ## Push every branch to the GitHub mirror (#418)
 	@git push github --all --prune

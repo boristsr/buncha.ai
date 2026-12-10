@@ -46,7 +46,12 @@ The same commands are wrapped by the root **Makefile**, so a full gate is one li
 lint → mypy → ty → tests, in that order. Bare `make` prints the target list. Run it from the repo
 root. **`make check` is the gate to pass before committing** — it runs the whole suite, not the
 quick set. `make mirror` is not part of any gate: it pushes every branch to the GitHub mirror (#418),
-and it never pushes tags, because a tag is the act that builds an image.
+and it never pushes tags, because a **release** tag is a deliberate act and the repository carries stray
+tags that must not reach the mirror by accident. That is not to say mirroring builds nothing — Gitea runs
+no Actions runner, so the mirror is the only place `images.yml` can run, and #420 made it trigger on a
+`v*` tag **or** a push to `devnext`, which publishes the `dev` family the deployed router is meant to pull
+(`docs/deployment.md` §5). A mirror left behind therefore means no image exists for current code: #653
+measured 28 commits and 3 migrations with no build at all.
 
 `[tool.pytest.ini_options] pythonpath = ["."]` is load-bearing (#256): the docwriter suite imports the
 repo-root `scripts` package, and pytest's default `prepend` import mode only puts `tests/` on `sys.path`.
