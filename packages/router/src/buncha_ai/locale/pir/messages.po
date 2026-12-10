@@ -134,15 +134,15 @@ msgstr "on the clock at %(at)s"
 #, python-format
 msgid "%(count)d request"
 msgid_plural "%(count)d requests"
-msgstr[0] "%(count)d a-comin' in"
-msgstr[1] "%(count)d a-comin' in"
+msgstr[0] "%(count)d hail in"
+msgstr[1] "%(count)d hails in"
 
 #: packages/router/src/buncha_ai/admin/web.py:1231
 #, python-format
 msgid "%(count)d fault"
 msgid_plural "%(count)d faults"
-msgstr[0] "%(count)d going wrong"
-msgstr[1] "%(count)d going wrong"
+msgstr[0] "%(count)d leak in the hull"
+msgstr[1] "%(count)d leaks in the hull"
 
 #: packages/router/src/buncha_ai/admin/web.py:1235
 #, python-format
