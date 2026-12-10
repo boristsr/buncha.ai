@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -4335,9 +4336,19 @@ async def model_costs_update(
         row.cost_in_per_mtok = row.cost_cached_in_per_mtok = row.cost_out_per_mtok = None
         message = "Costs cleared."
     else:
-        row.cost_in_per_mtok = _parse_cost(cost_in)
-        row.cost_cached_in_per_mtok = _parse_cost(cost_cached)
-        row.cost_out_per_mtok = _parse_cost(cost_out)
+        # All three fields are read before any of them is written (#661), for the reason #325 gives for
+        # a config document and #660 for a profile form: a refusal that saved the prices which happened
+        # to parse reports neither what changed nor what did not, and the operator is left to diff the
+        # page against their memory of the form.
+        prices = []
+        for label, raw in (("Cost in", cost_in), ("Cost cached in", cost_cached),
+                           ("Cost out", cost_out)):
+            price, error = _price_field(raw, label)
+            if error is not None:
+                return await _redirect(request, target, category="error", message=error)
+            prices.append(price)
+        (row.cost_in_per_mtok, row.cost_cached_in_per_mtok,
+         row.cost_out_per_mtok) = prices
         message = "Cost updated."
     db.add(row)
     await db.commit()
@@ -4361,14 +4372,43 @@ def _costs_page_url(q: str, server: str, priced: str) -> str:
     return "/model-costs?" + urlencode(params)
 
 
-def _parse_cost(value: str) -> float | None:
-    value = (value or "").strip()
-    if not value:
-        return None
+def _price_field(value: str, label: str) -> tuple[float | None, str | None]:
+    """The price a Costs-page field states, or the sentence refusing the one that states none.
+
+    Returns `(price, None)`, `(None, None)` when the field said nothing — blank means unpriced, which
+    is #203's rule and stays — and `(None, sentence)` for a field that names something the router
+    cannot read a price out of. The sentence names the field as the page labels it and quotes the value
+    back, because the alternative is the operator guessing which of three boxes they mistyped.
+
+    This is `_enum_choice`'s shape (#660, same file) applied to a number. The old `_parse_cost` folded
+    three meanings into one `None`: unpriced, *and* unparseable. Its caller wrote all three columns and
+    flashed "Cost updated." whichever way the `None` arrived, so `cost_in=1,5` — what a European-locale
+    keyboard produces, and what the field's own `pattern` rejects client-side — **deleted the price that
+    was already there** under a green banner (#661).
+
+    Non-finite is refused rather than stored. `float()` accepts `inf` and `1e999`, and
+    `routing/virtual.py:32` sums the stored float straight into the cost tie-breaker, so one infinite
+    price wins every cost comparison that model appears in, permanently and silently. `nan` was worse:
+    `max(0.0, float("nan"))` is `0.0`, so a model priced at 1.5 became *free* — a billing change
+    reported as a save. The REST door has the same hole and is closed the same way, in its schema.
+
+    The negative clamp is left exactly as it was: `max(0.0, ...)` stays, refusing nothing about signs.
+    Four doors answer a negative price four different ways and that contradiction is a ruling (#662),
+    not a typo this ticket can settle by picking a side.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None, None
     try:
-        return max(0.0, float(value))
+        price = float(text)
     except ValueError:
-        return None
+        return None, (f"{label}: {text!r} is not a price. Expected a number in USD per million "
+                      f"tokens, or empty to leave the model unpriced.")
+    if not math.isfinite(price):
+        return None, (f"{label}: {text!r} is not a price. A price must be finite — an infinite one "
+                      f"beats every other model on cost forever, and a model that costs nothing is "
+                      f"priced by entering 0.")
+    return max(0.0, price), None
 
 
 # --------------------------------------------------------------------------- model params (#150)

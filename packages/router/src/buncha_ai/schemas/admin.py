@@ -1021,9 +1021,16 @@ class ModelCostOut(BaseModel):
 
 
 class ModelCostUpdate(BaseModel):
-    cost_in_per_mtok: float | None = Field(default=None, ge=0.0)
-    cost_cached_in_per_mtok: float | None = Field(default=None, ge=0.0)
-    cost_out_per_mtok: float | None = Field(default=None, ge=0.0)
+    # `ge=0.0` refuses a negative price (#229) but is satisfied by `inf`, which is a number to JSON and
+    # a catastrophe to routing: `routing/virtual.py:32` sums these columns into the cost tie-breaker, so
+    # a row priced at infinity wins every comparison its model appears in, forever. It also arrives
+    # looking like success — `1e999` was answered `200`, with a response body reading
+    # `"cost_in_per_mtok": null`, because pydantic serialises a non-finite float to `null` in JSON mode.
+    # So the row said infinity and every read of it said unset (#661). `allow_inf_nan=False` makes that
+    # value a 422 on the door instead, which is the same rule the Costs page now applies.
+    cost_in_per_mtok: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    cost_cached_in_per_mtok: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    cost_out_per_mtok: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
 
 
 # --------------------------------------------------------------------------- model params (#150)

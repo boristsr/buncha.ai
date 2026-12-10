@@ -1447,7 +1447,11 @@ answers `restore_skipped` — see §6a)
   `in − cached`). **The server's owner only** (#243): an administrator gets no pricing rights on a
   machine they do not own, so a price cannot be set — or cleared — by somebody else. Partial: an
   omitted key or a null leaves the stored value, so this route sets prices
-  and never clears one. Refusals (#229): `404` for an unknown id, `410 Gone` for a tombstoned model row
+  and never clears one. A price is a **finite** number: `NaN` and an overflow are `422`
+  (`finite_number`), because `routing/virtual.py` sums these columns into the cost tie-breaker and one
+  infinite price wins every comparison its model appears in, forever — and because a non-finite value
+  used to be accepted with a response body reading `"cost_in_per_mtok": null`, so the row said infinity
+  and every read of it said unset (#661). Refusals (#229): `404` for an unknown id, `410 Gone` for a tombstoned model row
   or a row on a deleted server — pricing one used to answer 200 and write money nothing routes to.
   Refusals (#243): `403` with the rule for an administrator pricing a foreign row (they can read it, so
   `404` would be a lie), and `404` for anyone else, which is how this API hides an object that is not
@@ -1460,7 +1464,11 @@ answers `restore_skipped` — see §6a)
   discount stated beside it (#217). `?q=` searches a model id or a server name, `?server=` narrows to one
   server, `?priced=priced|unpriced` answers which models carry a price. Editing sits behind a per-row
   *Edit prices* summary whose fields hold the stored value verbatim, so the money formatting can never
-  reprice a sub-cent price. The page is an owner page now (#243): a signed-in user sees the servers they
+  reprice a sub-cent price. A field that names no price is **refused**, naming the field and quoting the
+  value, and the stored prices are left exactly as they were: an unreadable field used to arrive as
+  `None`, the same value an empty field means, and the page approved the deletion of a price nobody had
+  asked to remove — `1,5`, a comma decimal point, was enough (#661). Emptying a field is still the only
+  way to unprice that one price, and *Clear* still clears all three (#203). The page is an owner page now (#243): a signed-in user sees the servers they
   own, an administrator sees the whole fleet read-only and gets an editor only on the servers they own —
   a foreign group is labelled read-only and posts to it are refused with the same sentence.
 
