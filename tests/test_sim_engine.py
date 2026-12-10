@@ -340,6 +340,102 @@ async def test_a_stream_holds_its_slot_until_the_stream_ends_and_then_releases_i
     assert stats["requests"] == 1
 
 
+# --------------------------------------------------------------------------- embeddings (#655)
+async def _embed(app, model: str, items, **body) -> httpx.Response:
+    """One embedding request through a fresh client. `items` is the wire's `input`, as given."""
+    async with _client(app) as c:
+        return await c.post("/v1/embeddings", json={"model": model, "input": items, **body})
+
+
+async def test_the_embedding_door_answers_one_vector_per_input_item():
+    """#655's shape contract, and the reason the door exists at all.
+
+    `client._extract_embeddings` refuses a payload with one vector per request, ragged dimensions,
+    or a count that disagrees with the `input` list — so this is what a soak of batch affinity
+    (#113's two-item input) needs the fixture to be able to answer. A 200 with anything else would
+    make the client report an engine fault that the engine never made.
+    """
+    app = _app(models={"m-embed": 0.0})
+    r = await _embed(app, "m-embed", ["alpha beta", "gamma delta epsilon"])
+    assert r.status_code == 200, r.text
+    payload = r.json()
+    assert payload["object"] == "list"
+    assert len(payload["data"]) == 2, "one request answered one vector, not one per input item"
+    dims = {len(entry["embedding"]) for entry in payload["data"]}
+    assert dims == {sim.EMBEDDING_DIM}, f"ragged dimensions {dims}"
+    assert all(
+        isinstance(x, float) and -1.0 <= x < 1.0
+        for entry in payload["data"] for x in entry["embedding"]
+    )
+    # Two words and three: the request's own token count, with nothing generated.
+    assert payload["usage"] == {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}
+    assert [e["index"] for e in payload["data"]] == [0, 1]
+
+    stats = await _stats(app)
+    assert stats["requests"] == 1, "two vectors are still one turn on this machine"
+
+
+async def test_an_embedding_and_a_chat_turn_share_one_residency_on_a_single_model_machine():
+    """The property #384's `affinity` verdict actually measures.
+
+    `_model_family` labels a turn by its request path, and the scheduler's drain-point preference
+    (#154) arms only when the head of the queue is a different family from the one the machine just
+    served. With one door there is one family and the branch cannot be entered — which is why every
+    simulated fleet so far reported `affinity: 0` while the rule was live. What this asserts is the
+    prerequisite: two families reaching **one** `resident=1` machine, whose swap cost is exactly the
+    thing the preference trades against.
+    """
+    app = _app(models={"m-chat": 200.0, "m-embed": 200.0}, resident=1)
+    t0 = time.monotonic()
+    assert (await _embed(app, "m-embed", ["warm me up"])).status_code == 200
+    cold = time.monotonic() - t0
+    assert cold >= 0.15, f"a cold embedding answered in {cold:.3f}s, under its own 200ms load-ms"
+
+    stats = await _stats(app)
+    assert stats["resident"] == ["m-embed"] and stats["loads"] == 1
+
+    # The chat family now costs the swap: same machine, one resident slot, other family.
+    t1 = time.monotonic()
+    assert (await _ask(app, "m-chat")).status_code == 200
+    switched = time.monotonic() - t1
+    assert switched >= 0.15, f"the other family skipped its load ({switched:.3f}s)"
+
+    stats = await _stats(app)
+    assert stats["resident"] == ["m-chat"] and stats["loads"] == 2 and stats["swaps"] == 1
+
+
+async def test_the_embedding_door_refuses_at_the_machines_own_cap():
+    """The same slot, so the same refusal: an embedding pick must be able to drive a full engine
+    into the router's `queue_full` shape or a soak mixing families would under-report pressure."""
+    app = _app(models={"m-embed": 0.0}, latency_ms=250.0, max_concurrent=1)
+    task = asyncio.create_task(_embed(app, "m-embed", ["hold the slot"]))
+    await asyncio.sleep(0.05)
+    refused = await _embed(app, "m-embed", ["second in line"])
+
+    assert refused.status_code == 503
+    err = refused.json()["error"]
+    assert err["type"] == "rate_limit_error" and err["code"] == "queue_full"
+    assert int(refused.headers["retry-after"]) >= 1
+    assert (await task).status_code == 200
+
+    stats = await _stats(app)
+    assert stats["refusals"] == 1 and stats["requests"] == 1 and stats["in_flight"] == 0
+
+
+async def test_the_embedding_door_refuses_the_requests_that_have_no_embedding_answer():
+    """Errors are answers too: a malformed `input` or a stream asked of a door with no SSE form has
+    to say so, or a run measures a fixture that silently swallows the client's mistake (#66)."""
+    app = _app(models={"m-chat": 0.0, "m-embed": 0.0})
+
+    assert (await _embed(app, "m-embed", [])).status_code == 400
+    assert (await _embed(app, "no-such-model", ["x"])).status_code == 404
+    streamed = await _embed(app, "m-embed", ["x"], stream=True)
+    assert streamed.status_code == 400
+    # A request refused before admission books nothing: the machine never began it.
+    stats = await _stats(app)
+    assert stats["requests"] == 0 and stats["refusals"] == 0
+
+
 # --------------------------------------------------------------------------- the wire is unchanged
 async def test_the_sim_engine_is_still_the_echo_fixture_on_the_wire():
     """Timing is what this fork adds; the response shape must stay #166's or a run silently changes

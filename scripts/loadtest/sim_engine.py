@@ -83,6 +83,25 @@ from .fake_engine import (
 # a resident conversation.
 KV_BYTES_PER_TOKEN = 512
 
+# Width of the vector `POST /v1/embeddings` answers with (#655). Fixed rather than configured on
+# purpose: nothing a run measures depends on its value, and a knob here would invite someone to tune
+# a number that only has to be stable and non-zero. What matters is that every vector this engine
+# answers has the **same** length — `client._extract_embeddings` fails a payload whose dimensions are
+# ragged, and it is right to, because that is what a broken engine looks like.
+EMBEDDING_DIM = 64
+
+
+def _vector(index: int) -> list[float]:
+    """A stable, cheap stand-in embedding: every value in [-1, 1), the same for the same index.
+
+    Deliberately not random. A fixture whose vectors changed run to run would make any future test
+    that compares two embeddings measure the fixture instead of the thing under test, and there is
+    nothing to gain from entropy here — no one scores these vectors.
+    """
+    return [
+        math.sin((index + 1) * (k + 1) * 0.37) * 0.5 for k in range(EMBEDDING_DIM)
+    ]
+
 # Ceiling on a refusal's Retry-After, mirroring the router's own patience (#362: a hint longer than
 # the queue wait timeout is an instruction to give up rather than a wait).
 DEFAULT_RETRY_AFTER_CAP_S = 60
@@ -530,6 +549,73 @@ def build_app(profile: Profile) -> FastAPI:
         return {"id": f"chatcmpl-{profile.name}", "object": "chat.completion",
                 "created": int(time.time()), "model": model, "choices": choices,
                 "usage": _usage(ptok, ctok)}
+
+    @app.post("/v1/embeddings")
+    async def embeddings(request: Request):
+        """The embedding door (#655), whose only real job is to give a fleet a **second family**.
+
+        Why a route nobody measures is worth having: `proxy._model_family` labels a turn from its
+        request path, and the scheduler's drain-point preference (#154) only arms when the head of
+        the queue is a *different* family from the one the machine just served. A fixture with only
+        chat doors therefore has one family in every fleet, at every seed, in every shape — and the
+        shadow verdict that reports that preference (`affinity`) is not measuring zero, it is
+        reporting a branch that cannot be entered. Three passes of #384's Part A produced every other
+        verdict and never this one for exactly this reason.
+
+        The cost is a prefill and nothing else. `plan` runs so residency, swapping, the load-failure
+        window and KV pressure all behave as they do for chat — a model that must be brought up to
+        embed costs the same 4 s it costs to answer, and that is the point — but there are no output
+        tokens, so `decode_ms_per_token` is deliberately not applied: an engine charged per token it
+        never generated would make embedding picks look like slow chat and corrupt the latency EWMA a
+        later run measures against. `latency_ms` still applies as the fixed cost of the turn.
+
+        One vector per input item (`input` may be a string or a list), all the same width. The
+        request's own token count comes back as `prompt_tokens` with completion tokens zero, so a
+        ledger row for an embedding attempt cannot be mistaken for a generated reply.
+        """
+        body = await _parse(request)
+        model = str(body.get("model") or "")
+        if model not in engine.models:
+            raise OpenAIError(404, f"model {model!r} is not served by this engine", "model_not_found")
+        if body.get("stream"):
+            # The load client never asks (#113's embeddings stream guard), and an engine that
+            # silently accepted it would answer 200 with no SSE form to answer in.
+            raise OpenAIError(400, "embeddings have no streamed form", "invalid_request_error")
+        raw = body.get("input")
+        items = [raw] if isinstance(raw, str) else list(raw) if isinstance(raw, list) else []
+        items = [str(i) for i in items if str(i)]
+        if not items:
+            raise OpenAIError(400, "`input` must be a non-empty string or list", "invalid_request_error")
+
+        counts = [_tokens(item) for item in items]
+        prompt_tokens = sum(counts)
+        token = engine.admit(time.monotonic())  # the same slot, so max_concurrent refuses here too
+        try:
+            cost_ms, warm = engine.plan(model, prompt_tokens, time.monotonic())
+        except LoadFailed as exc:
+            # Identical to the chat path's handling, and it has to be: #312's memory is populated
+            # from a refusal that *spent* its load window, so an embedding that refused instantly
+            # would exercise a door the router then remembers nothing about.
+            await asyncio.sleep(exc.spent_ms / 1000.0)
+            engine.release(token, time.monotonic())
+            raise OpenAIError(500, f"{profile.name} failed to load model {model!r}",
+                              "server_error") from exc
+        hold_ms = cost_ms + profile.latency_ms + (
+            random.uniform(0, profile.jitter_ms) if profile.jitter_ms else 0.0)
+        engine.price(token, hold_ms)
+        if hold_ms > 0:
+            await asyncio.sleep(hold_ms / 1000.0)
+        engine.finish(model, prompt_tokens, warm, time.monotonic())
+        engine.release(token, time.monotonic())
+        return {
+            "object": "list",
+            "data": [
+                {"object": "embedding", "index": i, "embedding": _vector(i), "dimensions": EMBEDDING_DIM}
+                for i in range(len(items))
+            ],
+            "model": model,
+            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 0, "total_tokens": prompt_tokens},
+        }
 
     @app.post("/v1/completions")
     async def completions(request: Request):
