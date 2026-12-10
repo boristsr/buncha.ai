@@ -50,6 +50,21 @@
         out.push('<rect class="graph-gap" x="' + x.toFixed(1) + '" y="' + (BASE - eh - gh).toFixed(1) +
           '" width="' + bw.toFixed(1) + '" height="' + gh.toFixed(1) + '" rx="1"/>');
       }
+      // The hover strip for this minute — identical to the server-side SVG's, so a refresh keeps
+      // the same hover target and explanation per column. The prose is written twice, as the
+      // server-side SVG writes it: `data-tip` is the shared tooltip's source (#219), `title` the
+      // same text for a browser that never runs `ui.js`. Wording is the English source text:
+      // scripts have no catalog access (the page's declared graph-labels gap covers it).
+      var tip = [];
+      if (b.minute) tip.push("at " + b.minute);
+      tip.push(b.count + (b.count === 1 ? " request" : " requests"));
+      if (b.errors) tip.push(b.errors + (b.errors === 1 ? " fault" : " faults"));
+      if (gaps) tip.push(gaps + (gaps === 1 ? " unsupported route" : " unsupported routes"));
+      if (b.avg_latency_ms != null) tip.push("latency ≤ " + Math.round(b.avg_latency_ms) + " ms");
+      var tipText = tip.join(", ");
+      out.push('<rect class="graph-hover" x="' + (i * slot).toFixed(1) +
+        '" y="0" width="' + slot.toFixed(1) + '" height="' + BASE +
+        '" data-tip="' + tipText + '" title="' + tipText + '"/>');
     });
     if (maxLat) {
       var pts = [];

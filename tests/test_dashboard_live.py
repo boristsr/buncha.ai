@@ -273,6 +273,70 @@ def test_hour_graph_svg_renders_bars_errors_and_latency_line():
     assert "graph-count" not in idle and "peak 0 req/min" in idle  # scale fallback, no /0
 
 
+def test_every_minute_gets_a_hover_strip_whose_title_names_the_time_and_the_count():
+    """Hovering a bar highlights it and reveals the minute (#120 follow-up).
+
+    The strip is the hover target for a whole minute — full column height, zero minutes included,
+    because an empty minute still answers "when, and how much" — and its `title` is the shared
+    tooltip's prose (#219): the time first, then how many requests the minute received, then the
+    fault / route-gap / latency slices the bar visibly carries.
+    """
+    base = utcnow().replace(second=0, microsecond=0) - timedelta(minutes=2)
+    series = [
+        {"minute": base, "count": 0, "errors": 0, "unsupported": 0, "avg_latency_ms": None},
+        {"minute": base + timedelta(minutes=1), "count": 3, "errors": 1, "unsupported": 0,
+         "avg_latency_ms": 120.0},
+        {"minute": base + timedelta(minutes=2), "count": 1, "errors": 0, "unsupported": 1,
+         "avg_latency_ms": None},
+    ]
+    svg = _hour_graph_svg(series)
+    strips = re.findall(r'<rect class="graph-hover"[^>]*/>', svg)
+    assert len(strips) == 3, "every minute — including the empty one — is a hover target"
+    # The time first, then the count: the shape the user asked for, verbatim. The prose is written
+    # twice — `data-tip` for the shared tooltip, `title` for a browser that never runs ui.js.
+    assert f'data-tip="at {base.isoformat()}, 0 requests"' in strips[0]
+    assert f'title="at {base.isoformat()}, 0 requests"' in strips[0]
+    assert f'data-tip="at {(base + timedelta(minutes=1)).isoformat()}, 3 requests, 1 fault, ' \
+        f'latency ≤ 120 ms"' in strips[1]
+    # Singular forms, and a route gap named as its own slice (#234's vocabulary).
+    assert f'1 request, 1 unsupported route"' in strips[2]
+    # Each strip spans its whole slot so the hover target is the minute, not a few pixels of bar.
+    for strip in strips:
+        assert 'y="0"' in strip and f'width="{600 / 3:.1f}"' in strip
+
+
+def test_graph_tip_omits_the_time_only_when_the_bucket_carries_no_stamp():
+    """A hand-built series (tests, and any caller without `minute`) still gets a usable tooltip."""
+    from buncha_ai.admin.web import _graph_tip
+
+    assert _graph_tip(None, {"count": 7, "errors": 0, "unsupported": 0,
+                             "avg_latency_ms": None}) == "7 requests"
+    assert _graph_tip(None, {"count": 1, "errors": 0, "unsupported": 0,
+                             "avg_latency_ms": None}) == "1 request"
+
+
+# --------------------------------------------------------------------------- the served scripts
+def test_both_graph_renderers_draw_the_strips_and_the_shared_tooltip_drives_the_highlight():
+    """The hover wiring is pinned in all three files that make it work (#120 follow-up).
+
+    `dashboard.js` redraws the graph from the poll, so it must draw the same strips the server-side
+    SVG does — otherwise the first poll would silently delete every hover target. `ui.js` is the
+    single tooltip implementation (#219), and its half here is the bookkeeping: a graph strip that
+    is open keeps its highlight through the 5 s redraw, and clears it when the tooltip closes.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        js = c.get("/static/dashboard.js").text
+        assert 'class="graph-hover"' in js, "the polled redraw must keep the hover strips"
+        assert '"at "' in js and '" requests"' in js, "the strip's tip must name time and count"
+        assert "data-tip" in js and "title" in js, (
+            "the prose rides in data-tip for the shared tooltip and title for the no-JS path"
+        )
+
+        ui = c.get("/static/ui.js").text
+        assert "graph-hover-open" in ui, "the open-strip highlight is ui.js's bookkeeping"
+
+
 # --------------------------------------------------------------------------- endpoint
 def test_minute_series_counts_a_route_gap_as_unsupported_not_as_an_error():
     """#234: an engine's "no such route" answer leaves the fault bucket on its own.
@@ -416,6 +480,12 @@ def test_dashboard_ssr_renders_live_tiles_graph_and_cells():
         assert 'id="live-queued-total"' in body and "Requests queued" in body
         assert 'id="hour-graph"' in body and "<svg" in body and "graph-error" in body
         assert "peak " in body  # the label row is part of the server-rendered graph
+        # The hover strips (#120 follow-up): served in the markup, prose in `data-tip` (the shared
+        # tooltip's source) and mirrored in `title` for the no-JS path. The count is not asserted
+        # exactly — an admin's graph carries every row in the shared test database — so the shape
+        # is: time, count, and the seeded 502's fault named in the same minute's strip.
+        assert 'class="graph-hover"' in body
+        assert re.search(r'class="graph-hover"[^>]*data-tip="at [^"]+, \d+ requests?, 1 fault[^"]*"', body)
         assert f'id="live-active-{sid}"' in body and f'id="live-status-{sid}"' in body
         assert 'src="/static/dashboard.js"' in body
         # The note promising auto-refresh stays hidden until dashboard.js unhides it —

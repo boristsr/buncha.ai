@@ -101,6 +101,10 @@
         tip.appendChild(body);
       }
       tip.hidden = false;
+      // The dashboard's graph strips (#120) mark their own open state: the 5 s live poll redraws
+      // the SVG from under the pointer, and only this script sees the redraw, so the column that
+      // is open keeps its highlight through the redraw instead of going dark under a static mouse.
+      if (el.classList.contains("graph-hover")) el.classList.add("graph-hover-open");
       var r = el.getBoundingClientRect();
       var t = tip.getBoundingClientRect();
       var left = r.left + r.width / 2 - t.width / 2;
@@ -116,6 +120,7 @@
     function hide() {
       tip.hidden = true;
       if (open) open.removeAttribute("aria-describedby");
+      if (open && open.classList.contains("graph-hover")) open.classList.remove("graph-hover-open");
       open = null;
     }
 

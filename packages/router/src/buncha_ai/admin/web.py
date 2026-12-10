@@ -1202,11 +1202,49 @@ _GRAPH_PLOT_H = 128.0
 _GRAPH_LAT_H = 124.0  # latency line uses its own scale, just below the label row
 
 
+def _graph_tip(minute: datetime | None, b: dict) -> str:
+    """The hover explanation for one minute bucket: when the bar is and what it holds.
+
+    Starts at what the user asked for — the time of the minute and how many requests it received —
+    then completes the bar's own vocabulary: the fault and route-gap slices when either is present,
+    and the mean latency only where the minute recorded one. ``count`` is every logged attempt in
+    the minute (failures included), which is what the bar's full height means. A minute with no
+    stamp (a test's hand-built series) gets the counts without the time.
+    """
+    parts: list[str] = []
+    if minute is not None:
+        # The bar's own time: the minute it covers, stamped to the second so the instant is one
+        # point on the clock (#40's local-time script rewrites the shape into the viewer's local
+        # time). Comma-joined with the rest, so no period of its own.
+        parts.append(f"{gettext('at')} {_iso_utc(minute.replace(second=0, microsecond=0))}")
+    parts.append(
+        i18n.ngettext("%(count)d request", "%(count)d requests", b.get("count", 0))
+        % {"count": b.get("count", 0)}
+    )
+    if b.get("errors"):
+        parts.append(
+            i18n.ngettext("%(count)d fault", "%(count)d faults", b["errors"]) % {"count": b["errors"]}
+        )
+    if b.get("unsupported"):
+        parts.append(
+            i18n.ngettext("%(count)d unsupported route", "%(count)d unsupported routes",
+                          b["unsupported"]) % {"count": b["unsupported"]}
+        )
+    if b.get("avg_latency_ms") is not None:
+        parts.append(f"{gettext('latency')} ≤ {b['avg_latency_ms']:.0f} ms")
+    return ", ".join(parts)
+
+
 def _hour_graph_svg(series: list[dict]) -> str:
     """Inline SVG of the last hour (#120): bars = requests per minute (red fraction stacked
     at the baseline = faults, amber fraction above it = route gaps, #234), dashed line = mean
     latency on its own scale. Rendered server-side so the graph exists without JavaScript; the
     polling script replaces it with the fresh series from the analytics dashboard endpoint.
+
+    Hovering a bar is the shared tooltip's job (#219): each minute gets one invisible full-column
+    strip carrying its explanation, so the hover target is the whole minute rather than a few
+    pixels of bar. The prose is written twice — `data-tip` for `ui.js`, `title` for a browser that
+    never runs it. `static/dashboard.js` draws the identical strips on every poll.
     """
     n = len(series)
     if not n:
@@ -1252,6 +1290,19 @@ def _hour_graph_svg(series: list[dict]) -> str:
                 f'<rect class="graph-gap" x="{x:.1f}" y="{_GRAPH_BASE - eh - gh:.1f}" '
                 f'width="{bw:.1f}" height="{gh:.1f}" rx="1"/>'
             )
+        # The hover strip for this minute — full slot height, including minutes whose bar is zero,
+        # because an empty minute still answers "when, and how much" with "0 requests". The prose
+        # is written twice on purpose: `data-tip` is the shared tooltip's source (#219), and
+        # `title` is the same text for a browser that never runs `ui.js` — the no-JS contract every
+        # explained element in this UI keeps. No `data-utc` here: base.js's `[data-utc]` pass would
+        # rewrite the strip's `title` to a bare local timestamp, and it runs once at load, so a
+        # redrawn strip would lose the prose either way.
+        tip = _graph_tip(b.get("minute"), b)
+        parts.append(
+            f'<rect class="graph-hover" x="{i * slot:.1f}" '
+            f'y="0" width="{slot:.1f}" height="{_GRAPH_BASE}"'
+            f' data-tip="{tip}" title="{tip}"/>'
+        )
     lat_pts = [
         (i * slot + slot / 2, _GRAPH_BASE - b["avg_latency_ms"] / max_lat * _GRAPH_LAT_H)
         for i, b in enumerate(series)

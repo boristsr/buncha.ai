@@ -1061,6 +1061,13 @@ main.wide .graph svg { max-height: 300px; }
 .graph-peak { fill: var(--muted); font-size: 11px; }
 .graph-peak-latency { fill: var(--success); }
 .graph-axis { fill: var(--muted); font-size: 11px; }
+/* Hover per minute (dashboard.js + _hour_graph_svg): one invisible full-column strip per bucket,
+   last so it sits above the slices, carrying the minute's explanation in `title` for ui.js's shared
+   tooltip. Hovering (or tapping, which ui.js also answers) lights the column — the strip's own
+   outline, since a zero minute has no bar to brighten — so the highlight and the tooltip always
+   name the same minute. */
+.graph-hover { fill: transparent; cursor: pointer; }
+.graph-hover:hover, .graph-hover-open { stroke: var(--accent); stroke-width: 1; fill: rgba(var(--overlay-rgb), 0.08); }
 
 /* Mobile formatting (#68): tighten spacing and let wide tables scroll instead of overflow. */
 .table-scroll { -webkit-overflow-scrolling: touch; }

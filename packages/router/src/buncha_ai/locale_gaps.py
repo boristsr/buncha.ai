@@ -96,6 +96,11 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
         Gap("graph labels", ("svg[aria-label]", "text.graph-peak", "text.graph-axis"), 30,
             "the in-plot labels are written by `static/dashboard.js`, and the no-JS fallback beside it is "
             "template markup with no id (#543)"),
+        Gap("graph hover tooltips", ("rect.graph-hover",), 340,
+            "the per-minute hover strip's explanation is built in both renderers — `admin/web.py` for the "
+            "first paint and `static/dashboard.js` for every poll — and scripts have no catalog access, so "
+            "the strip is English under every locale; the same text sits in `data-tip` and `title` on one "
+            "strip, so it counts twice, as the settings badges' does (#543)"),
     ),
     "analytics.html": (
         Gap("window phrases", ("span.muted", "p.muted"), 30,
