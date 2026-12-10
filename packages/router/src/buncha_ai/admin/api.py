@@ -53,7 +53,13 @@ from ..settings_runtime import (
     masked_secret_keys,
 )
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
-from .config_io import ConfigRefusal, apply_config, apply_scoped_config, build_config
+from .config_io import (
+    ConfigRefusal,
+    apply_config,
+    apply_scoped_config,
+    build_config,
+    section_shape_refusal,
+)
 
 router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
 
@@ -690,6 +696,16 @@ async def _read_config_document(request: Request, format: str) -> dict[str, Any]
         raise HTTPException(status_code=422, detail=f"Invalid {format} config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise HTTPException(status_code=422, detail="Config document must be an object")
+    # The same 422 one level down (#656): a named section that is not the shape `GET /config` writes.
+    # Checked here rather than in each applier because that is where the two routes already agree —
+    # #258's size cap and this object check are both shared rather than restated — and because the
+    # failure modes it prevents are unlike each other. A list where `settings` wanted an object raises
+    # `AttributeError` inside `_apply_settings` and the route answers 500; a dict where `servers`
+    # wanted a list iterates its keys, misses every entry's isinstance guard, and answers 200 while
+    # importing nothing. Both are this router refusing to tell the caller what it received.
+    refusal = section_shape_refusal(cfg)
+    if refusal is not None:
+        raise HTTPException(status_code=422, detail=refusal)
     return cfg
 
 

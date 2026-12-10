@@ -119,6 +119,58 @@ class ConfigRefusal(ValueError):
     """
 
 
+# Each section's shape as `GET /config` writes it (#656). The pair is what a reader needs to fix a
+# document: a refusal that only says "wrong" leaves them guessing whether `servers` wanted an object
+# or a list, and the export they are holding is the answer.
+CONFIG_SECTION_SHAPES: tuple[tuple[str, str, type], ...] = (
+    ("settings", "an object", dict),
+    ("servers", "a list", list),
+    ("virtual_profiles", "a list", list),
+    ("model_costs", "a list", list),
+    ("model_capabilities", "a list", list),
+)
+
+
+def malformed_sections(cfg: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The named sections of a config document that are present but the wrong shape (#656).
+
+    Each entry names the section, the shape it must be, and the Python type found. `None` and an
+    absent key are both "this document says nothing about that section", which every applier already
+    reads as a no-op, so neither is reported here — a validator that rejected them would refuse the
+    export this router writes for a section it had nothing to say about.
+
+    A wrong shape is checked rather than tolerated for two reasons the code makes concrete. A list
+    where `settings` wanted an object reaches `(section or {}).items()` and raises `AttributeError`,
+    which the route answers 500 for and the first-boot seed answers with a router that does not
+    start. A dict where a list section wanted a list iterates its **keys**, so every entry misses the
+    `isinstance(entry, dict)` guard each applier has and is skipped in silence: the import answers 200,
+    reports no skip counter, and applies nothing. Refusing at the boundary is the only answer that is
+    right for both.
+    """
+    bad: list[tuple[str, str, str]] = []
+    for name, expected, kind in CONFIG_SECTION_SHAPES:
+        value = cfg.get(name)
+        if value is not None and not isinstance(value, kind):
+            bad.append((name, expected, type(value).__name__))
+    return bad
+
+
+def section_shape_refusal(cfg: dict[str, Any]) -> str | None:
+    """The sentence for a config document with sections of the wrong shape, or None (#656).
+
+    One document can carry two mistakes, so every offending section is named: a caller who fixes the
+    one reported and re-posts is being charged a round trip for the other.
+    """
+    bad = malformed_sections(cfg)
+    if not bad:
+        return None
+    details = "; ".join(f"`{name}` is a {found}, not {expected}" for name, expected, found in bad)
+    return (
+        f"Config document sections are the wrong shape: {details}. Nothing in this document was "
+        "applied; `GET /config` shows what each section looks like."
+    )
+
+
 def _load_yaml(settings) -> dict[str, Any] | None:
     path = settings.config_yaml_path
     if not path.exists():
@@ -1563,6 +1615,21 @@ async def seed_config_from_yaml() -> dict[str, Any]:
     if not cfg:
         return {}
     log = get_logger("config")
+    # A section of the wrong shape is dropped here, and only that section (#656). `POST /config`
+    # refuses such a document whole, which is right for an import a caller is watching; a seed file
+    # has no caller to answer, and `_load_yaml`'s own rule for a file it cannot parse is that a
+    # malformed seed must not block startup. Today it does: `settings: [ {key: ..., value: ...} ]`
+    # raises `AttributeError` inside `_apply_settings`, which is `main.py`'s lifespan, and the box
+    # stops booting — a file edit that cannot be walked back without shell access. Dropping the bad
+    # section keeps the rest of the file seeding, says which section and what it found, and costs a
+    # router nothing it would have done anyway: the applier raised before writing a single row.
+    for name, expected, found in malformed_sections(cfg):
+        log.warning(
+            "config_seed_section_skipped", path=str(get_settings().config_yaml_path),
+            section=name, expected=expected, found=found,
+            rule="a malformed seed section is skipped so the box still boots",
+        )
+        cfg.pop(name)
     # No price or capability counters: a first boot has no discovered rows to attach either to, so
     # both sections are skipped here by design and only round-trip through `POST /config`.
     result = import_result(model_sections=False)

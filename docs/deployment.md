@@ -255,6 +255,13 @@ are the seed's rules too: additive, never deletes, an engine URL checked by the 
 stands. Prices and capability declarations are not seeded, because a first boot has no discovered
 rows to attach them to.
 
+A section of the wrong shape never stops the boot (#656): `settings` must be a mapping and each
+of the other two a list, and a section that is neither is dropped, logged as
+`config_seed_section_skipped` naming the section and the type found, and the rest of the file
+still seeds. `POST /admin/api/v1/config` refuses the same document whole with a `422`, because
+there is a caller watching that import and nobody watching this one — a file edited on the box
+it seeds used to raise inside the applier, and uvicorn exited with `Application startup failed`.
+
 The section worth writing is a starter pool, which is the reason to seed a file at all:
 
 ```yaml

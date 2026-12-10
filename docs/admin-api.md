@@ -2601,6 +2601,19 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     import of a document that asked to place a credential, and the atomic rule (#259) says a refused
     write changes nothing. The one exempt writer is the first-boot seed `data/config.yaml`, which may
     name the variable and encrypts it on the way in.
+   - **a named section that is not the shape `GET /config` writes it is refused whole** (#656): `422`
+     naming every offending section and the shape each one expects — `settings` an object, and
+     `servers`, `virtual_profiles`, `model_costs`, `model_capabilities` each a list. A key that is
+     absent or `null` is not a wrong shape; it is the document saying nothing about that section, which
+     is what an export of a router with no overrides writes. Both doors check it in the one place they
+     already share the parse and the 413 (#258, #336), so the two routes cannot disagree about whether a
+     document is valid. Before this, a wrong shape failed two ways neither answer admitted: a list for
+     `settings` raised inside the applier and the route answered **500**, while a dict for `servers`
+     iterated its own keys, missed every entry's type guard, and answered **200** having imported
+     nothing. The first-boot seed shares the check but degrades instead of refusing — it drops that one
+     section, logs `config_seed_section_skipped` naming the section and the type found, and boots with
+     the rest of the file, because a seed has no caller to answer and a router that will not start is
+     worse than one that seeded half a file.
   - **the document is capped at 2 MiB** (#258), refused with 413 `Config document exceeds the 2 MB
     import limit` before it is read, so an oversized or crafted document never reaches `yaml.safe_load`.
     A fleet export is a few hundred KB, so a real import is nowhere near the bound.
