@@ -794,7 +794,10 @@ class RequestLog(SQLModel, table=True):
     # that frees early releases the caller and the row carries the shorter figure.
     # `residency_declined_by` names the rule that stopped a hold when one was considered and refused,
     # from the first answer: `resident-below-floor`, `over-capacity`, `grace-elapsed`, `window-elapsed`,
-    # `cap-spent` or `price`. It also carries the one ending a wait cannot show on its own (#473
+    # `turns-elapsed`, `pair-contended`, `cap-spent` or `price`. The two slice endings are kept apart
+    # because #480 rules the slice as "8 replies or 60 seconds, whichever first" and a reader comparing
+    # the two figures against those two knobs needs to know which knob this row ran out. It also carries
+    # the one ending a wait cannot show on its own (#473
     # item 2): `hold-cap-reached`, when this caller waited the whole of `conv_residency_hold_cap_s`
     # and was admitted because it had paid it — measured at 22 such holds in 24 h on the live fleet
     # with no reason written on any of them, which left `scripts/queue_guard.py` inferring the ending

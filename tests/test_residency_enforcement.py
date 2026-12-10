@@ -86,6 +86,7 @@ from buncha_ai.routing.residency import (
     HOLD_DECLINED_HOLD_CAP,
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
+    HOLD_DECLINED_TURNS,
     HOLD_DECLINED_WINDOW,
     ResidencyHold,
     residency_planner,
@@ -631,7 +632,9 @@ def test_a_run_of_replies_ends_at_its_reply_bound_though_its_clock_has_not_run_o
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_WINDOW
+        # #480's own name, not `window-elapsed`: 54 s of clock were unspent when this run ended, and a
+        # reader who is told the clock ended it would go looking for a window that is too short.
+        assert h.declined_by == HOLD_DECLINED_TURNS
 
 
 def test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_grace():
@@ -656,7 +659,7 @@ def test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_gra
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_WINDOW
+        assert h.declined_by == HOLD_DECLINED_TURNS, "the bound here is the reply count, not the clock"
 
 
 def test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling():
@@ -764,6 +767,24 @@ def test_a_boundary_the_clock_already_ran_is_still_recorded_as_the_clocks():
         assert h is not None and h.wait_ms is None
         assert h.declined_by == HOLD_DECLINED_WINDOW, "the clock fired first and owns the ending"
         assert h.pair_waiters == 3
+
+
+def test_a_run_past_both_halves_of_its_slice_is_still_named_by_the_clock():
+    """The third shape of #480's boundary: a run that spent both its replies **and** its window.
+
+    `_slice_state` reports this as `both`, and the ending has to pick one. It picks the clock: the clock
+    really did run out, and `turns-elapsed` would tell a reader to reach for
+    `conv_residency_slice_replies` when the knob that is already too long is the window. What keeps the
+    reply count visible is `run_replies` on the log line and the slice settings beside the row, not the
+    name. A build that named `both` as turns-elapsed would read as a fleet whose runs are short.
+    """
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_slice_replies=3, conv_residency_slice_floor_replies=3)):
+        _run_turns(4, start=1_000.0)  # 4 replies past a 3-reply bound, and 8 s past a 2 s window
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_009.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_WINDOW
 
 
 def test_the_count_on_an_answer_is_the_count_it_was_given_and_nothing_before_it():
@@ -881,7 +902,7 @@ def test_the_slice_counts_turns_that_reached_the_engine_not_only_answers():
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_WINDOW
+        assert h.declined_by == HOLD_DECLINED_TURNS
 
 
 def test_floor_zero_lets_either_half_end_a_run_at_once():
@@ -913,7 +934,7 @@ def test_a_new_owner_starts_its_own_slice_rather_than_inheriting_the_last_one_s(
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("b", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_WINDOW
+        assert h.declined_by == HOLD_DECLINED_TURNS
         # B takes the pair, one reply in: its own clock, its own floor, and an arrival is told to wait
         # the remainder of its grace — 7 s of a 60 s window, because grace is what bounds this claim.
         _run_turns(1, "b", start=1_006.0)

@@ -216,7 +216,7 @@ def test_the_run_sits_on_opposite_sides_of_the_two_floors() -> None:
     Not the claim this file makes — the reason the claim below could come out either way. The run has to be
     *at* the floor in one leg and *under* it in the other, or the two legs are two descriptions of one
     situation. It also has to be inside both halves of the slice, or the reason on the row would be
-    `window-elapsed` and `pair-contended` would never be reached: #446 put contention **last** in
+    `window-elapsed` or `turns-elapsed` and `pair-contended` would never be reached: #446 put contention **last** in
     `routing/residency.py::_slice_state` precisely so a run that was on its way out anyway is recorded as
     leaving, not as pushed.
     """
@@ -229,7 +229,7 @@ def test_the_run_sits_on_opposite_sides_of_the_two_floors() -> None:
         "fire first and the row would read `window-elapsed`")
     assert _RUN_REPLIES < 8, (
         f"the run is {_RUN_REPLIES} replies against a slice of 8: the reply half would fire first, and "
-        "`window-elapsed` would be the ending again")
+        "`turns-elapsed` would be the ending again")
     assert _RUN_SECONDS < _CAP_S, (
         f"the run outlasts the {_CAP_S:.1f} s hold cap, so `cap-spent` — a resident whose turn already cost "
         "the fleet the ceiling — becomes the reason instead")

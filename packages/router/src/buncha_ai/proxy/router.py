@@ -530,7 +530,8 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
         hold = ask()
         if hold is None or not hold.wait_ms:
             # Only the ceiling is an ending this column reports. A release carries its own reason
-            # (`grace-elapsed`, `window-elapsed`, `pair-contended`) and it is tempting to write it, but
+            # (`grace-elapsed`, `window-elapsed`, `turns-elapsed`, `pair-contended`) and it is tempting to
+            # write it, but
             # `residency_declined_by` answers "why was this caller not held", and a row that waited 5 s
             # and then reads `grace-elapsed` says two things about one request. #446's information
             # arrives instead in `bound_by` and `pair_waiters`, both of which describe a wait rather than

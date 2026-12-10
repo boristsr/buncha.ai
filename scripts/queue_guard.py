@@ -2134,9 +2134,15 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
               else "assumed default (this reader cannot see the running router's settings)")
 
     # -- H1: a hold ends when the pair stops being worth defending, and the bound says what held it ---
+    # `turns-elapsed` is #480's: the run ended at `conv_residency_slice_replies` replies with clock still
+    # unspent, which is the reading this guard's own slice evidence was written to make. Counting it under
+    # `window-elapsed` — as every build before #480 did — is what made a slice too long in *turns* look
+    # like a slice too long in *seconds*, and the two are fixed by different knobs. A window with 0 of this
+    # value beside a nonzero reply-bound count in `residency_wait_bound` means the build being read has the
+    # reply bound but not its name, and the endings column understates it.
     ends = {k: declined.get(k, 0) for k in
-            ("grace-elapsed", "window-elapsed", "cap-spent", "hold-cap-reached", "pair-contended",
-             "award-elsewhere")}
+            ("grace-elapsed", "window-elapsed", "turns-elapsed", "cap-spent", "hold-cap-reached",
+             "pair-contended", "award-elsewhere")}
     # #572: how much of this window's hold time was paid against a machine that **did not serve** the
     # request. SPEC-Q1's fleet award can grant a slot on a box the walk never asked, and until #572 the
     # caller finished the hold it was paying on the box it had asked and then walked away from it. A hold
@@ -2309,8 +2315,9 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                    "those can fire (#446).",
             how="holds whose wait ended at `conv_residency_hold_cap_s` — the `hold-cap-reached` verdict "
                 "where a row carries it, the timing read otherwise — split by `residency_pair_waiters`, "
-                "against the `grace-elapsed` / `window-elapsed` / `pair-contended` / `cap-spent` / "
-                "`award-elsewhere` endings recorded in the window, the `residency_wait_bound` each held "
+                "against the `grace-elapsed` / `window-elapsed` / `turns-elapsed` / `pair-contended` / "
+                "`cap-spent` / `award-elsewhere` endings recorded in the window, the `residency_wait_bound` "
+                "each held "
                 "row carries, and #532's two residency machine ids against the machine that served",
             verdict=GAP if at_cap else INFO,
             summary=(f"{len(holds)} hold(s) waited {_fmt_ms(h1_metrics['hold_wait_ms']['p50'])} median; "

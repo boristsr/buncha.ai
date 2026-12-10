@@ -2350,7 +2350,8 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   buying), `saved_declined_ms` (the figures the rule weighed and refused to pay for, kept out of
   `saved_ms` so the total is only what the waiting bought), and `declines`: the arrivals the gate
   looked at and let through, counted by the rule that refused them — `below-floor`, `over-capacity`,
-  `grace-elapsed`, `window-elapsed`, `cap-spent`, `price`, plus `hold-cap-reached`, which is not a
+  `grace-elapsed`, `window-elapsed`, `turns-elapsed`, `pair-contended`, `cap-spent`, `price`, plus
+  `hold-cap-reached`, which is not a
   refusal at the door but an ending: this caller was held for the whole of `conv_residency_hold_cap_s`
   and admitted because it had paid it (#473 item 2, which is also what lets
   `scripts/queue_guard.py` read that ending instead of inferring it from the wait figure); and since
