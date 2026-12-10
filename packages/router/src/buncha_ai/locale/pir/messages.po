@@ -125,6 +125,37 @@ msgstr "aye"
 msgid "unknown"
 msgstr "murky waters"
 
+#: packages/router/src/buncha_ai/admin/web.py:1223
+#, python-format
+msgid "at %(at)s"
+msgstr "on the clock at %(at)s"
+
+#: packages/router/src/buncha_ai/admin/web.py:1226
+#, python-format
+msgid "%(count)d request"
+msgid_plural "%(count)d requests"
+msgstr[0] "%(count)d a-comin' in"
+msgstr[1] "%(count)d a-comin' in"
+
+#: packages/router/src/buncha_ai/admin/web.py:1231
+#, python-format
+msgid "%(count)d fault"
+msgid_plural "%(count)d faults"
+msgstr[0] "%(count)d going wrong"
+msgstr[1] "%(count)d going wrong"
+
+#: packages/router/src/buncha_ai/admin/web.py:1235
+#, python-format
+msgid "%(count)d unsupported route"
+msgid_plural "%(count)d unsupported routes"
+msgstr[0] "%(count)d route this ship can't sail"
+msgstr[1] "%(count)d routes this ship can't sail"
+
+#: packages/router/src/buncha_ai/admin/web.py:1242
+#, python-format
+msgid "latency %(ms)s ms"
+msgstr "waitin' %(ms)s ms for a word back"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html:61
 #, python-format
 msgid ""
@@ -9051,4 +9082,10 @@ msgstr "· the owner be a ghost user"
 #~ "declaration in the next column overrides"
 #~ " it, and an em dash means nothing"
 #~ " was declared or observed yet, arrr."
+
+#~ msgid "at"
+#~ msgstr ""
+
+#~ msgid "latency"
+#~ msgstr "Lag"
 

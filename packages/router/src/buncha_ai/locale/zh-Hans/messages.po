@@ -121,6 +121,34 @@ msgstr "正常"
 msgid "unknown"
 msgstr "未知"
 
+#: packages/router/src/buncha_ai/admin/web.py:1223
+#, python-format
+msgid "at %(at)s"
+msgstr "时间 %(at)s"
+
+#: packages/router/src/buncha_ai/admin/web.py:1226
+#, python-format
+msgid "%(count)d request"
+msgid_plural "%(count)d requests"
+msgstr[0] "%(count)d 个请求"
+
+#: packages/router/src/buncha_ai/admin/web.py:1231
+#, python-format
+msgid "%(count)d fault"
+msgid_plural "%(count)d faults"
+msgstr[0] "%(count)d 个故障"
+
+#: packages/router/src/buncha_ai/admin/web.py:1235
+#, python-format
+msgid "%(count)d unsupported route"
+msgid_plural "%(count)d unsupported routes"
+msgstr[0] "%(count)d 个路由缺失"
+
+#: packages/router/src/buncha_ai/admin/web.py:1242
+#, python-format
+msgid "latency %(ms)s ms"
+msgstr "延迟 %(ms)s ms"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html:61
 #, python-format
 msgid ""
@@ -7580,4 +7608,10 @@ msgstr "· 所有者已删除的用户"
 #~ "and port, bootstrap credentials) are not"
 #~ " editable here."
 #~ msgstr ""
+
+#~ msgid "at"
+#~ msgstr ""
+
+#~ msgid "latency"
+#~ msgstr "延迟"
 

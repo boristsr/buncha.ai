@@ -1215,8 +1215,13 @@ def _graph_tip(minute: datetime | None, b: dict) -> str:
     if minute is not None:
         # The bar's own time: the minute it covers, stamped to the second so the instant is one
         # point on the clock (#40's local-time script rewrites the shape into the viewer's local
-        # time). Comma-joined with the rest, so no period of its own.
-        parts.append(f"{gettext('at')} {_iso_utc(minute.replace(second=0, microsecond=0))}")
+        # time). One msgid for the whole clause rather than a translated preposition in front of an
+        # untranslated instant: `at` on its own is a glue word a translator receives out of the
+        # sentence it belongs to, and word order for "at <time>" is not English's in every language.
+        # The instant is a variable, so the sentence around it is what gets translated.
+        parts.append(
+            gettext("at %(at)s") % {"at": _iso_utc(minute.replace(second=0, microsecond=0))}
+        )
     parts.append(
         i18n.ngettext("%(count)d request", "%(count)d requests", b.get("count", 0))
         % {"count": b.get("count", 0)}
@@ -1231,7 +1236,11 @@ def _graph_tip(minute: datetime | None, b: dict) -> str:
                           b["unsupported"]) % {"count": b["unsupported"]}
         )
     if b.get("avg_latency_ms") is not None:
-        parts.append(f"{gettext('latency')} ≤ {b['avg_latency_ms']:.0f} ms")
+        # Same reasoning as the time clause: the word and its figure are one msgid, so the label is
+        # translated as a word rather than as a fragment of a sentence nobody else can read.
+        parts.append(
+            gettext("latency %(ms)s ms") % {"ms": f"{b['avg_latency_ms']:.0f}"}
+        )
     return ", ".join(parts)
 
 

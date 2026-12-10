@@ -101,9 +101,12 @@
         tip.appendChild(body);
       }
       tip.hidden = false;
-      // The dashboard's graph strips (#120) mark their own open state: the 5 s live poll redraws
-      // the SVG from under the pointer, and only this script sees the redraw, so the column that
-      // is open keeps its highlight through the redraw instead of going dark under a static mouse.
+      // The dashboard's graph strips (#120) mark their own open state for the 5 s live poll. This
+      // is a fallback, not the mechanism: the redraw replaces the strip node outright, so the class
+      // on the old one is discarded with it — what keeps a still mouse highlighted is Chromium
+      // re-firing `mouseover` on the replacement node, which lands back here. The class exists so a
+      // browser that does *not* do that leaves the last hovered column visibly marked rather than
+      // silently dark, and so `hide()` has something to strip when the tip closes.
       if (el.classList.contains("graph-hover")) el.classList.add("graph-hover-open");
       var r = el.getBoundingClientRect();
       var t = tip.getBoundingClientRect();

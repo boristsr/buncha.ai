@@ -121,6 +121,37 @@ msgstr "ok"
 msgid "unknown"
 msgstr "unknown"
 
+#: packages/router/src/buncha_ai/admin/web.py:1223
+#, python-format
+msgid "at %(at)s"
+msgstr "at %(at)s"
+
+#: packages/router/src/buncha_ai/admin/web.py:1226
+#, python-format
+msgid "%(count)d request"
+msgid_plural "%(count)d requests"
+msgstr[0] "%(count)d request"
+msgstr[1] "%(count)d requests"
+
+#: packages/router/src/buncha_ai/admin/web.py:1231
+#, python-format
+msgid "%(count)d fault"
+msgid_plural "%(count)d faults"
+msgstr[0] "%(count)d fault"
+msgstr[1] "%(count)d faults"
+
+#: packages/router/src/buncha_ai/admin/web.py:1235
+#, python-format
+msgid "%(count)d unsupported route"
+msgid_plural "%(count)d unsupported routes"
+msgstr[0] "%(count)d unsupported route"
+msgstr[1] "%(count)d unsupported routes"
+
+#: packages/router/src/buncha_ai/admin/web.py:1242
+#, python-format
+msgid "latency %(ms)s ms"
+msgstr "latency %(ms)s ms"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html:61
 #, python-format
 msgid ""
@@ -9083,4 +9114,10 @@ msgstr "· owner deleted user"
 #~ "declaration in the next column overrides"
 #~ " it, and an em dash means nothing"
 #~ " was declared or observed yet."
+
+#~ msgid "at"
+#~ msgstr "at"
+
+#~ msgid "latency"
+#~ msgstr "latency"
 

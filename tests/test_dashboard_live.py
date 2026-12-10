@@ -293,13 +293,15 @@ def test_every_minute_gets_a_hover_strip_whose_title_names_the_time_and_the_coun
     strips = re.findall(r'<rect class="graph-hover"[^>]*/>', svg)
     assert len(strips) == 3, "every minute — including the empty one — is a hover target"
     # The time first, then the count: the shape the user asked for, verbatim. The prose is written
-    # twice — `data-tip` for the shared tooltip, `title` for a browser that never runs ui.js.
+    # twice — `data-tip` for the shared tooltip, `title` for a browser that never runs ui.js. The
+    # whole time clause is one msgid (`at %(at)s`), so the instant is interpolated inside it rather
+    # than glued to a translated preposition.
     assert f'data-tip="at {base.isoformat()}, 0 requests"' in strips[0]
     assert f'title="at {base.isoformat()}, 0 requests"' in strips[0]
     assert f'data-tip="at {(base + timedelta(minutes=1)).isoformat()}, 3 requests, 1 fault, ' \
-        f'latency ≤ 120 ms"' in strips[1]
+        f'latency 120 ms"' in strips[1]
     # Singular forms, and a route gap named as its own slice (#234's vocabulary).
-    assert f'1 request, 1 unsupported route"' in strips[2]
+    assert '1 request, 1 unsupported route"' in strips[2]
     # Each strip spans its whole slot so the hover target is the minute, not a few pixels of bar.
     for strip in strips:
         assert 'y="0"' in strip and f'width="{600 / 3:.1f}"' in strip

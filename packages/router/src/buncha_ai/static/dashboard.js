@@ -60,7 +60,7 @@
       tip.push(b.count + (b.count === 1 ? " request" : " requests"));
       if (b.errors) tip.push(b.errors + (b.errors === 1 ? " fault" : " faults"));
       if (gaps) tip.push(gaps + (gaps === 1 ? " unsupported route" : " unsupported routes"));
-      if (b.avg_latency_ms != null) tip.push("latency ≤ " + Math.round(b.avg_latency_ms) + " ms");
+      if (b.avg_latency_ms != null) tip.push("latency " + Math.round(b.avg_latency_ms) + " ms");
       var tipText = tip.join(", ");
       out.push('<rect class="graph-hover" x="' + (i * slot).toFixed(1) +
         '" y="0" width="' + slot.toFixed(1) + '" height="' + BASE +
