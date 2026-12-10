@@ -12,6 +12,8 @@ engine's own answer means:
 - any other upstream 4xx is forwarded verbatim: no pin, no success/failure verdict
 - an oversized body is refused before it is buffered, on the dispatch doors and on the Responses-API
   relay routes alike (#258 — one ceiling for every `/v1` body read)
+- a Responses-API relay whose engine has gone keeps the reason: the caller gets the router's own
+  sentence, the operator's log gets the transport's (#650)
 - a tunneled request body bigger than one 16 MB frame survives, and the tunnel survives
 - stream twins of the failure-path rules (#126): a capability gap and an upstream refusal behave
   identically for `stream: true` requests — the pre-first-delta boundary holds
@@ -29,6 +31,7 @@ import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
+from structlog.testing import capture_logs
 
 from buncha_ai.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
 from buncha_ai.config import get_settings
@@ -965,6 +968,69 @@ async def test_the_responses_relay_routes_share_the_body_ceiling():
                 assert ok.json()["status"] == "cancelled"
         finally:
             settings.max_request_body_bytes = original
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_a_relay_that_cannot_reach_its_engine_keeps_the_reason_for_the_operator():
+    """#650 (review 9): the door that answers for an existing chain must not lose why it failed.
+
+    `_relay` is not a candidate walk — no attempt is recorded, no `last_error` chain is built for a
+    failover, and the row in its `finally` only runs once an engine has answered. Its refusal is
+    therefore the caller's own (#613: the kind, not the transport's text), and `main.py` renders that
+    envelope without logging the `raise … from exc` chain. That is the same hole this PR closed for a
+    mid-stream death: the reason left with the caller and landed nowhere.
+
+    So a chain whose machine went away mid-conversation used to fail its next read with a 502 naming
+    nothing, and this is the *only* door that can answer for a chain — nothing else would have seen it.
+    Asserting both sides: the caller gets the router's sentence, the operator gets the transport's.
+    """
+    engine_port, router_port, dead_port = _free_port(), _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, name="relay-lost")
+        async with _client(router_port, key) as client:
+            created = await client.post("/v1/responses",
+                                        json={"model": f"relay-lost/chat-{engine_port}", "input": "hi"})
+            assert created.status_code == 200, created.text
+            rid = created.json()["id"]
+
+            # Move the row's engine rather than shutting it down: a dead port is a `ConnectError` this
+            # door names for the caller, whereas a killed listener could also be marked degraded by the
+            # health loop and answered 503 `sticky_target_unavailable` — a different refusal, on a
+            # different rung, for a different reason.
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(Server, server_id)
+                assert row is not None
+                row.engine_url = f"http://127.0.0.1:{dead_port}"
+                session.add(row)
+                await session.commit()
+
+            with capture_logs() as logs:
+                got = await client.get(f"/v1/responses/{rid}")
+
+            assert got.status_code == 502, got.text
+            err = got.json()["error"]
+            assert err["code"] == "upstream_error", err
+            # The caller's sentence is `_transport_failure_error`'s, unchanged: the kind of failure,
+            # with no host, no port, and nothing the transport said (#613).
+            assert err["message"] == "Upstream request failed: the engine could not be reached", err
+            assert str(dead_port) not in err["message"] and "connection attempts" not in err["message"]
+
+            # The reason the caller is not told (#650). Without this line the failure is invisible:
+            # no attempt row, no ledger row, nothing naming the machine.
+            failed = [e for e in logs if e["event"] == "relay_transport_failure"]
+            assert len(failed) == 1, [e["event"] for e in logs]
+            assert failed[0]["server"] == "relay-lost", failed[0]
+            assert failed[0]["server_id"] == server_id, failed[0]
+            assert failed[0]["method"] == "GET", failed[0]
+            assert failed[0]["route"] == "/v1/responses/{response_id}", failed[0]
+            assert "ConnectError" in failed[0]["error"], failed[0]
+            assert "connection attempts failed" in failed[0]["error"], failed[0]
     finally:
         await _shutdown(engine, router)
 

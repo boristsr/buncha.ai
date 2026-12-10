@@ -41,6 +41,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 
+from .errors import stream_failure_message
 from .protocols import ANTHROPIC, OPENAI
 
 
@@ -310,10 +311,12 @@ def _sse_error_event(exc: BaseException) -> bytes:
     """Terminal OpenAI-shaped error frame for a relayed stream that died mid-flight.
 
     Moved out of ``proxy.router`` verbatim (#163 Phase 3) so the decision of *whether* a
-    dying stream gets such a frame is per-wire, like everything else here.
+    dying stream gets such a frame is per-wire, like everything else here. Its message names the
+    kind of failure and quotes no transport (#613), via :func:`proxy.errors.stream_failure_message`
+    — the same sentence a realtime turn closes with, which had the identical leak until #650.
     """
     payload = {"error": {
-        "message": f"upstream stream failed: {exc}",
+        "message": f"upstream stream failed: {stream_failure_message(exc)}",
         "type": "upstream_error", "code": "stream_error", "param": None,
     }}
     return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")

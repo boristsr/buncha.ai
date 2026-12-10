@@ -31,6 +31,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 from starlette.websockets import WebSocket
+from structlog.testing import capture_logs
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.typing import Subprotocol
@@ -818,12 +819,30 @@ async def test_realtime_midstream_failure_closes_the_turn_honestly():
 
         async with await _connect(router_port, f"rt-boom-{engine_port}", key) as ws:
             await _recv(ws)
-            events = await _turn(ws, terminal=("response.failed",), input="hi")
+            with capture_logs() as logs:
+                events = await _turn(ws, terminal=("response.failed",), input="hi")
             types = [e["type"] for e in events]
             assert types[0] == "response.created"
             assert "response.output_text.delta" in types  # the first delta was delivered
             assert types[-2] == "error" and types[-1] == "response.failed"
             assert events[-2]["error"]["code"] == "stream_error"
+
+            # The caller's sentence names the kind of failure and quotes the transport nowhere
+            # (#650, the same ruling #613 made for the 502 envelope). This door used to interpolate
+            # the exception, and the engine dying here hands its caller a
+            # `RemoteProtocolError("peer closed connection without sending complete message body
+            # (incomplete chunked read)")` — engine plumbing, in the answer of whoever sent a prompt
+            # to a machine they share with other people (#206). Asserting the whole sentence, so a
+            # rewording is a decision and a leak is a failure.
+            said = events[-2]["error"]["message"]
+            assert said == "Upstream stream failed: the connection to the engine failed mid-stream", said
+
+            # And the reason went to the operator rather than nowhere: the class on the row says a
+            # stream died, this line says which machine and why.
+            died = [e for e in logs if e["event"] == "engine_stream_died"]
+            assert len(died) == 1, [e["event"] for e in logs]
+            assert died[0]["server"] == "rt-boom", died[0]
+            assert "incomplete chunked read" in died[0]["error"], died[0]
 
             events = await _turn(ws, input="still alive", model=f"rt-{engine_port}")
             assert events[-1]["type"] == "response.completed"  # session never hung

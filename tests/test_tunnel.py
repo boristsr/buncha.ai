@@ -716,6 +716,45 @@ async def test_a_tunnel_body_that_dies_mid_flight_is_a_read_error() -> None:
     assert isinstance(caught.value.__cause__, ConnectionError)
 
 
+def test_a_dying_stream_tells_the_caller_the_kind_and_not_the_agents_words() -> None:
+    """#613's rule on the one refusal it did not reach: the terminal frame's message.
+
+    A stream that dies after its response has begun has no status line left to change, so the
+    caller's answer is this frame rather than a 502 envelope — and it interpolated the exception.
+    On a tunnel that is ``httpx.ReadError("tunnel body failed for server 78: tunnel error
+    engine_gone: mid-stream")``: an internal server id and the agent's own wording, on a
+    caller-facing surface, which is what #206 and #289 both rule out.
+
+    The frame still ships and still carries `stream_error` — this changes its message only, and the
+    in-process proof in `test_a_stream_that_dies_mid_flight_ends_with_the_wires_terminal_frame` is
+    what shows a real client still receives it.
+    """
+    from buncha_ai.proxy.wire import _sse_error_event
+
+    leaked = ConnectionError("tunnel body failed for server 78: tunnel error engine_gone: mid-stream")
+    frame = _sse_error_event(httpx.ReadError(str(leaked))).decode()
+    assert "78" not in frame, f"the terminal frame carried a server id: {frame}"
+    assert "engine_gone" not in frame, f"the terminal frame carried the agent's own wording: {frame}"
+    assert "mid-stream" in frame, f"the kind of failure has to be named: {frame}"
+
+    # Every failure names its kind, and none of them quotes the exception. `ConnectError` is in this
+    # table to pin that it gets the *mid-stream* sentence: this frame exists only once the engine has
+    # begun answering, so a pre-answer wording ("the engine could not be reached", which is
+    # `_transport_failure_error`'s to use on the refusal that still has a status line) would be false
+    # by the time this sentence is written. The tunnel's own link death arrives as `ReadError` for
+    # that same reason (#264), which is why the fallback is what a real tunnel failure reads as.
+    for exc, expected in (
+        (httpx.ReadTimeout("boom"), "inside the router's read window"),
+        (httpx.ConnectError("boom"), "failed mid-stream"),
+        (httpx.ReadError("tunnel body failed for server 78"), "failed mid-stream"),
+    ):
+        message = json.loads(
+            _sse_error_event(exc).decode().removeprefix("data: ").strip()
+        )["error"]["message"]
+        assert expected in message, message
+        assert "boom" not in message and "78" not in message, message
+
+
 async def test_a_failed_tunnel_request_does_not_burn_its_server_capacity() -> None:
     """The ticket's burn sequence, in process: refuse once, then be served again.
 
@@ -745,16 +784,36 @@ async def test_a_failed_tunnel_request_does_not_burn_its_server_capacity() -> No
             base_url=f"http://127.0.0.1:{router_port}",
             headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
         ) as client:
-            refused = await client.post(
-                "/v1/chat/completions",
-                json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
-            )
+            with capture_logs() as logs:
+                refused = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
             # The router's own vocabulary, not uvicorn's plaintext 500 with a traceback.
             assert refused.status_code == 502, refused.text
             assert refused.headers["content-type"].startswith("application/json")
             err = refused.json()["error"]
             assert err["type"] == "upstream_error", err
-            assert "engine_gone" in err["message"], "the reason survives into the answer the client sees"
+            # What the client is told is the *kind* of failure, not the agent's own wording (#613).
+            # This line used to assert the agent's reason reached the caller, which is the leak #613
+            # closed: the tunnel's refusal text carries an internal server id and the agent's message
+            # verbatim, and #206 rules that what a shared machine's failures look like is not
+            # disclosed through a caller's refusal.
+            assert err["message"] == "Upstream request failed: the engine could not be reached", err
+            assert "engine_gone" not in refused.text, "the agent's wording is not the caller's answer"
+
+            # Taking it off the caller has to be a move from one surface to another, not into
+            # nowhere, or the operator who has to fix the machine is worse off than the caller
+            # ever was (#650). The attempt row at the foot of this test carries the *class* —
+            # `transport_error`, a word about a category — so this log line is what carries the
+            # fault. Being operator-facing, it names the machine and quotes the agent: #206
+            # constrains the refusal, not the diagnosis.
+            faults = [e for e in logs if e["event"] == "dispatch_transport_failure"]
+            assert len(faults) == 1, [e["event"] for e in logs]
+            assert faults[0]["server"] == "tunnel-burn" and faults[0]["model"] == model, faults[0]
+            assert "engine_gone" in faults[0]["error"], faults[0]
+            assert f"server {server_id}" in faults[0]["error"], faults[0]
+            assert faults[0]["waited"] is False, "a dead tunnel is a link failure, not a wait"
 
             assert await _active(server_id) == 0, "the refused attempt must hand its slot back"
 
@@ -811,19 +870,39 @@ async def test_a_tunnel_stream_that_dies_gives_its_slot_back() -> None:
             base_url=f"http://127.0.0.1:{router_port}",
             headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
         ) as client:
-            async with client.stream(
-                "POST", "/v1/chat/completions",
-                json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
-            ) as resp:
-                assert resp.status_code == 200, "the header frame arrived, so the status line is sent"
-                async for line in resp.aiter_lines():
-                    if line:
-                        frames.append(line)
+            with capture_logs() as logs:
+                async with client.stream(
+                    "POST", "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                ) as resp:
+                    assert resp.status_code == 200, "the header frame arrived, so the status line is sent"
+                    async for line in resp.aiter_lines():
+                        if line:
+                            frames.append(line)
 
             assert any('"par"' in f for f in frames), f"partial output must reach the client: {frames}"
-            assert any('"error"' in f for f in frames), (
-                f"a dying stream must end with the terminal error frame: {frames}"
-            )
+            terminal = [f for f in frames if '"error"' in f]
+            assert terminal, f"a dying stream must end with the terminal error frame: {frames}"
+            # What the caller is told, and what it is not (#650). The terminal frame is this stream's
+            # whole refusal — the status line is already sent — and it used to interpolate the
+            # exception, which on a tunnel is `tunnel body failed for server 78: tunnel error
+            # engine_gone: …`: this server's id and this agent's own wording, on a caller-facing
+            # surface (#206, #289). So: the kind is there, and neither of those two is, in any frame.
+            said = json.loads(terminal[0].removeprefix("data: ").strip())["error"]["message"]
+            assert said == "upstream stream failed: the connection to the engine failed mid-stream", said
+            for frame in frames:
+                assert f"server {server_id}" not in frame, f"a frame named the server: {frame}"
+                assert "engine_gone" not in frame, f"a frame quoted the agent: {frame}"
+
+            # The reason did not go with it (#650): the frame is the caller's, the log line is the
+            # operator's, and this is the only place a mid-stream death says *which* machine and why
+            # — `on_complete` writes the class (`stream_error`), which is a word about a category.
+            died = [e for e in logs if e["event"] == "engine_stream_died"]
+            assert len(died) == 1, [e["event"] for e in logs]
+            assert died[0]["server"] == "tunnel-midstream" and died[0]["model"] == model, died[0]
+            assert "engine_gone" in died[0]["error"], died[0]
+            assert f"server {server_id}" in died[0]["error"], died[0]
+
             assert await _active(server_id) == 0, "the stream's slot is released when it ends"
 
             agent.mode = "ok"

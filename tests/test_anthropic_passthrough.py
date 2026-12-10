@@ -1653,10 +1653,14 @@ def test_client_disconnect_cancels_the_messages_stream():
 def test_dying_stream_terminal_frame_is_per_wire():
     # The shipped OpenAI terminal error event stays exactly where it was; the Anthropic
     # wire answers None — the relay just ends (§6, #163 Phase 3).
+    # The message names the *kind* of failure and not the exception's text (#613): this used to
+    # assert `b"boom"` in the frame, which pinned the leak — on a tunnel that text is
+    # `tunnel body failed for server 12: …`, an internal id on a caller-facing surface (#206).
     exc = RuntimeError("boom")
     frame = wire_for(OPENAI).stream_error_event(exc)
     assert frame is not None and frame.startswith(b"data: ")
-    assert b"stream_error" in frame and b"boom" in frame
+    assert b"stream_error" in frame, frame
+    assert b"boom" not in frame, f"the terminal frame quoted the transport: {frame}"
     assert wire_for(ANTHROPIC).stream_error_event(exc) is None
 
 

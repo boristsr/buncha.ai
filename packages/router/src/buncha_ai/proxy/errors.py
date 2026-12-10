@@ -6,6 +6,7 @@ answers with. Upstream errors are passed through unchanged elsewhere.
 """
 from __future__ import annotations
 
+import httpx
 from fastapi import Response
 from fastapi.responses import JSONResponse
 
@@ -106,3 +107,40 @@ class ChainHolderUnavailable(OpenAIAPIError):
                  headers: dict[str, str] | None = None) -> None:
         super().__init__(status, message, err_type, code=code, param=param, headers=headers)
         self.cause = cause
+
+
+def stream_failure_message(exc: BaseException) -> str:
+    """What a **caller** is told when a stream died after its response had begun (#613, #650).
+
+    Two doors say this sentence. The relayed `/v1/chat/completions` stream ends with the terminal
+    `data:` frame `proxy.wire._sse_error_event` builds, and a realtime turn that dies after its first
+    delta closes with the `error` event `proxy.realtime` sends. Both interpolated the exception, and a
+    tunnel's mid-stream failure is `httpx.ReadError("tunnel body failed for server 12: tunnel error
+    engine_gone: mid-stream")` — an internal server id and the agent's own wording on a caller-facing
+    surface, which #206 rules out and #289 rules out again for a tunnel engine's address. #613 swept
+    the 502 envelope and stopped there, because a stream that dies mid-flight has no status line left
+    to change: its answer is this sentence, not a body. The realtime half is not hypothetical — that
+    fixture's engine, killed mid-stream, was measured handing its caller
+    `Upstream stream failed: peer closed connection without sending complete message body (incomplete
+    chunked read)`.
+
+    The kind is read off the type of the exception the transport raised, because #264 put every
+    tunnel failure on httpx's vocabulary: the kind is readable without asking the transport what it
+    wants to say. There are two rungs, not a rung per failure. Everything that can fail *before* an
+    answer — `ConnectError`, `ConnectTimeout`, `PoolTimeout` — is refused by
+    `_transport_failure_error`, which words them as pre-answer failures and is the right place for
+    that wording; by the time a door can reach this function the engine has begun answering, and a
+    tunnel's link death arrives here as `ReadError` (`tunnel/transport.py`, pinned by
+    `test_a_tunnel_body_that_dies_mid_flight_is_a_read_error`). So a `ConnectError` reaching here
+    would mean the same one fact as anything else, which is the fallback.
+
+    No window figure is quoted: this is #432's rule as `_transport_failure_error` restates it — the
+    windows are runtime-editable and are not carried on a transport failure, so an unnamed window is
+    honest where a wrong one would not be.
+
+    What a caller is *not* told is not what an operator loses: the reason rides the log line the door
+    writes beside this (`engine_stream_died`), which #206 does not constrain.
+    """
+    if isinstance(exc, httpx.ReadTimeout):
+        return "the engine stopped answering mid-stream, inside the router's read window"
+    return "the connection to the engine failed mid-stream"

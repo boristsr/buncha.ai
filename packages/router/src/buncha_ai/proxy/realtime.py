@@ -75,7 +75,7 @@ from ..tunnel.transport import TunnelHeadTimeout
 from .admission import GAP_MEMORY, AdmissionTrace
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import resolve_candidates_full
-from .errors import OpenAIAPIError, fmt_cap
+from .errors import OpenAIAPIError, fmt_cap, stream_failure_message
 from .ratelimit import (
     check_authenticated_ip_rate,
     check_key_rate,
@@ -811,8 +811,21 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 if resp is not None:
                     await resp.aclose()
                 await hooks[0](ok=False, status=200)  # logs status 502 · error_class stream_error
+                # The reason for the operator, before the caller's sentence drops it (#650). The
+                # class the row carries says a stream died; only this says which machine and why.
+                # Resolved per call for the reason `proxy/ssrf.py` gives: the lifespan re-runs
+                # `configure_logging()`, which caches bound loggers.
+                get_logger("realtime").warning(
+                    "engine_stream_died", server=ch.server.name, model=resolved, error=repr(exc))
+                # The same ruling as the relayed stream's terminal frame, which had this leak and
+                # closed it in #650: this door quoted the transport, and on a tunnel `exc` is
+                # `tunnel body failed for server 78: tunnel error engine_gone: …` — an internal
+                # server id and the agent's own wording in the caller's `error` event (#206, #289).
+                # The event still ships and still carries `stream_error`; only its message changes,
+                # to the sentence `proxy/errors.py` now owns for both doors.
                 await _send_error(session, OpenAIAPIError(
-                    502, f"Upstream stream failed: {exc}", "upstream_error", code="stream_error"))
+                    502, f"Upstream stream failed: {stream_failure_message(exc)}",
+                    "upstream_error", code="stream_error"))
                 await _send(session, "response.failed", response={
                     "id": response_id, "object": "response", "status": "failed",
                     "error": {"code": "stream_error"},
@@ -827,6 +840,12 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             # the wait *before* the first delta is in here: a stall after it is the `stream_error` arm
             # above, and whether that belongs in the same class is #613's open question.
             waited = isinstance(exc, TunnelHeadTimeout)
+            # The reason, which the caller's `error` event deliberately does not carry (#650). The
+            # class on the row says a category; this says which machine and why. Same event name as
+            # the HTTP walk's arm, so one grep covers both doors of the same candidate loop.
+            get_logger("realtime").warning(
+                "dispatch_transport_failure", server_id=ch.server.id,
+                server=ch.server.name, model=resolved, waited=waited, error=repr(exc))
             _record_failure(ctx, ch, resolved, 0,
                             UPSTREAM_TIMEOUT if waited else "transport_error", start,
                             count_error=not waited)

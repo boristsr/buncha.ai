@@ -1012,7 +1012,14 @@ and the same transport, so a `tunnel_head_timeout_s` expiry writes `upstream_tim
 turn and sent nothing. A realtime turn is always a streamed turn, so that is the only wording that door
 can honestly use, and the generic refusal it used to relay is gone from that path too: it interpolated the
 transport failure, which on a tunnel names a server id the client has no business seeing (#206), and no
-door of this router quotes a transport failure to a caller any more (#613).
+door of this router quotes a transport failure to a caller any more (#613). Making that sentence true took
+two more refusals (#650): the relayed stream's terminal `data:` frame and this door's own turn-closing
+`error` event, which had both interpolated the exception and now read the single sentence
+`proxy/errors.py::stream_failure_message`. Removing it from the caller without putting it somewhere would
+have been the wrong half of the fix, so both write it to the operator's log instead —
+`dispatch_transport_failure` when a candidate failed before answering, `engine_stream_died` when a stream
+died after it began, each naming the machine and the exception, which is the surface #206 does not
+constrain.
 
 ## 9. Prioritisation
 

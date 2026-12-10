@@ -1612,6 +1612,7 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                       suppress_usage: bool = False,
                       scan: Callable[[bytes], tuple[int | None, int | None, int | None]] = _scan_sse_usage,
                       error_event: Callable[[BaseException], bytes | None] = _sse_error_event,
+                      *, server: str | None = None, model: str | None = None,
                       ) -> AsyncIterator[bytes]:
     """SSE passthrough: inject a keep-alive comment on upstream silence; end mid-stream
     failure with the wire adapter's terminal frame; release the slot when the stream ends.
@@ -1626,6 +1627,11 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
     ``error_event`` (#163 Phase 3, docs/anthropic.md §6): the wire adapter's terminal frame
     for a dying engine stream. The OpenAI wire injects its shipped error event; the Anthropic
     wire answers ``None`` — the relayed stream simply ends where the engine stopped.
+
+    ``server`` and ``model`` are for the operator's log line and nothing else (#650): a dying
+    stream's refusal names the *kind* of failure and quotes no transport, so without these the
+    one place the reason survives would be the exception text, which says which machine died
+    only on a tunnel.
     """
     keepalive = get_settings().keepalive_interval_s
     it = resp.aiter_bytes()
@@ -1643,6 +1649,18 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                 break
             except Exception as exc:  # httpx read error or tunnel ConnectionError
                 ok = False
+                # The caller's frame names the *kind* and quotes nothing (#650), so this is the one
+                # place the reason survives at all: `on_complete` below writes
+                # `error_class="stream_error"`, which is a class word, and nothing else sees `exc`.
+                # The log is operator-facing, which is precisely why the tunnel's server id and the
+                # agent's own wording belong here and not on the frame — #206 constrains the refusal,
+                # not the diagnosis. Losing it would make a mid-stream tunnel death unobservable to
+                # the person who has to fix it. The logger is resolved here rather than using this
+                # module's: `configure_logging()` caches bound loggers and the lifespan re-runs it on
+                # every start (`admin/login_guard.py` documents the trap), and nothing is logged on
+                # the path that works.
+                get_logger("proxy").warning(
+                    "engine_stream_died", server=server, model=model, error=repr(exc))
                 frame = error_event(exc)
                 if frame is not None:  # #163 Phase 3: None = the stream just ends (§6)
                     yield frame
@@ -3893,7 +3911,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 gen = (_sse_stream(resp, client, on_complete, on_first_chunk, on_usage,
                                    suppress_usage=inject_usage,
                                    scan=wire.stream_usage_scanner(path),  # #224: per-door stream reader
-                                   error_event=wire.stream_error_event)
+                                   error_event=wire.stream_error_event,
+                                   server=ch.server.name, model=resolved)
                        if is_sse else _raw_stream(resp, client, on_complete))
                 resp_headers = _response_headers(resp)
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)
@@ -4038,6 +4057,18 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # arm sees is an engine that was asked and had not answered yet. The realtime walk of the
             # same candidates reads it the same way (#615).
             waited = isinstance(exc, TunnelHeadTimeout)
+            # And the reason, which the caller is deliberately not told (#613) and which would
+            # otherwise be kept nowhere: the row below stores a class word, and `main.py`'s
+            # `OpenAIAPIError` handler renders the envelope without logging the chain the
+            # `raise … from last_error` at the end of this walk builds. So the log line is the
+            # diagnosis's only home — and being operator-facing, it may carry the tunnel's server
+            # id and the agent's own wording, which is exactly what #206 keeps off the refusal.
+            # Resolved here, not at module level: `configure_logging()` caches bound loggers and the
+            # lifespan re-runs it on every start (`admin/login_guard.py`), and this line only runs
+            # when a candidate actually failed.
+            get_logger("proxy").warning(
+                "dispatch_transport_failure", server_id=ch.server.id,
+                server=ch.server.name, model=ch.model, waited=waited, error=repr(exc))
             _record_failure(
                 ctx, ch, resolved, 0, UPSTREAM_TIMEOUT if waited else "transport_error", start,
                 count_error=not waited,
@@ -4635,6 +4666,18 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         # (#613). A relay targets one named server, so this is the one place a caller already knows which
         # machine it asked — and the sentence still names none of it, because the engine's address is not
         # the caller's knowledge and the tunnel case names a server id.
+        #
+        # The reason, then, has to be written here (#650). This door has no candidate walk, so there is no
+        # per-attempt `_record_failure` and no `last_error` chain: the `from exc` below goes to a handler
+        # that renders a response without logging (`main.py`), and `enqueue_log` in the `finally` further
+        # down only runs once an engine has answered. Without this line a chain whose machine went away
+        # mid-conversation fails a read with a 502 naming nothing — and this is the *only* door that can
+        # answer for an existing chain, so nothing else would ever see the failure either.
+        # `route` is the template rather than the concrete path, for the reason `label` exists: the
+        # response id is the caller's capability, and the operator's line does not need it to say which.
+        get_logger("proxy").warning(
+            "relay_transport_failure", server_id=server.id, server=server.name,
+            model=resolved_model, method=method, route=label, error=repr(exc))
         raise _transport_failure_error(exc) from exc
     try:
         status = resp.status_code
