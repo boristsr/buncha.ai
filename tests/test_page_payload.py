@@ -135,7 +135,25 @@ REVIEW_BUDGETS: dict[str, int] = {
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 250 * KB,  # #610 raised this line 245 → 250 KB, for copy again rather than for a control.
+    "/settings": 254 * KB,  # #649 raised this line 250 → 254 KB, for a control and its copy.
+    # #632 added `conv_residency_borrower_cap_s` — the borrower cap #570 ruled — which is one more switch
+    # on the residency card: its label, its checkbox, the catalog entry saying the bound is the caller's
+    # **cumulative** held-out time rather than one slice, and the meaning line telling a reader that the
+    # cap reaches only the population where the conversation's holder is a *different known account*.
+    # 255,403 bytes before the knob landed (#610's own measured figure, 597 bytes of headroom against the
+    # 250 KB this line then carried), 255,817 with #432's `head_wait_timeout` copy beside it, and 259,452
+    # with #632's (+3,635 for the knob and its copy). So **#632 left this page failing its own guard**, by
+    # 3,452 bytes, and #649 is the ticket that says so out loud. The knob and its copy are what #632 asked
+    # for — the cap's whole point is that an operator can see, from the card, that it is a bound on a
+    # person and not on the machine — and nothing was shortened or dropped to fit, which is what this
+    # guard's failure message tells an author not to do. 254 KB = 260,096 is the nearest ceiling above what
+    # this tree measures, with 644 bytes of headroom: the tightest this line has ever been, tighter than
+    # #446's 793. That is stated rather than smoothed over, because the residency card has now had four
+    # consecutive tickets add prose to it and the ceiling is the only instrument that shows that trend. The
+    # page is deterministic on this fixture fleet (259,452 bytes across nine runs), so the headroom is real
+    # and not a flake margin.
+    #
+    # #610 raised this line 245 → 250 KB, for copy again rather than for a control.
     # Residency was specified, instrumented and priced in **caller seconds**, while the thing it is for is
     # the work a machine does — the maintainer's ruling of 2026-12-08, recorded on #610. Four meaning lines
     # and the residency card's blurb now carry that distinction: `conv_residency_enabled` says the trade is
