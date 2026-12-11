@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: buncha-ai 0.1.1\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-11 23:03+1100\n"
+"POT-Creation-Date: 2026-12-12 04:10+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -27,7 +27,7 @@ msgid "online"
 msgstr "online"
 
 #: packages/router/src/buncha_ai/admin/display.py:44
-#: packages/router/src/buncha_ai/admin/web.py:385
+#: packages/router/src/buncha_ai/admin/web.py:387
 msgid "offline"
 msgstr "offline"
 
@@ -101,53 +101,53 @@ msgstr ""
 "running or already waiting in this server's queue finish on their own — "
 "disabling drains it rather than cutting it off%(owner)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:362
+#: packages/router/src/buncha_ai/admin/web.py:364
 msgid "ready"
 msgstr "ready"
 
-#: packages/router/src/buncha_ai/admin/web.py:364
+#: packages/router/src/buncha_ai/admin/web.py:366
 msgid "loading"
 msgstr "loading"
 
-#: packages/router/src/buncha_ai/admin/web.py:366
+#: packages/router/src/buncha_ai/admin/web.py:368
 msgid "unloaded"
 msgstr "unloaded"
 
-#: packages/router/src/buncha_ai/admin/web.py:383
+#: packages/router/src/buncha_ai/admin/web.py:385
 msgid "ok"
 msgstr "ok"
 
-#: packages/router/src/buncha_ai/admin/web.py:387
+#: packages/router/src/buncha_ai/admin/web.py:389
 msgid "unknown"
 msgstr "unknown"
 
-#: packages/router/src/buncha_ai/admin/web.py:1224
+#: packages/router/src/buncha_ai/admin/web.py:1231
 #, python-format
 msgid "at %(at)s"
 msgstr "at %(at)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:1227
+#: packages/router/src/buncha_ai/admin/web.py:1234
 #, python-format
 msgid "%(count)d request"
 msgid_plural "%(count)d requests"
 msgstr[0] "%(count)d request"
 msgstr[1] "%(count)d requests"
 
-#: packages/router/src/buncha_ai/admin/web.py:1232
+#: packages/router/src/buncha_ai/admin/web.py:1239
 #, python-format
 msgid "%(count)d fault"
 msgid_plural "%(count)d faults"
 msgstr[0] "%(count)d fault"
 msgstr[1] "%(count)d faults"
 
-#: packages/router/src/buncha_ai/admin/web.py:1236
+#: packages/router/src/buncha_ai/admin/web.py:1243
 #, python-format
 msgid "%(count)d unsupported route"
 msgid_plural "%(count)d unsupported routes"
 msgstr[0] "%(count)d unsupported route"
 msgstr[1] "%(count)d unsupported routes"
 
-#: packages/router/src/buncha_ai/admin/web.py:1243
+#: packages/router/src/buncha_ai/admin/web.py:1250
 #, python-format
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
@@ -219,8 +219,8 @@ msgstr ""
 "and not a rate the window failed to measure."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:87
-#: packages/router/src/buncha_ai/templates/dashboard.html:175
-#: packages/router/src/buncha_ai/templates/requests.html:86
+#: packages/router/src/buncha_ai/templates/dashboard.html:177
+#: packages/router/src/buncha_ai/templates/requests.html:92
 msgid "In / Out tok"
 msgstr "In / Out tok"
 
@@ -332,13 +332,13 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:152
 #: packages/router/src/buncha_ai/templates/analytics.html:521
-#: packages/router/src/buncha_ai/templates/dashboard.html:143
-#: packages/router/src/buncha_ai/templates/dashboard.html:171
+#: packages/router/src/buncha_ai/templates/dashboard.html:145
+#: packages/router/src/buncha_ai/templates/dashboard.html:173
 #: packages/router/src/buncha_ai/templates/leaderboard.html:116
 #: packages/router/src/buncha_ai/templates/models.html:93
 #: packages/router/src/buncha_ai/templates/models.html:160
 #: packages/router/src/buncha_ai/templates/request_detail.html:88
-#: packages/router/src/buncha_ai/templates/requests.html:79
+#: packages/router/src/buncha_ai/templates/requests.html:85
 msgid "Server"
 msgstr "Server"
 
@@ -365,14 +365,14 @@ msgstr ""
 "status alone."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:153
-#: packages/router/src/buncha_ai/templates/dashboard.html:172
+#: packages/router/src/buncha_ai/templates/dashboard.html:174
 #: packages/router/src/buncha_ai/templates/keys.html:78
 #: packages/router/src/buncha_ai/templates/keys.html:133
 #: packages/router/src/buncha_ai/templates/models.html:162
 #: packages/router/src/buncha_ai/templates/request_detail.html:30
-#: packages/router/src/buncha_ai/templates/requests.html:80
+#: packages/router/src/buncha_ai/templates/requests.html:86
 #: packages/router/src/buncha_ai/templates/servers.html:940
-#: packages/router/src/buncha_ai/templates/settings.html:290
+#: packages/router/src/buncha_ai/templates/settings.html:298
 #: packages/router/src/buncha_ai/templates/tokens.html:83
 #: packages/router/src/buncha_ai/templates/tokens.html:141
 #: packages/router/src/buncha_ai/templates/users.html:104
@@ -485,7 +485,7 @@ msgstr ""
 "reply was shorter than %(tokens)s tokens measures no generation at all."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:170
-#: packages/router/src/buncha_ai/templates/dashboard.html:145
+#: packages/router/src/buncha_ai/templates/dashboard.html:147
 #: packages/router/src/buncha_ai/templates/models.html:167
 #: packages/router/src/buncha_ai/templates/models.html:214
 #: packages/router/src/buncha_ai/templates/servers.html:814
@@ -860,19 +860,19 @@ msgstr ""
 "numerator, so this reads as how often the fleet actually failed."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:93
-#: packages/router/src/buncha_ai/templates/dashboard.html:69
+#: packages/router/src/buncha_ai/templates/dashboard.html:71
 msgid "Error rate"
 msgstr "Error rate"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:94
 #: packages/router/src/buncha_ai/templates/analytics.html:213
 #: packages/router/src/buncha_ai/templates/analytics.html:249
-#: packages/router/src/buncha_ai/templates/dashboard.html:73
+#: packages/router/src/buncha_ai/templates/dashboard.html:75
 msgid "Avg latency (ms)"
 msgstr "Avg latency (ms)"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:95
-#: packages/router/src/buncha_ai/templates/dashboard.html:77
+#: packages/router/src/buncha_ai/templates/dashboard.html:79
 msgid "Avg TTFT (ms)"
 msgstr "Avg TTFT (ms)"
 
@@ -979,7 +979,7 @@ msgstr ""
 "per day instead of per hour, so a week stays legible."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:156
-#: packages/router/src/buncha_ai/templates/requests.html:157
+#: packages/router/src/buncha_ai/templates/requests.html:163
 #, python-format
 msgid "No requests %(period_in)s."
 msgstr "No requests %(period_in)s."
@@ -1016,11 +1016,11 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:187
 #: packages/router/src/buncha_ai/templates/analytics.html:386
 #: packages/router/src/buncha_ai/templates/analytics.html:437
-#: packages/router/src/buncha_ai/templates/dashboard.html:142
-#: packages/router/src/buncha_ai/templates/dashboard.html:170
+#: packages/router/src/buncha_ai/templates/dashboard.html:144
+#: packages/router/src/buncha_ai/templates/dashboard.html:172
 #: packages/router/src/buncha_ai/templates/leaderboard.html:118
 #: packages/router/src/buncha_ai/templates/model_costs.html:91
-#: packages/router/src/buncha_ai/templates/requests.html:78
+#: packages/router/src/buncha_ai/templates/requests.html:84
 #: packages/router/src/buncha_ai/templates/servers.html:807
 #: packages/router/src/buncha_ai/templates/servers.html:902
 #: packages/router/src/buncha_ai/templates/servers.html:939
@@ -1057,7 +1057,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:204
 #: packages/router/src/buncha_ai/templates/leaderboard.html:115
 #: packages/router/src/buncha_ai/templates/request_detail.html:76
-#: packages/router/src/buncha_ai/templates/requests.html:77
+#: packages/router/src/buncha_ai/templates/requests.html:83
 msgid "User"
 msgstr "User"
 
@@ -1187,8 +1187,8 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:254
 #: packages/router/src/buncha_ai/templates/request_detail.html:69
 #: packages/router/src/buncha_ai/templates/request_detail.html:77
-#: packages/router/src/buncha_ai/templates/requests.html:108
-#: packages/router/src/buncha_ai/templates/requests.html:117
+#: packages/router/src/buncha_ai/templates/requests.html:114
+#: packages/router/src/buncha_ai/templates/requests.html:123
 msgid "anonymous"
 msgstr "anonymous"
 
@@ -1391,8 +1391,8 @@ msgstr ""
 "the same rows one by one."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:295
-#: packages/router/src/buncha_ai/templates/dashboard.html:173
-#: packages/router/src/buncha_ai/templates/requests.html:81
+#: packages/router/src/buncha_ai/templates/dashboard.html:175
+#: packages/router/src/buncha_ai/templates/requests.html:87
 #: packages/router/src/buncha_ai/templates/servers.html:941
 msgid "Error class"
 msgstr "Error class"
@@ -1438,7 +1438,7 @@ msgid "Last seen"
 msgstr "Last seen"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:312
-#: packages/router/src/buncha_ai/templates/requests.html:155
+#: packages/router/src/buncha_ai/templates/requests.html:161
 #, python-format
 msgid "No failed requests %(period_in)s."
 msgstr "No failed requests %(period_in)s."
@@ -1636,7 +1636,7 @@ msgstr ""
 "it."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:373
-#: packages/router/src/buncha_ai/templates/requests.html:88
+#: packages/router/src/buncha_ai/templates/requests.html:94
 msgid "Prefill tok/s"
 msgstr "Prefill tok/s"
 
@@ -1654,7 +1654,7 @@ msgstr ""
 "the engine writes."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:374
-#: packages/router/src/buncha_ai/templates/requests.html:89
+#: packages/router/src/buncha_ai/templates/requests.html:95
 msgid "Decode tok/s"
 msgstr "Decode tok/s"
 
@@ -1741,7 +1741,7 @@ msgstr ""
 "whose TTFT is its whole request — pulls this toward the total latency."
 
 #: packages/router/src/buncha_ai/templates/analytics.html:390
-#: packages/router/src/buncha_ai/templates/requests.html:84
+#: packages/router/src/buncha_ai/templates/requests.html:90
 msgid "TTFT (ms)"
 msgstr "TTFT (ms)"
 
@@ -1900,7 +1900,7 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/analytics.html:436
 #: packages/router/src/buncha_ai/templates/request_detail.html:64
-#: packages/router/src/buncha_ai/templates/requests.html:76
+#: packages/router/src/buncha_ai/templates/requests.html:82
 msgid "Key"
 msgstr "Key"
 
@@ -2356,7 +2356,7 @@ msgid "Dashboard"
 msgstr "Dashboard"
 
 #: packages/router/src/buncha_ai/templates/base.html:82
-#: packages/router/src/buncha_ai/templates/dashboard.html:112
+#: packages/router/src/buncha_ai/templates/dashboard.html:114
 #: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:5
 #: packages/router/src/buncha_ai/templates/servers.html:10
@@ -2504,35 +2504,35 @@ msgstr "Requests (24h)"
 msgid "Errors (24h)"
 msgstr "Errors (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:65
+#: packages/router/src/buncha_ai/templates/dashboard.html:66
 msgid "Unsupported routes (24h)"
 msgstr "Unsupported routes (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:84
+#: packages/router/src/buncha_ai/templates/dashboard.html:86
 msgid "Input (24h)"
 msgstr "Input (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:88
+#: packages/router/src/buncha_ai/templates/dashboard.html:90
 msgid "Cached input (24h)"
 msgstr "Cached input (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:92
+#: packages/router/src/buncha_ai/templates/dashboard.html:94
 msgid "Uncached input (24h)"
 msgstr "Uncached input (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:96
+#: packages/router/src/buncha_ai/templates/dashboard.html:98
 msgid "Output (24h)"
 msgstr "Output (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:100
+#: packages/router/src/buncha_ai/templates/dashboard.html:102
 msgid "Total tokens (24h)"
 msgstr "Total tokens (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:104
+#: packages/router/src/buncha_ai/templates/dashboard.html:106
 msgid "Last hour"
 msgstr "Last hour"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:107
+#: packages/router/src/buncha_ai/templates/dashboard.html:109
 msgid ""
 "Bars: requests per minute (red = faults, amber = attempts an engine "
 "answered \"no such route\" to, which the router failed over rather than "
@@ -2544,27 +2544,27 @@ msgstr ""
 "treating as a failure of that server) · dashed line: mean latency, own "
 "scale · minute buckets include the current (partial) minute."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:113
+#: packages/router/src/buncha_ai/templates/dashboard.html:115
 msgid "Servers your keys can route to: ones you own, plus ones shared with you"
 msgstr "Servers your keys can route to: ones you own, plus ones shared with you"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:113
+#: packages/router/src/buncha_ai/templates/dashboard.html:115
 msgid "a server you don't own is configured by its owner"
 msgstr "a server you don't own is configured by its owner"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:120
+#: packages/router/src/buncha_ai/templates/dashboard.html:122
 msgid "No servers yet."
 msgstr "No servers yet."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:120
+#: packages/router/src/buncha_ai/templates/dashboard.html:122
 msgid "Register one"
 msgstr "Register one"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:127
+#: packages/router/src/buncha_ai/templates/dashboard.html:129
 msgid "Model speeds"
 msgstr "Model speeds"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:129
+#: packages/router/src/buncha_ai/templates/dashboard.html:131
 #, python-format
 msgid ""
 "<em>Tok/s avg</em> is this model's mean per-request rate on that server "
@@ -2585,11 +2585,11 @@ msgstr ""
 "%(speed_min_text_tokens)s tokens — a shorter reply measures scheduling, not"
 " generation. Neither is a zero: a measured rate prints as a number."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:144
+#: packages/router/src/buncha_ai/templates/dashboard.html:146
 msgid "Served"
 msgstr "Served"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:161
+#: packages/router/src/buncha_ai/templates/dashboard.html:163
 msgid ""
 "No models are advertised yet. Register a server and its models will appear "
 "here."
@@ -2597,26 +2597,26 @@ msgstr ""
 "No models are advertised yet. Register a server and its models will appear "
 "here."
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:164
+#: packages/router/src/buncha_ai/templates/dashboard.html:166
 msgid "Recent activity"
 msgstr "Recent activity"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:169
-#: packages/router/src/buncha_ai/templates/requests.html:74
+#: packages/router/src/buncha_ai/templates/dashboard.html:171
+#: packages/router/src/buncha_ai/templates/requests.html:80
 #: packages/router/src/buncha_ai/templates/servers.html:938
 msgid "Time"
 msgstr "Time"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:174
+#: packages/router/src/buncha_ai/templates/dashboard.html:176
 msgid "Latency"
 msgstr "Latency"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:176
+#: packages/router/src/buncha_ai/templates/dashboard.html:178
 #: packages/router/src/buncha_ai/templates/request_detail.html:94
 msgid "Streamed"
 msgstr "Streamed"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:195
+#: packages/router/src/buncha_ai/templates/dashboard.html:197
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2624,7 +2624,7 @@ msgstr "Streamed"
 msgid "yes"
 msgstr "yes"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:195
+#: packages/router/src/buncha_ai/templates/dashboard.html:197
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2632,7 +2632,7 @@ msgstr "yes"
 msgid "no"
 msgstr "no"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:201
+#: packages/router/src/buncha_ai/templates/dashboard.html:203
 msgid "No requests logged yet."
 msgstr "No requests logged yet."
 
@@ -2862,7 +2862,7 @@ msgid "never"
 msgstr "never"
 
 #: packages/router/src/buncha_ai/templates/keys.html:104
-#: packages/router/src/buncha_ai/templates/settings.html:303
+#: packages/router/src/buncha_ai/templates/settings.html:311
 #: packages/router/src/buncha_ai/templates/tokens.html:107
 #: packages/router/src/buncha_ai/templates/users.html:139
 #: packages/router/src/buncha_ai/templates/users.html:367
@@ -4579,14 +4579,14 @@ msgstr ""
 "the server that answered, so what the hop cost is not on this row."
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:60
-#: packages/router/src/buncha_ai/templates/requests.html:75
+#: packages/router/src/buncha_ai/templates/requests.html:81
 msgid "Client IP"
 msgstr "Client IP"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:67
 #: packages/router/src/buncha_ai/templates/request_detail.html:77
-#: packages/router/src/buncha_ai/templates/requests.html:106
-#: packages/router/src/buncha_ai/templates/requests.html:117
+#: packages/router/src/buncha_ai/templates/requests.html:112
+#: packages/router/src/buncha_ai/templates/requests.html:123
 msgid "router work"
 msgstr "router work"
 
@@ -4681,7 +4681,7 @@ msgid "Pin state"
 msgstr "Pin state"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:144
-#: packages/router/src/buncha_ai/templates/requests.html:92
+#: packages/router/src/buncha_ai/templates/requests.html:98
 msgid "Model state"
 msgstr "Model state"
 
@@ -5081,7 +5081,15 @@ msgstr ""
 "failure, and the router's own admission refusals. A refusal row names no "
 "server, because the router answered it before choosing one."
 
-#: packages/router/src/buncha_ai/templates/requests.html:56
+#: packages/router/src/buncha_ai/templates/requests.html:57
+msgid "Filtered by error class:"
+msgstr "Filtered by error class:"
+
+#: packages/router/src/buncha_ai/templates/requests.html:58
+msgid "(clear)"
+msgstr "(clear)"
+
+#: packages/router/src/buncha_ai/templates/requests.html:62
 msgid ""
 "Request logs record metadata only (model, status, latency, token counts) — "
 "never prompt or completion text."
@@ -5089,7 +5097,7 @@ msgstr ""
 "Request logs record metadata only (model, status, latency, token counts) — "
 "never prompt or completion text."
 
-#: packages/router/src/buncha_ai/templates/requests.html:60
+#: packages/router/src/buncha_ai/templates/requests.html:66
 msgid ""
 "A row from another account that ran on a server you own keeps its timings "
 "and token counts — that is your load — and reads \"another user\" / "
@@ -5102,301 +5110,301 @@ msgstr ""
 "\"another user's key\" instead of naming them. The client address stays: it"
 " is how you diagnose a server, and it identifies a network source, not an "
 "account here."
-
-#: packages/router/src/buncha_ai/templates/requests.html:73
-msgid ""
-"The ledger row for this attempt, and the link to the page that shows "
-"everything the router recorded about it — the shadow verdicts, the "
-"admission note in full, the conversation identity. A failover logs one row "
-"per engine attempt, so those attempts have separate ids."
-msgstr ""
-"The ledger row for this attempt, and the link to the page that shows "
-"everything the router recorded about it — the shadow verdicts, the "
-"admission note in full, the conversation identity. A failover logs one row "
-"per engine attempt, so those attempts have separate ids."
-
-#: packages/router/src/buncha_ai/templates/requests.html:73
-msgid "Row"
-msgstr "Row"
-
-#: packages/router/src/buncha_ai/templates/requests.html:74
-msgid ""
-"When the router logged this attempt, in UTC — your browser rewrites it to "
-"local time once JavaScript runs. A failover logs one row per engine "
-"attempt, so one client request can read as several rows here."
-msgstr ""
-"When the router logged this attempt, in UTC — your browser rewrites it to "
-"local time once JavaScript runs. A failover logs one row per engine "
-"attempt, so one client request can read as several rows here."
-
-#: packages/router/src/buncha_ai/templates/requests.html:75
-msgid ""
-"The address the router recorded for the request. `X-Forwarded-For` is "
-"believed only when `trust_forwarded_for` is on, so behind a reverse proxy "
-"with it off this is the proxy's own address. It stays visible on a masked "
-"row, because it is what an owner diagnoses an outage or an allow-list "
-"against."
-msgstr ""
-"The address the router recorded for the request. `X-Forwarded-For` is "
-"believed only when `trust_forwarded_for` is on, so behind a reverse proxy "
-"with it off this is the proxy's own address. It stays visible on a masked "
-"row, because it is what an owner diagnoses an outage or an allow-list "
-"against."
-
-#: packages/router/src/buncha_ai/templates/requests.html:76
-msgid ""
-"The client key that submitted the request, written as its label and its id."
-" The label survives a revoke or a delete — names are joined from history, "
-"so old rows stay attributable. Another account's key reads as a masked "
-"label. &#8220;anonymous&#8221; means no credential was presented at all: "
-"keyless traffic admitted by policy. &#8220;router work&#8221; means no "
-"client made this request at all: the router asked its own engine to load a "
-"model while nothing was waiting."
-msgstr ""
-"The client key that submitted the request, written as its label and its id."
-" The label survives a revoke or a delete — names are joined from history, "
-"so old rows stay attributable. Another account's key reads as a masked "
-"label. &#8220;anonymous&#8221; means no credential was presented at all: "
-"keyless traffic admitted by policy. &#8220;router work&#8221; means no "
-"client made this request at all: the router asked its own engine to load a "
-"model while nothing was waiting."
-
-#: packages/router/src/buncha_ai/templates/requests.html:77
-msgid ""
-"The account that owns that key. On a row belonging to another account that "
-"ran on a server you own, the account is masked: the load it caused is yours"
-" to read, the identity is not. &#8220;anonymous&#8221; means the request "
-"had no credential, so there is no account behind it. &#8220;router "
-"work&#8221; means the router ran this on its own initiative, so there is "
-"nobody behind it."
-msgstr ""
-"The account that owns that key. On a row belonging to another account that "
-"ran on a server you own, the account is masked: the load it caused is yours"
-" to read, the identity is not. &#8220;anonymous&#8221; means the request "
-"had no credential, so there is no account behind it. &#8220;router "
-"work&#8221; means the router ran this on its own initiative, so there is "
-"nobody behind it."
-
-#: packages/router/src/buncha_ai/templates/requests.html:78
-msgid ""
-"The model id exactly as the client asked for it, before the router resolved"
-" it — a virtual profile or an alias reads here as the client wrote it."
-msgstr ""
-"The model id exactly as the client asked for it, before the router resolved"
-" it — a virtual profile or an alias reads here as the client wrote it."
 
 #: packages/router/src/buncha_ai/templates/requests.html:79
 msgid ""
-"The engine this attempt ran on. A failover tries more than one server and "
-"logs each attempt separately, so a failover pair reads as two rows; an em "
-"dash means no server was chosen for this attempt."
+"The ledger row for this attempt, and the link to the page that shows "
+"everything the router recorded about it — the shadow verdicts, the "
+"admission note in full, the conversation identity. A failover logs one row "
+"per engine attempt, so those attempts have separate ids."
 msgstr ""
-"The engine this attempt ran on. A failover tries more than one server and "
-"logs each attempt separately, so a failover pair reads as two rows; an em "
-"dash means no server was chosen for this attempt."
+"The ledger row for this attempt, and the link to the page that shows "
+"everything the router recorded about it — the shadow verdicts, the "
+"admission note in full, the conversation identity. A failover logs one row "
+"per engine attempt, so those attempts have separate ids."
+
+#: packages/router/src/buncha_ai/templates/requests.html:79
+msgid "Row"
+msgstr "Row"
 
 #: packages/router/src/buncha_ai/templates/requests.html:80
 msgid ""
-"The HTTP status this attempt ended with. A transport failure — the engine "
-"never answered — is logged as status 0 beside its error class, so a 0 here "
-"is not a status a client ever saw."
+"When the router logged this attempt, in UTC — your browser rewrites it to "
+"local time once JavaScript runs. A failover logs one row per engine "
+"attempt, so one client request can read as several rows here."
 msgstr ""
-"The HTTP status this attempt ended with. A transport failure — the engine "
-"never answered — is logged as status 0 beside its error class, so a 0 here "
-"is not a status a client ever saw."
+"When the router logged this attempt, in UTC — your browser rewrites it to "
+"local time once JavaScript runs. A failover logs one row per engine "
+"attempt, so one client request can read as several rows here."
 
 #: packages/router/src/buncha_ai/templates/requests.html:81
 msgid ""
-"Why the attempt failed, in the router's own classification rather than the "
-"engine's wording: an engine attempt reads `upstream_4xx`, `upstream_5xx`, "
-"`transport_error` or `warm_probe_failed`, an abort before dispatch groups "
-"under `other`, and a request refused before a server was picked carries its"
-" admission class. A route gap reads `unsupported_endpoint` or "
-"`unsupported_error_body`, and beside it sits why the router asked that host"
-" at all. An em dash means the attempt did not fail."
+"The address the router recorded for the request. `X-Forwarded-For` is "
+"believed only when `trust_forwarded_for` is on, so behind a reverse proxy "
+"with it off this is the proxy's own address. It stays visible on a masked "
+"row, because it is what an owner diagnoses an outage or an allow-list "
+"against."
 msgstr ""
-"Why the attempt failed, in the router's own classification rather than the "
-"engine's wording: an engine attempt reads `upstream_4xx`, `upstream_5xx`, "
-"`transport_error` or `warm_probe_failed`, an abort before dispatch groups "
-"under `other`, and a request refused before a server was picked carries its"
-" admission class. A route gap reads `unsupported_endpoint` or "
-"`unsupported_error_body`, and beside it sits why the router asked that host"
-" at all. An em dash means the attempt did not fail."
+"The address the router recorded for the request. `X-Forwarded-For` is "
+"believed only when `trust_forwarded_for` is on, so behind a reverse proxy "
+"with it off this is the proxy's own address. It stays visible on a masked "
+"row, because it is what an owner diagnoses an outage or an allow-list "
+"against."
 
 #: packages/router/src/buncha_ai/templates/requests.html:82
 msgid ""
-"Time this attempt waited for a slot under the server's concurrency cap. It "
-"is the first of three consecutive windows on the row — this wait, the load "
-"wait beside it, then the engine's own time — so the three add up to what "
-"the client waited."
+"The client key that submitted the request, written as its label and its id."
+" The label survives a revoke or a delete — names are joined from history, "
+"so old rows stay attributable. Another account's key reads as a masked "
+"label. &#8220;anonymous&#8221; means no credential was presented at all: "
+"keyless traffic admitted by policy. &#8220;router work&#8221; means no "
+"client made this request at all: the router asked its own engine to load a "
+"model while nothing was waiting."
 msgstr ""
-"Time this attempt waited for a slot under the server's concurrency cap. It "
-"is the first of three consecutive windows on the row — this wait, the load "
-"wait beside it, then the engine's own time — so the three add up to what "
-"the client waited."
-
-#: packages/router/src/buncha_ai/templates/requests.html:82
-msgid "Wait (ms)"
-msgstr "Wait (ms)"
+"The client key that submitted the request, written as its label and its id."
+" The label survives a revoke or a delete — names are joined from history, "
+"so old rows stay attributable. Another account's key reads as a masked "
+"label. &#8220;anonymous&#8221; means no credential was presented at all: "
+"keyless traffic admitted by policy. &#8220;router work&#8221; means no "
+"client made this request at all: the router asked its own engine to load a "
+"model while nothing was waiting."
 
 #: packages/router/src/buncha_ai/templates/requests.html:83
 msgid ""
-"Warm-handoff load window on this attempt: milliseconds between getting a "
-"slot and dispatching to the engine, on a server that keeps one model "
-"resident. The slot is held for that whole window, so it is capacity the "
-"swap costs, not only a delay. It sits between the queue wait and the "
-"engine's own time, so Wait + Load + Total is what the client waited. An em "
-"dash means no warm gate ran on this attempt — a multi-model server, a path "
-"the gate does not cover, or a realtime turn; 0 means the gate ran and the "
-"model was already resident."
+"The account that owns that key. On a row belonging to another account that "
+"ran on a server you own, the account is masked: the load it caused is yours"
+" to read, the identity is not. &#8220;anonymous&#8221; means the request "
+"had no credential, so there is no account behind it. &#8220;router "
+"work&#8221; means the router ran this on its own initiative, so there is "
+"nobody behind it."
 msgstr ""
-"Warm-handoff load window on this attempt: milliseconds between getting a "
-"slot and dispatching to the engine, on a server that keeps one model "
-"resident. The slot is held for that whole window, so it is capacity the "
-"swap costs, not only a delay. It sits between the queue wait and the "
-"engine's own time, so Wait + Load + Total is what the client waited. An em "
-"dash means no warm gate ran on this attempt — a multi-model server, a path "
-"the gate does not cover, or a realtime turn; 0 means the gate ran and the "
-"model was already resident."
-
-#: packages/router/src/buncha_ai/templates/requests.html:83
-msgid "Load wait (ms)"
-msgstr "Load wait (ms)"
+"The account that owns that key. On a row belonging to another account that "
+"ran on a server you own, the account is masked: the load it caused is yours"
+" to read, the identity is not. &#8220;anonymous&#8221; means the request "
+"had no credential, so there is no account behind it. &#8220;router "
+"work&#8221; means the router ran this on its own initiative, so there is "
+"nobody behind it."
 
 #: packages/router/src/buncha_ai/templates/requests.html:84
 msgid ""
-"Time to the first token of the reply, measured on the engine's side: "
-"dispatch to first byte, so the queue wait above is already excluded (§11). "
-"A non-streaming reply has no separate first token, so its TTFT is recorded "
-"as the whole request; a failed attempt records none, which reads as an em "
-"dash."
+"The model id exactly as the client asked for it, before the router resolved"
+" it — a virtual profile or an alias reads here as the client wrote it."
 msgstr ""
-"Time to the first token of the reply, measured on the engine's side: "
-"dispatch to first byte, so the queue wait above is already excluded (§11). "
-"A non-streaming reply has no separate first token, so its TTFT is recorded "
-"as the whole request; a failed attempt records none, which reads as an em "
-"dash."
+"The model id exactly as the client asked for it, before the router resolved"
+" it — a virtual profile or an alias reads here as the client wrote it."
 
 #: packages/router/src/buncha_ai/templates/requests.html:85
 msgid ""
-"The engine's own time for this attempt, from dispatch to the completed "
-"response — the last of the three consecutive windows, so Wait + Load + "
-"Total is the client's wall time."
+"The engine this attempt ran on. A failover tries more than one server and "
+"logs each attempt separately, so a failover pair reads as two rows; an em "
+"dash means no server was chosen for this attempt."
 msgstr ""
-"The engine's own time for this attempt, from dispatch to the completed "
-"response — the last of the three consecutive windows, so Wait + Load + "
-"Total is the client's wall time."
-
-#: packages/router/src/buncha_ai/templates/requests.html:85
-msgid "Total (ms)"
-msgstr "Total (ms)"
+"The engine this attempt ran on. A failover tries more than one server and "
+"logs each attempt separately, so a failover pair reads as two rows; an em "
+"dash means no server was chosen for this attempt."
 
 #: packages/router/src/buncha_ai/templates/requests.html:86
 msgid ""
-"Prompt and completion tokens as the engine reported them. An em dash means "
-"the engine reported no usage for this attempt — a failed request, or a "
-"stream that ended before its final usage chunk — which is never a zero."
+"The HTTP status this attempt ended with. A transport failure — the engine "
+"never answered — is logged as status 0 beside its error class, so a 0 here "
+"is not a status a client ever saw."
 msgstr ""
-"Prompt and completion tokens as the engine reported them. An em dash means "
-"the engine reported no usage for this attempt — a failed request, or a "
-"stream that ended before its final usage chunk — which is never a zero."
+"The HTTP status this attempt ended with. A transport failure — the engine "
+"never answered — is logged as status 0 beside its error class, so a 0 here "
+"is not a status a client ever saw."
 
 #: packages/router/src/buncha_ai/templates/requests.html:87
 msgid ""
-"Of the prompt, how many tokens the engine served from its own prompt cache "
-"and how many it had to compute. An em dash means the engine publishes no "
-"cache counter, so the split is unknown rather than zero."
+"Why the attempt failed, in the router's own classification rather than the "
+"engine's wording: an engine attempt reads `upstream_4xx`, `upstream_5xx`, "
+"`transport_error` or `warm_probe_failed`, an abort before dispatch groups "
+"under `other`, and a request refused before a server was picked carries its"
+" admission class. A route gap reads `unsupported_endpoint` or "
+"`unsupported_error_body`, and beside it sits why the router asked that host"
+" at all. An em dash means the attempt did not fail."
 msgstr ""
-"Of the prompt, how many tokens the engine served from its own prompt cache "
-"and how many it had to compute. An em dash means the engine publishes no "
-"cache counter, so the split is unknown rather than zero."
-
-#: packages/router/src/buncha_ai/templates/requests.html:87
-msgid "Cached / Uncached in"
-msgstr "Cached / Uncached in"
+"Why the attempt failed, in the router's own classification rather than the "
+"engine's wording: an engine attempt reads `upstream_4xx`, `upstream_5xx`, "
+"`transport_error` or `warm_probe_failed`, an abort before dispatch groups "
+"under `other`, and a request refused before a server was picked carries its"
+" admission class. A route gap reads `unsupported_endpoint` or "
+"`unsupported_error_body`, and beside it sits why the router asked that host"
+" at all. An em dash means the attempt did not fail."
 
 #: packages/router/src/buncha_ai/templates/requests.html:88
 msgid ""
-"This request's own prefill rate: the prompt tokens the engine had to "
-"compute, over its time to first token. Tokens it served back from its own "
-"prefix cache are left out, since computing them cost nothing; when the "
-"engine reports no cached count, this is the whole prompt."
+"Time this attempt waited for a slot under the server's concurrency cap. It "
+"is the first of three consecutive windows on the row — this wait, the load "
+"wait beside it, then the engine's own time — so the three add up to what "
+"the client waited."
 msgstr ""
-"This request's own prefill rate: the prompt tokens the engine had to "
-"compute, over its time to first token. Tokens it served back from its own "
-"prefix cache are left out, since computing them cost nothing; when the "
-"engine reports no cached count, this is the whole prompt."
+"Time this attempt waited for a slot under the server's concurrency cap. It "
+"is the first of three consecutive windows on the row — this wait, the load "
+"wait beside it, then the engine's own time — so the three add up to what "
+"the client waited."
+
+#: packages/router/src/buncha_ai/templates/requests.html:88
+msgid "Wait (ms)"
+msgstr "Wait (ms)"
 
 #: packages/router/src/buncha_ai/templates/requests.html:89
 msgid ""
-"This request's own generation rate: completion tokens over the window "
-"between the first token and the last. A reply with no measurable generation"
-" window leaves this an em dash; the windowed averages the other pages quote"
-" also exclude replies shorter than 8 tokens, because those measure "
-"scheduling rather than generation."
+"Warm-handoff load window on this attempt: milliseconds between getting a "
+"slot and dispatching to the engine, on a server that keeps one model "
+"resident. The slot is held for that whole window, so it is capacity the "
+"swap costs, not only a delay. It sits between the queue wait and the "
+"engine's own time, so Wait + Load + Total is what the client waited. An em "
+"dash means no warm gate ran on this attempt — a multi-model server, a path "
+"the gate does not cover, or a realtime turn; 0 means the gate ran and the "
+"model was already resident."
 msgstr ""
-"This request's own generation rate: completion tokens over the window "
-"between the first token and the last. A reply with no measurable generation"
-" window leaves this an em dash; the windowed averages the other pages quote"
-" also exclude replies shorter than 8 tokens, because those measure "
-"scheduling rather than generation."
+"Warm-handoff load window on this attempt: milliseconds between getting a "
+"slot and dispatching to the engine, on a server that keeps one model "
+"resident. The slot is held for that whole window, so it is capacity the "
+"swap costs, not only a delay. It sits between the queue wait and the "
+"engine's own time, so Wait + Load + Total is what the client waited. An em "
+"dash means no warm gate ran on this attempt — a multi-model server, a path "
+"the gate does not cover, or a realtime turn; 0 means the gate ran and the "
+"model was already resident."
+
+#: packages/router/src/buncha_ai/templates/requests.html:89
+msgid "Load wait (ms)"
+msgstr "Load wait (ms)"
 
 #: packages/router/src/buncha_ai/templates/requests.html:90
 msgid ""
-"How this dispatch related to the (key, model) connection pin (§6.4): `hit` "
-"served by the server the pin already named, `created` established it, "
-"`renewed` had a pin but served elsewhere, `sticky` was routed by "
-"`previous_response_id` instead of the pin table. An em dash means this path"
-" records no pin."
+"Time to the first token of the reply, measured on the engine's side: "
+"dispatch to first byte, so the queue wait above is already excluded (§11). "
+"A non-streaming reply has no separate first token, so its TTFT is recorded "
+"as the whole request; a failed attempt records none, which reads as an em "
+"dash."
 msgstr ""
-"How this dispatch related to the (key, model) connection pin (§6.4): `hit` "
-"served by the server the pin already named, `created` established it, "
-"`renewed` had a pin but served elsewhere, `sticky` was routed by "
-"`previous_response_id` instead of the pin table. An em dash means this path"
-" records no pin."
-
-#: packages/router/src/buncha_ai/templates/requests.html:90
-msgid "Pin"
-msgstr "Pin"
+"Time to the first token of the reply, measured on the engine's side: "
+"dispatch to first byte, so the queue wait above is already excluded (§11). "
+"A non-streaming reply has no separate first token, so its TTFT is recorded "
+"as the whole request; a failed attempt records none, which reads as an em "
+"dash."
 
 #: packages/router/src/buncha_ai/templates/requests.html:91
 msgid ""
-"The pin-displacement shadow's verdict for this attempt, beside the machine "
-"the pin pointed at and what rebuilding this client's prompt there would "
-"cost. Recorded only: nothing here moved, delayed or reordered the request. "
-"`displaced` &#8212; higher-priority traffic is queued on the pinned server "
-"while another server this key may use could have started it now, so moving "
-"it trades a prompt rebuild for that wait. `cooldown` &#8212; the same, "
-"inside this key and model's flip window, so it stays put. `load` &#8212; "
-"moved off the pin for capacity with nobody outranking it. `no_alt` &#8212; "
-"no other server could start it, which says nothing about who is queued "
-"ahead. `chain` &#8212; a previous-response turn, where a flip is not an "
-"option. Read the cost against this row's Wait column: that is what leaving "
-"the pin removed. An em dash means nothing was judged &#8212; the shadow is "
-"off, this attempt had no pin, or the pinned server could start it at once. "
-"Older rows are blank for the same reason."
+"The engine's own time for this attempt, from dispatch to the completed "
+"response — the last of the three consecutive windows, so Wait + Load + "
+"Total is the client's wall time."
 msgstr ""
-"The pin-displacement shadow's verdict for this attempt, beside the machine "
-"the pin pointed at and what rebuilding this client's prompt there would "
-"cost. Recorded only: nothing here moved, delayed or reordered the request. "
-"`displaced` &#8212; higher-priority traffic is queued on the pinned server "
-"while another server this key may use could have started it now, so moving "
-"it trades a prompt rebuild for that wait. `cooldown` &#8212; the same, "
-"inside this key and model's flip window, so it stays put. `load` &#8212; "
-"moved off the pin for capacity with nobody outranking it. `no_alt` &#8212; "
-"no other server could start it, which says nothing about who is queued "
-"ahead. `chain` &#8212; a previous-response turn, where a flip is not an "
-"option. Read the cost against this row's Wait column: that is what leaving "
-"the pin removed. An em dash means nothing was judged &#8212; the shadow is "
-"off, this attempt had no pin, or the pinned server could start it at once. "
-"Older rows are blank for the same reason."
+"The engine's own time for this attempt, from dispatch to the completed "
+"response — the last of the three consecutive windows, so Wait + Load + "
+"Total is the client's wall time."
 
 #: packages/router/src/buncha_ai/templates/requests.html:91
-msgid "Pin flip"
-msgstr "Pin flip"
+msgid "Total (ms)"
+msgstr "Total (ms)"
 
 #: packages/router/src/buncha_ai/templates/requests.html:92
 msgid ""
+"Prompt and completion tokens as the engine reported them. An em dash means "
+"the engine reported no usage for this attempt — a failed request, or a "
+"stream that ended before its final usage chunk — which is never a zero."
+msgstr ""
+"Prompt and completion tokens as the engine reported them. An em dash means "
+"the engine reported no usage for this attempt — a failed request, or a "
+"stream that ended before its final usage chunk — which is never a zero."
+
+#: packages/router/src/buncha_ai/templates/requests.html:93
+msgid ""
+"Of the prompt, how many tokens the engine served from its own prompt cache "
+"and how many it had to compute. An em dash means the engine publishes no "
+"cache counter, so the split is unknown rather than zero."
+msgstr ""
+"Of the prompt, how many tokens the engine served from its own prompt cache "
+"and how many it had to compute. An em dash means the engine publishes no "
+"cache counter, so the split is unknown rather than zero."
+
+#: packages/router/src/buncha_ai/templates/requests.html:93
+msgid "Cached / Uncached in"
+msgstr "Cached / Uncached in"
+
+#: packages/router/src/buncha_ai/templates/requests.html:94
+msgid ""
+"This request's own prefill rate: the prompt tokens the engine had to "
+"compute, over its time to first token. Tokens it served back from its own "
+"prefix cache are left out, since computing them cost nothing; when the "
+"engine reports no cached count, this is the whole prompt."
+msgstr ""
+"This request's own prefill rate: the prompt tokens the engine had to "
+"compute, over its time to first token. Tokens it served back from its own "
+"prefix cache are left out, since computing them cost nothing; when the "
+"engine reports no cached count, this is the whole prompt."
+
+#: packages/router/src/buncha_ai/templates/requests.html:95
+msgid ""
+"This request's own generation rate: completion tokens over the window "
+"between the first token and the last. A reply with no measurable generation"
+" window leaves this an em dash; the windowed averages the other pages quote"
+" also exclude replies shorter than 8 tokens, because those measure "
+"scheduling rather than generation."
+msgstr ""
+"This request's own generation rate: completion tokens over the window "
+"between the first token and the last. A reply with no measurable generation"
+" window leaves this an em dash; the windowed averages the other pages quote"
+" also exclude replies shorter than 8 tokens, because those measure "
+"scheduling rather than generation."
+
+#: packages/router/src/buncha_ai/templates/requests.html:96
+msgid ""
+"How this dispatch related to the (key, model) connection pin (§6.4): `hit` "
+"served by the server the pin already named, `created` established it, "
+"`renewed` had a pin but served elsewhere, `sticky` was routed by "
+"`previous_response_id` instead of the pin table. An em dash means this path"
+" records no pin."
+msgstr ""
+"How this dispatch related to the (key, model) connection pin (§6.4): `hit` "
+"served by the server the pin already named, `created` established it, "
+"`renewed` had a pin but served elsewhere, `sticky` was routed by "
+"`previous_response_id` instead of the pin table. An em dash means this path"
+" records no pin."
+
+#: packages/router/src/buncha_ai/templates/requests.html:96
+msgid "Pin"
+msgstr "Pin"
+
+#: packages/router/src/buncha_ai/templates/requests.html:97
+msgid ""
+"The pin-displacement shadow's verdict for this attempt, beside the machine "
+"the pin pointed at and what rebuilding this client's prompt there would "
+"cost. Recorded only: nothing here moved, delayed or reordered the request. "
+"`displaced` &#8212; higher-priority traffic is queued on the pinned server "
+"while another server this key may use could have started it now, so moving "
+"it trades a prompt rebuild for that wait. `cooldown` &#8212; the same, "
+"inside this key and model's flip window, so it stays put. `load` &#8212; "
+"moved off the pin for capacity with nobody outranking it. `no_alt` &#8212; "
+"no other server could start it, which says nothing about who is queued "
+"ahead. `chain` &#8212; a previous-response turn, where a flip is not an "
+"option. Read the cost against this row's Wait column: that is what leaving "
+"the pin removed. An em dash means nothing was judged &#8212; the shadow is "
+"off, this attempt had no pin, or the pinned server could start it at once. "
+"Older rows are blank for the same reason."
+msgstr ""
+"The pin-displacement shadow's verdict for this attempt, beside the machine "
+"the pin pointed at and what rebuilding this client's prompt there would "
+"cost. Recorded only: nothing here moved, delayed or reordered the request. "
+"`displaced` &#8212; higher-priority traffic is queued on the pinned server "
+"while another server this key may use could have started it now, so moving "
+"it trades a prompt rebuild for that wait. `cooldown` &#8212; the same, "
+"inside this key and model's flip window, so it stays put. `load` &#8212; "
+"moved off the pin for capacity with nobody outranking it. `no_alt` &#8212; "
+"no other server could start it, which says nothing about who is queued "
+"ahead. `chain` &#8212; a previous-response turn, where a flip is not an "
+"option. Read the cost against this row's Wait column: that is what leaving "
+"the pin removed. An em dash means nothing was judged &#8212; the shadow is "
+"off, this attempt had no pin, or the pinned server could start it at once. "
+"Older rows are blank for the same reason."
+
+#: packages/router/src/buncha_ai/templates/requests.html:97
+msgid "Pin flip"
+msgstr "Pin flip"
+
+#: packages/router/src/buncha_ai/templates/requests.html:98
+msgid ""
 "Warmth as the router read it at the dispatch boundary, not the engine's "
 "state when the row was written. An engine that publishes no native load "
 "state answers the warm gate's probe and stays 'ready' while it is still "
@@ -5409,11 +5417,11 @@ msgstr ""
 "swapping; read this beside 'Load wait (ms)' — a row saying 'ready' with a "
 "seconds-long load window is the swap, not a warm engine."
 
-#: packages/router/src/buncha_ai/templates/requests.html:98
+#: packages/router/src/buncha_ai/templates/requests.html:104
 msgid "Everything the router recorded about this attempt, on one page."
 msgstr "Everything the router recorded about this attempt, on one page."
 
-#: packages/router/src/buncha_ai/templates/requests.html:106
+#: packages/router/src/buncha_ai/templates/requests.html:112
 msgid ""
 "The router asked this of its own engine: an idle-time pre-warm loads the "
 "model the fleet uses most while nothing is waiting. No key submitted it, no"
@@ -5423,7 +5431,7 @@ msgstr ""
 "model the fleet uses most while nothing is waiting. No key submitted it, no"
 " rate cap governed it, and no client was on the other end of it."
 
-#: packages/router/src/buncha_ai/templates/requests.html:108
+#: packages/router/src/buncha_ai/templates/requests.html:114
 msgid ""
 "No credential was presented, or an older router left this row unattributed:"
 " there is no key to name, and no key's rate cap governed this traffic."
@@ -5431,7 +5439,7 @@ msgstr ""
 "No credential was presented, or an older router left this row unattributed:"
 " there is no key to name, and no key's rate cap governed this traffic."
 
-#: packages/router/src/buncha_ai/templates/requests.html:110
+#: packages/router/src/buncha_ai/templates/requests.html:116
 msgid ""
 "Another account's request that ran on your server: its timings and tokens "
 "are your load, its key label and username are not yours to read."
@@ -5439,7 +5447,7 @@ msgstr ""
 "Another account's request that ran on your server: its timings and tokens "
 "are your load, its key label and username are not yours to read."
 
-#: packages/router/src/buncha_ai/templates/requests.html:117
+#: packages/router/src/buncha_ai/templates/requests.html:123
 msgid ""
 "The router ran this on its own initiative: a pre-warm has no account behind"
 " it, because no account asked for it. It is not another user's traffic, and"
@@ -5449,7 +5457,7 @@ msgstr ""
 " it, because no account asked for it. It is not another user's traffic, and"
 " masking it would name a stranger who never connected."
 
-#: packages/router/src/buncha_ai/templates/requests.html:117
+#: packages/router/src/buncha_ai/templates/requests.html:123
 msgid ""
 "Nobody's account ran this: the request carried no credential, so there is "
 "no identity to withhold and none to show."
@@ -5457,7 +5465,7 @@ msgstr ""
 "Nobody's account ran this: the request carried no credential, so there is "
 "no identity to withhold and none to show."
 
-#: packages/router/src/buncha_ai/templates/requests.html:117
+#: packages/router/src/buncha_ai/templates/requests.html:123
 msgid ""
 "Another account ran this on your server: you see the load it caused, not "
 "who they are."
@@ -5465,7 +5473,7 @@ msgstr ""
 "Another account ran this on your server: you see the load it caused, not "
 "who they are."
 
-#: packages/router/src/buncha_ai/templates/requests.html:122
+#: packages/router/src/buncha_ai/templates/requests.html:128
 msgid ""
 "Why this host was asked for a route it does not mount. `never_tried` — it "
 "has never answered &#8220;no such route&#8221; on this path, so this "
@@ -5493,7 +5501,7 @@ msgstr ""
 "reason here means the row is older than this record, so the router's state "
 "at dispatch is not recorded."
 
-#: packages/router/src/buncha_ai/templates/requests.html:122
+#: packages/router/src/buncha_ai/templates/requests.html:128
 msgid ""
 "Which hosts admission ruled out on the way to this refusal, as "
 "`server_id:reason`. `capability(flags)` &#8212; the host answered false to "
@@ -5747,7 +5755,7 @@ msgstr "Roll a different generated name. Nothing is registered until you submit.
 
 #: packages/router/src/buncha_ai/templates/servers.html:70
 #: packages/router/src/buncha_ai/templates/servers.html:361
-#: packages/router/src/buncha_ai/templates/settings.html:219
+#: packages/router/src/buncha_ai/templates/settings.html:227
 msgid "Regenerate name"
 msgstr "Regenerate name"
 
@@ -6702,8 +6710,8 @@ msgstr ""
 "effect as models are discovered."
 
 #: packages/router/src/buncha_ai/templates/servers.html:750
-#: packages/router/src/buncha_ai/templates/settings.html:549
-#: packages/router/src/buncha_ai/templates/settings.html:558
+#: packages/router/src/buncha_ai/templates/settings.html:557
+#: packages/router/src/buncha_ai/templates/settings.html:566
 msgid "Save settings"
 msgstr "Save settings"
 
@@ -7185,12 +7193,12 @@ msgid "Env default"
 msgstr "Env default"
 
 #: packages/router/src/buncha_ai/templates/settings.html:33
-#: packages/router/src/buncha_ai/templates/settings.html:148
-#: packages/router/src/buncha_ai/templates/settings.html:186
-#: packages/router/src/buncha_ai/templates/settings.html:248
-#: packages/router/src/buncha_ai/templates/settings.html:358
-#: packages/router/src/buncha_ai/templates/settings.html:401
-#: packages/router/src/buncha_ai/templates/settings.html:490
+#: packages/router/src/buncha_ai/templates/settings.html:156
+#: packages/router/src/buncha_ai/templates/settings.html:194
+#: packages/router/src/buncha_ai/templates/settings.html:256
+#: packages/router/src/buncha_ai/templates/settings.html:366
+#: packages/router/src/buncha_ai/templates/settings.html:409
+#: packages/router/src/buncha_ai/templates/settings.html:498
 msgid "overridden"
 msgstr "overridden"
 
@@ -7302,37 +7310,37 @@ msgstr ""
 " allowed out of the box because this router exists to dial your own "
 "engines, while cookies are not marked Secure until you serve over HTTPS."
 
-#: packages/router/src/buncha_ai/templates/settings.html:149
+#: packages/router/src/buncha_ai/templates/settings.html:157
 msgid "protection off"
 msgstr "protection off"
 
-#: packages/router/src/buncha_ai/templates/settings.html:158
-#: packages/router/src/buncha_ai/templates/settings.html:222
-#: packages/router/src/buncha_ai/templates/settings.html:262
-#: packages/router/src/buncha_ai/templates/settings.html:367
-#: packages/router/src/buncha_ai/templates/settings.html:402
-#: packages/router/src/buncha_ai/templates/settings.html:497
+#: packages/router/src/buncha_ai/templates/settings.html:166
+#: packages/router/src/buncha_ai/templates/settings.html:230
+#: packages/router/src/buncha_ai/templates/settings.html:270
+#: packages/router/src/buncha_ai/templates/settings.html:375
+#: packages/router/src/buncha_ai/templates/settings.html:410
+#: packages/router/src/buncha_ai/templates/settings.html:505
 msgid "env default:"
 msgstr "env default:"
 
-#: packages/router/src/buncha_ai/templates/settings.html:159
+#: packages/router/src/buncha_ai/templates/settings.html:167
 msgid "protected value:"
 msgstr "protected value:"
 
-#: packages/router/src/buncha_ai/templates/settings.html:161
-#: packages/router/src/buncha_ai/templates/settings.html:224
-#: packages/router/src/buncha_ai/templates/settings.html:264
-#: packages/router/src/buncha_ai/templates/settings.html:369
-#: packages/router/src/buncha_ai/templates/settings.html:404
-#: packages/router/src/buncha_ai/templates/settings.html:499
+#: packages/router/src/buncha_ai/templates/settings.html:169
+#: packages/router/src/buncha_ai/templates/settings.html:232
+#: packages/router/src/buncha_ai/templates/settings.html:272
+#: packages/router/src/buncha_ai/templates/settings.html:377
+#: packages/router/src/buncha_ai/templates/settings.html:412
+#: packages/router/src/buncha_ai/templates/settings.html:507
 msgid "Reset to env"
 msgstr "Reset to env"
 
-#: packages/router/src/buncha_ai/templates/settings.html:170
+#: packages/router/src/buncha_ai/templates/settings.html:178
 msgid "Branding"
 msgstr "Branding"
 
-#: packages/router/src/buncha_ai/templates/settings.html:171
+#: packages/router/src/buncha_ai/templates/settings.html:179
 msgid ""
 "How this instance presents itself. The name you set here appears before the"
 " project name in the page header and on the public landing page. The "
@@ -7354,7 +7362,7 @@ msgstr ""
 " their browser advertises. This one decides for the visitor who does none "
 "of those, and only from the languages this build ships catalogs for."
 
-#: packages/router/src/buncha_ai/templates/settings.html:219
+#: packages/router/src/buncha_ai/templates/settings.html:227
 msgid ""
 "Roll a generated instance name into this box. Nothing is saved until you "
 "press Save settings."
@@ -7362,11 +7370,11 @@ msgstr ""
 "Roll a generated instance name into this box. Nothing is saved until you "
 "press Save settings."
 
-#: packages/router/src/buncha_ai/templates/settings.html:233
+#: packages/router/src/buncha_ai/templates/settings.html:241
 msgid "Tunnel command &amp; deployment"
 msgstr "Tunnel command &amp; deployment"
 
-#: packages/router/src/buncha_ai/templates/settings.html:234
+#: packages/router/src/buncha_ai/templates/settings.html:242
 msgid ""
 "The agent image and its container-name base shape the Docker command "
 "generated for a tunnel server. The public URL is that command's callback "
@@ -7384,11 +7392,11 @@ msgstr ""
 "this card: it is a security question rather than a deployment detail, so it"
 " now sits on the Security posture card above."
 
-#: packages/router/src/buncha_ai/templates/settings.html:273
+#: packages/router/src/buncha_ai/templates/settings.html:281
 msgid "Upstream key encryption"
 msgstr "Upstream key encryption"
 
-#: packages/router/src/buncha_ai/templates/settings.html:274
+#: packages/router/src/buncha_ai/templates/settings.html:282
 msgid ""
 "Each server's engine API key is stored encrypted, and the table below says "
 "which key encrypted it. The two secrets are environment-only and are never "
@@ -7414,7 +7422,7 @@ msgstr ""
 "dropped key cannot be read, and its server answers "
 "<code>server_misconfigured</code> until the key is re-entered."
 
-#: packages/router/src/buncha_ai/templates/settings.html:288
+#: packages/router/src/buncha_ai/templates/settings.html:296
 msgid ""
 "The fingerprint of an engine-key version — not a secret. It identifies "
 "which key a server's stored engine credential was encrypted under."
@@ -7422,11 +7430,11 @@ msgstr ""
 "The fingerprint of an engine-key version — not a secret. It identifies "
 "which key a server's stored engine credential was encrypted under."
 
-#: packages/router/src/buncha_ai/templates/settings.html:288
+#: packages/router/src/buncha_ai/templates/settings.html:296
 msgid "Key id"
 msgstr "Key id"
 
-#: packages/router/src/buncha_ai/templates/settings.html:289
+#: packages/router/src/buncha_ai/templates/settings.html:297
 msgid ""
 "How many server engine credentials are still encrypted under that version. "
 "A version can leave the environment only once this reaches zero: a row left"
@@ -7438,11 +7446,11 @@ msgstr ""
 " on a dropped key cannot be decrypted, and its server answers "
 "`server_misconfigured` until the engine key is re-entered."
 
-#: packages/router/src/buncha_ai/templates/settings.html:289
+#: packages/router/src/buncha_ai/templates/settings.html:297
 msgid "Stored keys"
 msgstr "Stored keys"
 
-#: packages/router/src/buncha_ai/templates/settings.html:290
+#: packages/router/src/buncha_ai/templates/settings.html:298
 msgid ""
 "Whether this version can still decrypt, and whether it is the one new "
 "credentials are written under. &#8220;unreadable&#8221; means its secret is"
@@ -7454,11 +7462,11 @@ msgstr ""
 " no longer in the environment — re-enter those servers' engine keys, or put"
 " the retired version back in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS`."
 
-#: packages/router/src/buncha_ai/templates/settings.html:300
+#: packages/router/src/buncha_ai/templates/settings.html:308
 msgid "unreadable"
 msgstr "unreadable"
 
-#: packages/router/src/buncha_ai/templates/settings.html:300
+#: packages/router/src/buncha_ai/templates/settings.html:308
 msgid ""
 "re-enter that server's engine key, or restore this key in "
 "<code>BUNCHA_AI_ENGINE_SECRET_PREVIOUS</code>"
@@ -7466,33 +7474,33 @@ msgstr ""
 "re-enter that server's engine key, or restore this key in "
 "<code>BUNCHA_AI_ENGINE_SECRET_PREVIOUS</code>"
 
-#: packages/router/src/buncha_ai/templates/settings.html:303
+#: packages/router/src/buncha_ai/templates/settings.html:311
 msgid "the key new servers are encrypted under"
 msgstr "the key new servers are encrypted under"
 
-#: packages/router/src/buncha_ai/templates/settings.html:305
+#: packages/router/src/buncha_ai/templates/settings.html:313
 msgid "due to move onto the active key"
 msgstr "due to move onto the active key"
 
-#: packages/router/src/buncha_ai/templates/settings.html:310
+#: packages/router/src/buncha_ai/templates/settings.html:318
 msgid "No server stores an engine API key yet."
 msgstr "No server stores an engine API key yet."
 
-#: packages/router/src/buncha_ai/templates/settings.html:316
+#: packages/router/src/buncha_ai/templates/settings.html:324
 #, python-format
 msgid "Active key: <code>%(key_id)s</code>."
 msgstr "Active key: <code>%(key_id)s</code>."
 
-#: packages/router/src/buncha_ai/templates/settings.html:323
+#: packages/router/src/buncha_ai/templates/settings.html:331
 #, python-format
 msgid "%(count)s stored key(s) are readable but not on it."
 msgstr "%(count)s stored key(s) are readable but not on it."
 
-#: packages/router/src/buncha_ai/templates/settings.html:325
+#: packages/router/src/buncha_ai/templates/settings.html:333
 msgid "Every stored key is already on the active key."
 msgstr "Every stored key is already on the active key."
 
-#: packages/router/src/buncha_ai/templates/settings.html:327
+#: packages/router/src/buncha_ai/templates/settings.html:335
 msgid ""
 "A background pass moves them on its own; this button does the same thing "
 "now."
@@ -7500,15 +7508,15 @@ msgstr ""
 "A background pass moves them on its own; this button does the same thing "
 "now."
 
-#: packages/router/src/buncha_ai/templates/settings.html:329
+#: packages/router/src/buncha_ai/templates/settings.html:337
 msgid "Re-encrypt stored keys now"
 msgstr "Re-encrypt stored keys now"
 
-#: packages/router/src/buncha_ai/templates/settings.html:333
+#: packages/router/src/buncha_ai/templates/settings.html:341
 msgid "Browser sessions"
 msgstr "Browser sessions"
 
-#: packages/router/src/buncha_ai/templates/settings.html:335
+#: packages/router/src/buncha_ai/templates/settings.html:343
 #, python-format
 msgid ""
 "Browser sessions are signed cookies carrying a <strong>session "
@@ -7529,7 +7537,7 @@ msgstr ""
 "the same thing at startup: put a new value there and restart, and the boot "
 "applies it once."
 
-#: packages/router/src/buncha_ai/templates/settings.html:343
+#: packages/router/src/buncha_ai/templates/settings.html:351
 msgid ""
 "This signs out <strong>browsers only</strong>. Client keys, admin API "
 "tokens and tunnel agent connections are separate credentials and keep "
@@ -7539,19 +7547,19 @@ msgstr ""
 "tokens and tunnel agent connections are separate credentials and keep "
 "working. It includes your own session."
 
-#: packages/router/src/buncha_ai/templates/settings.html:347
+#: packages/router/src/buncha_ai/templates/settings.html:355
 msgid "Sign every browser out now"
 msgstr "Sign every browser out now"
 
-#: packages/router/src/buncha_ai/templates/settings.html:351
+#: packages/router/src/buncha_ai/templates/settings.html:359
 msgid "Account signup"
 msgstr "Account signup"
 
-#: packages/router/src/buncha_ai/templates/settings.html:378
+#: packages/router/src/buncha_ai/templates/settings.html:386
 msgid "Notifications"
 msgstr "Notifications"
 
-#: packages/router/src/buncha_ai/templates/settings.html:379
+#: packages/router/src/buncha_ai/templates/settings.html:387
 msgid ""
 "The notification bus delivers events to whichever providers are configured:"
 " the built-in <code>log</code> one, and Gotify once its URL and app token "
@@ -7579,15 +7587,15 @@ msgstr ""
 "the storm guard and the spike thresholds are tuning constants and sit under"
 " <em>Advanced</em> at the bottom of this page."
 
-#: packages/router/src/buncha_ai/templates/settings.html:425
+#: packages/router/src/buncha_ai/templates/settings.html:433
 msgid "Alerts are not reaching this address."
 msgstr "Alerts are not reaching this address."
 
-#: packages/router/src/buncha_ai/templates/settings.html:435
+#: packages/router/src/buncha_ai/templates/settings.html:443
 msgid "Send a test notification"
 msgstr "Send a test notification"
 
-#: packages/router/src/buncha_ai/templates/settings.html:436
+#: packages/router/src/buncha_ai/templates/settings.html:444
 msgid ""
 "Asks every provider — <code>log</code> and Gotify — to take one probe event"
 " now, and reports each one back: <em>sent</em>, <em>skipped</em> with the "
@@ -7611,11 +7619,11 @@ msgstr ""
 "channel itself carries traffic. Press it after every change to the URL or "
 "the token."
 
-#: packages/router/src/buncha_ai/templates/settings.html:466
+#: packages/router/src/buncha_ai/templates/settings.html:474
 msgid "Vulnerability disclosure"
 msgstr "Vulnerability disclosure"
 
-#: packages/router/src/buncha_ai/templates/settings.html:467
+#: packages/router/src/buncha_ai/templates/settings.html:475
 msgid ""
 "Where people tell you about a vulnerability. Whatever you set here is "
 "published at <code>/.well-known/security.txt</code>, a path anyone can ask "
@@ -7629,7 +7637,7 @@ msgstr ""
 "publishes nothing: that path answers 404, which is the honest answer for a "
 "deployment with no stated channel."
 
-#: packages/router/src/buncha_ai/templates/settings.html:473
+#: packages/router/src/buncha_ai/templates/settings.html:481
 msgid ""
 "A <code>mailto:</code> address is the safer value: it is only an address. "
 "An <code>https://</code> URL advertises an endpoint on your own "
@@ -7647,7 +7655,7 @@ msgstr ""
 "an unpatched flaw, and plain HTTP sends it unencrypted, the same transport "
 "the Servers page warns about."
 
-#: packages/router/src/buncha_ai/templates/settings.html:480
+#: packages/router/src/buncha_ai/templates/settings.html:488
 msgid ""
 "The file also carries an <code>Expires:</code> stamp one year out, "
 "recomputed on every response, so it cannot go quietly stale; setting this "
@@ -7657,11 +7665,11 @@ msgstr ""
 "recomputed on every response, so it cannot go quietly stale; setting this "
 "back to blank is how you retire a contact."
 
-#: packages/router/src/buncha_ai/templates/settings.html:513
+#: packages/router/src/buncha_ai/templates/settings.html:521
 msgid "Advanced"
 msgstr "Advanced"
 
-#: packages/router/src/buncha_ai/templates/settings.html:514
+#: packages/router/src/buncha_ai/templates/settings.html:522
 msgid ""
 "Tuning constants with researched defaults — the knobs you change to fix one"
 " measured problem, not to improve the router generally. Nothing here is "
@@ -7673,19 +7681,19 @@ msgstr ""
 "switched off or made env-only: each control edits and takes effect "
 "immediately, exactly like the cards above."
 
-#: packages/router/src/buncha_ai/templates/settings.html:520
+#: packages/router/src/buncha_ai/templates/settings.html:528
 msgid "Show advanced settings"
 msgstr "Show advanced settings"
 
-#: packages/router/src/buncha_ai/templates/settings.html:521
+#: packages/router/src/buncha_ai/templates/settings.html:529
 msgid "tuning constants"
 msgstr "tuning constants"
 
-#: packages/router/src/buncha_ai/templates/settings.html:538
+#: packages/router/src/buncha_ai/templates/settings.html:546
 msgid "Other"
 msgstr "Other"
 
-#: packages/router/src/buncha_ai/templates/settings.html:539
+#: packages/router/src/buncha_ai/templates/settings.html:547
 msgid ""
 "Runtime settings no card claims yet — a knob added to the registry without "
 "a group lands here rather than vanishing from the page. They are edited "
@@ -7697,19 +7705,19 @@ msgstr ""
 "like any other setting; giving each one its own card is what removes this "
 "card from the page."
 
-#: packages/router/src/buncha_ai/templates/settings.html:551
+#: packages/router/src/buncha_ai/templates/settings.html:559
 msgid "Reset all to defaults"
 msgstr "Reset all to defaults"
 
-#: packages/router/src/buncha_ai/templates/settings.html:557
+#: packages/router/src/buncha_ai/templates/settings.html:565
 msgid "Unsaved changes"
 msgstr "Unsaved changes"
 
-#: packages/router/src/buncha_ai/templates/settings.html:567
+#: packages/router/src/buncha_ai/templates/settings.html:575
 msgid "Reset all settings to their environment defaults?"
 msgstr "Reset all settings to their environment defaults?"
 
-#: packages/router/src/buncha_ai/templates/settings.html:580
+#: packages/router/src/buncha_ai/templates/settings.html:588
 msgid ""
 "Sign every browser session out? Your own session ends too. Client keys, "
 "admin API tokens and tunnel agent connections keep working."

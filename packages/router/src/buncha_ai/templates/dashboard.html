@@ -60,9 +60,11 @@
       <span class="stat-value">{{ stats.errors | nsep }}</span>
       <span class="stat-label">{% trans %}Errors (24h){% endtrans %}</span>
     </div>
-    <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object. The router failed over to a server that could answer and did not mark that host unhealthy for it. Also a slice of the Requests tile, and excluded from the error rate beside it.">
-      <span class="stat-value">{{ stats.unsupported | nsep }}</span>
-      <span class="stat-label">{% trans %}Unsupported routes (24h){% endtrans %}</span>
+    <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object. The router failed over to a server that could answer and did not mark that host unhealthy for it. Also a slice of the Requests tile, and excluded from the error rate beside it. Click to see the rows.">
+      <a href="/requests?error_class=unsupported" class="stat-link">
+        <span class="stat-value">{{ stats.unsupported | nsep }}</span>
+        <span class="stat-label">{% trans %}Unsupported routes (24h){% endtrans %}</span>
+      </a>
     </div>
     <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals moves this too, even though no engine failed. Route gaps are out of the numerator, so a fleet asked for a route it lacks does not read as a failing fleet.">
       <span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span>

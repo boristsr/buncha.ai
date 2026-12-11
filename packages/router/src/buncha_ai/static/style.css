@@ -340,6 +340,11 @@ code { background: var(--well); padding: 0.1rem 0.35rem; border-radius: 4px; fon
 }
 .stat-value { font-size: 1.4rem; font-weight: 700; }
 .stat-label { color: var(--muted); font-size: 0.8rem; }
+/* #762: the Unsupported routes tile links to the request log filtered to the gap rows, so the
+   whole tile is the click target. The link inherits the tile's own type colours rather than
+   the app's link blue, so the tile reads as a tile that happens to be clickable. */
+a.stat-link { display: flex; flex-direction: column; gap: 0.2rem; color: inherit; text-decoration: none; }
+a.stat-link:hover .stat-value { text-decoration: underline; }
 /* #219: the tablet band, 641–1100 px. Below 641 px the phone rules take over (`.stat` goes to
    two-up from their own 45% min-width); above it the desktop layout has room. In between, tiles
    with a 120 px min-width crammed up to five tight columns across 720 px and their values wrapped,

@@ -52,6 +52,12 @@
        a single definition. #}
     — {% trans trimmed %}every row the router counts as failed: an engine 4xx or 5xx, a transport failure, and the router's own admission refusals. A refusal row names no server, because the router answered it before choosing one.{% endtrans %}
   </p>
+  {% if error_class %}
+    <p class="muted">
+      {% trans %}Filtered by error class:{% endtrans %} <code>{{ error_class }}</code>
+      <a href="/requests?{{ view_query }}">{% trans %}(clear){% endtrans %}</a>
+    </p>
+  {% endif %}
   <p class="muted">
     {% trans %}Request logs record metadata only (model, status, latency, token counts) — never prompt or completion text.{% endtrans %}
   </p>

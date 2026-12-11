@@ -615,3 +615,65 @@ def test_the_dashboard_payload_is_empty_of_realtime_state_when_nothing_is_open()
         body = c.get("/").text
         assert _tile_value(body, "Realtime sessions") == "0"
         assert 'id="live-realtime-keys" hidden' in body
+
+
+# --------------------------------------------------------------------------- #762: the unsupported tile links to the request log
+def test_the_unsupported_tile_links_to_the_request_log_filtered_to_gap_rows():
+    """#762: the dashboard's Unsupported routes tile is a link to /requests?error_class=unsupported,
+    which shows the gap rows (#234) so an operator can see which routes were refused and on which
+    servers, rather than only the count."""
+    _ensure_admin()
+    uid = _ensure_user(f"gap-link-{uuid.uuid4().hex[:8]}", "pw-gap-link")
+    sid = _seed_server(uid, "gap-link-owner")
+    _seed_logs([
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": utcnow() - timedelta(minutes=5), "status": 404, "latency_ms": 20.0,
+         "error_class": "unsupported_endpoint", "gap_reason": "never_tried"},
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": utcnow() - timedelta(minutes=6), "status": 200, "latency_ms": 30.0,
+         "error_class": "unsupported_error_body", "gap_reason": "known"},
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": utcnow() - timedelta(minutes=7), "status": 500, "latency_ms": 700.0,
+         "error_class": "upstream_5xx"},
+    ])
+    with TestClient(app) as c:
+        _login(c)
+        body = c.get("/").text
+        # The tile is a link to the filtered request log.
+        assert 'href="/requests?error_class=unsupported"' in body
+        assert "Unsupported routes (24h)" in body
+        # The link carries the stat-link class so the whole tile is the click target.
+        assert 'class="stat-link"' in body
+
+
+def test_requests_page_filters_by_error_class_unsupported():
+    """#762: /requests?error_class=unsupported shows only the gap rows (#234), not every error."""
+    _ensure_admin()
+    uid = _ensure_user(f"gap-filter-{uuid.uuid4().hex[:8]}", "pw-gap-filter")
+    sid = _seed_server(uid, "gap-filter-owner")
+    _seed_logs([
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": utcnow() - timedelta(minutes=5), "status": 404, "latency_ms": 20.0,
+         "error_class": "unsupported_endpoint", "gap_reason": "never_tried"},
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": utcnow() - timedelta(minutes=6), "status": 200, "latency_ms": 30.0,
+         "error_class": "unsupported_error_body", "gap_reason": "known"},
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": utcnow() - timedelta(minutes=7), "status": 500, "latency_ms": 700.0,
+         "error_class": "upstream_5xx"},
+    ])
+    with TestClient(app) as c:
+        _login(c)
+        body = c.get("/requests?error_class=unsupported").text
+        # The filter indicator is present.
+        assert "Filtered by error class:" in body
+        assert "unsupported" in body
+        # Only the gap rows are shown: the two gap rows appear, and the 5xx row's data is absent.
+        # The string "upstream_5xx" appears in the column header tooltip, so check the data cells
+        # specifically: the gap_reason values "never_tried" and "known" appear only on gap rows.
+        assert "never_tried" in body
+        assert ">known<" in body or "known</span>" in body
+        # The 5xx row's latency (700) should not appear as a data value in the table.
+        # (700 could appear elsewhere, so check the specific pattern: a td with 700.)
+        import re
+        assert not re.search(r'<td>700</td>', body), "the 5xx row should not be listed"

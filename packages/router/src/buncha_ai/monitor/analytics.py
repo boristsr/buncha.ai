@@ -3074,6 +3074,7 @@ def _request_row(
 async def recent_requests(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
     limit: int = 50, errors_only: bool = False, server_ids: list[int] | None = None,
+    error_class: str | None = None,
 ) -> list[dict]:
     """Per-request detail: client IP, key name, user, model, server, queue wait, warm-gate load
     window, total time, tokens, and derived prefill/decode rates — joined so tombstoned names survive.
@@ -3167,6 +3168,13 @@ async def recent_requests(
         conds = _failed(conds, include_router_work=True)
     if server_ids is not None:
         conds.append(RequestLog.server_id.in_(server_ids))
+    if error_class is not None:
+        # #762: the dashboard's Unsupported routes tile links here with `error_class=unsupported`,
+        # which is a shorthand for the two gap classes (#234). A concrete class name passes through.
+        if error_class == "unsupported":
+            conds.append(RequestLog.error_class.in_(list(GAP_ERROR_CLASSES)))
+        else:
+            conds.append(RequestLog.error_class == error_class)
     stmt = (
         select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
                PinnedServer.name)

@@ -1836,6 +1836,7 @@ async def requests_page(
     request: Request,
     window: int = 24,
     errors_only: bool = False,
+    error_class: str | None = None,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -1848,12 +1849,13 @@ async def requests_page(
     since = start or utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
     requests = await analytics.recent_requests(
-        db, since=since, until=until, user_id=scope, limit=100, errors_only=errors_only
+        db, since=since, until=until, user_id=scope, limit=100, errors_only=errors_only,
+        error_class=error_class,
     )
     period = _period_label(since, until)
     return render(
         request, "requests.html", user=user, window=window, requests=requests,
-        errors_only=errors_only, period=period, note=note,
+        errors_only=errors_only, period=period, note=note, error_class=error_class,
         period_in=_period_in(since, until, window),
         view_query=_bounds_query(since, until, window),
         range_url=f"/requests?{urlencode({'window': window})}" if period else None,
