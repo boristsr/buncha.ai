@@ -139,6 +139,14 @@
         router exists to dial your own engines, while cookies are not marked Secure until you serve
         over HTTPS.
       {% endtrans %}</p>
+      {# #719: the pointer an operator reads before moving one of these keys. The link's visible text is
+         the document's own path inside a `<code>` element, which `docs/terminology.md` keeps verbatim
+         (#353: never translate a backquoted literal), so this line carries prose only in its five words
+         and needs no catalog entry to be correct. `repo_url` is the fixed constant (#73), injected on
+         every page, so the link points at this project's repository rather than at a host a setting
+         could name. #}
+      <p class="muted">Security settings at a glance:
+        <a href="{{ repo_url }}/src/branch/main/docs/security.md#14-security-settings-at-a-glance"><code>docs/security.md §14</code></a>.</p>
       <div class="deployment-grid">
         {% for f in posture %}
           <div class="deployment-field">

@@ -54,6 +54,7 @@ PROXY_GUIDE = REPO / "docs" / "api.md"
 MCP_GUIDE = REPO / "docs" / "mcp.md"
 DEPLOYMENT = REPO / "docs" / "deployment.md"
 REFERENCE = REPO / "docs" / "settings.md"
+SECURITY = REPO / "docs" / "security.md"
 DEVELOPMENT = REPO / "docs" / "development.md"
 ROUTING = REPO / "docs" / "routing.md"
 ENV_EXAMPLE = REPO / ".env.example"
@@ -599,6 +600,115 @@ def test_the_env_guide_guard_fails_on_a_secret_it_never_names() -> None:
         "deleting every mention of the vault secret left it looking documented"
     )
     assert undocumented_boot_only() == [], "the real guide should not trip it"
+
+
+# --------------------------------------------------------------------------- security settings reference
+# #719: `docs/security.md` §14 is the security-settings reference — the list an operator reads before
+# hardening a box, pointing at the section that carries each rule rather than restating it. Guarded the way
+# `docs/routing.md` §13's knob table is: a key named there exists, its stated default is the shipped one, its
+# stated tier is the registry's, and the keys the catalog itself treats as security settings are all present.
+SECURITY_REF_HEADING = "## 14. Security settings at a glance"
+
+_SECURITY_ROW_RE = re.compile(r"^\| `([a-z][a-z0-9_]+)` \| `([^`]+)` \| (live|boot) \|")
+
+# What the catalog asserts is security-relevant, read from the catalog rather than retyped: the Security
+# posture card (#279), the account-signup card, and the Sign-in & sign-up guards card. A key added to any of
+# those three must earn a line in the reference, which is the drift this guard exists for. The reference's
+# other rows — rate ceilings, body ceilings, realtime sockets, retention, the disclosure contact — are the
+# document's own selection and are deliberately not derived here.
+def security_card_keys() -> set[str]:
+    keys = set(settings_catalog.POSTURE_HELP) | set(settings_catalog.ACCOUNT_HELP)
+    keys |= {key for group in settings_catalog.ROUTING_GROUPS
+             if group[0] == "security" for key in group[3]}
+    assert keys, "no security card was matched, which would make the completeness guard vacuous"
+    return keys
+
+
+def security_reference_rows(text: str | None = None) -> dict[str, tuple[str, str]]:
+    """The §14 table: key → (stated default, stated tier), read from that section only."""
+    document = SECURITY.read_text(encoding="utf-8") if text is None else text
+    assert SECURITY_REF_HEADING in document, (
+        f"docs/security.md has no {SECURITY_REF_HEADING!r} section, which #719 asked for"
+    )
+    section = document.split(SECURITY_REF_HEADING, 1)[1]
+    rows = {match.group(1): (match.group(2), match.group(3))
+            for line in section.splitlines()
+            if (match := _SECURITY_ROW_RE.match(line)) is not None}
+    assert rows, "the security reference has no rows, which would make its guards vacuous"
+    return rows
+
+
+def _stated_default_matches(key: str, stated: str) -> bool:
+    """Whether the reference's cell is the shipped default, in the spelling the catalog prints.
+
+    `settings_catalog.default_text` is the reference renderer: it reads the declared field, spells an
+    empty string or `None` as `unset` rather than as an empty cell a reader takes for a formatting
+    mistake, and resolves a field whose default comes from a factory (`engine_secret_previous` is a
+    list) to `[]`. That last case is why this does not reuse the routing table's local `default_text`,
+    which formats a value it is handed and would report `PydanticUndefined` as the default of a field
+    the code says is empty.
+    """
+    return stated == settings_catalog.default_text(key)
+
+
+def test_the_security_reference_names_real_settings_at_their_shipped_defaults() -> None:
+    """The forward guard (#291): a key in the security reference exists, at that default and that tier."""
+    fields = Settings.model_fields
+    invented = sorted(set(security_reference_rows()) - set(fields))
+    assert invented == [], f"docs/security.md §14 names settings nothing reads: {invented}"
+
+    stale = sorted(f"{key}={stated!r} but the field default is {Settings.model_fields[key].default!r}"
+                   for key, (stated, _tier) in security_reference_rows().items()
+                   if key in fields and not _stated_default_matches(key, stated))
+    assert stale == [], f"docs/security.md §14 states defaults that are not the shipped ones: {stale}"
+
+    wrong_tier = sorted(f"{key} is stated {tier!r}"
+                        for key, (_default, tier) in security_reference_rows().items()
+                        if key in fields and (tier == "live") != (key in RUNTIME_SETTINGS))
+    assert wrong_tier == [], (
+        f"docs/security.md §14 says a key can be changed while running when it cannot, or the reverse: "
+        f"{wrong_tier}"
+    )
+
+
+def test_every_security_card_setting_is_in_the_security_reference() -> None:
+    """Completeness on the half the catalog owns: a security-card knob without a line here fails."""
+    missing = sorted(security_card_keys() - set(security_reference_rows()))
+    assert missing == [], f"security settings with no line in docs/security.md §14: {missing}"
+
+
+def test_the_security_reference_is_linked_from_the_operator_guides() -> None:
+    """#719's other half: the reference is findable from where an operator actually starts.
+
+    `deployment.md` is the deployment guide and `settings.md` is the exhaustive field list; a reference
+    neither of them points at is a section only someone already reading `security.md` ever finds.
+    """
+    deployment = DEPLOYMENT.read_text(encoding="utf-8")
+    reference = REFERENCE.read_text(encoding="utf-8")
+    assert "§14" in deployment and "security.md" in deployment, (
+        "deployment.md does not point at the security-settings reference"
+    )
+    assert "§14" in reference, "settings.md does not point at the security-settings reference"
+
+
+def test_the_security_reference_guard_fails_on_a_stale_default_and_a_deleted_row() -> None:
+    """Non-vacuity (#291's rule): the guards must report a reference that has drifted."""
+    document = SECURITY.read_text(encoding="utf-8")
+    rows = security_reference_rows()
+    probe_key = next(key for key in security_card_keys() if key in rows)
+
+    moved = document.replace(f"| `{probe_key}` | `{rows[probe_key][0]}` |",
+                             f"| `{probe_key}` | `999999` |", 1)
+    assert moved != document, "the probe could not edit the security table"
+    assert not _stated_default_matches(probe_key, security_reference_rows(moved)[probe_key][0]), (
+        f"the default guard missed the changed default for {probe_key}"
+    )
+
+    removed = document.replace(f"| `{probe_key}` | `{rows[probe_key][0]}` |", "", 1)
+    assert probe_key not in security_reference_rows(removed), "the table still lists a deleted row"
+    assert security_card_keys() - set(security_reference_rows(removed)) == {probe_key}, (
+        "the completeness guard missed the deleted row"
+    )
 
 
 def test_the_guide_counts_are_the_registry_counts_not_numbers_someone_retyped() -> None:

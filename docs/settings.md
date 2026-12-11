@@ -13,6 +13,10 @@ the exhaustive record, and the other three surfaces are deliberately partial.
 | `.env.example` | A starter file, not an index: the non-secret boot settings worth writing down. | Secrets (`SESSION_SECRET`, `ENGINE_SECRET`, `ENGINE_SECRET_PREVIOUS`, `PII_SECRET` (#293), `SESSION_EPOCH`, the bootstrap pair) stay out on purpose, and runtime keys that are not worth setting by hand. |
 | **This reference** | All 139 fields: name, `BUNCHA_AI_<FIELD>` spelling, default, where you change it, and one line of meaning. | Nothing. That is its whole purpose. |
 
+One subset is collected elsewhere on purpose: the settings whose value changes what the router accepts
+from a client, agrees to dial, records, or reveals are gathered in [`security.md` §14](security.md) with
+the section that carries each rule. This table stays the exhaustive list and does not compete with it.
+
 Counts, as a signpost rather than a rule: of the 139 settings fields, **115 are runtime-editable** —
 settable on the Settings page or through `PUT /admin/api/v1/settings` with no restart —
 and **24 are boot-only**, of which two are startup state that nothing configures. The registry and

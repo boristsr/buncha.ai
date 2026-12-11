@@ -2,7 +2,9 @@
 
 This document describes the security posture of the initial version of the router and the
 knobs you can turn to harden it. It pairs with [`deployment.md`](deployment.md), which covers
-the container, TLS, and Coolify setup.
+the container, TLS, and Coolify setup. **§14 is the settings reference**: every security-relevant
+setting, its default, whether it can be changed while running, and the section here that carries its
+rule — read that table first when hardening a box, and read the sections for how each mechanism works.
 
 The router is a reverse proxy that dials inference engines on your behalf and fronts them
 with an OpenAI-compatible API. The two surfaces that matter most are therefore **who can
@@ -1540,3 +1542,64 @@ page, and #276 shows a stolen `lr_session` already survives a password change.
   from an *added* one, so if your front end rewrites `Content-Security-Policy`, pin the value yourself;
   `tests/test_security_headers.py` is the reference for what the app sends. `docs/deployment.md` §3 is the
   proxy-side runbook.
+
+---
+
+## 14. Security settings at a glance
+
+Everything above is organised by threat. This table is organised by knob: the settings whose value changes
+what this router **accepts from a client**, **agrees to dial**, **records**, or **reveals**, each with the
+default it ships with and the section that carries its rule. It is what to read before hardening a box, and
+it is deliberately a pointer rather than a second copy of each rule — the sentences below say what a value
+decides, not how the mechanism works.
+
+`tests/test_docs_currency.py` checks every key here against `config.Settings` and its stated default against
+the catalog's, and checks that the keys this reference promises to cover are present. A security-relevant
+setting therefore cannot be added to the code and quietly missed here, or left here after it is renamed.
+
+| Setting | Default | Editable | What the value decides | Rule |
+|---|---|---|---|---|
+| `session_secret` | `unset` | boot | Signs the session, CSRF and flash cookies. Unset, a fresh one is generated each boot, so every restart signs out every browser; two boots under one secret share their sessions. | §2 |
+| `engine_secret` | `unset` | boot | Encrypts every server's engine API key. Unset, keys are encrypted under `session_secret` — the pre-#247 coupling, so rotating either one stops every engine call. | §2 |
+| `engine_secret_previous` | `[]` | boot | Keys still accepted for decryption while a rotation drains the stored rows. Drop one only once the Settings page's unreadable count says nothing needs it. | §2 |
+| `secret_key` | `unset` | boot | The old name of `session_secret`, read only for compatibility with a pre-#247 environment, and reported when it is what signed a row. | §2 |
+| `pii_secret` | `unset` | boot | Encrypts the deletion vault. Unset is a real answer: an erasure anonymises immediately and nothing can be reconstructed after it. | §2 |
+| `bootstrap_admin_password` | `unset` | boot | The first admin account's password. Unset, one is generated at first boot and printed once to the console — never into the structured logs. Seed it instead for a headless deploy. | §3 |
+| `bootstrap_print_password` | `true` | boot | Whether that generated password is printed. Suppressing it leaves the account seeded but its password known only to whoever can reset it. | §3 |
+| `cookie_secure` | `false` | live | Whether session/CSRF cookies carry the `Secure` flag. `true` is correct for a TLS-served panel — and the router sends no HSTS itself (#444). | §10 |
+| `trust_forwarded_for` | `false` | live | Whether `X-Forwarded-For`'s leftmost entry is believed as the client address. Believing a header the caller controls is the lax direction, so a config document may not loosen it unacknowledged (#279). | §4, §7 |
+| `allow_private_engine_urls` | `true` | live | Whether a direct-mode engine URL may aim at a private or loopback address. Turning it off is a **revocation**: stored servers that aim there leave routing at once and cannot be re-enabled by hand while it is off. | §6 |
+| `ip_allowlist` | `[]` | live | Which source addresses may call `/v1` at all. Empty means every address, which is the ordinary deployment and not a hardening choice. | §8 |
+| `allow_public_signup` | `true` | live | Whether anyone may create an account. Off leaves accounts to an administrator. | §4 |
+| `signup_auto_approve` | `false` | live | Whether a new account may sign in immediately or waits for approval. | §4 |
+| `signup_ip_limit_per_min` | `6` | live | Sign-up submissions per minute from one address — the only identity a signup has. `0` turns it off. | §4 |
+| `login_fail_threshold` | `3` | live | Failed sign-ins against one username, inside the window below, that start slowing further attempts. A correct sign-in clears the count. | §4 |
+| `login_fail_window_s` | `900` | live | How far back failed sign-ins are counted, so a penalty ages out instead of becoming a lockout. | §4 |
+| `login_backoff_max_s` | `60` | live | The longest one sign-in attempt is held. `0` turns the delay off; the address cap below still applies. | §4 |
+| `login_ip_limit_per_min` | `60` | live | Sign-in attempts per minute from one address, charged before the password is checked. `0` turns it off. | §4 |
+| `allow_anonymous_access` | `false` | live | Whether `/v1` answers at all without a client key. Refused while the keyless address cap below is `0`, in both directions. | §7 |
+| `anonymous_max_request_body_bytes` | `1048576` | live | The body ceiling for a keyless request, enforced before routing; only ever tighter than the general request cap. | §7 |
+| `rate_limit_per_key_per_min` | `0` | live | Requests per minute per client key. `0` means uncapped, which is the shipped default — a key is a bearer token, so this is the cap that bounds what one leaked key can spend. | §7 |
+| `rate_limit_per_ip_unauth_per_min` | `60` | live | Requests per minute from one address when it arrives without a usable credential. On by default, and the reason anonymous access may be turned on at all. | §7 |
+| `rate_limit_per_ip_per_min` | `0` | live | Requests per minute from one address **after** a key has authenticated. Off by default, because one address is often a whole office behind one exit; checked after the per-key cap, so a rejection still names the key's limit. | §7 |
+| `realtime_max_sessions_per_key` | `8` | live | Concurrent realtime sockets per key. A session is not a request, so the buckets above charge the handshake and never bound the open socket. | §7 |
+| `realtime_max_sessions_per_ip` | `0` | live | Concurrent realtime sockets per address. `0` is off; set it where one address means many keys. | §7 |
+| `realtime_max_queued_events` | `32` | live | How many events one realtime session may bank while its turn is still running. Turns run one at a time, so each frame waiting is a later engine request that takes a queue slot and is billed to that key; a flooded session is answered with an `error` event and its excess frame dropped. | §7 |
+| `max_request_body_bytes` | `67108864` | live | The largest request body the router reads (64 MiB), refused as 413 before routing rather than buffered. | §11 |
+| `max_response_body_bytes` | `67108864` | boot | The largest upstream answer the router holds in memory (64 MiB). Over it is a `502 response_too_large`, never a truncated answer, and it also bounds a tunneled answer nobody is reading. | §11 |
+| `cors_allow_origins` | `[]` | boot | Origins a browser may call the router from. Empty mounts no CORS middleware at all, which is right for a router no browser calls directly. | `docs/api.md` §9 |
+| `request_log_retention_days` | `30` | live | How long request rows are kept. A row carries ids, counts, statuses and timings and no prompt or answer text (`docs/routing.md` §10), so this is a debugging window rather than a record of what was said. | `docs/settings.md` |
+| `deleted_account_pii_retention_days` | `30` | live | How long an erased account's encrypted identity stays in the vault. Code bounds it at 90; a hold on one subject beats raising the window for everybody. | §2 |
+| `security_contact` | `unset` | live | Whether `/.well-known/security.txt` is published. Blank answers 404 like an unknown path; `http://` is refused on the write. | §13 |
+
+Three ways this table is not the whole story:
+
+* **A stored credential is not a setting.** A client key, a tunnel token and a server's engine API key are
+  rows, not fields, and they are the reason §2's rotation rules exist. `notify_gotify_token` is the one
+  runtime field that holds a secret rather than a preference, and §2 says what happens to it.
+* **Two knobs are not settings at all.** `Strict-Transport-Security` (#444) and the response-hardening
+  headers (§13) are sent by whatever terminates TLS, so no field here can set them; `secprobe` (#195) is
+  how you find out whether your front end did.
+* **The MCP server's own credential is environment-only.** `BUNCHA_AI_MCP_AUTH_TOKEN` and
+  `BUNCHA_AI_MCP_ALLOWED_HOSTS` (#272) belong to a separate process and refuse it from starting without
+  them; they are in `docs/mcp.md`, not here.

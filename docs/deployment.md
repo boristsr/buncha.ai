@@ -6,7 +6,9 @@ direct **`uv run`** for bare metal. One small agent container runs per *tunneled
 inference server; publicly reachable engines are dialed directly by the router with no agent.
 
 For the security posture and its hardening knobs (secrets, the direct-mode SSRF guard, log
-redaction, the per-key rate cap, and TLS/cookie settings), see [`security.md`](security.md).
+redaction, the per-key rate cap, and TLS/cookie settings), see [`security.md`](security.md) — and
+**§14 of that file is the settings reference**, every security-relevant setting with its default and
+what the value decides, which is the table to read before changing one of them.
 
 ---
 
