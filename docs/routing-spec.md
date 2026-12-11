@@ -525,6 +525,14 @@ cap**, with `residency_wait_bound` populated on every row (grace 1,126 / window 
 and `pair-contended` recorded on 29 arrivals that never waited because a queue was standing for their pair —
 #446's release, and the last build to write it: #664 retires the name, so those 29 rows age out of the window
 and the guard says so when it sees them.
+**Read again on the build that retired them** (1 h to 2026-12-11 08:37 UTC, `dev-cf06e32`, 695 rows):
+**55 holds, median 93.5 s, 0 of them at the 300 s cap**, endings recorded as `grace-elapsed` 3,
+`window-elapsed` 3, `award-elsewhere` 18 — and **0 rows naming `turns-elapsed` or `pair-contended`**, which
+is the retirement confirmed on live traffic rather than only in code: the guard's legacy bucket for those two
+names is empty, so nothing is read as a release that failed to fire. 2 rows do carry
+`residency_wait_bound: hold-cap` while 0 reached the cap; that label means "nothing measured bounds this
+wait, only the caller's own ceiling" (`routing/residency.py`), not a cap hit, and the guard prints #438's
+hint rather than counting them as cap endings.
 The two shapes the cap-only view could not tell apart are both **0** in that window, which is the mechanism
 working: no cap-length wait happened, so none could be behind a queue. The first of the two questions #446
 left open — whether a pair-level count of hands should cap a run at all — is now answered **no** (2026-12-11).
@@ -718,8 +726,11 @@ queue, ahead of the owner's next turn (#446's yield, unchanged). No reply count 
 a fast conversation keeps the whole window it was given. Where the clock has fired and the floor has not
 been reached the run keeps the pair and the arrival is bounded by the owner's turn (in flight) or its
 remaining grace (finished), never by `conv_residency_hold_cap_s`. It acts only where `conv_residency_enabled`
-**and** the server's `residency_enabled` are both on, which is why the 96 runs below were unbounded: no
-machine on this instance has enforcement on. The queue's own key (rank, then the owner flag, then arrival,
+**and** the server's `residency_enabled` are both on. Both are on for **`box-anon` and
+`box-anon`** as of 2026-12-11 (`GET /admin/api/v1/servers`), and off on the other eight machines
+carrying traffic — which is why the 96 runs in the 2026-11-26 read below were unbounded, and why the
+read above is the first one where the bound is acting on live traffic rather than only in code.
+The queue's own key (rank, then the owner flag, then arrival,
 then sequence — `ServerScheduler._ruled_order`) still produces the rotation; the slice is what ends a run.
 **Proves it.** `tests/test_design_fairness.py::test_a_conversation_keeps_its_window_and_gives_up_the_machine_at_its_clock`
 — **green**: the same 1-slot rig, a second conversation arriving after two turns, and the window the only
@@ -752,6 +763,18 @@ run-length shape — 625 single-reply runs beside runs of 98, 83, 67, 57, 53 and
 the ledger alone, on the same admin read the rest of the guard already uses. No red *monopolist* test is written deliberately: under rank-then-arrival, a request
 queued behind twelve others *should* wait, so a simulated monopolist could only be built by rigging the
 harness — the same division of labour as SPEC-H1–H3.
+**Measured** (1 h to 2026-12-11 08:37 UTC, this instance on `dev-cf06e32`, 695 rows, 7 machines with
+traffic — the first read since #664 changed the rule and shipped the checks together): **info** — 3 pairs
+carried two or more conversations, and **no run kept the machine past its slice boundary while another
+conversation was waiting** (`pairs_over_while_waited: 0`). **4 overrun runs had nobody else asking**, and
+the wall clock was the only thing that fired on them (`bound_fired: {"wall clock": 4}`) — under the AND
+that is the only value that key can now take, so the check is asking the ruled question. Longest sliceable
+run **32 replies / 484.1 s** on `box-anon` x qwen3.8-flash-next-u…; **26 runs** ran past the clock
+while still under the floor, held open by the AND exactly as ruled. Both bounds came from the router
+(`clock_source`/`reply_source`), and this instance is tuned away from the defaults quoted above: **90 s**
+and **5 replies**, not 60 and 3. SPEC-F3 on the same rows: **3 of 3 pairs** can reach 90 s of ownership
+before 5 replies, so the clock is the bound that binds here (`enforceable_share` 1.0), and the floor costs
+more than the clock on 0 pairs.
 **Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 8 machines with traffic;
 `secure_content/guard_480_slice_24h_post480.json`). This read predates #664 and is kept whole: the run
 lengths and the floor's 291 runs stand, and it is the measurement the reply cap was invented for, which #664
@@ -842,10 +865,12 @@ worth. A rotation with no price can still be shipped; it cannot be tuned.
 — the boundary firing while another conversation waits, with the clock the only thing that can end the run
 (500 ms against 2,005 ms, position 6 against 27). `scripts/queue_guard.py` SPEC-F3 — **a pre-flight
 read, still**: per (machine, model), the reply-duration distribution and the earliest wall clock at which the
-3-reply floor permits a cut. It stays a pre-flight read rather than a compliance one because enforcement is
-off on every machine carrying traffic here, so there is no live boundary to compare with the ruling; it also
-prices what it can — `residency_saved_ms` is the same money for the opposite action (a prefix *kept*), and no
-column prices the prefix a cut discards (#438, #466).
+**configured** reply floor permits a cut — `conv_residency_slice_floor_replies`, read from the router since
+#664 rather than quoted as the ruling's 3. It stays a pre-flight read rather than a compliance one because
+the boundary has no price: `residency_enabled` is on for only two of this instance's machines
+(`box-anon`, `box-anon`, read 2026-12-11), so most of the window's runs have no boundary to
+compare with the ruling at all, and the check prices what it can — `residency_saved_ms` is the same money for
+the opposite action (a prefix *kept*), and no column prices the prefix a cut discards (#438, #466).
 **Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 11 pairs carrying two or more
 conversations): **info** — the ruled clock can bind on **4 of 11** pairs, where 60 s of ownership arrives
 before 3 replies do (median earliest cut 47–48 s on the strata boxes, 39 s on the 3090, 50 s on `box-anon`). On
@@ -1386,6 +1411,36 @@ makes it `nodata`:
 **engine seconds** against `conv_residency_window_s`, the new one measures **wall clock with the reply floor
 spent** against the ruled slice, on a window where nothing was refused while a pair was owned. The run lengths that opened
 #472 are unchanged.
+
+**Re-read after #664 shipped and the instance was deployed to it** (1 h to 2026-12-11 08:37 UTC, same
+instance on `dev-cf06e32`, 695 rows, 7 machines with traffic; `--window 1h` because the deploy was 84 minutes
+old, admin API only, no inference load). The build carries #664's yield rule and its checks together, so this
+is the first table where a slice has one bound:
+
+| Check | Verdict | Measured |
+|---|---|---|
+| SPEC-Q1 | match | 362 evaluated awards, all of a shape #497 can produce (362 `same`, 0 order disagreement) |
+| SPEC-Q2 | info | 4 of 695 rows passed a warm machine over, all 4 `wait-cheaper`, 0 `start-cheaper`, 0 unpriceable |
+| SPEC-P1 | match | no award in the window was decided by the owner rung; 362 were evaluated by the shadow, so the instrument was live |
+| SPEC-M1 | nodata | single-model machines served too few turns to measure a lease (#470's floor) |
+| SPEC-C1 | info | 55 holds, median 93.5 s; 52 rows credit 5,704,240 ms of re-prefill; 0 chains re-homed off a holder that could not serve |
+| SPEC-H1 | info | 0 of 55 holds at the 300 s cap; endings grace 3 / window 3 / award-elsewhere 18; **0 rows naming either retired ending** |
+| SPEC-H2 | info | every decline reason seen names the conversation it measured |
+| SPEC-H3 | gap | 6,158.3 s of hold wait, 0 `price` declines, `conv_residency_enforce_ratio` 0.0 read live (#610, #438) |
+| SPEC-H4 | match | all 209 rows served on a residency machine were consulted: 55 paid a hold, 154 owed nothing |
+| SPEC-F1 | info | 0 runs past the boundary while another conversation waited; 4 overruns with nobody asking; clock the only bound that fired |
+| SPEC-F3 | info | the clock can bind on 3 of 3 pairs before 5 replies; the floor costs more than the clock on 0 |
+| SPEC-F2 | nodata | 0 displacement rows and no tier cohort reached `MIN_QUEUED_PER_TIER` (#622's rule: no contention to decide in) |
+| SPEC-F4 | nodata | no row carries a displacement count and no refusal reached the depth bound |
+| SPEC-R1 | match | 8 refusals, 0 at a depth bound and 0 at the patience bound |
+| SPEC-S1 | match | 1 boot priced (the 07:36Z container swap), +0 ms mean wait after it, no waiting baseline to ratio against |
+
+Two things that table says which are easy to misread. `SPEC-F2` reads `nodata`, and that is #622's rule
+doing its job rather than the inversion above healing: this hour had **357 rows that waited for a slot** but
+no tier cohort of 10 queued attempts, so the proxy has no cohorts to compare and the 7-day read's
+partly-inverted medians cannot be reproduced from a window this quiet. `SPEC-H3` stays `gap` for the same
+reason on a build that has #664's yield rule in it — the acting gate is still milliseconds against
+milliseconds, so #610's ruling is what would move it, not another read.
 
 `docs/routing.md` §13 stays the place knob defaults are stated; this file names a knob only to say what was
 ruled about it.
