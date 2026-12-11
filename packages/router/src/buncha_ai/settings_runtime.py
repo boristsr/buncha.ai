@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -730,7 +731,14 @@ def _coerce(key: str, value: Any) -> Any:
         parts = re.split(r"[,\s]+", value) if isinstance(value, str) else list(value)
         return [str(p).strip() for p in parts if str(p).strip()]
     if typ is int:
-        val: int | float = int(value)
+        try:
+            val: int | float = int(value)
+        except OverflowError as exc:
+            # `int()` refuses an infinity by raising, and OverflowError is neither ValueError nor
+            # TypeError, so until #666 it walked straight through `_stage`'s catch and both doors
+            # answered 500. The caller often never saw the value: `1e999` is a well-formed JSON number
+            # that arrives as an overflow (#663 measured the same sender on the request side).
+            raise ValueError(f"{key} must be a finite number, not {value!r}") from exc
     elif typ is float:
         val = float(value)
     else:  # str
@@ -772,6 +780,15 @@ def _coerce(key: str, value: Any) -> Any:
         raise ValueError(f"{key} must be >= {lo}{BOUND_HELP.get(key, '')}")
     if hi is not None and val > hi:
         raise ValueError(f"{key} must be <= {hi}{BOUND_HELP.get(key, '')}")
+    if typ is float and not math.isfinite(val):
+        # Deliberately below the bounds, so an ordinary overflow keeps the message naming the bound it
+        # broke. This line is for the value a pair of comparisons cannot ask about: `NaN < lo` and
+        # `NaN > hi` are both False, so every float setting accepted NaN until #666 — stored as `'NaN'`,
+        # printed as `null` by every typed read, fatal to the JSON config export, and quietly re-applied
+        # on each restart. `queue_wait_timeout_s` is the sharpest consumer: it becomes the timeout of an
+        # `asyncio.wait_for`, where NaN means *already expired*, so every queued caller is refused on
+        # arrival rather than waiting. Integers need no equivalent — `int(nan)` raises.
+        raise ValueError(f"{key} must be a finite number, not {value!r}")
     return val
 
 
@@ -1006,7 +1023,31 @@ async def load_runtime_settings() -> dict[str, Any]:
 
 
 async def get_runtime_overrides() -> dict[str, Any]:
-    return await _read_rows()
+    """Every stored override, under one rule: a row this router will not apply is not an override.
+
+    A value an older build wrote can still be one the cast refuses today. A `NaN` in a float setting is
+    the measured case (#666): it survives a restart, `load_runtime_settings` skips it with a warning,
+    and it then went on breaking everything that *read* the rows. `GET /admin/api/v1/config` died
+    encoding it (Starlette will not emit `NaN`, so the operator's backup route answered 500), the
+    Settings page put `value="nan"` into a number field while the live setting was its default, and the
+    API's override map printed `null`. Three views of one number, none matching the others, and the
+    operator could not clear it from the page because blanking a numeric field is refused too.
+
+    So the rows are read through the same test the boot path uses. Only the *refused* value is dropped
+    — the value returned is the stored one, never the coerced form, so nothing this function reports
+    has been normalised behind the caller's back. What is dropped is not hidden: boot logs
+    `runtime_setting_invalid` naming the key, which is where a bad row is reported today.
+    """
+    rows = await _read_rows()
+    out: dict[str, Any] = {}
+    for key, value in rows.items():
+        if key in RUNTIME_SETTINGS:
+            try:
+                _coerce(key, value)
+            except (ValueError, TypeError):
+                continue
+        out[key] = value
+    return out
 
 
 async def set_runtime_setting(

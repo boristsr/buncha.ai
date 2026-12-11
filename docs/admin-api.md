@@ -2611,6 +2611,13 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
   One runtime setting *is* a secret (#325): `notify_gotify_token` is **dropped** from the export rather
   than masked with the page's sentinel, because a masked value in a document reads as a value to the
   importer. A backup therefore never contains the app token, and re-importing a backup cannot set it.
+  - **a stored setting this router will not apply is not exported either** (#666). The export reads the
+    override rows through the same cast the boot path uses, so a value an older build persisted and the
+    cast now refuses — a `NaN` in a float setting is the measured case, which Starlette cannot even
+    encode — leaves the document instead of taking the route down with it (that export answered
+    **500**), and the Settings page and `GET /settings` stop showing a number the running process is not
+    using. Boot names the key as `runtime_setting_invalid`; nothing is rewritten, so the row stays for
+    whoever wants to look at it.
   - **`format` is a checked parameter** (#659), on all four config routes: `json` (default) and `yaml`,
     case and surrounding space ignored, with `yml` accepted as the spelling those files already have on
     disk. Anything else is `422` naming the value and the accepted set — the rule #463 set for
