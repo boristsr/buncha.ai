@@ -2775,10 +2775,6 @@ msgid "Revoked"
 msgstr "Revoked"
 
 #: packages/router/src/buncha_ai/templates/keys.html
-msgid "Prefix"
-msgstr "Prefix"
-
-#: packages/router/src/buncha_ai/templates/keys.html
 msgid "Private"
 msgstr "Private"
 
@@ -9102,4 +9098,7 @@ msgstr "· owner deleted user"
 
 #~ msgid "latency"
 #~ msgstr "latency"
+
+#~ msgid "Prefix"
+#~ msgstr "Prefix"
 

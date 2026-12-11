@@ -88,7 +88,14 @@
       <thead>
         <tr>
           <th title="The label you gave the key. It is for you to recognise the token in a client config; the token itself is shown once, at mint, and cannot be read back.">{% trans %}Name{% endtrans %}</th>
-          <th title="The opening characters of the token, enough to tell two keys apart without revealing either.">{% trans %}Prefix{% endtrans %}</th>
+          {# #675: this table had a `Prefix` column printing `key_prefix` — the scheme plus the first
+             eight characters of the secret body (`sk-lr-` + 8 of 43). The maintainer's rule is that
+             **no part of a key value is displayed at all**: a partial display is still a display of
+             secret material, and the create response is the one place the value appears (#64). The
+             column is gone rather than shortened, because "how much is safe" has no better answer
+             than none. Row identity is the name and `#id` the Name column already carries, and the
+             REST surface still exposes `key_prefix` for a caller that needs it — this is a page rule,
+             not a schema change. #}
           <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6).">{% trans %}Priority{% endtrans %}</th>
           <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not.">{% trans %}Private{% endtrans %}</th>
           <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">{% trans %}Created{% endtrans %}</th>
@@ -101,7 +108,6 @@
         {% for k in active_keys %}
           <tr>
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
-            <td><code>{{ k.key_prefix }}…</code></td>
             <td>{{ k.priority.value }}</td>
             <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
             <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
@@ -143,7 +149,9 @@
       <thead>
         <tr>
           <th title="The label the key had. Revoked keys are kept so old request rows stay attributed to something recognisable (#80).">{% trans %}Name{% endtrans %}</th>
-          <th title="The opening characters of the token it used to carry. The token itself is gone from the router's memory and cannot be recovered.">{% trans %}Prefix{% endtrans %}</th>
+          {# #675: the same `Prefix` column is dropped from the revoked table. It was already only
+             ever attribution — a revoked key authenticates nothing — and a dead token's opening
+             characters are still secret characters. #}
           <th title="The queue priority this key carried while it was live (§6). Kept for attribution only — a revoked key authenticates nothing.">{% trans %}Priority{% endtrans %}</th>
           <th title="Whether this key had been restricted to its owner's own servers (§6). Kept for attribution only.">{% trans %}Private{% endtrans %}</th>
           <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">{% trans %}Created{% endtrans %}</th>
@@ -155,7 +163,6 @@
         {% for k in revoked_keys %}
           <tr>
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
-            <td><code>{{ k.key_prefix }}…</code></td>
             <td>{{ k.priority.value }}</td>
             <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
             <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>

@@ -47,6 +47,22 @@ tunnel token — are `secrets.token_bytes(32)` encoded base64url without padding
 (`security.new_token`); the bootstrap password, an ephemeral `session_secret` and the CSRF token use
 `secrets.token_urlsafe`. There is no "reveal" endpoint.
 
+"Displayed exactly once" covers the page too, and #675 closed the one place it did not: the keys
+**list** had a **`Prefix` column** printing `key_prefix` — the scheme plus the first **eight
+characters of the secret body** — on both the active and the revoked table. A partial display is
+still a display of secret material, and "how much of it is safe" has no better answer than none, so
+the column is gone rather than trimmed. The row is identified by the name the owner gave it and its
+`#id`, which is what a reader needs to tell two keys apart anyway. A revoked key's opening
+characters are no more recoverable than a live one's, so both tables lost the column.
+
+`key_prefix` remains a **field on the row and on the REST/MCP surface**, where a caller can ask for
+it deliberately. One page still renders it, on purpose: `/keys/{id}/config`, the snippets page,
+prints the fragment beside the `export` line it tells the operator to paste, because that page is
+where an operator who lost the mint response works out *which* of their keys a client is holding —
+the reason the list has none. It is owner-or-admin gated, so the fragment reaches only the account
+that owns the key. The rule #675 states is therefore the narrow one: **no partial display where
+there is no reason for one**, not "no page anywhere prints a prefix".
+
 ### Why a tunnel server is handed its engine key over the tunnel (#283, won't fix)
 
 For a tunnel server the router decrypts `engine_api_key_enc` per request and the credential travels

@@ -2365,10 +2365,6 @@ msgid "Revoked"
 msgstr "已撤销"
 
 #: packages/router/src/buncha_ai/templates/keys.html
-msgid "Prefix"
-msgstr "前缀"
-
-#: packages/router/src/buncha_ai/templates/keys.html
 msgid "Private"
 msgstr "私有"
 
@@ -7572,4 +7568,7 @@ msgstr "· 所有者已删除的用户"
 
 #~ msgid "latency"
 #~ msgstr "延迟"
+
+#~ msgid "Prefix"
+#~ msgstr "前缀"
 

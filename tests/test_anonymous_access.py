@@ -645,6 +645,120 @@ def test_the_key_page_offers_no_keyless_tier_option():
         assert 'value="anonymous"' not in page
 
 
+def test_the_keys_page_shows_no_part_of_a_key_value():
+    """#675: the keys list renders **no** fragment of a client key — not even the prefix it used to.
+
+    The page carried a `Prefix` column printing `key_prefix`, which is the scheme plus the first
+    eight characters of the secret body (`sk-lr-` + 8 of the 43). The maintainer's rule is that no
+    part of a key value is displayed at all: a partial display is still a display of secret material,
+    and the mint response is the one place the value appears (#64). "How much of it is safe" has no
+    better answer than none, so the column is gone rather than trimmed.
+
+    The assertion is on the rendered page rather than on the model, because the thing that regressed
+    was presentation: `key_prefix` still exists on the row and still reaches the REST surface for a
+    caller that wants it, so a test reading the schema would pass while the page leaked again. Both
+    tables are checked — the revoked one carried the same column, and a dead token's opening
+    characters are still secret characters."""
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        _login(c)
+        minted = c.post("/admin/api/v1/keys", json={"name": f"noshow-{tag}"})
+        assert minted.status_code == 201, minted.text
+        raw = minted.json()["key"]
+        key_id = minted.json()["id"]
+        # The head the old column printed: everything after `sk-lr-`, eight secret characters of it
+        # (`auth/tokens.key_prefix`). The scheme is not secret, so the check is on the body.
+        _, _, body = raw.partition("-")
+        inner = body.split("-", 1)
+        leaked_head = (inner[1] if len(inner) == 2 else inner[0])[:8]
+        assert len(leaked_head) == 8, "the fixture key is shorter than a real one; the test is vacuous"
+
+        page = c.get("/keys")
+        assert page.status_code == 200
+        text = page.text
+        assert f"noshow-{tag}" in text, "the row must still be listed — it is the key's *name*"
+        assert leaked_head not in text, (
+            f"the keys page leaked {len(leaked_head)} characters of the key's secret body")
+        assert raw not in text
+        # Neither table's header may name the column any more.
+        assert ">Prefix<" not in text
+        assert "key_prefix" not in text
+
+        # A revoked key is listed in its own table, which had the same column.
+        revoked = c.post(f"/keys/{key_id}/revoke", data={"csrf_token": _csrf(c)})
+        assert revoked.status_code in (200, 303), revoked.text
+        after = c.get("/keys").text
+        assert leaked_head not in after, "the revoked table leaked the same characters"
+        assert f"noshow-{tag}" in after, "a revoked key stays listed for attribution (#80)"
+
+
+def test_the_doc_claim_names_the_snippets_page_as_the_one_page_that_prints_a_prefix():
+    """`docs/security.md` must not claim a wider rule than the code honours.
+
+    The paragraph #675 added said "the page never renders it", which was false the day it was
+    written: `/keys/{id}/config` prints `(prefix sk-lr-XXXXXXXX…)` beside the `export` line, on
+    purpose, because that page is where an operator who lost the mint response works out which of
+    their keys a client holds. A doc that overstates a security rule is worse than no doc — the next
+    reader trusts the sentence and stops looking, so the claim is pinned here to the two facts that
+    make it true: the **list** renders nothing, and the snippets page is named as the exception.
+
+    This reads the rendered page, not the prose, for the same reason the test above does: prose can
+    be edited into truthfulness without the code changing, and the code is what leaks.
+    """
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        _login(c)
+        minted = c.post("/admin/api/v1/keys", json={"name": f"docclaim-{tag}"})
+        assert minted.status_code == 201, minted.text
+        raw = minted.json()["key"]
+        key_id = minted.json()["id"]
+        _, _, body = raw.partition("-")
+        inner = body.split("-", 1)
+        leaked_head = (inner[1] if len(inner) == 2 else inner[0])[:8]
+        assert len(leaked_head) == 8, "the fixture key is shorter than a real one; the test is vacuous"
+
+        # Fact one: the list renders no fragment (the assertion the test above already makes, kept
+        # here so a regression in either page fails a test that names this doc's claim).
+        assert leaked_head not in c.get("/keys").text
+
+        # Fact two: the snippets page is the exception, and it is gated. An account that does not
+        # own the key is refused rather than shown the fragment.
+        snippets = c.get(f"/keys/{key_id}/config")
+        assert snippets.status_code == 200, snippets.text
+        assert leaked_head in snippets.text, (
+            "the doc names the snippets page as the one page that prints a prefix; it prints none, "
+            "so the doc is describing a page that does not exist")
+
+        # The gate, measured rather than read: a second account asking for someone else's key is
+        # refused. Without this the exception is a hole, and the doc's word "gated" is a lie.
+        other = f"docclaim-other-{tag}"
+        created = c.post("/admin/api/v1/users",
+                         json={"username": other, "password": "docclaim-pass-1234"})
+        assert created.status_code == 201, created.text
+
+    # A fresh client, the way `test_server_sharing.py` switches account: a `TestClient` keeps one
+    # cookie jar, so signing the second account in on the admin's client leaves whichever
+    # `set_session_cookie` ran last in force — and an admin passes the ownership check, which is how
+    # this first "measured" the gate by never leaving the account that owns the exception.
+    with TestClient(app) as other_client:
+        _login_as(other_client, other, "docclaim-pass-1234")
+        me = other_client.get("/admin/api/v1/me").json()
+        assert me["username"] == other and me["is_admin"] is False, (
+            "the test never left the owning account, so the gate below proves nothing")
+        # The refusal is a redirect to `/keys` with a flash, and `TestClient` follows redirects by
+        # default — so the status read here is the *landing page's*, 200, not the refusal's. What
+        # proves the gate is where it landed and what the landing page holds: the outsider's own
+        # keys list, and neither this key's name nor its prefix anywhere on it.
+        refused = other_client.get(f"/keys/{key_id}/config")
+        assert refused.status_code == 200, refused.text
+        assert "Client Keys" in refused.text, "the non-owner was not bounced to the keys list"
+        assert f"docclaim-{tag}" not in refused.text, "the outsider was shown the owner's key"
+        assert leaked_head not in refused.text, (
+            "the snippets page's prefix reached an account that does not own the key")
+
+
 def test_a_key_row_holding_the_keyless_tier_degrades_rather_than_failing(monkeypatch):
     """A `priority` written straight into the database queues at 10 instead of breaking admission.
 
