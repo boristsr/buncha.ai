@@ -20,18 +20,20 @@ and the two things that bound it, from the same conversation:
 Four entries, and what the corpus says about each in today's code:
 
 * **SPEC-F1** — *a machine's warm slot is shared in bounded slices, one conversation at a time.*
-  **The bound is built (#480), on the enforcement path only.** Three conversations with equal,
-  continuous demand are served `A B C A B C …` today (`test_conversations_with_equal_demand_are_served_one_at_a_time`,
-  green), so the ruled shape is not exotic, and a run now ends at the earlier of
-  `conv_residency_window_s` and `conv_residency_slice_replies` replies, never before
-  `conv_residency_slice_floor_replies`. Measured on that rig: a waiting conversation entered the served
-  order at position **4** having paid **512 ms** of residency hold with the reply bound at 4, and at
-  position **29** having paid **2,892 ms** with it widened to 100 against the same 3 s window
-  (`test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock`). What stays open is
+  **The bound is built (#480), on the enforcement path only, and #664 ruled what it is bound by.** Three
+  conversations with equal, continuous demand are served `A B C A B C …` today (`test_conversations_with_equal_demand_are_served_one_at_a_time`,
+  green), so the ruled shape is not exotic, and a run now ends at `conv_residency_window_s` of unbroken
+  ownership **and** `conv_residency_slice_floor_replies` replies — both, not either. Measured on that rig:
+  a waiting conversation entered the served order at position **7** having paid **311 ms** with a 0.4 s
+  window, and at position **27** having paid **2,005 ms** with the window widened to 2.0 s on the same fast
+  traffic — far past the 8 replies #480's retired `conv_residency_slice_replies` used to stop a run at,
+  because a conversation that fits many replies inside its window keeps them
+  (`test_a_conversation_keeps_its_window_and_gives_up_the_machine_at_its_clock`). What stays open is
   that enforcement is off by default, so the live check `scripts/queue_guard.py` SPEC-F1 — like SPEC-H1–H3
   — still counts **96 runs past a slice boundary** in 24 h (24 h to 2026-11-26 07:31 UTC) on machines bounding nothing,
   including one conversation holding a 1-slot machine for **112 consecutive replies**, 1,230 s of engine
-  time inside a 1,412 s run, on a pair shared by 67 conversations (#472, `box-anon`).
+  time inside a 1,412 s run, on a pair shared by 67 conversations (#472, `box-anon`). That read
+  predates #664, whose answer to a monopolist of short replies is the window itself rather than a turn cap.
 * **SPEC-F2** — *priority outranks the slice order.* **Implemented, since #473 item 1 (2026-11-27).**
   It used to be contradicted by the residency path, measured here and not before: a High request that
   arrived while a residency hold was in play waited the hold and then queued *behind* the medium traffic
@@ -40,11 +42,12 @@ Four entries, and what the corpus says about each in today's code:
   `ServerScheduler._stand_head` will not hand that machine's next slot to lower-ranked traffic while the
   best-ranked candidate for it is mid-hold. Both rigs now agree at **second of seven**.
 * **SPEC-F3** — *the slice boundary beats the connection pin, deliberately.* **The units are ruled**
-  (#480, 2026-11-26): 8 replies or `conv_residency_window_s`, whichever comes first, never before 3
-  replies — so a boundary is now something a test can be written against, and
-  `test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock` is that test. What the
-  entry still cannot conclude is *which half binds on a given machine*: `scripts/queue_guard.py` SPEC-F3
-  reads each pair's own reply distribution against the boundary and found the clock binding first on
+  (#480, 2026-11-26, restated by #664, 2026-12-11): `conv_residency_window_s` of ownership **and**
+  `conv_residency_slice_floor_replies` replies, both before either may end a run — so a boundary is
+  something a test can be written against, and
+  `test_a_conversation_keeps_its_window_and_gives_up_the_machine_at_its_clock` is that test. What the
+  entry still cannot conclude is *what a floor costs on a given machine*: `scripts/queue_guard.py` SPEC-F3
+  reads each pair's own reply distribution against the floor and found the clock binding first on
   4 of 11 pairs, one pair where the floor costs a waiter more than the clock would have (336 s), and
   6 pairs whose runs never even reached the floor. The blocker named there is unchanged: `conv_residency_enforce_ratio` is 0.0 live and #438's
   shadow charges a hold three turns while crediting one re-prefill, so the reply cost a boundary buys
@@ -180,15 +183,17 @@ async def test_conversations_with_equal_demand_are_served_one_at_a_time():
         )
 
 
-async def _hold_a_run(*, slice_replies: int, turns: int = 40) -> tuple[int, int, list[str]]:
+async def _hold_a_run(*, window_s: float, turns: int = 60) -> tuple[int, int, list[str]]:
     """One conversation chaining `turns` on a 1-slot residency box, a second arriving after ~2 of them.
 
     Returns what the second conversation's own row says — the residency wait it paid and its position
-    in the served order — against a fleet whose ownership window is 3 s. At 60 ms a turn that window is
-    ~50 turns, so a run is bounded by the clock alone unless something counts replies: the difference
-    between the legs below is the reply half of #480's slice acting, and nothing else.
+    in the served order — against a fleet whose ownership window is `window_s`. At 60 ms a turn the wide
+    leg's 2.0 s is ~33 turns, so a run of short replies is what the leg is built out of: the two legs
+    differ in the clock and in nothing else, which since #664 is the only way this rig can make a run
+    last longer. `conv_residency_slice_floor_replies` is 1 in both legs, so the floor is not what they
+    disagree about either; `test_residency_enforcement.py` is where the floor itself is checked.
     """
-    knobs = {"conv_residency_window_s": 3.0, "conv_residency_slice_replies": slice_replies,
+    knobs = {"conv_residency_window_s": window_s,
              # The floor is met by the second turn so this rig measures the *bound* and not the
              # minimum; `test_residency_enforcement.py` is where the floor itself is checked.
              "conv_residency_slice_floor_replies": 1, "conv_residency_hold_cap_s": 3.0}
@@ -206,36 +211,51 @@ async def _hold_a_run(*, slice_replies: int, turns: int = 40) -> tuple[int, int,
         return int(b_row.residency_wait_ms or 0), seq.index("B"), seq
 
 
-async def test_a_conversation_gives_up_the_machine_at_its_replies_rather_than_its_clock():
-    """SPEC-F1's bound, and SPEC-F3's units (#480): *8 replies or 60 seconds, whichever first*.
+# The turn counts #480's retired reply cap would have ended these runs at, in each leg's own units. The
+# wide leg deliberately serves far more replies than that before its clock fires: this is the leg that
+# says a fast conversation keeps the window it was given.
+_REPLY_CAP_WAS = 8
 
-    The clock half already existed (#441, and #446 made it bind an active owner). What #480 adds is
-    that a **fast** conversation may not spend the whole window on turns: a run of short replies is
-    exactly the shape the queue guard found on the live fleet — one conversation holding a 1-slot box
-    for **112 consecutive replies, 1,230 s of engine time inside a 1,412 s run** on a pair shared by 67
-    conversations, and 96 runs past a boundary in the same 24 h (`docs/routing-spec.md` SPEC-F1).
 
-    Two legs, same rig, one difference: `conv_residency_slice_replies` 4 against 100, on a box whose
-    ownership window is 3 s (~50 turns). With the reply bound the waiting conversation is released
-    inside a handful of turns; without it the only boundary left is the clock, and that conversation
-    waits for it. The assertion is the gap between the two, which is the reply half acting on the
-    request path rather than being recorded next to it.
+async def test_a_conversation_keeps_its_window_and_gives_up_the_machine_at_its_clock():
+    """SPEC-F1's bound, and SPEC-F3's units, as #664 ruled them: *the window, and only the window*.
+
+    #480 bounded a run at "8 replies or 60 seconds, whichever comes first", on the reading that a
+    **fast** conversation must not spend the whole window on turns. The maintainer reversed that half on
+    #664: *"no, regardless of waiters, a residency should end when 60 seconds AND 3 replies have been
+    met ... if you can get 20 replies in 60 seconds, good for you. You still got the 60 seconds. The
+    point is to limit prefilling, while not starving other agents."* A run of short replies is therefore
+    not a defect to cut short — the window is what limits the engine time one conversation may claim,
+    whatever number of turns that is, and this is the request-level witness that it is the only limit.
+
+    Two legs, same rig, one difference: `conv_residency_window_s` 0.4 s against 2.0 s, on a box whose
+    turns take 60 ms. Narrow, the waiting conversation is handed the machine after a few replies; wide,
+    the same conversation waits the window and enters the served order long **past** the 8 replies the
+    retired cap would have stopped the run at. The first assertion is that the clock is what released it
+    (the wait tracks the window), the second is that no reply count cut the wide run short at 8.
     """
-    bounded, bounded_pos, seq_b = await _hold_a_run(slice_replies=4)
-    unbounded, unbounded_pos, seq_c = await _hold_a_run(slice_replies=100)
+    narrow, narrow_pos, seq_narrow = await _hold_a_run(window_s=0.4)
+    wide, wide_pos, seq_wide = await _hold_a_run(window_s=2.0)
 
-    assert bounded < 1_000, (
-        f"SPEC-F1: with `slice_replies` 4 the waiting conversation still paid {bounded} ms of "
-        f"residency hold — the reply bound did not fire, so the run ran to its clock. Served {seq_b}."
+    assert narrow < 1_000, (
+        f"SPEC-F1: with a 0.4 s window the waiting conversation still paid {narrow} ms of residency "
+        f"hold — the clock did not end the run, so nothing else did either. Served {seq_narrow}."
     )
-    assert unbounded > 1_500, (
-        f"SPEC-F1: with `slice_replies` 100 the same rig released the waiter after only "
-        f"{unbounded} ms, which means something other than the 3 s window ended the run — the leg is "
-        f"not measuring the clock. Served {seq_c}."
+    assert wide > 1_500, (
+        f"SPEC-F1: with a 2.0 s window the same rig released the waiter after only {wide} ms, which "
+        f"means something other than the window ended the run — a reply cap is the only candidate, and "
+        f"#664 retired it. Served {seq_wide}."
     )
-    assert bounded_pos < unbounded_pos, (
-        f"SPEC-F1: the reply bound moved the waiting conversation from position {unbounded_pos} to "
-        f"{bounded_pos} in the served order; a slice has to hand the machine over sooner, not later."
+    assert wide_pos > _REPLY_CAP_WAS, (
+        f"SPEC-F1: the run yielded after {wide_pos} turns of a 2.0 s window, at or under the 8 replies "
+        f"#480's `conv_residency_slice_replies` used to stop a fast run at. A conversation that fits "
+        f"many replies inside its window keeps them: *"
+        f"if you can get 20 replies in 60 seconds, good for you.* Served {seq_wide}."
+    )
+    assert narrow_pos < wide_pos, (
+        f"SPEC-F1: the wider window moved the waiting conversation from position {narrow_pos} to "
+        f"{wide_pos} in the served order; the window is the bound, so widening it has to hand the "
+        f"machine over later, not sooner."
     )
 
 

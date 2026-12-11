@@ -167,13 +167,13 @@ record is needed before a residency change is scheduled against them.
 
 ### SPEC-H1 — A hold ends when the machine stops changing hands
 A residency hold is a short intervention: it protects the warm prefix of a conversation that is actually
-coming back, and it ends as soon as that stops being true. While another request waits for the same
-machine and model, the owner's claim ends at its reply floor or its think-gap, whichever comes first,
-re-priced whenever the queue changes; with nobody waiting, the full window still applies. Every wait
-names the bound that produced it — a measured turn, the window, the think-gap, or the hold ceiling —
-and the ceiling is a starvation floor, never a service length.
-**Decides:** a cap-length hold says which bound was reachable, not whether the mechanism failed —
-waiters on the pair mean contention, none mean a patient caller the rule served. — #165, #441, #446
+coming back, and ends when its window **and** its reply floor are both spent, or at the think-gap. A queue
+for the same pair ends a claim neither early nor short (#664, reversing #446): waiters are counted, never
+acted on. Every wait names the bound that produced it — a measured turn, the window, the think-gap, or the
+hold ceiling — and the ceiling is a starvation floor, never a service length.
+**Decides:** a cap-length hold says which bound was reachable, not whether the mechanism failed — and the
+waiter count beside it tells a contested pair from a patient caller, because the count decides neither.
+— #165, #441, #446, #664
 
 ### SPEC-H2 — The reason a hold was declined describes the arrival
 Every declined hold records which rule declined it, in terms of the request that asked for it. A reason
@@ -207,7 +207,8 @@ decides the ask, not how the model was named. — #531, #532
 conversation A."* A hold is a bounded slice, so a conversation that keeps asking does not define its own
 turn.
 **Decides:** rotation must not be a function of how many requests a client happens to have outstanding,
-and a conversation deep into a run yields to whoever queued next. — #472
+and a conversation deep into a run yields when its window and its floor are both spent — not to whoever
+queued next, and not at a reply count (#664). — #472, #664
 
 ### SPEC-F2 — Priority outranks the machine's turn order
 *"Priority decides"*: the A/B/C rotation assumed equal priority, and a conversation arriving at a higher
@@ -220,9 +221,11 @@ queued afresh. — #472
 Ending a conversation's turn costs the next visit a cold prefix, and paying that occasionally is the
 point of slicing: 1/10th or 1/100th of the time, not on every message.
 **Decides:** a boundary may break affinity — nobody owns a warm machine until their slice ends — and the
-slice is 8 replies or 60 seconds, whichever comes first, never cut shorter than **3 replies**, all three
-numbers configurable. What a boundary *costs* is still #438's and #466's to settle. — #472, maintainer
-ruling 2026-11-26
+slice is `conv_residency_window_s` of ownership **and** `conv_residency_slice_floor_replies` replies, both
+spent: ruled an AND by #664, because *"if you can get 20 replies in 60 seconds, good for you. You still got
+the 60 seconds. The point is to limit prefilling, while not starving other agents."* No reply count cuts a
+fast run short, and both numbers are configurable. What a boundary *costs* is still #438's and #466's to
+settle. — #472, maintainer rulings 2026-11-26 and 2026-12-11
 
 ### SPEC-F4 — A newcomer gets no carve-out
 *"I would expect new conversations to either be refused or timed out. I would lean towards time out at the

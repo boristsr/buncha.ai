@@ -543,8 +543,8 @@ async def _await_residency_hold(ask: Callable[[], ResidencyHold | None], *,
         hold = ask()
         if hold is None or not hold.wait_ms:
             # Only the ceiling is an ending this column reports. A release carries its own reason
-            # (`grace-elapsed`, `window-elapsed`, `turns-elapsed`, `pair-contended`) and it is tempting to
-            # write it, but
+            # (`grace-elapsed`, `window-elapsed`, and on a pre-#664 row `turns-elapsed` or
+            # `pair-contended`) and it is tempting to write it, but
             # `residency_declined_by` answers "why was this caller not held", and a row that waited 5 s
             # and then reads `grace-elapsed` says two things about one request. #446's information
             # arrives instead in `bound_by` and `pair_waiters`, both of which describe a wait rather than
@@ -3440,7 +3440,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         # so the two describe one evaluation rather than two moments. `bound_by` is what
                         # turns `residency_wait_ms` into a reading: 300 s with `hold-cap` is a pair the
                         # router could not price, 300 s with `grace` is a grace set past the ceiling, and
-                        # a short wait with `pair-contended` below it is the ruling working.
+                        # a short wait whose row also counts waiters is a contested pair, which since #664
+                        # the count describes rather than acts on.
                         ctx.residency_wait_bound = held.bound_by
                         ctx.residency_pair_waiters = held.pair_waiters
                         # #569: the holder's relations from the same last wait-bearing answer. Over the

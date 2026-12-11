@@ -25,7 +25,7 @@ from buncha_ai.routing.priority import ANONYMOUS_RANK, parse_request_priority, p
 from buncha_ai.routing.scheduler import QueueEntry, ServerScheduler, acquire_slot, scheduler_registry
 from buncha_ai.routing.scoring import rank_candidates
 from buncha_ai.routing.virtual import order_pool
-from buncha_ai.settings_runtime import RUNTIME_SETTINGS
+from buncha_ai.settings_runtime import RETIRED_SETTING_NAMES, RETIRED_SLICE_REPLIES, RUNTIME_SETTINGS
 
 
 @pytest.fixture(autouse=True)
@@ -459,6 +459,26 @@ async def test_the_retired_per_machine_waiting_cap_is_gone():
     # The scheduler kept `queued` for what it is — a fact about this machine's drain, read by #362's
     # `Retry-After`, #344's eviction price and #314's startability — but not as a gate on admission.
     assert not hasattr(ServerScheduler, "queue_full")
+
+
+async def test_the_retired_slice_reply_cap_is_gone():
+    """#664's guard: a reply count must not be able to end a residency run again.
+
+    `conv_residency_slice_replies` (#480) was the upper half of *"8 replies or 60 seconds, whichever
+    first"*. The maintainer's ruling on #664 makes the yield an AND of the window and
+    `conv_residency_slice_floor_replies`, and says a fast run keeps its whole window — *"if you can get
+    20 replies in 60 seconds, good for you. You still got the 60 seconds"* — so a field that bounds a run
+    by replies must not return. It is retired the way #494's award switch and SPEC-R1's per-machine cap
+    were: no field, no card, no write, and a stored row read at boot and logged as `setting_retired`
+    rather than dropped in silence, because an operator who had tuned that number down to shorten a
+    machine's slices has to learn the knob no longer shortens anything.
+    """
+    assert RETIRED_SLICE_REPLIES == "conv_residency_slice_replies"
+    assert "conv_residency_slice_replies" not in Settings.model_fields
+    assert "conv_residency_slice_replies" not in RUNTIME_SETTINGS
+    assert RETIRED_SLICE_REPLIES in RETIRED_SETTING_NAMES, (
+        "a stored row on the retired name has to be read at boot and said out loud; without this the "
+        "override reaches `load_runtime_settings` as an unknown key instead")
 
 
 async def test_scheduler_no_preemption_and_release_grants_next():

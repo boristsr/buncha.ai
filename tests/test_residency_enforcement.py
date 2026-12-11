@@ -21,16 +21,16 @@ Covered, in the order the risk sits:
   reported protects nothing; an engine that reported no window declines nothing, because refusing on
   a guess would be inventing a fact.
 * **The starvation floor.** `conv_residency_hold_cap_s` is what a hold can never exceed.
-* **The slice (#480).** A conversation's run ends at the earlier of `conv_residency_window_s` and
-  `conv_residency_slice_replies` replies, and never before `conv_residency_slice_floor_replies`: the
-  reply half is what bounds a fast monopolist a clock cannot see, and the floor is what stops a run of
-  one slow exchange being ended by either half. Where a boundary fires under the floor, the run keeps
-  the pair and the waiter is bounded by the owner's turn or grace — never by the ceiling.
-* **Contention ends the claim (#446).** While other requests are parked on the same machine and model,
-  the run yields at its floor rather than waiting for either half of its slice, and the row says which
-  bound produced the wait (`residency_wait_bound`) and how many were standing for the pair
-  (`residency_pair_waiters`), excluding the owner and the caller asking. The invented per-turn re-prefill
-  figure that used to price an unmeasured wait is gone: such a wait names its own ceiling.
+* **The yield rule (#480, as rewritten by #664).** A conversation's run ends when
+  `conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies` replies
+  have both been met — an AND, so the clock alone cannot end a run of one slow exchange and no turn count
+  can end a fast one that is still inside its window. Where the clock fires under the floor, the run
+  keeps the pair and the waiter is bounded by the owner's turn or grace — never by the ceiling.
+* **Waiters are counted, not obeyed (#446, read differently since #664).** The row says which bound
+  produced the wait (`residency_wait_bound`) and how many were standing for the pair
+  (`residency_pair_waiters`, excluding the owner and the caller asking), and that count no longer shortens
+  a run. The invented per-turn re-prefill figure that used to price an unmeasured wait is gone: such a
+  wait names its own ceiling.
 * **The wait is taken before `acquire_slot`, not inside one.** This is the placement the design rests
   on: a held caller occupies no engine, so a hold cannot manufacture the queue pressure its own cost
   side is measured against. Asserted against a busy single-slot machine, where the two placements
@@ -197,10 +197,10 @@ def _enforce(**overrides) -> dict:
         "conv_residency_enabled": True, "conv_shadow_enabled": False,
         "model_evict_shadow_enabled": False,
         "conv_residency_floor_chars": _FLOOR, "conv_residency_window_s": 4,
-        # #480's two slice knobs at the shipped defaults, so a test that does not name them is
-        # testing what an operator gets: a run ends at the earlier of the window above and 8
-        # replies, and never before 3.
-        "conv_residency_slice_replies": 8, "conv_residency_slice_floor_replies": 3,
+        # #664's yield rule at the shipped defaults, so a test that does not name them is testing what
+        # an operator gets: a run ends when the window above AND this many replies are both met, and the
+        # reply cap #480 used to end it early is gone.
+        "conv_residency_slice_floor_replies": 3,
         "conv_residency_deficit_turns": 0, "conv_residency_hold_cap_s": 300,
         # #632 (#570's ruled owner clause) at the shipped value rather than switched off: the tests in
         # this file hand in no accounts, so the bound cannot apply to any of them, and pinning it to what
@@ -303,7 +303,7 @@ def test_enforcement_knobs_are_runtime_tunable():
     from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
     assert {"conv_residency_enabled", "conv_residency_enforce_ratio",
-            "conv_residency_credit_turns", "conv_residency_slice_replies",
+            "conv_residency_credit_turns", "conv_residency_window_s",
             "conv_residency_slice_floor_replies"} <= set(RUNTIME_SETTINGS)
 
 
@@ -368,10 +368,15 @@ def test_the_floor_verdict_measures_the_pair_never_the_caller():
             1, "m", _conv("tiny", 20), context_length=_CTX_WINDOW, now=1_002.0)
         assert long_chain.declined_by == short_chain.declined_by
         assert long_chain.declined_by == HOLD_DECLINED_RESIDENT_BELOW_FLOOR
-        # The retired spelling is vocabulary for reading history, not for writing: nothing in the
-        # writable set can produce a reason that reads as a verdict on the arrival's own size.
+        # The retired spellings are vocabulary for reading history, not for writing: nothing in the
+        # writable set can produce a reason that reads as a verdict on the arrival's own size, and
+        # nothing can produce #480's turn cap or #446's queue ending either (#664).
         assert HOLD_DECLINED_BELOW_FLOOR not in DECLINED_BY
-        assert DECLINED_BY_LEGACY == (HOLD_DECLINED_BELOW_FLOOR,)
+        assert HOLD_DECLINED_TURNS not in DECLINED_BY
+        assert HOLD_DECLINED_CONTENDED not in DECLINED_BY
+        assert DECLINED_BY_LEGACY == (
+            HOLD_DECLINED_BELOW_FLOOR, HOLD_DECLINED_TURNS, HOLD_DECLINED_CONTENDED,
+        )
 
 
 def test_over_the_engine_s_reported_window_declines_by_name():
@@ -617,47 +622,82 @@ def test_a_completion_that_never_arrives_leaves_the_pair_claimable():
         assert h.declined_by == HOLD_DECLINED_CAP_SPENT
 
 
-# --------------------------------------------------------------------------- the slice (#480)
+# ------------------------------------------------------------------- the yield rule (#480, #664)
 
-def test_a_run_of_replies_ends_at_its_reply_bound_though_its_clock_has_not_run_out():
-    """The half #480 adds: *8 replies or 60 seconds, whichever first* — here 3, to keep the arithmetic short.
+def test_a_fast_run_keeps_its_window_and_no_turn_count_cuts_it_short():
+    """No upper bound on turns (#664): *20 replies in 60 seconds* is a run, not a monopolist.
 
-    A fast conversation is the shape a clock cannot bound: it fits as many turns as it likes inside the
-    window. That is not a hypothetical — 24 h of `scripts/queue_guard.py` found a conversation holding a
-    1-slot machine for **112 consecutive replies, 1,230 s of engine time inside a 1,412 s run** on a
-    pair shared by 67 conversations, and 96 such runs in total. The window here is 60 s and the bound is
-    3 replies, so the run ends at its
-    replies and the 54 s of clock left over is not spent defending it.
+    #480 read a fast conversation as the shape a clock cannot bound — 24 h of `scripts/queue_guard.py`
+    found one holding a 1-slot machine for 112 consecutive replies — and ended it at a reply count. The
+    maintainer's answer on #664 is that the ceiling on what one run may claim is engine **time**, and the
+    turn count inside it is not the router's business: *"if you can get 20 replies in 60 seconds, good for
+    you. You still got the 60 seconds."* So twelve replies in 24 s of a 60 s window hold the pair exactly
+    as one reply would, and the run ends at the window with `window-elapsed` — the only ending a turn
+    count can now produce is the clock's, and `turns-elapsed` is never written again.
     """
     with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=3, conv_residency_slice_floor_replies=3)):
-        _run_turns(2, start=1_000.0)  # replies at 1_001 and 1_003; 2 is inside the bound
+                             conv_residency_slice_floor_replies=3)):
+        _run_turns(12, start=1_000.0)  # 12 replies, 24 s of the 60 s window used
         h = residency_planner.hold_before_dispatch(
-            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_004.0)
-        assert h is not None and h.wait_ms is not None and h.declined_by is None
-        # One more reply, and the run is over — with 54 s of window still unspent.
-        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_004.0)
-        residency_planner.note_completion(1, "m", "big", ok=True, latency_ms=1_000, now=1_005.0)
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_025.0)
+        assert h is not None and h.declined_by is None, \
+            "12 replies is not a reason to release a pair inside its window"
+        # The last reply completed at 1_023 and the grace is 8 s, so the wait is the think-gap — the
+        # claim is live, and bounded by what is actually in front of the caller.
+        assert h.wait_ms == 6_000 and h.bound_by == HOLD_BOUND_GRACE
+
+        # Keep going, and it is the clock that ends it — at 65 s of ownership, not at a turn count.
+        _run_turns(20, start=1_025.0)  # 32 replies in total, 65 s of ownership
         h = residency_planner.hold_before_dispatch(
-            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_066.0)
         assert h is not None and h.wait_ms is None
-        # #480's own name, not `window-elapsed`: 54 s of clock were unspent when this run ended, and a
-        # reader who is told the clock ended it would go looking for a window that is too short.
-        assert h.declined_by == HOLD_DECLINED_TURNS
+        assert h.declined_by == HOLD_DECLINED_WINDOW
+
+
+def test_the_maintainer_s_example_holds_a_run_its_clock_ran_out_on_until_it_has_its_turns():
+    """The example #664 was written from, at the shipped numbers: 3 turns, 180 s, no early yield.
+
+    *"if it took 180 seconds to have 3 turns, it still got its 3 turns in before yielding."* This is the
+    AND read the other way from `test_floor_zero_lets_either_half_end_a_run_at_once`: the clock is the
+    half that fires first on a slow machine, and the floor is what refuses to let it end the run. On the
+    live fleet that is the common case rather than the corner — one pair measured a median reply of
+    75.6 s, so 95 % of its runs pass 60 s on their first turn (#480's own numbers).
+    """
+    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=10,
+                             conv_residency_slice_floor_replies=3)):
+        _run_turns(1, start=1_000.0, turn_s=60, gap_s=0.5)  # 1 reply, 60.5 s owned
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_061.0)
+        assert h is not None and h.declined_by is None, \
+            "one exchange is not a run, whatever the clock says"
+        assert h.bound_by == HOLD_BOUND_GRACE
+
+        _run_turns(1, start=1_061.0, turn_s=60, gap_s=0.5)  # 2 replies, 121.5 s owned
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_122.0)
+        assert h is not None and h.declined_by is None, "two exchanges is still under the floor"
+
+        # The third reply lands at 181.5 s: both halves are met, and the run yields on the clock.
+        _run_turns(1, start=1_122.0, turn_s=60, gap_s=0.5)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_183.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_WINDOW
 
 
 def test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_grace():
-    """A boundary that fires under the floor is not a release.
+    """A clock that fires under the floor is not a release.
 
-    The bound is 1 reply and the floor is 3, so the run has earned its boundary and is not allowed to
-    end: *never before 3 replies* is the ruling's minimum, and the live read is what it is for — 291 runs
-    in the same 24 h (to 2026-11-26 07:31 UTC) passed 60 s without reaching 3 replies. The claim stays, and
-    the waiting conversation is bounded by what is actually in front of it (the owner's remaining grace),
-    not by a slice number that has already expired and not by the fleet's ceiling.
+    The window here is 1 s and the floor is 3, so the run has its boundary and is not allowed to end:
+    *never before 3 replies* is the ruling's minimum, and the live read is what it is for — 291 runs in
+    the 24 h read of `scripts/queue_guard.py` (to 2026-11-26 07:31 UTC) passed 60 s without reaching 3
+    replies. The claim stays, and the waiting conversation is bounded by what is actually in front of it
+    (the owner's remaining grace), not by a window number that has already expired and not by the fleet's
+    ceiling. Once the floor is met the same clock is a release: a minimum is not a new ceiling.
     """
-    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=1, conv_residency_slice_floor_replies=3)):
-        _run_turns(1, start=1_000.0)  # one reply at 1_001: bound fired, floor not reached
+    with _planner(**_enforce(conv_residency_window_s=1, conv_residency_grace_s=8,
+                             conv_residency_slice_floor_replies=3)):
+        _run_turns(1, start=1_000.0)  # one reply at 1_001: clock fired, floor not reached
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
         assert h is not None and h.declined_by is None
@@ -668,7 +708,7 @@ def test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_gra
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_TURNS, "the bound here is the reply count, not the clock"
+        assert h.declined_by == HOLD_DECLINED_WINDOW, "the clock is the only boundary this rule has"
 
 
 def test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling():
@@ -683,9 +723,11 @@ def test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceil
     is the same wait figure the old estimate collapsed to, but readable instead of mistaken for a
     quantity.
     """
-    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=1, conv_residency_slice_floor_replies=3)):
+    with _planner(**_enforce(conv_residency_window_s=1, conv_residency_grace_s=8,
+                             conv_residency_slice_floor_replies=3)):
         # Measured: one 1,000 ms turn gives the planner an EMA, and the owner's next turn is in flight.
+        # The window is 1 s so the clock has fired and the floor is the only thing holding the claim:
+        # that floor branch is the one that has to answer with a measured turn.
         _run_turns(1, start=1_000.0)
         residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_002.0)
         h = residency_planner.hold_before_dispatch(
@@ -695,7 +737,7 @@ def test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceil
         assert h.pair_waiters == 0
 
     with _planner(**_enforce(conv_residency_window_s=1, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
+                             conv_residency_slice_floor_replies=3)):
         # Unmeasured: no reply has completed, so the router knows nothing about this conversation's turn
         # length. 40,000 characters at the shipped 250 ms/kchar would have called that 10,000 ms — an
         # estimate of a *prefill* handed back as a *turn*, which is the substitution #446 removes. The
@@ -708,48 +750,46 @@ def test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceil
         assert h.bound_by == HOLD_BOUND_CAP
 
 
-# ------------------------------------------------------------------ contention ends the claim (#446)
-def test_a_contested_pair_ends_the_claim_at_its_floor_rather_than_its_slice():
-    """#446's ruling in one move: the queue, not the clock, ends the run.
+# ------------------------------------------------- waiters are counted, and they hold nothing (#446)
+def test_a_waiting_conversation_does_not_end_the_run_it_stands_behind():
+    """#664 reverses #446: a queue is recorded, and it does not move the boundary.
 
-    Slice 8 replies, window 60 s, floor 3, and the run has had 3 of them — a run that has its floor but
-    has not touched either half of its slice. With nobody else asking, this arrival is told to wait the
-    remainder of the owner's grace, because defending a warm prefix from one patient caller is the entire
-    point of the mechanism and the ruling says the full window still applies. With one other request
-    standing for the same machine and model, the answer is *go now*: the claim ended at the floor the
-    instant the queue appeared, and the reason the row carries is `pair-contended`, not
-    `window-elapsed`, because the clock had nothing to do with it.
+    Window 60 s, floor 3, and the run has had its 3 replies in 6 s — floor met, window intact. Before
+    #664 this was the shape where one waiter changed the answer: the claim ended at the floor the instant
+    the queue appeared and the arrival was told `pair-contended`. Now both asks get the same hold,
+    bounded by the owner's remaining grace, and the only thing that differs between them is the count on
+    the row — which is still worth having, because it is how a reader tells a 6 s hold that stood between
+    the machine and a queue from one that stood between it and nobody.
     """
     with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
-        _run_turns(3, start=1_000.0)  # 3 replies at 1 s each with 1 s gaps: floor met, slice intact
+                             conv_residency_slice_floor_replies=3)):
+        _run_turns(3, start=1_000.0)  # 3 replies at 1 s each with 1 s gaps: floor met, window intact
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_007.0)
         # The last reply completed at 1_005 and the grace is 8 s, so 6 s of the owner's think-gap is
         # what stands between this caller and the pair.
-        assert h is not None and h.wait_ms == 6_000, "uncontested: grace still bounds this claim"
+        assert h is not None and h.wait_ms == 6_000
         assert h.bound_by == HOLD_BOUND_GRACE
         assert h.pair_waiters == 0, "asked with an empty line: the row says so, not NULL"
 
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW,
             pair_waiters=1, now=1_007.0)
-        assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_CONTENDED
-        assert h.pair_waiters == 1, "the count that ended the claim is on the answer that ended it"
+        assert h is not None and h.wait_ms == 6_000 and h.declined_by is None, \
+            "#664: a waiter does not end a run that has not reached its window"
+        assert h.pair_waiters == 1, "the count is echoed on the answer even though it bound nothing"
 
 
 def test_contention_does_not_shorten_a_run_the_floor_says_keeps_the_pair():
-    """The floor is unchanged by the queue: #446 moves *when a held claim ends*, not who may hold one.
+    """The floor is unchanged by the queue: nobody yields below it, waiters or not.
 
     One reply against a floor of 3 is a run the ruling says must not be cut off, and five other
-    conversations wanting the machine does not change that — a conversation that has been given one
-    exchange has nothing warm yet to starve anybody with. What the count does is appear on the answer,
+    conversations wanting the machine does not change that. What the count does is appear on the answer,
     so a reader of a 7-second wait can see it was paid for a claim that had not yet earned its floor,
     rather than guessing at a queue the row never recorded.
     """
     with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
+                             conv_residency_slice_floor_replies=3)):
         _run_turns(1, start=1_000.0)  # one reply: floor not reached
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW,
@@ -759,41 +799,30 @@ def test_contention_does_not_shorten_a_run_the_floor_says_keeps_the_pair():
         assert h.pair_waiters == 5
 
 
-def test_a_boundary_the_clock_already_ran_is_still_recorded_as_the_clocks():
-    """Contention is the third boundary, and it does not rewrite a boundary that had already fired.
+def test_a_run_past_its_window_yields_with_or_without_a_queue_and_is_named_by_the_clock():
+    """The one ending this rule writes, in both populations.
 
-    The run is past its window when the queue shows up. Saying `pair-contended` there would report a
-    queue pushing out a run that was on its way out anyway, and a reader counting contentions to judge
-    the ruling would be counting releases the mechanism would have made regardless. `window-elapsed`
-    stays the ending; the count the row carries is where the queue is visible.
+    Past the window with its floor met, the run yields whether or not anybody is standing for the pair —
+    #664 removed the case where the queue was the earlier news. What stays distinguishable is on the row
+    rather than in the ending: `residency_pair_waiters` says whether there was a line, and the builds
+    between #480 and #664 could write `turns-elapsed` or `pair-contended` here instead, which is history
+    a reader of an old ledger should still be able to read (`DECLINED_BY_LEGACY`).
     """
     with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=8, conv_residency_slice_floor_replies=3)):
+                             conv_residency_slice_floor_replies=3)):
         _run_turns(3, start=1_000.0)  # 6 s of ownership against a 2 s window, 3 replies
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_007.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_WINDOW
+        assert h.pair_waiters == 0
+
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW,
             pair_waiters=3, now=1_007.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_WINDOW, "the clock fired first and owns the ending"
+        assert h.declined_by == HOLD_DECLINED_WINDOW, "the clock is the ending whichever line is behind it"
         assert h.pair_waiters == 3
-
-
-def test_a_run_past_both_halves_of_its_slice_is_still_named_by_the_clock():
-    """The third shape of #480's boundary: a run that spent both its replies **and** its window.
-
-    `_slice_state` reports this as `both`, and the ending has to pick one. It picks the clock: the clock
-    really did run out, and `turns-elapsed` would tell a reader to reach for
-    `conv_residency_slice_replies` when the knob that is already too long is the window. What keeps the
-    reply count visible is `run_replies` on the log line and the slice settings beside the row, not the
-    name. A build that named `both` as turns-elapsed would read as a fleet whose runs are short.
-    """
-    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=3, conv_residency_slice_floor_replies=3)):
-        _run_turns(4, start=1_000.0)  # 4 replies past a 3-reply bound, and 8 s past a 2 s window
-        h = residency_planner.hold_before_dispatch(
-            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_009.0)
-        assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_WINDOW
 
 
 def test_the_count_on_an_answer_is_the_count_it_was_given_and_nothing_before_it():
@@ -905,21 +934,22 @@ def test_the_slice_counts_turns_that_reached_the_engine_not_only_answers():
     floor forever — holding a machine that is producing nothing, which is the exact shape #438's first
     enforcement run was written against.
     """
-    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=3, conv_residency_slice_floor_replies=3)):
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_slice_floor_replies=3)):
         _run_turns(3, start=1_000.0, ok=False)  # three failed attempts, no EMA sample
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_TURNS
+        assert h.declined_by == HOLD_DECLINED_WINDOW
 
 
-def test_floor_zero_lets_either_half_end_a_run_at_once():
-    """The floor is a setting, not a code path: at 0 the slice is exactly the pre-#480 rule.
+def test_floor_zero_leaves_the_clock_alone_to_end_a_run():
+    """The floor is a setting, not a code path: at 0 the yield is the clock on its own.
 
-    Worth pinning because #446's guarantee — an owner that leaves no gap between its turns still yields
-    — is the behaviour this shape preserves, and an operator who finds the minimum too generous for
-    their traffic should get it back without a code change.
+    Worth pinning because #441's guarantee — an owner that leaves no gap between its turns still yields
+    at its window — is the whole rule at floor 0, and an operator who finds the minimum too generous for
+    their traffic should get that shape back without a code change. #664's AND needs a floor to talk
+    about, so this is the one setting that turns half of it off.
     """
     with _planner(**_enforce(conv_residency_window_s=1, conv_residency_slice_floor_replies=0)):
         _run_turns(1, start=1_000.0)
@@ -932,24 +962,27 @@ def test_floor_zero_lets_either_half_end_a_run_at_once():
 def test_a_new_owner_starts_its_own_slice_rather_than_inheriting_the_last_one_s():
     """The bound is on one conversation's run, not on the pair's history.
 
-    A's run ends at its reply bound; B then takes the pair and is immediately inside its floor again,
-    so B's first exchange is protected even though this machine has already served a full slice.
-    Counting on the pair instead of the conversation would have the slice eat a newcomer's turns the
-    moment the fleet got busy — the opposite of the rotation #472 asked for.
+    A's run ends at the window; B then takes the pair and is immediately inside its own window again, so
+    B's first exchange is protected even though this machine has already served a full run. Counting on
+    the pair instead of the conversation would have the window eat a newcomer's turns the moment the
+    fleet got busy — the opposite of the rotation #472 asked for.
     """
-    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
-                             conv_residency_slice_replies=3, conv_residency_slice_floor_replies=3)):
-        _run_turns(3, "a", start=1_000.0)
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_slice_floor_replies=3)):
+        _run_turns(3, "a", start=1_000.0)  # 6 s of ownership against a 2 s window, floor met
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("b", 40_000), context_length=_CTX_WINDOW, now=1_006.0)
         assert h is not None and h.wait_ms is None
-        assert h.declined_by == HOLD_DECLINED_TURNS
-        # B takes the pair, one reply in: its own clock, its own floor, and an arrival is told to wait
-        # the remainder of its grace — 7 s of a 60 s window, because grace is what bounds this claim.
+        assert h.declined_by == HOLD_DECLINED_WINDOW
+        # B takes the pair, one reply in: its own clock, its own floor. 1 s of its 2 s window is left,
+        # and that remainder — not A's exhausted window, and not the 8 s of grace — is what bounds the
+        # wait, which is the proof that the clock restarted with the newcomer.
         _run_turns(1, "b", start=1_006.0)
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_007.0)
-        assert h is not None and h.wait_ms is not None and h.declined_by is None
+        assert h is not None and h.declined_by is None
+        assert h.wait_ms == 1_000 and h.bound_by == HOLD_BOUND_WINDOW, \
+            "B is 1 s into its own window, not into A's"
 
 
 # --------------------------------------------------------------------------- the hold's clock
@@ -1368,14 +1401,13 @@ def test_the_borrower_cap_switched_off_restores_every_answer():
 def test_the_borrower_cap_reaches_the_window_bound_of_an_uncontested_run():
     """The bound is folded into every answer that puts time in front of the caller, not one of them.
 
-    A floor-held run and an in-flight run with room in its slice are different branches with different
+    A floor-held run and an in-flight run with room in its window are different branches with different
     figures, and #570's seconds are about the caller rather than the branch, so a cap that applied on one
     path and not the other would be a cap on however many arrivals happened to ask at the right moment.
     """
-    with _planner(**_borrower(conv_residency_window_s=60, conv_residency_slice_replies=1,
-                              conv_residency_slice_floor_replies=3)):
-        # One reply served and a second in flight: the reply boundary has fired but the floor has not,
-        # so the bound would be a measured turn of the holder's, or the caller's ceiling.
+    with _planner(**_borrower(conv_residency_window_s=1, conv_residency_slice_floor_replies=3)):
+        # One reply served and a second in flight: the clock has fired but the floor has not, so the
+        # bound would be a measured turn of the holder's, or the caller's ceiling.
         residency_planner.note_dispatch(1, "m", _conv("holder", 40_000),
                                         account_id=_HOLDER, now=1_000.0)
         residency_planner.note_completion(1, "m", "holder", ok=True, latency_ms=9_000, now=1_009.0)

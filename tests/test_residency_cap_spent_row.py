@@ -8,8 +8,8 @@ spent its claim, because whoever is waiting has already paid the fleet's worst-c
 router can no longer prove is running. That is `cap-spent`, and it is the only decline reason written about
 a *missing* completion rather than an expired clock or a spent slice.
 
-It had no witness at any level. `resident-below-floor`, `over-capacity`, `grace-elapsed`,
-`window-elapsed` and `pair-contended` now have request-level rigs of their own; `cap-spent` and `price` had
+It had no witness at any level. `resident-below-floor`, `over-capacity`, `grace-elapsed` and
+`window-elapsed` now have request-level rigs of their own; `cap-spent` and `price` had
 neither a planner test nor a row test, and neither has appeared in a live window read — so for these two
 the simulated fleet is the only proof available.
 
@@ -59,7 +59,6 @@ _BASE = {
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 0,
     "conv_residency_window_s": 30,
-    "conv_residency_slice_replies": 8,
     "conv_residency_slice_floor_replies": 1,
     "conv_residency_grace_s": 2,
     "queue_wait_timeout_s": 25,

@@ -121,8 +121,8 @@ def test_the_catalogue_covers_every_settings_field():
         "a settings field has no meaning line: add it to the catalogue, or the reference omits a "
         "field it claims to name"
     )
-    assert len(fields) == 140 and len(RUNTIME_SETTINGS) == 116, (
-        "the 140-field / 116-runtime-editable signposts in the guides need restating (#106; #293 "
+    assert len(fields) == 139 and len(RUNTIME_SETTINGS) == 115, (
+        "the 139-field / 115-runtime-editable signposts in the guides need restating (#106; #293 "
         "added the vault's window and its own boot secret, #322 the dispatched cancel switch, #325 "
         "Gotify's URL and app token, #333 the model-swap cooldown's two windows and its cap, #352 "
         "the pin-displacement shadow's switch and its window, #353 the interface language, #344 "
@@ -134,7 +134,9 @@ def test_the_catalogue_covers_every_settings_field():
         "quiet period's rename and the ceiling it never had, whose retired name stays a field that "
         "startup reads and no write may name, #342 the bound on how much one key may have waiting, "
         "#480 the reply half of the residency slice and its floor, #494 and SPEC-R1 each taking one "
-        "back by *retiring* a switch nothing succeeds, #355 the chain-reconstructability shadow, "
+        "back by *retiring* a switch nothing succeeds, #664 taking one back the same way by retiring "
+        "the slice's reply cap when the yield became an AND of the window and the floor, #355 the "
+        "chain-reconstructability shadow, "
         "one field defaulting on because its ruling's evidence has to come from a live fleet, and "
         "#475 the start-vs-wait shadow's kill switch, on by default for the same reason)"
     )

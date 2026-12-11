@@ -314,7 +314,7 @@
         </tr>
         {% if row.residency_declined_by %}
           <tr>
-            <th title="{% trans trimmed %}The rule that let this request through although a conversation held the machine. `grace-elapsed` means its reply had finished and it did not come back in time; `window-elapsed` means that conversation had already owned the machine for its whole run; `turns-elapsed` means its run ended at its reply count with time still left; `pair-contended` means another conversation was waiting for this machine and model.{% endtrans %}">
+            <th title="{% trans trimmed %}The rule that let this request through although a conversation held the machine. `grace-elapsed` means its reply had finished and it did not come back in time; `window-elapsed` means that conversation had already owned the machine for its whole window and had its replies. Two names only an older build writes may appear here: `turns-elapsed`, where a reply count ended the run with time still left, and `pair-contended`, where another conversation waiting for this machine and model ended it.{% endtrans %}">
               {% trans %}Hold declined by{% endtrans %}</th>
             <td><code>{{ row.residency_declined_by }}</code></td>
           </tr>

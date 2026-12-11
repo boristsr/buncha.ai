@@ -448,21 +448,21 @@ class Settings(BaseSettings):
     # absolute run of ownership: how long one conversation may keep a pair in an unbroken run before it
     # yields, measured from when it took the pair. #165's base-plus-turns horizon still shapes the
     # shadow and #344's eviction window, which keep the original arithmetic for comparability.
+    # Since #664 the yield rule is an AND: a run ends when this clock has run **and** the floor below has
+    # been reached, never before, and nothing else shortens it — not a turn count, and not a queue.
     conv_residency_window_s: int = 60
-    # The same run, measured in **replies** as well as in seconds (#480). A conversation's run of service
-    # ends at the earlier of the clock above and this many turns on the pair, and never before the floor
-    # below — the maintainer's ruling: *"8 replies or 60 seconds, whichever first, and never before 3
-    # replies."* The reply count is not a second way of saying the clock: a clock alone leaves a *fast*
-    # conversation holding the machine for however many turns fit inside 60 s, and 24 h of
-    # `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC) found **96** runs past a boundary — the clock half fired on 81,
-    # the reply half on 4, both on 11 — including one conversation holding a 1-slot machine for **112
-    # consecutive replies**, 1,230 s of engine time inside a 1,412 s run, on a pair shared by 67
-    # conversations. The floor is the other half of the same read: **291** runs passed 60 s without
+    # The **floor** half of the yield rule (#480). #480 ruled this as the lesser of two bounds — *"8
+    # replies or 60 seconds, whichever first, and never before 3 replies"* — and #664 removed the upper
+    # reply bound (`conv_residency_slice_replies`, now a retired name) and made the two remaining
+    # conditions AND: the maintainer's ruling, *"no, regardless of waiters, a residency should end when 60
+    # seconds AND 3 replies have been met... if you can get 20 replies in 60 seconds, good for you. You
+    # still got the 60 seconds. The point is to limit prefilling, while not starving other agents."* So
+    # this is now only a floor: the fewest replies a run is given before the clock may take the pair away,
+    # never a ceiling on how many it may have. #480's evidence for the floor stands on its own — 24 h of
+    # `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC) found **291** runs that passed 60 s without
     # reaching 3 replies, and on the slowest pair a reply is 144 s at p95, so one exchange there *is* a
-    # fair run. Both halves count turns that reached the engine, served
-    # or not: a failed attempt still used the engine and the warm prefix, and a run that answered nobody
-    # is defending nothing.
-    conv_residency_slice_replies: int = 8
+    # fair run. Turns are counted when they reach the engine, served or not: a failed attempt still used
+    # the engine and the warm prefix, and a run that answered nobody is defending nothing.
     conv_residency_slice_floor_replies: int = 3
     conv_residency_deficit_turns: int = 3  # missing turns in the SHADOW horizon only (unused since #441)
     conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold

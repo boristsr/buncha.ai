@@ -55,7 +55,6 @@ _BASE = {
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 0,
     "conv_residency_window_s": 30,
-    "conv_residency_slice_replies": 8,
     "conv_residency_slice_floor_replies": 1,
     "conv_residency_grace_s": 6,
     "conv_residency_hold_cap_s": 15,

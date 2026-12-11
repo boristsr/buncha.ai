@@ -84,10 +84,9 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_shadow_enabled": (bool, None, None),  # #165 shadow kill switch, read per dispatch
     "conv_residency_floor_chars": (int, 1_024, 4_194_304),  # #165 residency floor (canonical chars)
     "conv_residency_window_s": (int, 1, 3600),  # #441 absolute run of ownership per conversation
-    # #480: the same run counted in **replies**, and the minimum a run gets before a slice may end it.
-    # Both are read per dispatch, like the window beside them: the slice is the earlier of the clock
-    # above and `conv_residency_slice_replies` turns, and it never fires below the floor.
-    "conv_residency_slice_replies": (int, 1, 1_000),  # #480 replies a conversation may take per slice
+    # #480's floor, and since #664 the *only* reply half of the yield rule: a run must get this many
+    # replies before its clock may end it, and there is no upper reply bound (see
+    # `RETIRED_SLICE_REPLIES` below). Read per dispatch, like the window beside it.
     "conv_residency_slice_floor_replies": (int, 0, 100),  # #480 replies a run must get before it yields
     "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the SHADOW horizon (#441)
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
@@ -947,7 +946,19 @@ RETIRED_QUEUE_SWITCH = "fleet_wide_queue_enabled"
 # way #494 treats the award switch, so an operator who tuned this knob learns the knob is gone rather
 # than finding out from a refusal that no longer arrives.
 RETIRED_QUEUE_FACTOR = "queue_per_server_factor"
-RETIRED_SETTING_NAMES = frozenset({RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR})
+
+# #664 retired `conv_residency_slice_replies`, the upper reply bound of #480's slice. The maintainer's
+# ruling for the yield rule is an AND, not a "whichever comes first": *"no, regardless of waiters, a
+# residency should end when 60 seconds AND 3 replies have been met... if you can get 20 replies in 60
+# seconds, good for you. You still got the 60 seconds. The point is to limit prefilling, while not
+# starving other agents."* A run that ends at 8 replies on a fast pair no longer gets its ruled window, so
+# the knob has no successor field to fold a stored value into — the floor (`conv_residency_slice_floor_
+# replies`) is the reply half that remains, and it is a minimum, not a substitute maximum. As with the
+# award switch and the per-machine cap above, the stored row is read at boot and said out loud rather than
+# silently dropped, then the name stops being writable.
+RETIRED_SLICE_REPLIES = "conv_residency_slice_replies"
+RETIRED_SETTING_NAMES = frozenset(
+    {RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR, RETIRED_SLICE_REPLIES})
 
 
 async def load_runtime_settings() -> dict[str, Any]:
@@ -957,6 +968,7 @@ async def load_runtime_settings() -> dict[str, Any]:
     retired = overrides.pop(RETIRED_QUIET_NAME, None)
     switch = overrides.pop(RETIRED_QUEUE_SWITCH, None)
     factor = overrides.pop(RETIRED_QUEUE_FACTOR, None)
+    slice_replies = overrides.pop(RETIRED_SLICE_REPLIES, None)
     settings = get_settings()
     applied: dict[str, Any] = {}
     for key, value in overrides.items():
@@ -980,6 +992,16 @@ async def load_runtime_settings() -> dict[str, Any]:
                  note="the per-machine waiting cap is retired — SPEC-R1 (#393 comment 14939); refusal "
                       "now answers at queue_global_depth and at queue_per_key_depth, and this row is "
                       "dropped")
+    if slice_replies is not None:
+        # Nothing to fold either: #664 turned the two halves of the slice into an AND, so the reply
+        # bound that remains (`conv_residency_slice_floor_replies`) is a minimum the run must be given,
+        # not the maximum this one was. An operator who had tuned it down to shorten a machine's slices
+        # has to learn the knob no longer shortens anything.
+        log.info("setting_retired", key=RETIRED_SLICE_REPLIES, value=slice_replies,
+                 source="stored setting",
+                 note="the reply half of the residency slice is retired — #664: a run yields at "
+                      "conv_residency_window_s AND conv_residency_slice_floor_replies replies, so no "
+                      "reply count ends a run early, and this row is dropped")
     if retired is not None and QUIET_NAME_LIVE not in applied:
         # Only when the live name has no row of its own: an operator who has already saved the new knob
         # has answered the question, and the retired row must not answer it again underneath them.

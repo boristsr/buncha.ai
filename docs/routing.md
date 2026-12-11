@@ -452,13 +452,14 @@ Queue bounds and drain order:
   NULLs can tell "no second ask was left" from "no ask ever happened".
 * **A queue entry knows whose conversation it is (#446).** `QueueEntry.conv_id` is the residency identity
   (`note_dispatch` keeps the same one), and its only consumer is `ServerScheduler.pair_waiters` — the count of
-  live waiters standing for one machine and model that SPEC-H1's contention rule is decided against, with the
-  pair's owner and the caller asking excluded. Nothing in the award order, the ladder, or the depth bounds
-  reads it, so a waiter whose caller has no conversation identity (`None`) counts as somebody else's
-  contention rather than nobody's: it is a live request for this model on this machine, and hiding it would
-  conceal the queue from the yield that exists to relieve it. The count is taken per machine, matching
-  `waiting_models`, and re-taken on every re-ask of a hold — the line behind a pair is not the same line it was
-  250 ms ago.
+  live waiters standing for one machine and model, with the pair's owner and the caller asking excluded. It
+  was that count SPEC-H1's contention rule decided against; #664 made it descriptive, and it is still the only
+  way a reader tells a wait behind a contested pair from a wait with nobody behind it. Nothing in the award
+  order, the ladder, or the depth bounds reads it, so a waiter whose caller has no conversation identity
+  (`None`) counts as somebody else's contention rather than nobody's: it is a live request for this model on
+  this machine, and hiding it would conceal the queue from the wait the count exists to describe. The count is
+  taken per machine, matching `waiting_models`, and re-taken on every re-ask of a hold — the line behind a pair
+  is not the same line it was 250 ms ago.
 
 Refusals distinguish admission from reachability, and that distinction is a measurement surface (the
 shapes and codes a client codes against are in `docs/api.md` §7):
@@ -1070,7 +1071,7 @@ statement about the conversation holding the machine, never about this arrival, 
 the name say so: the same verdict used to be written as `below-floor`, which read as a judgement on a
 caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows on the live fleet, and a
 33,658-character conversation told it was too small by a stranger's 81-character resident),
-`over-capacity`, `grace-elapsed` (the resident answered and did not come back within `conv_residency_grace_s`), `window-elapsed` (that conversation has already owned the machine for the whole of `conv_residency_window_s`), `turns-elapsed` (that conversation's run ended at `conv_residency_slice_replies` replies with clock still unspent — #480 names the two halves of its own boundary apart, because a slice that is too long in seconds and one that is too long in turns are fixed by different knobs), `pair-contended` (#446: a queue for the same pair ended the run — see below), `cap-spent` (its turn has been running past the hold cap without reporting a completion), `price`, or — since #473 item 2 — `hold-cap-reached` (**this caller's** hold ran the whole of `conv_residency_hold_cap_s` and it was admitted because it had paid it; kept apart from `cap-spent`, which reports the *resident's* stale in-flight claim, because the two answer about different requests), or — since #572 — `award-elsewhere` (**this caller** was held by a machine the fleet award then moved it off, so its wait stopped at the instant another box granted it a slot), or — since #632 — `borrower-cap-spent` (**this caller**, the owner of the machine it was queued at, had already been kept out of it for the whole of `conv_residency_borrower_cap_s` behind a **different account's** warm claim, and was admitted because it had paid that ruled total — #570's cap; kept apart from `hold-cap-reached` because that says the router could not price the wait and stopped counting at its ceiling, while this says the wait was priced, bounded, and the bound expired). It is the named subset of a larger population — rows where **neither** residency id equals `server_id`, which on `router.example`'s 24 h read of 2026-12-05 was 63 of 136 held rows and 3,209 s of 6,490 s of hold, 49 % — and naming it is what makes that figure actionable: a grant that lands *during* a hold is the half #572 can end, and the holds with no name beside them had already run their own length before the award went anywhere. It records the first answer; a release part-way through a wait shows as a shorter wait instead — except for the two endings a wait figure cannot speak for: `hold-cap-reached`, because an ending at the ceiling is the one outcome indistinguishable from a late release (22 holds in 24 h ran to it on the live fleet with nothing on the row), and `award-elsewhere`, because a wait cut short by a grant is otherwise indistinguishable from a hold that was simply cheap. Null means residency was never asked, which is what keeps "not evaluated" apart from "asked and admitted" — and after #531 the only served row that can still read NULL on a residency box is one whose single re-ask bound was already spent, which logs `fleet_award_residency_unasked` rather than leaving the NULL unexplained. #446 adds the two columns that describe a wait rather than a decline: `residency_wait_bound` names **which bound produced the figure** the caller was living inside at the last evaluation that imposed a wait — `turn` (one turn of the conversation holding the pair, measured from that conversation's own completed turns), `window` or `grace` (that half of the slice still had room, and the wait is the room), `borrower-cap` (what was left of `conv_residency_borrower_cap_s` — the ruled total a *different account's* warm claim may keep the machine's own owner out of it, #632 — and it was the shortest bound still in front of the caller), or `hold-cap` (nothing measured a bound, so the wait ran to this caller's ceiling) — and `residency_pair_waiters` is how many requests were parked on this machine excluding the pair's own owner and this caller. Those two counts are what make the wait legible rather than merely long: a cap-length wait with 0 waiters is the mechanism holding a machine against one patient caller, which is what it is for, and the same wait with 3 is a queue being starved by a warm prefix. Both are NULL where the caller never waited, because there was no wait to bound, and neither ever overwrites `residency_declined_by`: that column answers "why was this arrival not held", and a row that waited 5 s and then reads `grace-elapsed` says two different things about one request. |
+`over-capacity`, `grace-elapsed` (the resident answered and did not come back within `conv_residency_grace_s`), `window-elapsed` (that conversation has owned the machine for the whole of `conv_residency_window_s` **and** spent `conv_residency_slice_floor_replies` — #664 rules the two together and the clock is the only bound a run ends at), `cap-spent` (its turn has been running past the hold cap without reporting a completion), `price`, or — since #473 item 2 — `hold-cap-reached` (**this caller's** hold ran the whole of `conv_residency_hold_cap_s` and it was admitted because it had paid it; kept apart from `cap-spent`, which reports the *resident's* stale in-flight claim, because the two answer about different requests), or — since #572 — `award-elsewhere` (**this caller** was held by a machine the fleet award then moved it off, so its wait stopped at the instant another box granted it a slot), or — since #632 — `borrower-cap-spent` (**this caller**, the owner of the machine it was queued at, had already been kept out of it for the whole of `conv_residency_borrower_cap_s` behind a **different account's** warm claim, and was admitted because it had paid that ruled total — #570's cap; kept apart from `hold-cap-reached` because that says the router could not price the wait and stopped counting at its ceiling, while this says the wait was priced, bounded, and the bound expired). Two more names a reader can still meet in the column are **legacy vocabulary** — `turns-elapsed` (#480 ended a run at `conv_residency_slice_replies` replies with the clock unspent, a reply cap #664 retired because a fast conversation keeps its whole window) and `pair-contended` (#446 ended a run because another conversation was queued for the pair, reversed by the same ruling) — and this build writes neither, so a count beside either one says the window spans a router that predates #664, not that a rule is firing. It is the named subset of a larger population — rows where **neither** residency id equals `server_id`, which on `router.example`'s 24 h read of 2026-12-05 was 63 of 136 held rows and 3,209 s of 6,490 s of hold, 49 % — and naming it is what makes that figure actionable: a grant that lands *during* a hold is the half #572 can end, and the holds with no name beside them had already run their own length before the award went anywhere. It records the first answer; a release part-way through a wait shows as a shorter wait instead — except for the two endings a wait figure cannot speak for: `hold-cap-reached`, because an ending at the ceiling is the one outcome indistinguishable from a late release (22 holds in 24 h ran to it on the live fleet with nothing on the row), and `award-elsewhere`, because a wait cut short by a grant is otherwise indistinguishable from a hold that was simply cheap. Null means residency was never asked, which is what keeps "not evaluated" apart from "asked and admitted" — and after #531 the only served row that can still read NULL on a residency box is one whose single re-ask bound was already spent, which logs `fleet_award_residency_unasked` rather than leaving the NULL unexplained. #446 adds the two columns that describe a wait rather than a decline: `residency_wait_bound` names **which bound produced the figure** the caller was living inside at the last evaluation that imposed a wait — `turn` (one turn of the conversation holding the pair, measured from that conversation's own completed turns), `window` or `grace` (the slice or the grace still had room, and the wait is the room), `borrower-cap` (what was left of `conv_residency_borrower_cap_s` — the ruled total a *different account's* warm claim may keep the machine's own owner out of it, #632 — and it was the shortest bound still in front of the caller), or `hold-cap` (nothing measured a bound, so the wait ran to this caller's ceiling) — and `residency_pair_waiters` is how many requests were parked on this machine excluding the pair's own owner and this caller. Those two counts are what make the wait legible rather than merely long: a cap-length wait with 0 waiters is the mechanism holding a machine against one patient caller, which is what it is for, and the same wait with 3 is a queue being starved by a warm prefix. Both are NULL where the caller never waited, because there was no wait to bound, and neither ever overwrites `residency_declined_by`: that column answers "why was this arrival not held", and a row that waited 5 s and then reads `grace-elapsed` says two different things about one request. |
 | `residency_asked_server_id`, `residency_reask_server_id` | #532's record of **which machine each residency answer was about** (migration `c9d5e7b1a3f6`). The acting gate is asked per candidate, and SPEC-Q1's fleet award can grant the slot on a different machine, so `residency_wait_ms` on its own cannot say whether those seconds defended the box that served this request or one it walked away from. `residency_asked_server_id` names the box the candidate walk queued against and its wait was priced against **before** the queue; `residency_reask_server_id` names the box asked afterwards, after the award moved the request (#531's correction), and its being non-NULL is also this ledger's only record that a dispatch was moved by the fleet award at all — a fact this build otherwise only logs (`fleet_award_rehome`). Read against `server_id`: if either id **is** `server_id` the hold defended the machine that answered; when neither is, the caller paid for a box it never used, which is the shape #532 was opened to count and what a future "ask residency once, at dispatch" (#532's option 3) would have to remove. The *pair* is non-NULL exactly where that question was never asked, so the two ids are non-NULL together with the five residency columns above (#66) — but **which one** of the two is NULL is itself an answer, and the per-id NULL is not missing data: a first hop onto a machine with `residency_enabled` off is never asked at all, so such a row carries `residency_reask_server_id` alone and all of its `residency_wait_ms` belongs to the re-ask box. Treating a NULL first id as "unreadable, exclude me" is how that same window read 13 holds / 13 % instead of 63 / 49 %. Neither splits `residency_wait_ms` into its two terms: the total is a **sum** by #531's ruling, and whether it should become two columns is the half of #532 still open. Bare ids with no foreign key, as `flip_pinned_server_id` and `chain_rehome_server_id` are, and withheld from another account's row for the same reason (#206) — a machine in someone's routing map — while the wait, its bound and the waiter count stay. |
 | `residency_holder_same_account`, `residency_holder_owns_asked` | #569's record of **whose warm claim the wait above was defending** (migration `d3a8c6f2b9e4`). A residency hold is owner-blind by ruling — #570's maintainer decided the box's owner waits behind a stranger's conversation exactly like anybody else, and ordered instead a 20 s cap on a *different* account's claim against the machine's owner. That ruling was sized by reconstruction, because nothing on the row could say who held the pair: `conversation_id` is a hash folding in the key that made it, so no reader can trace a holder back, and `caller_is_owner` relates the row to the **serving** machine's owner — the wrong pair twice over for a hold, since it is about the caller rather than the holder and about the box that answered rather than the box the seconds were spent defending, and since #531 those can be different machines. These two columns are the recorded fact. `residency_holder_same_account`: was the pair held by this caller's own account — one account interrupting itself between its turns, which is the ordinary case the mechanism exists for. `residency_holder_owns_asked`: was it held by the owner of the machine the question was asked of, the box named beside it in `residency_asked_server_id` — so its **False** is #570's capped population: one account's warm claim against somebody else's engine. Together they separate waiting behind yourself from waiting behind a stranger from a stranger holding your box, which is the distinction a cap on shared machines is judged by and no existing column pair could express. Both are **relations, not account ids**, inheriting #471's ruling rather than inventing one: #206 keeps a server's `owner_id` from every viewer who is not that owner and this ledger is read by grantees, so an account column here would make every residency read a disclosure for no extra reading power. Both are written wherever an answer was given, so they are NULL on exactly the rows residency never answered — and NULL elsewhere means the holder was **not known** (nothing resident, a resident first recorded by a router that did not note accounts, or a keyless request whose account does not exist), never "a stranger": collapsing the two is how a share computed from these columns stops being a measurement (#66). They describe the last answer that decided this row's wait, the same rule `residency_wait_bound` and `residency_pair_waiters` follow. This is the instrument half only — no admission decision reads either column, and the cap remains unbuilt. |
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
@@ -1278,25 +1279,25 @@ this section are the tie-breakers those rules trade between.
   `conv_residency_hold_cap_s` would idle a machine for a ceiling nobody ruled as machine idleness. Rank already
   won *inside* the queue; what this rule settles is the machine's turn, which the queue could not see while the
   held caller was not in it.
-* **SPEC-H1 — contention is a bound on a residency claim, and a wait must name its bound (#446, ruled
-  2026-11-29).** *"A hold ends when the machine stops changing hands"* was settled by the clock alone, and
-  the clock cannot see the queue: 22 holds in 24 h ran the whole of `conv_residency_hold_cap_s` with nothing
-  on the row naming the ending, and SPEC-F1's read showed the loneliest of those callers watching 19 other
-  turns from 14 conversations inside its own wait. So the other half of "stops changing hands" is now an
-  ending: while requests are parked on the same (machine, model) pair, the resident's claim ends as soon as
-  its run has `conv_residency_slice_floor_replies`, at the **earlier** of that floor and
-  `conv_residency_grace_s`, re-priced on every re-ask as the queue changes. Three halves of that are the
-  rule rather than tuning: the floor still holds a run open below its minimum exchanges, because a
-  conversation given one question is not defending anything a queue should outrank; a boundary the clock or
-  the reply count had already reached stays the ending that is recorded, since a run on its way out was
-  never competing with the traffic it is now said to yield to; and with nobody waiting the full
-  `conv_residency_window_s` still applies, which is the entire point of the mechanism. What the ruling
-  refuses is a wait with no author — `residency_wait_bound` names `turn` / `window` / `grace` / `hold-cap`
-  and `residency_pair_waiters` counts the waiters, excluding the pair's own owner (an agent loop's next turn
-  is the traffic residency exists to serve) and the caller asking, which would otherwise read ≥ 1 on every
-  held row and measure the instrument. `conv_residency_hold_cap_s` is a starvation floor, never a service
-  length: a cap-length wait behind a queue is the rule failing, and the same wait with nobody behind it is
-  the rule working.
+* **SPEC-H1 — a residency claim ends at its window, and a wait must name its bound (#446's instrument,
+  #664's ruling, 2026-11-29 and 2026-12-11).** *"A hold ends when the machine stops changing hands"* was settled
+  by the clock alone, and the clock cannot see the queue: 22 holds in 24 h ran the whole of
+  `conv_residency_hold_cap_s` with nothing on the row naming the ending, and SPEC-F1's read showed the loneliest
+  of those callers watching 19 other turns from 14 conversations inside its own wait. #446's answer was to end
+  the claim early while requests were parked on the same (machine, model) pair; #664 reversed that half — *"no,
+  regardless of waiters, a residency should end when 60 seconds AND 3 replies have been met, or if grace period
+  for follow up messages has been exceeded"* — so the queue no longer moves the boundary and the pair's own clock
+  is the same whether or not anybody is standing. What is rule rather than tuning now is the yield and the
+  instrument: a run ends at `conv_residency_window_s` **and** `conv_residency_slice_floor_replies`, both spent, so
+  a floor still holds a short run open and nobody waiting the full window still applies, which is the entire point
+  of the mechanism; `residency_wait_bound` names `turn` / `window` / `grace` / `borrower-cap` / `hold-cap` so a
+  wait always has an author; and `residency_pair_waiters` still counts the waiters, excluding the pair's own owner
+  (an agent loop's next turn is the traffic residency exists to serve) and the caller asking, which would
+  otherwise read ≥ 1 on every held row and measure the instrument. The count is descriptive, and it is what makes
+  a wait legible rather than merely long. `conv_residency_hold_cap_s` stays a starvation floor, never a service
+  length. What the reversal changes is who pays for a busy pair: a waiter's cost is bounded by one window plus the
+  turn in flight, not by whoever happened to knock, and a cap-length wait therefore names one bound to argue with
+  rather than two.
 * **SPEC-H4 — the machine that serves is the machine that is asked (#531, ruled on #532, 2026-12-01).** A
    residency hold protects a pair on one machine, so the hold question belongs to the machine that will
    dispatch, not to the machine the candidate walk first stepped up to. When SPEC-Q1's fleet award moves a
@@ -1485,33 +1486,43 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
     arrival that is actually here, for a conversation that has not come back, is a trade that
     conversation already refused.
   * **Ownership is bounded by a slice, and the slice yields.** A conversation's run of service on a pair
-    ends at the **earlier** of `conv_residency_window_s` (60) and `conv_residency_slice_replies` (8)
-    replies, and never before `conv_residency_slice_floor_replies` (3) — measured from when it *took* the
-    pair, not a base its turn cost inflates. This is the guarantee that a busy agent eventually yields:
+    ends when `conv_residency_window_s` (60) of unbroken ownership **and** `conv_residency_slice_floor_replies`
+    (3) replies have both been spent — measured from when it *took* the pair, not a base its turn cost
+    inflates. This is the guarantee that a busy agent eventually yields:
     its grace renews on every arrival, so without an absolute ceiling one conversation could hold a
     machine forever in instalments. Past the boundary the pair stops being defended *for* that
     conversation, including while its turn is still running: an arrival is refused the hold there and
-    then, names itself after **which half** fired — `window-elapsed` for the clock, `turns-elapsed` for
-    the reply count since #480, `pair-contended` for #446's queue — and queues behind the turn in flight,
+    then, names itself `window-elapsed`, and queues behind the turn in flight,
     ahead of the owner's next turn, which is the yield. The turn already running is still never cut off.
 
-    **#480 ruled the reply half on 2026-11-26, and it is the half the clock cannot see:** a conversation
-    gets as many turns as fit inside 60 s, and 24 h of `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC) found **96**
-    runs past a slice boundary — the clock half fired on 81, the reply half on 4, both on 11 — including
-    one conversation holding a 1-slot machine for **112 consecutive replies**, 1,230 s of engine time
-    inside a 1,412 s run, on a pair shared by 67 conversations. The floor is the other half of the same
-    read: **291** runs passed 60 s without reaching 3 replies, and on the slowest pair a reply takes
-    144 s at p95, so one exchange there already *is* a fair run — a clock-only bound would have cut each
-    of them off after a single question. Where a half has fired and the floor
-    has not been reached, the run keeps the pair and the arrival is bounded by what is actually in front
-    of it: one turn of the owner's, in flight, and only where the router has a completed turn of that
-    conversation to measure it from — or its remaining grace, finished. A floor holds a claim open; it does
-    not hand out more time. What #446 changed is the case where there is **nothing** in front of the caller to
-    measure: the wait is then the caller's own ceiling and the row says `hold-cap`, rather than pricing the
-    owner's turn as a re-prefill of its chain, which #441 found at the horizon and which on a 584 KB chain
-    came out at 146 s — the ceiling all along, wearing a measurement's clothes. At floor `0` the slice is the
-    pre-#480 rule. Replies are counted for every turn that reached the engine, served or not, which is the
-    ledger's own unit and the residency clock's (#441): a run whose every call fails is defending nothing.
+    **#664 ruled the two units into an AND on 2026-12-11, and retired #480's reply cap.** #480 had bounded a
+    run at "8 replies or 60 seconds, whichever comes first", on the reading that a **fast** conversation must
+    not spend the whole window on turns. The maintainer reversed that reading: *"no, regardless of waiters, a
+    residency should end when 60 seconds AND 3 replies have been met, or if grace period for follow up
+    messages has been exceeded. You should not yield at 3 turns or 8 turns before the 60 second window if the
+    agent keeps coming back within the grace period"* and *"if you can get 20 replies in 60 seconds, good for
+    you. You still got the 60 seconds. The point is to limit prefilling, while not starving other agents."*
+    The window is therefore the only upper bound on a run, and the floor the only reply figure: a run of short
+    replies is the shape the window is sized for, not a defect to cut short. What the 24 h read that motivated
+    #480 measured is still true and still reported — `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC)
+    found **96** runs past a boundary and **291** that passed 60 s without reaching 3 replies, and one
+    conversation held a 1-slot machine for **112 consecutive replies**, 1,230 s of engine time inside a
+    1,412 s run, on a pair shared by 67 conversations (#472, `box-anon`) — but #664's answer to that
+    monopolist is the window itself: 1,230 s of engine time inside a 60 s window is what the guard reports as a
+    gap, and it takes no reply count to name it.
+
+    The floor is what the AND is *for*, and it is a minimum rather than a bound. On the slowest live pair a
+    reply takes 144 s at p95, so one exchange there already *is* a fair run; a clock-only yield would cut each
+    of those off after a single question. Where the clock has fired and the floor has not been reached, the run
+    keeps the pair and the arrival is bounded by what is actually in front of it: one turn of the owner's, in
+    flight, and only where the router has a completed turn of that conversation to measure it from — or its
+    remaining grace, finished. A floor holds a claim open; it does not hand out more time. What #446 changed is
+    the case where there is **nothing** in front of the caller to measure: the wait is then the caller's own
+    ceiling and the row says `hold-cap`, rather than pricing the owner's turn as a re-prefill of its chain,
+    which #441 found at the horizon and which on a 584 KB chain came out at 146 s — the ceiling all along,
+    wearing a measurement's clothes. At floor `0` the yield is the clock alone. Replies are counted for every
+    turn that reached the engine, served or not, which is the ledger's own unit and the residency clock's
+    (#441): a run whose every call fails is defending nothing.
 
     **#446 is why this is stated as a yield rather than as a boundary.** The rule above shipped in #441
     answered "past the boundary, still in flight" with the *cap*, on the reasoning that the caller would
@@ -1523,20 +1534,18 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
     while one conversation held the pair for 148 s of a 60 s setting. Answering a late waiter with the
     cap made the ceiling a penalty for arriving late instead of a limit on the owner.
 
-    **#446's ruling, 2026-11-29, is the other half of "stops changing hands": contention itself ends the
-    claim.** While requests are parked on the same (machine, model) pair, the resident's run yields as soon
-    as it has `conv_residency_slice_floor_replies`, bounded by the earlier of that floor and
-    `conv_residency_grace_s`; `slice_state` records `contention` and the arrival that never waited reads
-    `pair-contended`. Three things the ruling does **not** do, each one a boundary a reviewer should keep:
-    it does not cut a run below its floor, because a conversation that has been given one exchange is not
-    yet holding anything a queue should care about more; it does not overwrite a boundary the clock or the
-    reply count had already reached — `window-elapsed` or `turns-elapsed` stays the ending, with the queue
-    as a count instead, since a run on its way out never competed with the traffic it is said to yield to;
-    and it does not shorten anything when nobody is waiting, where the full `conv_residency_window_s` still
-    defends a warm prefix from one patient caller. The count excludes the pair's own owner, because an agent
-    loop's next turn is precisely the traffic residency exists to serve, and excludes the caller asking,
-    because including it makes every held row read at least 1. `conv_residency_hold_cap_s` is therefore a
-    starvation floor rather than a service length: what the ceiling can say about a hold is which bound was
+    **#446 also ruled, on 2026-11-29, that contention itself ended the claim, and #664 reversed it.** While
+    requests were parked on the same (machine, model) pair, a resident's run yielded as soon as it had
+    `conv_residency_slice_floor_replies` however much clock was left, `slice_state` recorded `contention`, and
+    the arrival that never waited read `pair-contended`. #664's ruling opens with the words *"no, regardless of
+    waiters"*: the clock is now the same whether or not anybody is standing, and the queue is measured, not
+    acted on. What survives the reversal is the reason #446 was written — `residency_pair_waiters` on every
+    held row, the only way a reader tells a wait behind a busy pair from a wait with nobody behind it — and
+    what changes is who pays: a waiter's cost is now bounded by one window plus the turn in flight, rather than
+    by whoever happened to knock. A run that was already past its boundary still ends as `window-elapsed` with
+    the queue as a count, which is the same outcome #446 ruled for that case and for the same reason: a run on
+    its way out never competed with the traffic it is said to yield to. `conv_residency_hold_cap_s` is therefore
+    a starvation floor rather than a service length: what the ceiling can say about a hold is which bound was
     reachable, and `residency_wait_bound` / `residency_pair_waiters` are what tell the two readings apart.
   * **The caller re-asks.** The wait is re-evaluated in slices, so a pair that frees early — grace
     expired, or the turn completed — releases the caller then. The row carries what was *spent*,
@@ -1635,9 +1644,8 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
 | `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
 | `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |
-| `conv_residency_window_s` | `60` | §12 — the clock half of the run one conversation may own a machine for, enforced against an owner whose turn is still running (#446); the shadow still reads it as #165 §3's base |
-| `conv_residency_slice_replies` | `8` | §12 — #480: the reply half of that run, so a fast conversation cannot spend the whole clock on turns; the run ends at whichever half comes first |
-| `conv_residency_slice_floor_replies` | `3` | §12 — #480: the fewest replies a run is given before either half may end it; where a boundary fires under it the arrival waits the owner's turn or grace, never the cap. `0` restores the pre-#480 rule |
+| `conv_residency_window_s` | `60` | §12 — how long one conversation may own a machine for, and since #664 the only upper bound on that run; enforced against an owner whose turn is still running (#446). The shadow still reads it as #165 §3's base |
+| `conv_residency_slice_floor_replies` | `3` | §12 — #480: the fewest replies a run is given before its clock may end it, and since #664 the only reply figure in the rule — the run ends at the window **and** this floor, both spent. Where the clock has fired under it the arrival waits the owner's turn or grace, never the cap. `0` yields on the clock alone |
 | `conv_residency_grace_s` | `10` | §12 — #441: how long a finished conversation keeps its claim while it thinks between calls |
 | `conv_residency_deficit_turns` | `3` | §12 — since #441 shapes only the shadow's horizon and #344's eviction window, not a real wait |
 | `conv_residency_hold_cap_s` | `300` | §12 — the starvation floor on a real wait once enforcement is on |

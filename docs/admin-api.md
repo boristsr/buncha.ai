@@ -1035,14 +1035,19 @@ none of it. `residency_enabled` on the server row, together with the fleet-wide
 - An arriving request from a **different** conversation waits **before** it asks for a slot, while the
   resident still has ownership left to defend, and the wait ends at the earliest of three things: the
   resident's turn completing, its grace running out, or its run of ownership reaching its slice —
-  `conv_residency_window_s` **or** `conv_residency_slice_replies` replies, whichever comes first, and
-  never before `conv_residency_slice_floor_replies` (#480). Once that run is spent the arrival is not held
-  at all — it goes straight to the queue, behind whatever turn is in flight and **ahead of the owner's next
-  turn**, which is how the ceiling becomes a yield (#446). Where a half of the slice has fired but the floor
-  has not been reached, the run keeps the pair and the arrival is bounded by what is in front of it — the
-  owner's turn while it runs, its remaining grace afterwards — never by the ceiling. It never waits inside a
-  slot, so a hold cannot manufacture queue pressure, and it never waits past `conv_residency_hold_cap_s`,
-  which is the starvation floor. The
+  `conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies` replies,
+  which both have to be spent before the run ends (#480's floor, ruled into an AND by #664: *"a residency
+  should end when 60 seconds AND 3 replies have been met"*). Nothing else ends a run: no reply count,
+  because a conversation that fits 20 replies inside its window has done nothing wrong
+  (`conv_residency_slice_replies` is retired), and no queue, because a wait a caller pays should be
+  bounded by the ruled window rather than by whichever conversation happened to knock (#446's contention
+  release is reversed; `residency_pair_waiters` is still recorded, as description). Once that run is spent
+  the arrival is not held at all — it goes straight to the queue, behind whatever turn is in flight and
+  **ahead of the owner's next turn**, which is how the ceiling becomes a yield (#446). Where the clock has
+  fired but the floor has not been reached, the run keeps the pair and the arrival is bounded by what is
+  in front of it — the owner's turn while it runs, its remaining grace afterwards — never by the ceiling.
+  It never waits inside a slot, so a hold cannot manufacture queue pressure, and it never waits past
+  `conv_residency_hold_cap_s`, which is the starvation floor. The
   wait is re-evaluated in slices, so an early release is early, and the row records the milliseconds
   actually spent. A client that closes its connection while held stops being held (#169's switch,
   `cancel_queued_on_disconnect`, decides whether that watching happens at all).
@@ -1882,9 +1887,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 116 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 115 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **116 of the 140 settings fields**, and
+  **115 of the 139 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2382,8 +2387,11 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   waited **before** taking a slot, not modelled), `saved_ms` (the re-prefill those holds were
   buying), `saved_declined_ms` (the figures the rule weighed and refused to pay for, kept out of
   `saved_ms` so the total is only what the waiting bought), and `declines`: the arrivals the gate
-  looked at and let through, counted by the rule that refused them — `below-floor`, `over-capacity`,
-  `grace-elapsed`, `window-elapsed`, `turns-elapsed`, `pair-contended`, `cap-spent`, `price`, plus
+  looked at and let through, counted by the rule that refused them — `resident-below-floor`,
+  `over-capacity`, `grace-elapsed`, `window-elapsed` (the run had its window **and** its replies: #664 leaves
+  the clock as the only bound a run ends at), `cap-spent`, `price`, plus two names this build never writes and
+  an older row may still carry — `turns-elapsed` (#480 ended a run at its reply cap) and `pair-contended`
+  (#446 ended one because a queue stood for the pair)
   `hold-cap-reached`, which is not a
   refusal at the door but an ending: this caller was held for the whole of `conv_residency_hold_cap_s`
   and admitted because it had paid it (#473 item 2, which is also what lets
@@ -2402,8 +2410,8 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `residency_saved_ms`, `residency_declined_by`, and `scripts/thrash_report` prints it beside the
   shadow's counterfactual — predicted savings against paid waits on one window is the A/B the acting
   path exists to answer.
-- All twelve conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
-  `conv_residency_floor_chars`, `conv_residency_window_s`, `conv_residency_slice_replies`,
+- All eleven conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
+  `conv_residency_floor_chars`, `conv_residency_window_s`,
   `conv_residency_slice_floor_replies`, `conv_residency_grace_s`,
   `conv_residency_deficit_turns`, `conv_residency_hold_cap_s`, `conv_residency_enforce_ratio`,
   `conv_residency_credit_turns`, `conv_prefill_ms_per_kchar` — are runtime-editable on the Settings

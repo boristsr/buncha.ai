@@ -63,7 +63,6 @@ _KNOBS = {
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 1_000,
     "conv_residency_window_s": 1.0,
-    "conv_residency_slice_replies": 8,
     "conv_residency_slice_floor_replies": 3,
     "conv_residency_grace_s": 5.0,
     "conv_residency_hold_cap_s": 10.0,

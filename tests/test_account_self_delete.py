@@ -721,8 +721,12 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # **on**, in the Advanced tier on the residency card, and it moves traffic, since a machine's owner
     # held out by another account's conversation stops waiting after 20 s of cumulative held-out time
     # and goes through the queue behind the turn it was waiting on.
+    # #664 takes it back to (139, 115) by retiring a field rather than adding one: the residency yield is
+    # now an AND of the window and `conv_residency_slice_floor_replies`, so #480's upper reply bound has
+    # nothing left to bound. A stored row on `conv_residency_slice_replies` is still read at boot and
+    # logged as `setting_retired`, the way #494 treats the award switch, but it is not a setting.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (140, 116)
+    assert (fields, runtime) == (139, 115)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

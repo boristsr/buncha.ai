@@ -1,10 +1,10 @@
 """**`window-elapsed` reaches a ledger row** (#587 item 5, #441's ownership ceiling).
 
-The slice rule (#480) bounds a conversation's run of ownership in two units — `conv_residency_window_s`
-of unbroken ownership, and `conv_residency_slice_replies` replies — and never before
-`conv_residency_slice_floor_replies`. When the clock half fires, the run yields: the arrival is waved
-through **without paying anything**, and its wait moves from `residency_wait_ms` to `queue_wait_ms`,
-behind the turn in flight and ahead of the owner's next turn. That is #446's yield.
+The yield rule (#441, #480's floor, and since #664 an AND of the two) bounds a conversation's run in two
+units — `conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies`
+replies — and the run yields only when both are spent. Then the arrival is waved through **without paying
+anything**, and its wait moves from `residency_wait_ms` to `queue_wait_ms`, behind the turn in flight and
+ahead of the owner's next turn. That is #446's yield.
 
 `window-elapsed` is the decline reason a reader on the Analytics page is most likely to meet: on `router.example`
 over the pinned 24 h read it sits just behind `grace-elapsed` in the live distribution, and unlike that
@@ -18,11 +18,11 @@ the two turns have already overspent, and **30**, which they have not. Overspent
 nothing and the row says which rule let it through. Not overspent, the same arrival is held and pays its
 owner's remaining grace, and the row says nothing about a decline — because nothing declined it.
 
-The rig deliberately fires the **clock** half of the slice and not the reply half: `slice_replies: 8`
-around a two-turn run keeps `replies` from firing, and `slice_floor_replies: 1` keeps #480's floor from
-holding a fired boundary open (a run below the floor is held open and the arrival is told to wait, which
-is the floor's own behaviour, already witnessed at planner level). Both legs share the floor, so a
-`window-elapsed` row here can only come from the clock.
+The floor is set to 1 here, and the run reaches it in **both** legs, so `window-elapsed` on the first row
+can only come from the clock. This rig has always been a clock witness rather than a reply witness:
+#480's second unit (`conv_residency_slice_replies`) is retired by #664, so there is no reply half left to
+exclude, and the floor's own behaviour — a fired clock held open below the floor — is witnessed at
+planner level in `tests/test_residency_enforcement.py`.
 """
 from __future__ import annotations
 
@@ -56,7 +56,6 @@ _BASE = {
     "conv_residency_enabled": True,
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 0,
-    "conv_residency_slice_replies": 8,
     "conv_residency_slice_floor_replies": 1,
     "conv_residency_grace_s": 2,
     "conv_residency_hold_cap_s": 15,
@@ -179,8 +178,9 @@ async def test_a_run_past_its_window_is_named_on_the_arrival_row() -> None:
             "a hold that was never imposed has no bound, and a bound here would price a wait the "
             f"caller did not pay; read {row.residency_wait_bound!r}")
         assert row.residency_pair_waiters == 0, (
-            f"{row.residency_pair_waiters!r} other requests were standing for this pair, so the release "
-            "here could be #446's `pair-contended` rather than the clock's; the rig has one arrival")
+            f"{row.residency_pair_waiters!r} other requests were standing for this pair, so this rig has "
+            "an arrival walking into a queue when it was written to walk into an empty line; the count "
+            "no longer changes the verdict (#664), but it is what a reader distinguishes the two by")
         assert row.server_id == resid, (
             "the arrival should still have been served by the box it queued at — releasing the owner's "
             "claim is not moving the request")

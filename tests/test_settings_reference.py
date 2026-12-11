@@ -57,7 +57,7 @@ def test_the_reference_names_every_settings_field_once():
     text = REFERENCE.read_text(encoding="utf-8")
     rows = [line for line in _generated_block(text).split("\n")
             if line.startswith("| `") and not line.startswith("| Setting")]
-    assert len(rows) == len(Settings.model_fields) == 140, len(rows)
+    assert len(rows) == len(Settings.model_fields) == 139, len(rows)
 
     for key in Settings.model_fields:
         assert f"| `{key}` |" in text, f"{key} has no row"

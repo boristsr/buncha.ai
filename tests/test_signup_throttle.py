@@ -543,9 +543,12 @@ def test_the_documented_rules_match_the_code():
     # control on its card that is not in the Advanced tier — and #513's queue rank displacement to
     # (139, 115), the same shape again: one field defaulting on that moves traffic, on the queueing
     # card rather than in the Advanced tier — and #632's borrower residency cap to (140, 116), one field
-    # defaulting on that moves traffic, in the Advanced tier on the residency card — which is what
+    # defaulting on that moves traffic, in the Advanced tier on the residency card — and #664 back to
+    # (139, 115), by retiring the residency slice's reply cap rather than adding a field: the yield is an
+    # AND of the window and the floor now, so the cap ends nothing, and like the two retirements before it
+    # a stored row is read at boot and logged rather than kept as a setting — which is what
     # `test_docs_currency.py` derives).
-    assert "Of the 140 settings fields, 116 are runtime-editable" in deployment
+    assert "Of the 139 settings fields, 115 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

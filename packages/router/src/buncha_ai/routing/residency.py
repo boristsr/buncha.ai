@@ -38,17 +38,19 @@ in-memory, bounded, and idle-expiring like the Phase-1 registry: a restart simpl
 measuring again, and no routing state depends on it.
 
 `hold_before_dispatch` is the acting half (#439), and since #441 it does **not** evaluate the
-§3 horizon described above: a conversation is defended while its turn is in flight, for
-`conv_residency_grace_s` after it, and for at most `conv_residency_window_s` of unbroken
-ownership. §3's arithmetic stays what `decide` and #344's window condition compute, so the
-shadow's recorded history remains comparable with everything recorded before enforcement ran.
+§3 horizon described above. What it applies instead is one yield rule: a conversation keeps the pair
+while its turn is in flight, then for `conv_residency_grace_s` after it, and its run ends when
+`conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies` replies
+have both been met (#664, maintainer 2026-12-11: *"a residency should end when 60 seconds AND 3 replies
+have been met, or if grace period for follow up messages has been exceeded"*). A turn already running is
+never cut off. §3's arithmetic stays what `decide` and #344's window condition compute, so the shadow's
+recorded history remains comparable with everything recorded before enforcement ran.
 
-Since #446 the acting half also asks **who else is standing for this pair**. While another
-conversation is waiting on it, the owner's claim is not the slice — it is the reply floor
-(`conv_residency_slice_floor_replies`) or the grace, whichever comes first, re-priced on every
-re-ask. A warm prefix is worth defending against a caller who is patient enough to wait for it;
-it is not worth defending against a queue. That read is handed in as `pair_waiters`, because the
-queue belongs to `routing/scheduler.py` and this module does not reach into it.
+The acting half also reports **who else is standing for this pair** (`pair_waiters`, #446), and since
+#664 that count is a measurement rather than a condition: it is re-counted on every re-ask, echoed onto
+the answer and stored as `residency_pair_waiters`, but it no longer shortens a run. What a waiting
+conversation is protected by is the window itself — at most one window plus the turn in flight — not by
+the queue's presence.
 """
 from __future__ import annotations
 
@@ -195,21 +197,21 @@ HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the ca
 # volume (22 holds in 24 h on the live fleet) with no reason on the row at all, which is why
 # `scripts/queue_guard.py` SPEC-H1 had to infer it from `residency_wait_ms` instead of reading it.
 HOLD_DECLINED_HOLD_CAP = "hold-cap-reached"    # this caller's own hold ran out its ceiling (#473)
-# #446 (SPEC-H1, ruled 2026-11-29): the run yielded because **someone else was waiting for this pair**,
-# not because its slice had expired. The distinction is the whole content of the ruling — "when nobody
-# else is asking, the full window still applies" — so the ending that a queue caused cannot be recorded
-# as if the clock had caused it. Written only where the run has already had its reply floor: under the
-# floor a run keeps the pair whatever the queue does, and `pair_waiters` on the row still shows that it
-# was queuing for a claim the ruling says it had not yet earned.
+# #446 (ruled 2026-11-29, **retired by #664 on 2026-12-11**): the run yielded because **someone else was
+# waiting for this pair**. The ruling was that "a warm prefix is worth defending against one patient
+# caller, not against a queue", so a contested claim ended at its reply floor. The maintainer's answer on
+# #664 reversed it — *"regardless of waiters, a residency should end when 60 seconds AND 3 replies have
+# been met"* — and what a caller pays is now bounded by the window plus the turn in flight instead of by
+# whoever knocked. Nothing writes this any more; the waiters are still counted and still recorded as
+# `residency_pair_waiters`, which is what makes an old row readable and a new one explainable.
 HOLD_DECLINED_CONTENDED = "pair-contended"
-# #480: the run yielded because its **reply count** reached `conv_residency_slice_replies`, not because
-# its clock ran out. Before this value existed both halves of #480's ruled slice — "8 replies or 60
-# seconds, whichever first" — were recorded as `window-elapsed`, so a reader of the ledger could not tell
-# a fleet whose slice was too long in *time* from one whose slice was too long in *turns*, and that is the
-# distinction the reply half exists to make measurable: `scripts/queue_guard.py` measured a conversation
-# holding a 1-slot machine for 112 consecutive replies inside a 60 s window, which no clock bound at that
-# setting could have ended, and the rows all blamed the clock. Written only where the run has already had
-# its reply floor, like the two endings above.
+# #480 (**retired by #664 on 2026-12-11**): the run yielded because its **reply count** reached
+# `conv_residency_slice_replies` rather than because its clock ran out — the "8 replies or 60 seconds,
+# whichever first" half of #480's slice. The cap and this ending are both gone: a conversation that fits
+# 20 replies inside its window keeps them, because the window is the ceiling on engine time one run may
+# claim and the turn count is nobody's business. Rows written between #480 and #664 carry the value, and
+# it stays readable so a reader can tell a fleet whose slice was too long in *turns* from one whose slice
+# was too long in seconds.
 HOLD_DECLINED_TURNS = "turns-elapsed"
 # #572 (SPEC-H4's acting residual, measured on `router.example` 2026-12-04): this caller was held by a machine the
 # fleet award then moved it off, so its wait stopped the instant another box granted it a slot. SPEC-H2 is
@@ -248,13 +250,19 @@ HOLD_DECLINED_BORROWER = "borrower-cap-spent"
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
-    HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_CONTENDED, HOLD_DECLINED_AWARD_ELSEWHERE,
-    HOLD_DECLINED_TURNS, HOLD_DECLINED_BORROWER,
+    HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_AWARD_ELSEWHERE, HOLD_DECLINED_BORROWER,
 )
 # What a reader may find in the column, written by this build or by one older than #465. Kept apart
 # from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one
 # thing a vocabulary must still name, or its rows become an unknown reason.
-DECLINED_BY_LEGACY: tuple[str, ...] = (HOLD_DECLINED_BELOW_FLOOR,)
+#
+# `below-floor` is #465's retired name for `resident-below-floor`. `turns-elapsed` and `pair-contended`
+# are the two endings #664 stopped writing on 2026-12-11, when the yield rule became "the window AND the
+# reply floor" and the reply cap and #446's contention release went with it; rows those builds wrote are
+# the majority of what a year of history holds, so the names outlive the rules.
+DECLINED_BY_LEGACY: tuple[str, ...] = (
+    HOLD_DECLINED_BELOW_FLOOR, HOLD_DECLINED_TURNS, HOLD_DECLINED_CONTENDED,
+)
 
 # Which rule produced a hold's wait (#446). Stored as `RequestLog.residency_wait_bound` on a row that
 # actually waited, and NULL on one that did not: "no bound was applied" and "the bound was short" are
@@ -425,23 +433,27 @@ class ResidencyPlanner:
           `conv_residency_grace_s` while it thinks. Past that its claim is spent and the arrival goes
           through: holding a machine against a conversation that is not coming back defends nothing,
           and #438 measured what defending nothing costs.
-        * **Ownership is capped by a slice, and the slice yields.** A conversation's run ends at the
-          earlier of `conv_residency_window_s` and `conv_residency_slice_replies` turns, and never before
-          `conv_residency_slice_floor_replies` (#441 measured the clock half; #480 ruled the reply half and
-          the floor). Measured from when it took the pair, not a base that its turn cost inflates. Past the
-          boundary the pair stops being defended *for* that conversation, including while its turn is still
-          running: arrivals are told to go and queue, which puts them ahead of the owner's next turn
+        * **Ownership is capped by the window, and the window yields — with a floor under it.** A
+          conversation's run ends when `conv_residency_window_s` of unbroken ownership **and**
+          `conv_residency_slice_floor_replies` replies have both been met (#664: *"a residency should end
+          when 60 seconds AND 3 replies have been met"*; #441 measured the clock half, #480 ruled the
+          floor). Measured from when it took the pair, not a base that its turn cost inflates. Past the
+          boundary the pair stops being defended *for* that conversation, including while its turn is
+          still running: arrivals are told to go and queue, which puts them ahead of the owner's next turn
           instead of behind a re-ask that could never catch a gap between its turns (#446). The turn
-          already in flight still runs to its end. Where a half has fired but the floor has not been
-          reached, the run keeps the pair and the caller is bounded by the owner's turn (in flight) or the
-          remaining grace (finished) — the floor holds a claim open, it does not give it more time.
-        * **Contention ends the claim (#446).** While another conversation is waiting on this pair, the
-          owner's claim is not the slice — it is the reply floor or its grace, whichever comes first. A
-          warm prefix is worth defending against one caller patient enough to wait for it; it is not worth
-          defending against a queue. That is what `pair_waiters` answers, and whose it excludes: the pair's
-          own owner (its next turn is not somebody being starved by it) and the caller asking (the count
-          has to be able to read 0, or a cap-length hold can never be told from one with a line behind it).
-          With nobody else asking, the full slice still applies — the ruling in as many words.
+          already in flight still runs to its end. Where the clock has fired but the floor has not been
+          reached, the run keeps the pair and the caller is bounded by the owner's turn (in flight) or
+          the remaining grace (finished) — the floor holds a claim open, it does not give it more time.
+          Twenty quick replies inside the window are not a defect (#664): the window, not the turn count,
+          is the ceiling on the engine time one conversation may claim.
+        * **Waiters are counted, and they do not move the boundary (#446, read differently since #664).**
+          `pair_waiters` answers how many requests other than this one and the pair's owner are standing
+          for it — excluding the owner (its next turn is not somebody being starved by it) and the caller
+          asking (the count has to be able to read 0, or a cap-length hold can never be told from one with
+          a line behind it). #446 ruled that a contested claim ends at its floor; #664 reversed that, so
+          the count is re-priced on every re-ask, recorded on every answer, and acted on nowhere. What
+          protects a waiting conversation is the window itself: one window, plus the turn that was
+          already running when it arrived.
         * **The caller re-asks.** `wait_ms` is the outer bound on *this* evaluation, not a promise of
           how long the wait lasts. The caller sleeps a slice and asks again, so a pair frees the moment
           the grace expires or the turn completes rather than when a pre-computed timer says so.
@@ -512,12 +524,13 @@ class ResidencyPlanner:
         # spend against the owner and leaves every other pair of accounts exactly as it was.
         borrower_left_ms = _borrower_left_ms(settings, caller_account_id, asked_owner_id,
                                              holder_same, holder_owner, held_ms)
-        # #446 (SPEC-H1, ruled 2026-11-29): **is anyone else standing for this pair?** 0 means this
-        # caller is alone behind the owner, and the full slice still applies — defending a warm prefix
-        # against one patient caller is the entire point of the mechanism. Above 0 the pair is
-        # contested, and a claim that starves a queue is not a claim worth having.
-        contended = pair_waiters > 0
-        released, slice_bound = _slice_state(resident, settings, owned_ms, contended=contended)
+        # #446 (ruled 2026-11-29) read this count as a boundary: a pair with somebody standing for it was
+        # contested, and a contested claim ended at its floor. #664 (maintainer, 2026-12-11) reversed
+        # that — *"regardless of waiters, a residency should end when 60 seconds AND 3 replies have been
+        # met"* — so the count is no longer a condition on the run. It is still counted, still echoed onto
+        # every answer, and still stored as `residency_pair_waiters`, because it is the only way a reader
+        # can tell a 40 s wait that held off a queue from a 40 s wait nobody was standing behind.
+        released, slice_bound = _slice_state(resident, settings, owned_ms)
 
         if resident.finished_at is None:
             # In flight. A completion that never arrives — client abort, engine error, a request that
@@ -546,18 +559,16 @@ class ResidencyPlanner:
                 # does not exist. The slice is thereby a yield to the next conversation, and one
                 # conversation was measured holding a pair for 148 s of a 60 s setting.
                 #
-                # Three endings, and they must not be conflated. The clock ending the run is
-                # `window-elapsed`; the reply count ending it is #480's `turns-elapsed`; a queue saying
-                # so is #446's `pair-contended`. A reader who cannot tell them apart cannot tell a
-                # machine whose slice was too long in seconds from one whose slice was too long in
-                # turns — which is the difference the reply half of the slice exists to make visible,
-                # because a conversation measured at 112 consecutive replies inside a 60 s window is not
-                # something the clock can be blamed for.
+                # One ending writes itself now, and it is the clock's: `window-elapsed`. Rows from the
+                # builds between #480 and #664 may instead read `turns-elapsed` (the run hit its reply
+                # cap) or `pair-contended` (a queue ended it at the floor); both names stay readable in
+                # `DECLINED_BY_LEGACY` rather than being rewritten, because a ledger is history and a
+                # reader of it should be able to see which rule a past build was applying.
                 log.info("conv_residency_slice_end", server_id=server_id, model=model,
                          conv_id=resident.conv_id, run_replies=resident.run_replies,
                          owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound,
                          pair_waiters=pair_waiters)
-                return ResidencyHold(None, None, None, _slice_decline(slice_bound),
+                return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW,
                                      pair_waiters=pair_waiters, holder_same_account=holder_same,
                                      holder_owns_asked=holder_owner)
             # #632 (#570 ¶3/¶4): the caller's total against *this* borrower's claim is spent. The run
@@ -565,14 +576,14 @@ class ResidencyPlanner:
             # the turn in flight still runs to its end — and the caller goes to the scheduler's queue,
             # behind that turn and ahead of the borrower's next turn, exactly as #446's release works.
             # Placed after `cap-spent` and after `released` on purpose: ¶4 rules that a stale in-flight
-            # claim, and a run the clock, the reply count or a queue already ended, are each the earlier
-            # news about this pair, and the row should blame the first of them.
+            # claim, and a run the clock already ended, are each the earlier news about this pair, and the
+            # row should blame the first of them.
             if borrower_left_ms is not None and borrower_left_ms <= 0:
                 return _borrower_decline(pair_waiters, holder_same, holder_owner)
             if slice_bound is not None:
-                # #480's floor: a boundary has fired — the clock, the reply count, or #446's queue — but
-                # this run has not yet been given the turns the ruling says a run must get before its
-                # machine may be taken away (`conv_residency_slice_floor_replies`). The floor wins, and
+                # #480's floor, now half of an AND: the clock has fired, but this run has not yet been
+                # given the turns the ruling says a run must get before its machine may be taken away
+                # (`conv_residency_slice_floor_replies`). The floor wins, and
                 # what the caller is told to wait is the shortest thing that actually bounds the wait —
                 # the owner's own turn — not the boundary number, which has already expired. The caller
                 # re-asks there, and either the run reaches the floor and this branch stops applying, or
@@ -616,18 +627,17 @@ class ResidencyPlanner:
             return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE, pair_waiters=pair_waiters,
                                  holder_same_account=holder_same, holder_owns_asked=holder_owner)
         if released:
-            # Grace and the other boundaries all apply, and the boundary is the earlier news: this
-            # conversation has had its run whatever the grace says. #480 makes "its run" the earlier of
-            # `conv_residency_slice_replies` replies and the clock, so a conversation that took eight
-            # quick turns yields with most of the grace unused, and one that took three slow ones keeps
-            # the pair through the grace even though its clock expired. #446 adds the queue as a third
-            # boundary, which is why the ending below is chosen from `slice_bound` rather than being
-            # written as the clock's.
+            # Grace and the window both apply, and the window is the earlier news: this conversation has
+            # had its run whatever the grace says. Since #664 "its run" is the clock *and* the reply
+            # floor together, so a conversation that took three slow turns to that floor keeps the pair
+            # through its grace even though the clock expired, and one that reached both halves yields
+            # with most of the grace unused. Nothing here is chosen from a queue: the waiters on the pair
+            # are counted and recorded, and they no longer move the boundary.
             log.info("conv_residency_slice_end", server_id=server_id, model=model,
                      conv_id=resident.conv_id, run_replies=resident.run_replies,
                      owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound,
                      pair_waiters=pair_waiters)
-            return ResidencyHold(None, None, None, _slice_decline(slice_bound),
+            return ResidencyHold(None, None, None, HOLD_DECLINED_WINDOW,
                                  pair_waiters=pair_waiters, holder_same_account=holder_same,
                                  holder_owns_asked=holder_owner)
         # #632: read again between the resident's turns, for the same reason the boundaries above are
@@ -1079,15 +1089,16 @@ def _report_floor(resident: _Resident, *, server_id: int, model: str, floor_repl
     find four answers, and 500 lines was 5–8 minutes of a quiet panel, so boot and deploy evidence was
     already out of any tail the panel or an agent can pull.
 
-    The decision is identified by the two bounds that describe it: **which half of the slice fired**
-    (`bound_by`) and **what bounds the wait now** (`wait_bound`). Those are the facts. `wait_ms` and
+    The decision is identified by the two bounds that describe it: **which boundary fired** (`bound_by`)
+    and **what bounds the wait now** (`wait_bound`). Those are the facts. `wait_ms` and
     `run_replies` change every poll and are the countdown, and a queue count moving 1 → 2 behind the
     same boundary is not a new routing decision either — so the repeats go to `debug`, where the
     countdown is still there for anyone who turns verbose logging on.
 
     An escalation still prints, because it is new news: a measured owner turn giving way to this
-    caller's own ceiling (`wait_bound` turning to `hold-cap`) says the owner's turn never came, and
-    `clock` becoming `contention` says a queue arrived. Both change the key.
+    caller's own ceiling (`wait_bound` turning to `hold-cap`) says the owner's turn never came. It is the
+    only escalation left since #664 — `bound_by` has one value now, so the key changes when the wait's
+    bound changes and nothing else.
 
     Nothing is lost by demoting the repeats. #446's instrument already writes `residency_wait_ms`,
     `residency_wait_bound` and `residency_pair_waiters` once per request onto the ledger row, which is
@@ -1105,24 +1116,25 @@ def _report_floor(resident: _Resident, *, server_id: int, model: str, floor_repl
     log.info("conv_residency_slice_floor", **fields)
 
 
-# Which boundary says a run's claim is over (#480, with #446's third). Kept apart from `HOLD_BOUND_*`:
-# these describe the *run* holding the pair, those describe the *wait* imposed on an arrival, and one
-# does not imply the other — a run bounded by the clock may still owe a waiter only its grace.
-SLICE_BOUND_CLOCK = "clock"          # `conv_residency_window_s` of unbroken ownership used up
-SLICE_BOUND_REPLIES = "replies"      # `conv_residency_slice_replies` replies served
-SLICE_BOUND_BOTH = "both"            # both halves fired
-SLICE_BOUND_CONTENTION = "contention"  # another conversation is waiting for this pair (#446)
+# Which boundary says a run's claim is over. Kept apart from `HOLD_BOUND_*`: these describe the *run*
+# holding the pair, those describe the *wait* imposed on an arrival, and one does not imply the other —
+# a run bounded by the clock may still owe a waiter only its grace. There is one value because the
+# yield rule has one boundary; `turns-elapsed` and `pair-contended` (#480, #446) are retired below at
+# `DECLINED_BY_LEGACY`, and the two names those endings carried (`"replies"`, `"contention"`) went with
+# them, so a log line from before #664 is the only place they still appear.
+SLICE_BOUND_CLOCK = "clock"  # `conv_residency_window_s` of unbroken ownership used up
 
 
-def _slice_state(resident: _Resident, settings: Settings, owned_ms: float, *,
-                 contended: bool = False) -> tuple[bool, str | None]:
-    """Is this run's slice spent, and **which boundary** says so (#480, with #446)?
+def _slice_state(resident: _Resident, settings: Settings,
+                 owned_ms: float) -> tuple[bool, str | None]:
+    """Is this run's slice spent, and **which boundary** says so?
 
-    Returns `(released, bound)`. `bound` is `"clock"`, `"replies"`, `"both"`, `"contention"`, or None
-    when nothing has fired; `released` is True only when a boundary has fired **and** the run has taken
-    at least `conv_residency_slice_floor_replies` turns. A `bound` that is not None with `released`
-    False is the floor holding a run open, and the caller reads both facts from the one call so the two
-    halves cannot be applied out of order.
+    Returns `(released, bound)`. `bound` is `"clock"` or None; `released` is True only when the clock has
+    fired **and** the run has taken at least `conv_residency_slice_floor_replies` turns. The two halves
+    are ANDed, which is the whole content of the ruling: *"a residency should end when 60 seconds AND 3
+    replies have been met, or if grace period for follow up messages has been exceeded"* (maintainer,
+    2026-12-11, #664). A `bound` of `"clock"` with `released` False is the floor holding a run open, and
+    the caller reads both facts from the one call so the two halves cannot be applied out of order.
 
     The floor is not a leniency about long runs: 291 runs in the 24 h read of `scripts/queue_guard.py`
     (24 h to 2026-11-26 07:31 UTC) passed 60 s without reaching 3 replies, and a clock-only bound would
@@ -1131,49 +1143,25 @@ def _slice_state(resident: _Resident, settings: Settings, owned_ms: float, *,
     from `owned_ms` for the same reason the ruling names both units: turn length varies by an order of
     magnitude on this fleet, so neither unit implies the other.
 
-    #446 adds the queue as a third boundary, and it is worth reading what that does and does not change.
-    Contention makes the run yield **as soon as it has its floor** rather than at the earlier of 8
-    replies and the window — the floor is unchanged, which is the ruling's "the owner's claim ends at
-    the slice floor or its grace, whichever comes first". It does not make a run yield *below* the floor,
-    because a run that has not been given its minimum exchanges is not yet holding anything a queue
-    should care about more. And it is deliberately last in the order below: where the clock or the reply
-    count had already fired, that is the truth about this run and its own ending stays — `window-elapsed`
-    or `turns-elapsed` — with
-    the queue showing on the row as a count instead. Otherwise a run that was on its way out anyway would
-    be recorded as being pushed out by traffic it never competed with.
+    **Two boundaries that used to fire here, and no longer do (#664).** #480 added a reply count
+    (`conv_residency_slice_replies`, 8) that ended a run at *"8 replies or 60 seconds, whichever first"*;
+    #446 added a queue that ended it at the floor while anybody stood for the pair. Both are retired: the
+    reply cap because a conversation that fits 20 replies inside its window has done nothing wrong — *"if
+    you can get 20 replies in 60 seconds, good for you. You still got the 60 seconds"* — and the queue
+    because a wait a caller pays is now bounded by the window plus the turn in flight rather than by
+    whichever conversation happened to knock, which is what *"not starving other agents"* is worth on a
+    warm machine. What #480 measured is still true — a clock alone cannot see a fast monopolist — and the
+    answer the ruling accepts instead is the window itself: 60 s is the most engine time one run may
+    claim, whatever number of turns that is.
+
+    The third way a claim ends is not a boundary on the run at all and is applied by the caller: the
+    grace (`conv_residency_grace_s`), a conversation that finished and did not come back. That one cuts
+    under the floor deliberately — it is the conversation's own abandonment of the pair, not the router
+    taking it away.
     """
-    replies = max(0, resident.run_replies)
     clock_fired = owned_ms >= settings.conv_residency_window_s * 1000.0
-    replies_fired = replies >= max(1, settings.conv_residency_slice_replies)
-    if clock_fired and replies_fired:
-        bound = SLICE_BOUND_BOTH
-    elif replies_fired:
-        bound = SLICE_BOUND_REPLIES
-    elif clock_fired:
-        bound = SLICE_BOUND_CLOCK
-    elif contended:
-        bound = SLICE_BOUND_CONTENTION
-    else:
-        bound = None
-    under_floor = replies < max(0, settings.conv_residency_slice_floor_replies)
-    return bound is not None and not under_floor, bound
-
-
-def _slice_decline(slice_bound: str | None) -> str:
-    """The ending an arrival is told, for the boundary that ended the run it was waiting behind (#480).
-
-    One function because two call sites answer this question — the in-flight branch and the grace
-    branch — and they used to answer it with the same two inline comparisons each, which is how a third
-    boundary (#446's queue) got added to both and a third *name* (#480's reply count) got added to
-    neither. `clock` and `both` stay `window-elapsed`: the clock really did run out in each, and the
-    reply count shows on the row beside it. `None` cannot reach here — `released` is False whenever
-    nothing fired — so it reads as the clock rather than inventing a fourth answer.
-    """
-    if slice_bound == SLICE_BOUND_CONTENTION:
-        return HOLD_DECLINED_CONTENDED
-    if slice_bound == SLICE_BOUND_REPLIES:
-        return HOLD_DECLINED_TURNS
-    return HOLD_DECLINED_WINDOW
+    under_floor = max(0, resident.run_replies) < max(0, settings.conv_residency_slice_floor_replies)
+    return clock_fired and not under_floor, SLICE_BOUND_CLOCK if clock_fired else None
 
 
 def _horizon_ms(resident: _Resident, settings: Settings) -> float:
