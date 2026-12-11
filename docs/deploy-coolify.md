@@ -263,17 +263,23 @@ Three things an operator reasonably wants out of a deploy, and the way each has 
 mean anything. All three cost real time on the two Coolify deploys this was learned on, because each was
 measured in a way that could not produce the figure it asked for.
 
-**1. How long was the panel down — poll for a duration, not a count.** Start the poller just before the
-deploy call, but run it for a **fixed wall clock of at least 120 s**, whatever it has seen by then, and report
-the first non-`200` and the first `200` back out of that log:
+**1. How long was the panel down — poll for a duration, not a count, at one probe per second.** Start the
+poller just before the deploy call, but run it for a **fixed wall clock of at least 120 s**, whatever it has
+seen by then, and report the first non-`200` and the first `200` back out of that log:
 
 ```bash
 ( while true; do
     printf '%s %s\n' "$(date -u +%H:%M:%S.%N)" \
       "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 https://router.example.com/healthz)"
-    sleep 0.3
+    sleep 1
   done ) > deploy-probe.log &
 ```
+
+`sleep 1`, and the reason is item 2 below: **every probe writes an access-log line into the same 500-line
+buffer item 2 is read from.** The outages this procedure measures are 5–15 s (measured: 4.975 s, 14.61 s
+before that), so 0.3 s buys no resolution a 1 s poller lacks — and on 2026-12-11 the documented `sleep 0.3`
+did buy something: 438 samples in 149 s is **2.94 requests/s**, which empties that buffer in **~170 s** and
+destroyed the boot log this deploy needed, three alembic migrations in range.
 
 Do **not** stop it after N consecutive healthy probes. A poller that stopped at "25 healthy" exited 226 ms
 after the deploy call returned, and the container was replaced **5–22 s later** — after the poller was gone.
@@ -282,14 +288,46 @@ only say "between 0 and 21 seconds". The gap is real and is the thing you are tr
 call returns as soon as it has queued the work, and the app keeps answering `200` right up until its own
 `SIGTERM` (§8). Only a poller still running when the recreate lands can tell you when that was.
 
-**2. The boot log has a two-minute shelf life; if you miss it, write that down.** The Coolify log API returns
-at most **500 lines**, and on a quiet panel 500 lines covers roughly **5–8 minutes**. A read 2½ minutes after
-the deploy call returned 500 lines whose oldest line was **41 s after** the new container's `updated_at` — the
-schema gate, the alembic run, Uvicorn's startup and the old container's `SIGTERM` had all scrolled out. So
-capture it within two minutes of the call, and when you did not, record the miss
-("boot logs not captured; this claim rests on the git diff") rather than reporting a check you could not
-perform. A missing boot log does not block a deploy: a range with no migrations in it is proved from the tree,
-`git diff <from>..<to> -- packages/router/alembic/versions`, and that proof is better than a log line.
+**2. The boot log's reach is a rate, not a line count — capture it *during* the deploy.** The Coolify log read
+returns at most **500 lines**, and its `lines` parameter **defaults to 100**: pass `lines=500` explicitly, or
+the first read reaches ~34 s instead of ~170 s and the boot was never in it. What those 500 lines are worth in
+minutes depends entirely on who is writing. Measured on this box with **nothing** running, 500 lines spanned
+**15 min 09 s** (`23:20:09Z → 23:35:05Z`), i.e. ~0.55 lines/s, and **170 of those 500 were one server's tunnel
+`discovery_ok` churn** — so the "5–8 minutes on a quiet panel" this section used to promise was already
+generous. With a 0.3 s poller running it is **~170 s**; with the 1 s poller this section now asks for, roughly
+**320 s** (one access-log line per second plus the panel's own ~0.55, against the same 500). And the boot
+happens ~3 s after the deploy call while the flood starts immediately, so a deadline of "within two minutes"
+against a buffer that drains in under three minutes is a coin toss — on 2026-12-11 it lost. The first read,
+1 min 52 s after the call at the default 100 lines, covered ~34 s of the flood; the second, ~5 min later at
+`lines=500`, had already scrolled past the schema gate, the alembic run, Uvicorn's startup, and the old
+container's `SIGTERM`.
+
+So read the log **while the window is open**, from a loop started before the deploy call, rather than
+racing it:
+
+```bash
+# `coolify_logs` is the read you already have: the Coolify log API with ?lines=500&show_timestamps=true,
+# or the Coolify MCP's get_logs with lines=500 (its maximum). Both are reads, so neither needs a request.
+( while true; do
+    printf '===== %s =====\n' "$(date -u +%FT%TZ)"
+    coolify_logs 500
+    sleep 10
+  done ) > boot-log.capture &
+```
+
+At the rates above a 10 s gap loses at most ~30 lines and the next read re-serves the same tail, so nothing
+is lost — and unlike a single read, this one does not care how fast the poller is running. Stop it when the
+new container is answering.
+
+If you still miss it, write the miss down ("boot logs not captured; this claim rests on the git diff")
+rather than reporting a check you could not perform. A missing boot log does not block a deploy **when the
+range has no migrations in it**: that is proved from the tree,
+`git diff <from>..<to> -- packages/router/alembic/versions`, and that proof is better than a log line. For a
+**migration-bearing** range it is weaker than it sounds — a diff proves the migrations existed, not that
+they ran and exited 0 — and the witness worth recording instead is behavioural: drive a few dozen real
+requests through the door that writes the columns those migrations add and count them. On 2026-12-11 that
+was **177/177 requests `200`, 65 of them writing columns one of the three migrations adds**, which says
+more about whether the schema is live than a scrolled-away alembic line does.
 
 **3. A model census must name the account its key belongs to.** `GET /v1/models` answers **per caller** (§3 of
 [`api.md`](api.md)), so on the same instant there are several correct totals. Measured once: **51** entries for
