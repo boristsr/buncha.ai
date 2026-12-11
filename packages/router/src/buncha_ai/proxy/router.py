@@ -1281,6 +1281,78 @@ def _record_refusal(
     })
 
 
+def _record_sticky_refusal(
+    principal: KeyPrincipal, label: str, *, status: int, error_class: str, start: float,
+    resolved_model: str | None = None, state: ResponseState | None = None,
+) -> None:
+    """One RequestLog row for a refusal the Responses-API state door makes about a chain it holds (#670).
+
+    `GET`/`DELETE /v1/responses/{id}` and `POST …/cancel` (§6.8) had exactly one row-writing
+    statement — the `enqueue_log` in `_relay`'s `finally`, which runs only once an engine has
+    answered. Every refusal this door made on its own (the machine behind the chain went offline or
+    belongs to a parked owner, its stored key cannot be read, the engine could not be reached)
+    therefore wrote nothing: no analytics window, no refusal count, no by-model row. That is not a
+    cosmetic gap, because this is the only door that can answer for a chain that already exists — a
+    machine that dies mid-conversation failed every follow-up read and left no trace in the place an
+    operator looks. #650 gave it a log line precisely *because* it had no row.
+
+    Two of this door's refusals deliberately do **not** come here. `response_not_found` (404) and
+    `request_too_large` (413) are answers about the caller's request, not the router failing at a
+    chain, and this ledger's family rule is that those log nothing — `model_not_found` does not log
+    either (#133, restated in `tests/test_refusal_log.py`). The 404 is also the one refusal a caller
+    can produce without limit by asking for ids it does not have, and #338 measured what a storm of
+    refusal rows costs the Analytics window. Whether either should be logged, here and on every door,
+    is a question left open on #670 rather than answered by this helper.
+
+    The row is the dispatch door's refusal shape, and follows the same three rulings:
+
+    * **`server_id` stays NULL** (#133), which is what the ticket's sketch ("server_id where the
+      target was resolved") would have broken. `analytics._failed`'s own reading of that rule is
+      what makes this row do its job and do no harm: null-server rows enter every window aggregate —
+      outage windows, refusal counts, the errors-by-class table — while per-server views exclude
+      them, "a refusal was the router's admission decision, not the server's fault". So the class
+      word the ticket worried about cannot charge a machine's error rate here whatever it is: this
+      door asked a machine nothing in the routing sense, and no row of this helper says it did. What
+      the machine *is* named by is #650's `relay_transport_failure` line, which carries the server
+      and the transport's own words; making the failure visible on that machine's own row would need
+      a ruled channel, which is the question left open on #670.
+    * **`error_class` is the refusal's own `code`.** The dispatch door's three refusal sites all
+      write `exc.code or "server_error"`, and #432's ruling for `upstream_timeout` states why in
+      general: "the code is the same word the ledger writes in `error_class`, so the client, the
+      request log and the Analytics errors-by-class table name one condition the same way". The one
+      new word this adds to the ledger is `upstream_error`, which is what this door answers with;
+      the dispatch door records the same underlying fact as a `transport_error` *attempt* row
+      because it has a walk to attribute the attempt to, and this door has none.
+    * **`status` is the caller's answer**, not 0. Status 0 is this ledger's word for "nothing came
+      back" (§10); here the caller was answered, with a refusal.
+
+    `model_requested` is the route template rather than the concrete path — the convention `_relay`
+    already sets for its served rows, so 10,000 reads of 10,000 response ids are one row in the
+    by-model table and not 10,000. `state` is the chain the refusal was about, and its conversation
+    identity rides the row so the conversation that lost its machine appears in the ledger beside the
+    turns it did get; a caller with no resolved chain gets NULL, which is "not recorded" and never a
+    guessed identity (#66).
+    """
+    enqueue_log({
+        "ts": utcnow(),  # stamped at the refusal, like every other refusal (#155, #133)
+        "key_id": principal.key_id, "user_id": principal.user_id, "server_id": None,  # #133
+        "auth_source": _logged_auth_source(principal),  # #208: keyless traffic is named, not blank
+        "model_requested": label, "model_resolved": resolved_model, "virtual_profile": None,
+        "status": status, "error_class": error_class,
+        "latency_ms": int((time.monotonic() - start) * 1000), "ttft_ms": None,
+        "key_priority": principal.priority, "request_priority": None,
+        "streamed": False,  # all three routes are JSON
+        "client_ip": principal.client_ip, "queue_wait_ms": None,
+        # "sticky" only where a chain really was resolved and its machine was the subject of the
+        # refusal. A refusal that says "no such response" was never routed by the chain route at all,
+        # and §6.4's pin_state values are outcomes of a route, not decorations.
+        "pin_state": "sticky" if state is not None else None,
+        "model_status": None,
+        "conversation_id": state.conversation_id if state is not None else None,
+        "conv_turn_no": state.conv_turn_no if state is not None else None,
+    })
+
+
 def _record_failure(ctx: _Ctx, ch: Choice, resolved: str | None, status: int, error_class: str,
                     start: float, *, count_error: bool = True,
                     gap_reason: str | None = None) -> None:
@@ -4607,14 +4679,23 @@ async def retrieve_model(
 
 
 # --------------------------------------------------------------------------- sticky targets
-async def _response_target(db: AsyncSession, principal: KeyPrincipal,
-                           response_id: str) -> tuple[ResponseState, Server]:
+async def _response_target(db: AsyncSession, principal: KeyPrincipal, response_id: str, *,
+                           label: str, start: float) -> tuple[ResponseState, Server]:
     """Resolve a response id to the server that produced it (§6.8).
 
     A response owned by another key is answered as though it did not exist: the id is a
     capability, and confirming that it exists under someone else's key would leak it. A keyless
     caller gets the same answer for every id (#208) — it records no chains, so it has none of
     its own to read, and an id with no owner must not become readable by whoever guesses it.
+
+    Both refusals say something an operator would want to know, but only the 503 writes a row: the
+    404 is a caller-side answer about an id, and this ledger's family rule (#133, restated in
+    `tests/test_refusal_log.py`) is that a 404 routing miss logs nothing (#670). The 503 is the
+    router failing at a chain it does hold, and until it had a row a chain whose machine went
+    offline, and #292's parked-owner case, were both indistinguishable in analytics from "the chain
+    never existed". `label` and `start` come from the caller because the row is the *route's* row —
+    the same template `_relay` writes on its served rows, and the same clock the relay's latency is
+    measured from.
     """
     state = await sticky.lookup(db, response_id)
     if (
@@ -4622,6 +4703,12 @@ async def _response_target(db: AsyncSession, principal: KeyPrincipal,
         or principal.is_anonymous
         or (state.key_id is not None and state.key_id != principal.key_id)
     ):
+        # No row for this one, on purpose (#670's boundary): 404 is the caller's answer about an id,
+        # not the router failing at a chain it holds, and `tests/test_refusal_log.py`'s family rule is
+        # that a 404 routing miss logs nothing (`model_not_found` does not log either). It is also the
+        # one refusal at this door a caller can produce without limit, by asking for ids it does not
+        # have — #338's arithmetic on what refusal rows cost. The distinction this door was short of,
+        # "the chain expired" against "the chain's machine is gone", is written by the 503 below.
         raise OpenAIAPIError(
             404, f"No response with id '{response_id}'", "invalid_request_error",
             code="response_not_found", param="id",
@@ -4633,6 +4720,9 @@ async def _response_target(db: AsyncSession, principal: KeyPrincipal,
         # #292: the machine behind this chain belongs to an account that may not route — the same
         # exclusion a fresh request gets, whether this turn continues the chain or only reads a
         # response from it. 503 stays honest: reactivating the owner brings the server back.
+        _record_sticky_refusal(principal, label, status=503,
+                               error_class="sticky_target_unavailable", start=start,
+                               resolved_model=state.model, state=state)
         raise OpenAIAPIError(
             503, "The server that produced this response is currently unavailable",
             "server_error", code="sticky_target_unavailable",
@@ -4641,7 +4731,8 @@ async def _response_target(db: AsyncSession, principal: KeyPrincipal,
 
 
 async def _relay(request: Request, principal: KeyPrincipal, server: Server, method: str,
-                 path: str, resolved_model: str | None, label: str) -> Response:
+                 path: str, resolved_model: str | None, label: str, *, start: float,
+                 state: ResponseState | None = None) -> Response:
     """Forward one request to one known server: no candidate search, no queue slot, no
     failover (§6.8).
 
@@ -4652,8 +4743,13 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
     `label` is the route template rather than the concrete path: the request log records the
     endpoint, so per-id calls do not each become a separate entry in the analytics by-model
     table.
+
+    `start` and `state` exist for the refusals (#670). `start` is the route's own clock, so the
+    latency on a row this function writes covers the same span the caller waited; `state` is the
+    resolved chain, whose conversation identity the refusal rows carry. The `enqueue_log` below is
+    the served shape and stays exactly what it was: it runs on every path where an engine answered,
+    which is everything this function was ever able to record.
     """
-    start = time.monotonic()
     # #258: `/v1` is bounded end to end. This read used to be a bare `request.body()`, so §7's ceiling
     # — which every dispatch path enforces through `_read_body` — stopped short of the relay routes,
     # and a reader of `docs/api.md` had no way to know. `POST /v1/responses/{id}/cancel` can carry a
@@ -4665,7 +4761,14 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
     except EngineKeyUnreadable as exc:
         # #247: the sticky target's stored credential is unreadable, so the engine is unreachable
         # regardless of the request. Named, not a bare 500 from a Fernet InvalidToken.
-        raise exc.as_openai_error() from exc
+        answer = exc.as_openai_error()
+        # A row for this too (#670): the router could not build the client for the machine that owns
+        # this chain, which is the door failing, not the caller. `server_misconfigured` is already
+        # §10's admission-answer class and the dispatch door writes it the same way.
+        _record_sticky_refusal(principal, label, status=answer.status,
+                               error_class=answer.code or "server_error", start=start,
+                               resolved_model=resolved_model, state=state)
+        raise answer from exc
     try:
         resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
     except httpx.HTTPError as exc:
@@ -4686,7 +4789,15 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         get_logger("proxy").warning(
             "relay_transport_failure", server_id=server.id, server=server.name,
             model=resolved_model, method=method, route=label, error=repr(exc))
-        raise _transport_failure_error(exc) from exc
+        # …and now a row too (#670), so the failure reaches the ledger as well as the log. The row
+        # names no machine, deliberately: #133 keeps refusals out of per-server statistics, which is
+        # what the fault-rate question on #670 is about. The class is this refusal's own code, the
+        # rule #432 states in general and the dispatch door's refusal sites follow.
+        answer = _transport_failure_error(exc)
+        _record_sticky_refusal(principal, label, status=answer.status,
+                               error_class=answer.code or "server_error", start=start,
+                               resolved_model=resolved_model, state=state)
+        raise answer from exc
     try:
         status = resp.status_code
         return _passthrough_json(resp, resolved_model)
@@ -4705,6 +4816,23 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         })
 
 
+async def _relay_chain(request: Request, principal: KeyPrincipal, db: AsyncSession,
+                       response_id: str, method: str, suffix: str, label: str) -> Response:
+    """Resolve one chain's machine and relay one request to it (§6.8) — the three state routes
+    minus their differences.
+
+    They share more than their method and path suffix: they share every way the door fails at a
+    chain it holds, and since #670 each of those writes a row with the *route's* label and the
+    *route's* clock. Keeping that pair in one place is what makes it true of a fourth route that
+    does not exist yet, rather than a rule each handler has to remember.
+    """
+    start = time.monotonic()
+    state, server = await _response_target(db, principal, response_id, label=label, start=start)
+    return await _relay(request, principal, server, method,
+                        f"/v1/responses/{response_id}{suffix}", state.model, label,
+                        start=start, state=state)
+
+
 @router.get("/responses/{response_id}")
 async def retrieve_response(
     request: Request,
@@ -4712,9 +4840,8 @@ async def retrieve_response(
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
-    state, server = await _response_target(db, principal, response_id)
-    return await _relay(request, principal, server, "GET", f"/v1/responses/{response_id}",
-                        state.model, "/v1/responses/{response_id}")
+    return await _relay_chain(request, principal, db, response_id, "GET", "",
+                              "/v1/responses/{response_id}")
 
 
 @router.delete("/responses/{response_id}")
@@ -4724,9 +4851,8 @@ async def delete_response(
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
-    state, server = await _response_target(db, principal, response_id)
-    resp = await _relay(request, principal, server, "DELETE", f"/v1/responses/{response_id}",
-                        state.model, "/v1/responses/{response_id}")
+    resp = await _relay_chain(request, principal, db, response_id, "DELETE", "",
+                              "/v1/responses/{response_id}")
     if resp.status_code < 400:
         await sticky.forget(response_id)  # the chain is gone upstream; drop it here too
     return resp
@@ -4739,9 +4865,8 @@ async def cancel_response(
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
-    state, server = await _response_target(db, principal, response_id)
-    return await _relay(request, principal, server, "POST", f"/v1/responses/{response_id}/cancel",
-                        state.model, "/v1/responses/{response_id}/cancel")
+    return await _relay_chain(request, principal, db, response_id, "POST", "/cancel",
+                              "/v1/responses/{response_id}/cancel")
 
 
 # --------------------------------------------------------------------------- catch-all

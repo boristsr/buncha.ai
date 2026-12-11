@@ -1089,12 +1089,15 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 | `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
 | `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, `backlog_alt_startable` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. `backlog_alt_startable` (#397) says what this machine could have done with that waiter's model. Records only. |
 | `warm_wait_verdict`, `warm_wait_spared_server_id`, `warm_wait_ms`, `warm_wait_cost_ms`, `warm_wait_drain_measured` | #475's start-vs-wait shadow (`warm_wait_shadow_enabled`, **`true` by default**): where §5's startability order sent this request to a machine that could begin it now rather than to one that already holds the model but is finishing someone else's turn, the row carries both sides of that choice — the machine passed over, how long it was projected to free up, and what rebuilding this request's prompt on the machine actually chosen was expected to cost. The wait is #362's own `Retry-After` estimate read with that machine's own queue depth (whole seconds, and counting what is queued ahead rather than the turn already running, so it flatters waiting); the cost is #165's `conv_prefill_ms_per_kchar` over the chain this request carries (one rate across a fleet whose engines differ, per #438, so it flatters starting). `warm_wait_drain_measured` says which kind of figure the wait is — `true` when it was that box's queue depth times its measured mean served time, `false` when it is the one-second floor answered with when nothing was measured — so the ratio can be read over the measured population alone rather than over a comparison against the shortest wait the estimate may claim. The verdict — `start-cheaper` / `wait-cheaper` / `unpriced` — says which side won, or that one side could not be read at all, which is what keeps an unpriced population from reading as agreement. Null means no such trade was observed. Records only. |
-| `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. |
+| `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. Since #670 that is true of the Responses-API state door's own refusals too, which is why a chain that loses its machine appears in the fleet's error census and in no machine's error rate; whether that failure should also be visible on the machine's own row is open on #670. |
 
 `error_class` values a report must classify, grouped by what they mean:
 
 * **The engine's fault**: `upstream_5xx`, `upstream_4xx`, `transport_error` (status 0), `stream_error`,
-  `warm_probe_failed`, `decrypt_failed` (a config fault, #247).
+  `warm_probe_failed`, `decrypt_failed` (a config fault, #247), and `upstream_error` — the last of
+  these is the exception that proves the `status 0` rule: it is written by the Responses-API state door
+  (§6.8), which has no candidate walk to attribute an attempt to, so the fact reaches the ledger as a
+  refusal carrying the caller's 502 rather than as an attempt row with no answer in it (#670).
 * **The router's patience running out**: `upstream_timeout` (status 0, #432) — the engine was reached and
   had not begun its answer when `tunnel_head_timeout_s` expired. A failed attempt a report must list, and
   not something the machine did, so it sits in neither of the groups above.
@@ -1107,7 +1110,13 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
   `endpoint_not_supported`, `model_not_found`, `model_warming`, `model_load_failed`,
   `model_swap_cooldown`, `queue_full`, `queue_timeout`, `server_offline`, `sticky_target_unavailable`,
   `server_misconfigured`, `rate_limit_exceeded`, `response_too_large`, and realtime's
-  `realtime_session_limit_exceeded` / `realtime_queue_full`.
+  `realtime_session_limit_exceeded` / `realtime_queue_full`. Two conditions in this list are named
+  differently by the two doors that meet them, and the difference is the door, not a contradiction: an
+  unreadable engine key is `decrypt_failed` on the attempt row a candidate walk writes for the machine it
+  could not configure, and `server_misconfigured` on the state door's refusal row, where there is no
+  attempt to attribute (#247, #670); `sticky_target_unavailable` is written both by a chained turn the
+  owning machine cannot take and by a read of the chain itself, which since #670 has a row of its own
+  (`model_requested` says which: `/v1/responses` against `/v1/responses/{response_id}`).
 * **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt, #361 inside the warm gate's wait,
   #404 extended to every gate wait that spent wall time rather than only the failed probe).
 * **The router's own work**: `prewarm_load` (#334).

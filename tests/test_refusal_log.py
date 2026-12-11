@@ -6,6 +6,11 @@ Every 5xx the router answers *before* an engine attempt — `model_unavailable`,
 client asked for, and (for the queue family) the queue wait the refusal ended. A 404
 (`model_not_found`) is a routing miss, not a capacity refusal, and still logs nothing.
 
+#670 extends the same rule to the Responses-API state door (§6.8), the only door that answers for a
+chain that already exists: the refusals it makes about a chain it holds — `sticky_target_unavailable`,
+`server_misconfigured`, `upstream_error` — write the same null-server row, keyed to the route template
+rather than to a model, while its 404 about an id the caller does not have still logs nothing.
+
 Each test asserts the client-visible answer and its row together, so a loadtest report's
 `by_status` histogram reconciles row-for-row with the requestlog; the last two tests pin the
 analytics split: refusals count in window aggregates, in `errors_by_class` (unscoped), and in
@@ -120,15 +125,24 @@ async def _admin_id() -> int:
 
 
 async def _create_key(user_id: int) -> str:
+    raw, _ = await _create_key_row(user_id)
+    return raw
+
+
+async def _create_key_row(user_id: int) -> tuple[str, int]:
+    """A client key, and its id. The id is what isolates a test's rows when the rows are not
+    keyed by model name — the Responses state door writes the route template there (#670)."""
     raw = generate_client_key()
     factory = get_session_factory()
     async with factory() as session:
-        session.add(ClientKey(
+        key = ClientKey(
             user_id=user_id, name="refusal-key", key_hash=hash_token(raw),
             key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
-        ))
+        )
+        session.add(key)
         await session.commit()
-    return raw
+        await session.refresh(key)
+        return raw, key.id
 
 
 async def _create_server(owner_id: int, engine_port: int, *, name: str,
@@ -238,6 +252,23 @@ async def _log_rows(model_requested: str) -> list[RequestLog]:
 def _shape(rows: list[RequestLog]) -> list[tuple]:
     """(status, error_class, server-attributed?) — the reconciliation tuple #133 promises."""
     return [(r.status, r.error_class, r.server_id is not None) for r in rows]
+
+
+async def _relay_rows(key_id: int, route: str) -> list[RequestLog]:
+    """This door's rows for one test's own key (#670).
+
+    Every row `GET`/`DELETE /v1/responses/{id}` writes names the *route template* in
+    `model_requested`, not a model — that is the point of it — so the template is the same string in
+    every test in this file and cannot isolate one test's rows the way a uid-suffixed model does.
+    The key can, and each test mints its own.
+    """
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == route,
+                                     RequestLog.key_id == key_id)
+        )).all())
 
 
 async def _chat(client: httpx.AsyncClient, key: str, model: str) -> httpx.Response:
@@ -497,6 +528,191 @@ async def test_sticky_target_unavailable_refusal_row():
         (503, "sticky_target_unavailable", False),
     ], _shape(rows)
     assert rows[1].model_resolved == model  # the chain state knew the model even unattempted
+
+
+# --------------------------------------------------------- the Responses-API state door (#670)
+# `GET`/`DELETE /v1/responses/{id}` and `POST …/cancel` are the only door that answers for a chain
+# that already exists (§6.8). Their single row-writing statement was the one in `_relay`'s `finally`,
+# which runs only once an engine answered — so every refusal the door made about a chain it holds
+# wrote nothing, and a machine that died mid-conversation left no trace anywhere an operator looks.
+# Each of these rows names the route template in `model_requested` — the same string in every test —
+# so they are read back per key with `_relay_rows`, which is also what proves the rows carry the
+# caller's identity.
+async def test_a_chain_read_that_cannot_reach_its_engine_logs_a_refusal_row():
+    """#670: the door's `502 upstream_error` becomes a null-server row, in the fleet's error
+    census and on nobody's server."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"relay670-{uid}"
+    started = utcnow() - timedelta(seconds=30)  # the window the analytics read below asks about
+    engine_port, router_port, dead_port = _free_port(), _free_port(), _free_port()
+    engine = await _start(_make_engine(model, responses=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key_row(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"relay670-srv-{uid}")
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", headers=headers) as client:
+            first = await client.post("/v1/responses", json={"model": model, "input": "hi"})
+            assert first.status_code == 200, first.text
+            response_id = first.json()["id"]
+
+            # Move the engine rather than kill it: a dead port is a transport failure, whereas a
+            # killed listener may also be marked degraded by the health loop and answered 503 at
+            # the target instead — a different rung, refused for a different reason.
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(Server, server_id)
+                assert row is not None
+                row.engine_url = f"http://127.0.0.1:{dead_port}"
+                session.add(row)
+                await session.commit()
+
+            got = await client.get(f"/v1/responses/{response_id}")
+            assert got.status_code == 502, got.text
+            assert got.json()["error"]["code"] == "upstream_error"
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
+    assert _shape(rows) == [(502, "upstream_error", False)], _shape(rows)
+    row = rows[0]
+    assert row.model_resolved == model  # the chain record named the model without asking an engine
+    assert row.pin_state == "sticky" and row.streamed is False
+    assert row.queue_wait_ms is None and row.latency_ms is not None  # no queue, but the caller waited
+    assert row.conversation_id is not None  # the conversation that lost its machine is named
+    assert row.conversation_id == (await _log_rows(model))[0].conversation_id
+
+    # The two halves of #670 in one read: the ledger sees the failure (#338's arithmetic now
+    # includes this door), and it does not land on the machine's own error rate (#133).
+    async with get_session_factory()() as session:
+        classes = {c["error_class"] for c in
+                   await analytics.errors_by_class(session, since=started, limit=500)}
+        assert "upstream_error" in classes
+        scoped = {c["error_class"] for c in await analytics.errors_by_class(
+            session, since=started, server_ids=[server_id], limit=500)}
+        assert "upstream_error" not in scoped
+
+
+async def test_a_chain_whose_machine_is_offline_logs_a_refusal_row():
+    """#670: a chain's server going offline is a refusal the door makes about a chain it holds —
+    the 503 `sticky_target_unavailable` gets its own row, and with it the ledger can finally tell
+    "this chain's machine is unavailable" apart from "this id never existed" (which stays unlogged).
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"offline670-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, responses=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key_row(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"offline670-srv-{uid}")
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", headers=headers) as client:
+            first = await client.post("/v1/responses", json={"model": model, "input": "hi"})
+            assert first.status_code == 200, first.text
+            response_id = first.json()["id"]
+
+            await _set_status(server_id, ServerStatus.degraded)
+            got = await client.get(f"/v1/responses/{response_id}")
+            assert got.status_code == 503, got.text
+            assert got.json()["error"]["code"] == "sticky_target_unavailable"
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
+    assert _shape(rows) == [(503, "sticky_target_unavailable", False)], _shape(rows)
+    assert rows[0].model_resolved == model and rows[0].pin_state == "sticky"
+
+
+async def test_an_unknown_response_id_still_logs_nothing():
+    """#670's boundary: 404 is an answer about the caller's id, not the router failing at a chain.
+
+    `model_not_found` logs nothing for the same reason (#133), and this is the one refusal at this
+    door a caller can produce without limit by asking for ids it does not have — #338 measured what
+    a storm of refusal rows costs the Analytics window. So the fix must not turn the door's cheapest
+    answer into a row-per-guess.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"ghost670-{uid}"
+    engine_port, router_port, dead_port = _free_port(), _free_port(), _free_port()
+    engine = await _start(_make_engine(model, responses=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key_row(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"ghost670-srv-{uid}")
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", headers=headers) as client:
+            first = await client.post("/v1/responses", json={"model": model, "input": "hi"})
+            assert first.status_code == 200, first.text
+            response_id = first.json()["id"]
+
+            got = await client.get("/v1/responses/resp-does-not-exist")
+            assert got.status_code == 404, got.text
+            assert got.json()["error"]["code"] == "response_not_found"
+            gone = await client.delete("/v1/responses/resp-does-not-exist")
+            assert gone.status_code == 404, gone.text
+            cancelled = await client.post("/v1/responses/resp-does-not-exist/cancel")
+            assert cancelled.status_code == 404, cancelled.text
+
+            # The control: the same route, on the same template, refusing for a reason that is the
+            # router's, must write its row — otherwise "the 404s wrote nothing" would also be true
+            # of a door that never writes anything at all.
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(Server, server_id)
+                assert row is not None
+                row.engine_url = f"http://127.0.0.1:{dead_port}"
+                session.add(row)
+                await session.commit()
+            failed = await client.get(f"/v1/responses/{response_id}")
+            assert failed.status_code == 502, failed.text
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
+    assert _shape(rows) == [(502, "upstream_error", False)], _shape(rows)
+    assert await _relay_rows(key_id, "/v1/responses/{response_id}/cancel") == []
+
+
+async def test_a_chain_with_an_unreadable_engine_key_logs_server_misconfigured():
+    """#247's fault at this door wrote no row either: the router could not build the client for
+    the machine that owns the chain, which is the door failing, so it is a refusal row like the
+    others — same class the dispatch door writes for the same fault."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"key670-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, responses=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key_row(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"key670-srv-{uid}")
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", headers=headers) as client:
+            first = await client.post("/v1/responses", json={"model": model, "input": "hi"})
+            assert first.status_code == 200, first.text
+            response_id = first.json()["id"]
+
+            factory = get_session_factory()
+            async with factory() as session:  # a key id this router does not accept (#247)
+                row = await session.get(Server, server_id)
+                assert row is not None
+                row.engine_api_key_enc = "lrk1:deadbeef:not-a-ciphertext"
+                session.add(row)
+                await session.commit()
+
+            got = await client.get(f"/v1/responses/{response_id}")
+            assert got.status_code == 500, got.text
+            assert got.json()["error"]["code"] == "server_misconfigured"
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
+    assert _shape(rows) == [(500, "server_misconfigured", False)], _shape(rows)
+    assert rows[0].model_resolved == model
 
 
 # --------------------------------------------------------------------------- realtime refusals
