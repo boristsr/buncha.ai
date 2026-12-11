@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: buncha-ai 0.1.1\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-12 04:10+1100\n"
+"POT-Creation-Date: 2026-12-12 12:21+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -27,7 +27,7 @@ msgid "online"
 msgstr "online"
 
 #: packages/router/src/buncha_ai/admin/display.py:44
-#: packages/router/src/buncha_ai/admin/web.py:387
+#: packages/router/src/buncha_ai/admin/web.py:394
 msgid "offline"
 msgstr "offline"
 
@@ -101,53 +101,53 @@ msgstr ""
 "running or already waiting in this server's queue finish on their own — "
 "disabling drains it rather than cutting it off%(owner)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:364
+#: packages/router/src/buncha_ai/admin/web.py:371
 msgid "ready"
 msgstr "ready"
 
-#: packages/router/src/buncha_ai/admin/web.py:366
+#: packages/router/src/buncha_ai/admin/web.py:373
 msgid "loading"
 msgstr "loading"
 
-#: packages/router/src/buncha_ai/admin/web.py:368
+#: packages/router/src/buncha_ai/admin/web.py:375
 msgid "unloaded"
 msgstr "unloaded"
 
-#: packages/router/src/buncha_ai/admin/web.py:385
+#: packages/router/src/buncha_ai/admin/web.py:392
 msgid "ok"
 msgstr "ok"
 
-#: packages/router/src/buncha_ai/admin/web.py:389
+#: packages/router/src/buncha_ai/admin/web.py:396
 msgid "unknown"
 msgstr "unknown"
 
-#: packages/router/src/buncha_ai/admin/web.py:1231
+#: packages/router/src/buncha_ai/admin/web.py:1245
 #, python-format
 msgid "at %(at)s"
 msgstr "at %(at)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:1234
+#: packages/router/src/buncha_ai/admin/web.py:1248
 #, python-format
 msgid "%(count)d request"
 msgid_plural "%(count)d requests"
 msgstr[0] "%(count)d request"
 msgstr[1] "%(count)d requests"
 
-#: packages/router/src/buncha_ai/admin/web.py:1239
+#: packages/router/src/buncha_ai/admin/web.py:1253
 #, python-format
 msgid "%(count)d fault"
 msgid_plural "%(count)d faults"
 msgstr[0] "%(count)d fault"
 msgstr[1] "%(count)d faults"
 
-#: packages/router/src/buncha_ai/admin/web.py:1243
+#: packages/router/src/buncha_ai/admin/web.py:1257
 #, python-format
 msgid "%(count)d unsupported route"
 msgid_plural "%(count)d unsupported routes"
 msgstr[0] "%(count)d unsupported route"
 msgstr[1] "%(count)d unsupported routes"
 
-#: packages/router/src/buncha_ai/admin/web.py:1250
+#: packages/router/src/buncha_ai/admin/web.py:1264
 #, python-format
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
@@ -366,8 +366,8 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:153
 #: packages/router/src/buncha_ai/templates/dashboard.html:174
-#: packages/router/src/buncha_ai/templates/keys.html:78
-#: packages/router/src/buncha_ai/templates/keys.html:133
+#: packages/router/src/buncha_ai/templates/keys.html:96
+#: packages/router/src/buncha_ai/templates/keys.html:151
 #: packages/router/src/buncha_ai/templates/models.html:162
 #: packages/router/src/buncha_ai/templates/request_detail.html:30
 #: packages/router/src/buncha_ai/templates/requests.html:86
@@ -2750,13 +2750,17 @@ msgstr ""
 msgid "New key created. Copy it now — it will not be shown again:"
 msgstr "New key created. Copy it now — it will not be shown again:"
 
-#: packages/router/src/buncha_ai/templates/keys.html:33
+#: packages/router/src/buncha_ai/templates/keys.html:43
+msgid "Copy key"
+msgstr "Copy key"
+
+#: packages/router/src/buncha_ai/templates/keys.html:51
 msgid "Create a key"
 msgstr "Create a key"
 
-#: packages/router/src/buncha_ai/templates/keys.html:36
-#: packages/router/src/buncha_ai/templates/keys.html:72
-#: packages/router/src/buncha_ai/templates/keys.html:127
+#: packages/router/src/buncha_ai/templates/keys.html:54
+#: packages/router/src/buncha_ai/templates/keys.html:90
+#: packages/router/src/buncha_ai/templates/keys.html:145
 #: packages/router/src/buncha_ai/templates/servers.html:56
 #: packages/router/src/buncha_ai/templates/servers.html:343
 #: packages/router/src/buncha_ai/templates/tokens.html:46
@@ -2767,17 +2771,17 @@ msgstr "Create a key"
 msgid "Name"
 msgstr "Name"
 
-#: packages/router/src/buncha_ai/templates/keys.html:41
-#: packages/router/src/buncha_ai/templates/keys.html:74
-#: packages/router/src/buncha_ai/templates/keys.html:129
+#: packages/router/src/buncha_ai/templates/keys.html:59
+#: packages/router/src/buncha_ai/templates/keys.html:92
+#: packages/router/src/buncha_ai/templates/keys.html:147
 msgid "Priority"
 msgstr "Priority"
 
-#: packages/router/src/buncha_ai/templates/keys.html:48
+#: packages/router/src/buncha_ai/templates/keys.html:66
 msgid "Private — own servers only"
 msgstr "Private — own servers only"
 
-#: packages/router/src/buncha_ai/templates/keys.html:49
+#: packages/router/src/buncha_ai/templates/keys.html:67
 msgid ""
 "A private key routes only to servers its owner owns — never to a server "
 "shared with it, and never to another user's server. No key's requests ever "
@@ -2787,15 +2791,15 @@ msgstr ""
 "shared with it, and never to another user's server. No key's requests ever "
 "record prompt or completion text, private or not."
 
-#: packages/router/src/buncha_ai/templates/keys.html:52
+#: packages/router/src/buncha_ai/templates/keys.html:70
 msgid "Create key"
 msgstr "Create key"
 
-#: packages/router/src/buncha_ai/templates/keys.html:56
+#: packages/router/src/buncha_ai/templates/keys.html:74
 msgid "Your keys"
 msgstr "Your keys"
 
-#: packages/router/src/buncha_ai/templates/keys.html:58
+#: packages/router/src/buncha_ai/templates/keys.html:76
 #: packages/router/src/buncha_ai/templates/model_costs.html:28
 #: packages/router/src/buncha_ai/templates/models.html:32
 #: packages/router/src/buncha_ai/templates/servers.html:128
@@ -2803,7 +2807,7 @@ msgstr "Your keys"
 msgid "Show:"
 msgstr "Show:"
 
-#: packages/router/src/buncha_ai/templates/keys.html:59
+#: packages/router/src/buncha_ai/templates/keys.html:77
 #: packages/router/src/buncha_ai/templates/model_costs.html:29
 #: packages/router/src/buncha_ai/templates/model_costs.html:33
 #: packages/router/src/buncha_ai/templates/servers.html:129
@@ -2812,56 +2816,56 @@ msgstr "Show:"
 msgid "All"
 msgstr "All"
 
-#: packages/router/src/buncha_ai/templates/keys.html:60
+#: packages/router/src/buncha_ai/templates/keys.html:78
 #: packages/router/src/buncha_ai/templates/users.html:89
 msgid "Active"
 msgstr "Active"
 
-#: packages/router/src/buncha_ai/templates/keys.html:61
+#: packages/router/src/buncha_ai/templates/keys.html:79
 msgid "Revoked"
 msgstr "Revoked"
 
-#: packages/router/src/buncha_ai/templates/keys.html:73
-#: packages/router/src/buncha_ai/templates/keys.html:128
+#: packages/router/src/buncha_ai/templates/keys.html:91
+#: packages/router/src/buncha_ai/templates/keys.html:146
 msgid "Prefix"
 msgstr "Prefix"
 
-#: packages/router/src/buncha_ai/templates/keys.html:75
-#: packages/router/src/buncha_ai/templates/keys.html:130
+#: packages/router/src/buncha_ai/templates/keys.html:93
+#: packages/router/src/buncha_ai/templates/keys.html:148
 msgid "Private"
 msgstr "Private"
 
-#: packages/router/src/buncha_ai/templates/keys.html:76
-#: packages/router/src/buncha_ai/templates/keys.html:131
+#: packages/router/src/buncha_ai/templates/keys.html:94
+#: packages/router/src/buncha_ai/templates/keys.html:149
 #: packages/router/src/buncha_ai/templates/tokens.html:79
 #: packages/router/src/buncha_ai/templates/tokens.html:137
 msgid "Created"
 msgstr "Created"
 
-#: packages/router/src/buncha_ai/templates/keys.html:77
+#: packages/router/src/buncha_ai/templates/keys.html:95
 #: packages/router/src/buncha_ai/templates/tokens.html:80
 #: packages/router/src/buncha_ai/templates/tokens.html:138
 msgid "Last used"
 msgstr "Last used"
 
-#: packages/router/src/buncha_ai/templates/keys.html:88
-#: packages/router/src/buncha_ai/templates/keys.html:142
+#: packages/router/src/buncha_ai/templates/keys.html:106
+#: packages/router/src/buncha_ai/templates/keys.html:160
 msgid "own only"
 msgstr "own only"
 
-#: packages/router/src/buncha_ai/templates/keys.html:88
-#: packages/router/src/buncha_ai/templates/keys.html:142
+#: packages/router/src/buncha_ai/templates/keys.html:106
+#: packages/router/src/buncha_ai/templates/keys.html:160
 msgid "shared ok"
 msgstr "shared ok"
 
-#: packages/router/src/buncha_ai/templates/keys.html:92
+#: packages/router/src/buncha_ai/templates/keys.html:110
 #: packages/router/src/buncha_ai/templates/tokens.html:94
 #: packages/router/src/buncha_ai/templates/tokens.html:98
 #: packages/router/src/buncha_ai/templates/tokens.html:152
 msgid "never"
 msgstr "never"
 
-#: packages/router/src/buncha_ai/templates/keys.html:104
+#: packages/router/src/buncha_ai/templates/keys.html:122
 #: packages/router/src/buncha_ai/templates/settings.html:311
 #: packages/router/src/buncha_ai/templates/tokens.html:107
 #: packages/router/src/buncha_ai/templates/users.html:139
@@ -2869,30 +2873,30 @@ msgstr "never"
 msgid "active"
 msgstr "active"
 
-#: packages/router/src/buncha_ai/templates/keys.html:106
+#: packages/router/src/buncha_ai/templates/keys.html:124
 msgid "Config"
 msgstr "Config"
 
-#: packages/router/src/buncha_ai/templates/keys.html:108
+#: packages/router/src/buncha_ai/templates/keys.html:126
 #, python-format
 msgid "Revoke %(name)s?"
 msgstr "Revoke %(name)s?"
 
-#: packages/router/src/buncha_ai/templates/keys.html:110
+#: packages/router/src/buncha_ai/templates/keys.html:128
 #: packages/router/src/buncha_ai/templates/tokens.html:115
 #: packages/router/src/buncha_ai/templates/tokens.html:161
 msgid "Revoke"
 msgstr "Revoke"
 
-#: packages/router/src/buncha_ai/templates/keys.html:118
+#: packages/router/src/buncha_ai/templates/keys.html:136
 msgid "No active keys."
 msgstr "No active keys."
 
-#: packages/router/src/buncha_ai/templates/keys.html:122
+#: packages/router/src/buncha_ai/templates/keys.html:140
 msgid "Revoked keys"
 msgstr "Revoked keys"
 
-#: packages/router/src/buncha_ai/templates/keys.html:123
+#: packages/router/src/buncha_ai/templates/keys.html:141
 msgid ""
 "Revoked keys no longer authenticate requests; they are kept so request "
 "history stays attributed."
@@ -2900,11 +2904,11 @@ msgstr ""
 "Revoked keys no longer authenticate requests; they are kept so request "
 "history stays attributed."
 
-#: packages/router/src/buncha_ai/templates/keys.html:132
+#: packages/router/src/buncha_ai/templates/keys.html:150
 msgid "Revoked on"
 msgstr "Revoked on"
 
-#: packages/router/src/buncha_ai/templates/keys.html:145
+#: packages/router/src/buncha_ai/templates/keys.html:163
 msgid "revoked"
 msgstr "revoked"
 

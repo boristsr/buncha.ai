@@ -16,7 +16,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-12 04:10+1100\n"
+"POT-Creation-Date: 2026-12-12 12:21+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh_Hans\n"
@@ -36,7 +36,7 @@ msgid "online"
 msgstr "在线"
 
 #: packages/router/src/buncha_ai/admin/display.py:44
-#: packages/router/src/buncha_ai/admin/web.py:387
+#: packages/router/src/buncha_ai/admin/web.py:394
 msgid "offline"
 msgstr "离线"
 
@@ -100,50 +100,50 @@ msgstr ""
 "已被所有者禁用：在此期间不再向此处路由新请求，直到此服务器队列中正在运行或正在排队的请求自行结束 —— 禁用操作是排空队列而非直接切断 "
 "%(owner)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:364
+#: packages/router/src/buncha_ai/admin/web.py:371
 msgid "ready"
 msgstr "就绪"
 
-#: packages/router/src/buncha_ai/admin/web.py:366
+#: packages/router/src/buncha_ai/admin/web.py:373
 msgid "loading"
 msgstr "加载中"
 
-#: packages/router/src/buncha_ai/admin/web.py:368
+#: packages/router/src/buncha_ai/admin/web.py:375
 msgid "unloaded"
 msgstr "已卸载"
 
-#: packages/router/src/buncha_ai/admin/web.py:385
+#: packages/router/src/buncha_ai/admin/web.py:392
 msgid "ok"
 msgstr "正常"
 
-#: packages/router/src/buncha_ai/admin/web.py:389
+#: packages/router/src/buncha_ai/admin/web.py:396
 msgid "unknown"
 msgstr "未知"
 
-#: packages/router/src/buncha_ai/admin/web.py:1231
+#: packages/router/src/buncha_ai/admin/web.py:1245
 #, python-format
 msgid "at %(at)s"
 msgstr "时间 %(at)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:1234
+#: packages/router/src/buncha_ai/admin/web.py:1248
 #, python-format
 msgid "%(count)d request"
 msgid_plural "%(count)d requests"
 msgstr[0] "%(count)d 个请求"
 
-#: packages/router/src/buncha_ai/admin/web.py:1239
+#: packages/router/src/buncha_ai/admin/web.py:1253
 #, python-format
 msgid "%(count)d fault"
 msgid_plural "%(count)d faults"
 msgstr[0] "%(count)d 个故障"
 
-#: packages/router/src/buncha_ai/admin/web.py:1243
+#: packages/router/src/buncha_ai/admin/web.py:1257
 #, python-format
 msgid "%(count)d unsupported route"
 msgid_plural "%(count)d unsupported routes"
 msgstr[0] "%(count)d 个路由缺失"
 
-#: packages/router/src/buncha_ai/admin/web.py:1250
+#: packages/router/src/buncha_ai/admin/web.py:1264
 #, python-format
 msgid "latency %(ms)s ms"
 msgstr "延迟 %(ms)s ms"
@@ -325,8 +325,8 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:153
 #: packages/router/src/buncha_ai/templates/dashboard.html:174
-#: packages/router/src/buncha_ai/templates/keys.html:78
-#: packages/router/src/buncha_ai/templates/keys.html:133
+#: packages/router/src/buncha_ai/templates/keys.html:96
+#: packages/router/src/buncha_ai/templates/keys.html:151
 #: packages/router/src/buncha_ai/templates/models.html:162
 #: packages/router/src/buncha_ai/templates/request_detail.html:30
 #: packages/router/src/buncha_ai/templates/requests.html:86
@@ -2347,13 +2347,17 @@ msgstr ""
 msgid "New key created. Copy it now — it will not be shown again:"
 msgstr "新密钥已创建。请立即复制 —— 此后将不再显示："
 
-#: packages/router/src/buncha_ai/templates/keys.html:33
+#: packages/router/src/buncha_ai/templates/keys.html:43
+msgid "Copy key"
+msgstr "复制密钥"
+
+#: packages/router/src/buncha_ai/templates/keys.html:51
 msgid "Create a key"
 msgstr "创建密钥"
 
-#: packages/router/src/buncha_ai/templates/keys.html:36
-#: packages/router/src/buncha_ai/templates/keys.html:72
-#: packages/router/src/buncha_ai/templates/keys.html:127
+#: packages/router/src/buncha_ai/templates/keys.html:54
+#: packages/router/src/buncha_ai/templates/keys.html:90
+#: packages/router/src/buncha_ai/templates/keys.html:145
 #: packages/router/src/buncha_ai/templates/servers.html:56
 #: packages/router/src/buncha_ai/templates/servers.html:343
 #: packages/router/src/buncha_ai/templates/tokens.html:46
@@ -2364,17 +2368,17 @@ msgstr "创建密钥"
 msgid "Name"
 msgstr "名称"
 
-#: packages/router/src/buncha_ai/templates/keys.html:41
-#: packages/router/src/buncha_ai/templates/keys.html:74
-#: packages/router/src/buncha_ai/templates/keys.html:129
+#: packages/router/src/buncha_ai/templates/keys.html:59
+#: packages/router/src/buncha_ai/templates/keys.html:92
+#: packages/router/src/buncha_ai/templates/keys.html:147
 msgid "Priority"
 msgstr "优先级"
 
-#: packages/router/src/buncha_ai/templates/keys.html:48
+#: packages/router/src/buncha_ai/templates/keys.html:66
 msgid "Private — own servers only"
 msgstr "私有 —— 仅限自己的服务器"
 
-#: packages/router/src/buncha_ai/templates/keys.html:49
+#: packages/router/src/buncha_ai/templates/keys.html:67
 msgid ""
 "A private key routes only to servers its owner owns — never to a server "
 "shared with it, and never to another user's server. No key's requests ever "
@@ -2383,15 +2387,15 @@ msgstr ""
 "私有密钥仅路由至其所有者拥有的服务器 —— "
 "绝不会路由至与其共享的服务器，也绝不会路由至其他用户的服务器。无论是否为私有，任何密钥的请求都不会记录提示词或输出文本。"
 
-#: packages/router/src/buncha_ai/templates/keys.html:52
+#: packages/router/src/buncha_ai/templates/keys.html:70
 msgid "Create key"
 msgstr "创建密钥"
 
-#: packages/router/src/buncha_ai/templates/keys.html:56
+#: packages/router/src/buncha_ai/templates/keys.html:74
 msgid "Your keys"
 msgstr "你的密钥"
 
-#: packages/router/src/buncha_ai/templates/keys.html:58
+#: packages/router/src/buncha_ai/templates/keys.html:76
 #: packages/router/src/buncha_ai/templates/model_costs.html:28
 #: packages/router/src/buncha_ai/templates/models.html:32
 #: packages/router/src/buncha_ai/templates/servers.html:128
@@ -2399,7 +2403,7 @@ msgstr "你的密钥"
 msgid "Show:"
 msgstr "显示："
 
-#: packages/router/src/buncha_ai/templates/keys.html:59
+#: packages/router/src/buncha_ai/templates/keys.html:77
 #: packages/router/src/buncha_ai/templates/model_costs.html:29
 #: packages/router/src/buncha_ai/templates/model_costs.html:33
 #: packages/router/src/buncha_ai/templates/servers.html:129
@@ -2408,56 +2412,56 @@ msgstr "显示："
 msgid "All"
 msgstr "全部"
 
-#: packages/router/src/buncha_ai/templates/keys.html:60
+#: packages/router/src/buncha_ai/templates/keys.html:78
 #: packages/router/src/buncha_ai/templates/users.html:89
 msgid "Active"
 msgstr "有效"
 
-#: packages/router/src/buncha_ai/templates/keys.html:61
+#: packages/router/src/buncha_ai/templates/keys.html:79
 msgid "Revoked"
 msgstr "已撤销"
 
-#: packages/router/src/buncha_ai/templates/keys.html:73
-#: packages/router/src/buncha_ai/templates/keys.html:128
+#: packages/router/src/buncha_ai/templates/keys.html:91
+#: packages/router/src/buncha_ai/templates/keys.html:146
 msgid "Prefix"
 msgstr "前缀"
 
-#: packages/router/src/buncha_ai/templates/keys.html:75
-#: packages/router/src/buncha_ai/templates/keys.html:130
+#: packages/router/src/buncha_ai/templates/keys.html:93
+#: packages/router/src/buncha_ai/templates/keys.html:148
 msgid "Private"
 msgstr "私有"
 
-#: packages/router/src/buncha_ai/templates/keys.html:76
-#: packages/router/src/buncha_ai/templates/keys.html:131
+#: packages/router/src/buncha_ai/templates/keys.html:94
+#: packages/router/src/buncha_ai/templates/keys.html:149
 #: packages/router/src/buncha_ai/templates/tokens.html:79
 #: packages/router/src/buncha_ai/templates/tokens.html:137
 msgid "Created"
 msgstr "创建时间"
 
-#: packages/router/src/buncha_ai/templates/keys.html:77
+#: packages/router/src/buncha_ai/templates/keys.html:95
 #: packages/router/src/buncha_ai/templates/tokens.html:80
 #: packages/router/src/buncha_ai/templates/tokens.html:138
 msgid "Last used"
 msgstr "最近使用"
 
-#: packages/router/src/buncha_ai/templates/keys.html:88
-#: packages/router/src/buncha_ai/templates/keys.html:142
+#: packages/router/src/buncha_ai/templates/keys.html:106
+#: packages/router/src/buncha_ai/templates/keys.html:160
 msgid "own only"
 msgstr "仅本人"
 
-#: packages/router/src/buncha_ai/templates/keys.html:88
-#: packages/router/src/buncha_ai/templates/keys.html:142
+#: packages/router/src/buncha_ai/templates/keys.html:106
+#: packages/router/src/buncha_ai/templates/keys.html:160
 msgid "shared ok"
 msgstr "可共享"
 
-#: packages/router/src/buncha_ai/templates/keys.html:92
+#: packages/router/src/buncha_ai/templates/keys.html:110
 #: packages/router/src/buncha_ai/templates/tokens.html:94
 #: packages/router/src/buncha_ai/templates/tokens.html:98
 #: packages/router/src/buncha_ai/templates/tokens.html:152
 msgid "never"
 msgstr "从不"
 
-#: packages/router/src/buncha_ai/templates/keys.html:104
+#: packages/router/src/buncha_ai/templates/keys.html:122
 #: packages/router/src/buncha_ai/templates/settings.html:311
 #: packages/router/src/buncha_ai/templates/tokens.html:107
 #: packages/router/src/buncha_ai/templates/users.html:139
@@ -2465,40 +2469,40 @@ msgstr "从不"
 msgid "active"
 msgstr "有效"
 
-#: packages/router/src/buncha_ai/templates/keys.html:106
+#: packages/router/src/buncha_ai/templates/keys.html:124
 msgid "Config"
 msgstr "配置"
 
-#: packages/router/src/buncha_ai/templates/keys.html:108
+#: packages/router/src/buncha_ai/templates/keys.html:126
 #, python-format
 msgid "Revoke %(name)s?"
 msgstr "撤销 %(name)s？"
 
-#: packages/router/src/buncha_ai/templates/keys.html:110
+#: packages/router/src/buncha_ai/templates/keys.html:128
 #: packages/router/src/buncha_ai/templates/tokens.html:115
 #: packages/router/src/buncha_ai/templates/tokens.html:161
 msgid "Revoke"
 msgstr "撤销"
 
-#: packages/router/src/buncha_ai/templates/keys.html:118
+#: packages/router/src/buncha_ai/templates/keys.html:136
 msgid "No active keys."
 msgstr "没有有效的密钥。"
 
-#: packages/router/src/buncha_ai/templates/keys.html:122
+#: packages/router/src/buncha_ai/templates/keys.html:140
 msgid "Revoked keys"
 msgstr "已撤销的密钥"
 
-#: packages/router/src/buncha_ai/templates/keys.html:123
+#: packages/router/src/buncha_ai/templates/keys.html:141
 msgid ""
 "Revoked keys no longer authenticate requests; they are kept so request "
 "history stays attributed."
 msgstr "已撤销的密钥不再用于请求身份验证；保留它们是为了使请求历史保持归属。"
 
-#: packages/router/src/buncha_ai/templates/keys.html:132
+#: packages/router/src/buncha_ai/templates/keys.html:150
 msgid "Revoked on"
 msgstr "撤销时间"
 
-#: packages/router/src/buncha_ai/templates/keys.html:145
+#: packages/router/src/buncha_ai/templates/keys.html:163
 msgid "revoked"
 msgstr "已撤销"
 

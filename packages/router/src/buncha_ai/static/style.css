@@ -278,6 +278,14 @@ button {
 }
 button:hover { filter: brightness(1.08); }
 button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; }
+/* #740: the copy affordance on the shown-once key block. The icon is inline SVG (this app ships no
+   third-party font and loads no CDN), inherits `currentColor` from the button, and sits on the text
+   baseline beside the words — the same shape #687 gave the sharing badges. Sized in `em` so it scales
+   with the button's own text rather than being pinned to a pixel figure that drifts from it. */
+.copy-icon {
+  width: 0.9em; height: 0.9em; margin-right: 0.3em;
+  vertical-align: -0.12em; flex: none;
+}
 .inline { display: inline; margin: 0; }
 .flash { padding: 0.6rem 0.9rem; border-radius: 8px; margin-bottom: 1rem; border: 1px solid var(--border); }
 .flash-error { background: rgba(255,107,107,0.12); color: var(--error); }

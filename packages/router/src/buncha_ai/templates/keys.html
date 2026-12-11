@@ -23,7 +23,25 @@
     <div class="flash flash-success">
       {% trans %}New key created. Copy it now — it will not be shown again:{% endtrans %}
     </div>
-    <pre class="cmd">{{ new_key }}</pre>
+    {# #740: this value exists on this page once and never again, so the one thing a reader must be
+       able to do with it is get it into a client config. A select-and-Ctrl-C gesture on a 51-character
+       string in a `<pre>` is how a key loses its tail to a stray drag, and a lost key cannot be read
+       back — it is revoked and replaced. So the block gets the copy affordance the rest of the app
+       already has (#281's `copy-btn`, delegated in `static/ui.js`), pointing at the block by id rather
+       than repeating the secret in a `data-copy` attribute: the value stays in exactly one place in the
+       DOM, which matters on the one page whose whole job is not to leave a credential lying about.
+       The icon is inline SVG for the same reason #687 gave it on the server cards — this app ships no
+       third-party assets and loads no CDN, so a font glyph would put a network dependency on the page
+       that configures the machines being reached. #}
+    <pre class="cmd" id="new-key">{{ new_key }}</pre>
+    <button type="button" class="link copy-btn" data-copy-target="new-key">
+      <svg class="copy-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M5.6 1.8h7a1.6 1.6 0 0 1 1.6 1.6v7" fill="none" stroke="currentColor"
+              stroke-width="1.4" stroke-linecap="round"/>
+        <rect x="1.8" y="5.6" width="8.6" height="8.6" rx="1.6" fill="none"
+              stroke="currentColor" stroke-width="1.4"/>
+      </svg>{% trans %}Copy key{% endtrans %}
+    </button>
   {% endif %}
 
   {# #161: the create-key form is collapsed by default (#140 details pattern). The new-key

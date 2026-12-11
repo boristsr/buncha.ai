@@ -1425,6 +1425,11 @@ answers `restore_skipped` — see §6a)
   full `sk-lr-…` secret, shown once). `priority: "anonymous"` is a `422`, not a stored value:
   `anonymous` is #208's keyless queue tier, so minting it onto a key would hand that key the queue
   position its credential exists to avoid. Nothing else in the model or the UI can produce it either.
+  On the **Keys** page the value renders in a `<pre>` block with a **Copy key** button beside it
+  (#740), because a lost key cannot be read back and a select-and-copy gesture on a 51-character
+  string is how a key loses its tail. The button reuses #281's `copy-btn` delegation and points at the
+  block by id, so the secret appears in exactly one place in the DOM; where the clipboard API is
+  unavailable or refused, the block's text is selected instead rather than the button failing quietly.
 - `GET /keys` → list (with derived `last_used_at`); `?deleted=active|deleted|all`, default `all`.
 - `DELETE /keys/{id}` (204) **revokes**: it sets `revoked_at` instead of deleting the row, and drops that
   key's own entry from the process-local key cache so it stops authenticating on the acting worker at once

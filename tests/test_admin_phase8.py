@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -483,6 +484,79 @@ def test_key_last_used_derived_from_request_log():
                          follow_redirects=True)
         assert "New key created" in created.text
         assert '<details class="admin-create" open>' in created.text
+
+
+def test_the_generated_key_block_offers_a_copy_button():
+    """#740: the shown-once key value is one click from the clipboard, and holds one copy of itself.
+
+    The ticket asked for a copy-to-clipboard icon on the generated key. The value is the reason this
+    test exists rather than a lint: it is printed once at creation, stored only as a SHA-256 hash
+    (#247), and cannot be read back — so a select-and-copy gesture that grabs 50 of a key's 51
+    characters produces a credential that authenticates nothing and cannot be recovered from the page
+    that showed it.
+
+    Three things are pinned, in the order they can break:
+
+    * the button exists, is a `<button type="button">` (not a submit inside the create form, which
+      would mint a second key on every click), and carries the label;
+    * it copies **by id** — `data-copy-target`, not `data-copy` — so the secret is written into the
+      DOM exactly once. A `data-copy="{{ new_key }}"` would put a second, attribute-visible copy of
+      the credential on the one page whose job is not to leave credentials lying about, and the
+      browser's devtools and any HTML-paste destination read attributes;
+    * the id it names is the id the block actually carries, which is the pair that fails silently —
+      a button pointing at a missing id copies `null` and does nothing, with no error anywhere.
+
+    The script side is #281's existing delegation (`static/ui.js`, `.copy-btn`), asserted there in
+    `test_the_copy_button_has_one_implementation_for_two_shapes`; this is the markup half.
+    """
+    _ensure_admin()
+    name = f"p740-copy-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        created = c.post("/keys", data={"csrf_token": _csrf(c), "name": name}, follow_redirects=True)
+        assert created.status_code == 200
+        assert "New key created" in created.text
+
+        # The block and the button, both present.
+        assert '<pre class="cmd" id="new-key">' in created.text
+        assert 'class="link copy-btn"' in created.text
+        assert "Copy key" in created.text
+
+        # It is a button outside any form, so clicking it cannot submit the create form.
+        btn = re.search(r'<button[^>]*class="link copy-btn"[^>]*>', created.text)
+        assert btn is not None, "the copy button is gone"
+        assert 'type="button"' in btn.group(0), (
+            "a copy button without type=button defaults to submit, so a click would mint another key"
+        )
+        block_end = created.text.index("</pre>")
+        assert btn.start() > block_end, (
+            "the copy button must sit after the key block, not inside the create form above it"
+        )
+
+        # The copy is by id, and the id resolves — the pair that fails silently when out of step.
+        target = re.search(r'data-copy-target="([^"]+)"', btn.group(0))
+        assert target is not None, "the button does not name a block to copy"
+        assert f'id="{target.group(1)}"' in created.text, (
+            f"the button copies #{target.group(1)}, which no element carries"
+        )
+        assert "data-copy=" not in btn.group(0), (
+            "the secret must not be duplicated into an attribute; copy the block by id instead"
+        )
+
+        # The icon is inline SVG: no third-party asset, no CDN, and it inherits the button's colour.
+        assert "<svg" in created.text[btn.start():btn.start() + 600], (
+            "the copy affordance has no icon"
+        )
+        assert "http" not in created.text[btn.start():btn.start() + 600].split("<svg")[1].split(">")[0], (
+            "the icon must not reach out to a network asset"
+        )
+
+        # And the key itself is still printed — the button is an addition, not a replacement.
+        assert "sk-lr-" in created.text
+        # Reloaded without a create, the value is gone and so is the button: nothing leaked into a
+        # page that can be re-read.
+        again = c.get("/keys")
+        assert "new-key" not in again.text or "sk-lr-" not in again.text
 
 
 def test_new_servers_default_to_one_concurrent():
