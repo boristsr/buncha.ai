@@ -30,6 +30,7 @@ from ..models import (
     ClientKey,
     RequestLog,
     Server,
+    ServerModel,
     ServerUser,
     ShareScope,
     User,
@@ -541,6 +542,56 @@ async def summary(
         select(func.coalesce(func.sum(RequestLog.prompt_tokens), 0)).where(
             *conds, RequestLog.cached_tokens.is_not(None))
     ) or 0
+    # #681: costs from stored prices and token counts, summed **in SQL** rather than row by row.
+    #
+    # A window is not small. This instance's 2026-11-04 ledger carried 140,742 rows in one hour (#338),
+    # and the first version of this fetched all of them as tuples and looped in Python: two seconds of
+    # CPU and 140k tuples held to answer four numbers that are one aggregate. The prices arrive by
+    # outer join on (server_id, model_resolved), and the join does the scoping the loop used to do by
+    # hand — a refusal has no server, an unpriced model has no row to price against, and `coalesce`
+    # turns either into 0 for every one of the three prices.
+    #
+    # Cost = (cached x price_cached + max(0, prompt - cached) x price_in + completion x price_out) / 1M,
+    # with the prompt billed at the cached price when the engine reported no separate cached price.
+    # `max(a, b)` is the two-argument scalar form, which is the clamp #66's cache-blind rows need:
+    # a row claiming 999 cached tokens against a 100-token prompt bills 0 uncached, not -899.
+    # The two prices the three figures are built from, each stated once. `cost_cached_term` is the
+    # cached half of the prompt at whichever cached price applies; `cost_out_term` is the completion
+    # half. Both are per-token, so both carry the per-million divisor — dividing once over the sum
+    # would also work, but stating it per term is what keeps a future reader from adding a third term
+    # in raw tokens and forgetting the divisor, which is exactly the error the first version of this
+    # made (it measured 11400.0 dollars where the answer was 0.0114).
+    cost_cached_term = (
+        func.coalesce(RequestLog.cached_tokens, literal(0))
+        * func.coalesce(ServerModel.cost_cached_in_per_mtok, ServerModel.cost_in_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    cost_uncached_term = (
+        func.max(literal(0), func.coalesce(RequestLog.prompt_tokens, literal(0))
+                 - func.coalesce(RequestLog.cached_tokens, literal(0)))
+        * func.coalesce(ServerModel.cost_in_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    cost_out_term = (
+        func.coalesce(RequestLog.completion_tokens, literal(0))
+        * func.coalesce(ServerModel.cost_out_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    cost_row = (await db.exec(
+        select(
+            func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term), literal(0)),
+            func.coalesce(func.sum(cost_cached_term), literal(0)),
+            func.coalesce(func.sum(cost_out_term), literal(0)),
+        ).select_from(RequestLog)
+        .outerjoin(ServerModel, (RequestLog.server_id == ServerModel.server_id)
+                   & (RequestLog.model_resolved == ServerModel.model_id))
+        .where(*conds)
+    )).one()
+    cost_total, cost_cached_input, cost_output = (float(v or 0.0) for v in cost_row)
+    # Input is the whole prompt, cached or not, so it is the total minus the output half. Deriving it
+    # rather than summing a third expression keeps the three figures mutually consistent by
+    # construction: cost_total = cost_input + cost_output can no longer drift apart.
+    cost_input = cost_total - cost_output
     return {
         "total": int(total),
         # #234: `errors` are faults, `unsupported` are the engine's "no such route" answers.
@@ -564,6 +615,12 @@ async def summary(
         # #786: the prompt tokens behind that cached slice. `cached_tokens / cache_reporting_prompt_tokens`
         # is the share the reporting engines achieved; `cached_tokens / prompt_tokens` is the fleet blend.
         "cache_reporting_prompt_tokens": int(cached_prompt_tok),
+        # #681: costs from stored prices and token counts. USD, not scaled — a window of a few
+        # thousand tokens reads as a few cents, which is what the maintainer asked to see.
+        "cost_total": round(cost_total, 6),
+        "cost_input": round(cost_input, 6),
+        "cost_cached_input": round(cost_cached_input, 6),
+        "cost_output": round(cost_output, 6),
     }
 
 

@@ -97,6 +97,10 @@
     <div class="stat"><span class="stat-value">{{ stats.completion_tokens | nsep }}</span><span class="stat-label">{% trans %}Completion tokens{% endtrans %}</span></div>
     <div class="stat"><span class="stat-value">{{ stats.cached_tokens | nsep }}</span><span class="stat-label">{% trans %}Cached input{% endtrans %}</span></div>
     <div class="stat"><span class="stat-value">{{ stats.uncached_tokens | nsep }}</span><span class="stat-label">{% trans %}Uncached input{% endtrans %}</span></div>
+    {# #681: costs from stored prices and token counts. `money`, not `nsep`: the figure is a sum of
+       dollars, and `nsep` only groups thousands, so $0.0114 printed as `0.0114` with no currency and
+       no decimal depth. `money` carries its own `$`, so the template does not add one. #}
+    <div class="stat" title="{% trans trimmed %}The cost of this window's traffic, computed from the stored per-model prices and the token counts the engines reported. A model with no price contributes nothing, and a refusal (no server) contributes nothing. Cached input is billed at the cached price when one is stored, otherwise at the base input price.{% endtrans %}"><span class="stat-value">{{ stats.cost_total | money }}</span><span class="stat-label">{% trans %}Cost (USD){% endtrans %}</span></div>
   </section>
 
   <h2>{% trans %}Requests over time{% endtrans %}</h2>
