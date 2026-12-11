@@ -2626,6 +2626,22 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
 
 
 # --------------------------------------------------------------------------- SPEC-H4
+def _residency_consulted(row: Row) -> bool:
+    """Whether the ledger says the residency gate spoke about this row's machine at all.
+
+    #541's reading, hoisted out of SPEC-H4's check because #749 gave SPEC-F1 the same question: a run
+    kept past its slice is only a broken rule where a slice was being enforced, and the only record of
+    that on the row is a residency answer. Any one of the four columns proves it — a wait paid, a
+    decline named (including `0`, "asked and owed nothing", which is why this tests `is not None`), or
+    either of #532's machine ids. None of them is what an off machine writes: `proxy/router.py` returns
+    before the gate when the server's `residency_enabled` is off, so a row from such a box carries
+    nothing, and neither does a row from a build older than the columns.
+    """
+    return (row.residency_wait_ms is not None or row.residency_declined_by is not None
+            or row.residency_asked_server_id is not None
+            or row.residency_reask_server_id is not None)
+
+
 def check_residency_asked(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
     """SPEC-H4: the machine that serves is the machine the residency question is asked of (#541).
 
@@ -2664,10 +2680,7 @@ def check_residency_asked(rows: list[Row], meta: dict[int, dict[str, Any]]) -> C
     res_ids = {sid for sid, m in meta.items() if m.get("residency_enabled")}
     res_names = {sid: meta[sid].get("name") for sid in res_ids}
 
-    def consulted(row: Row) -> bool:
-        return (row.residency_wait_ms is not None or row.residency_declined_by is not None
-                or row.residency_asked_server_id is not None
-                or row.residency_reask_server_id is not None)
+    consulted = _residency_consulted
 
     # The router's own housekeeping is not a request the gate could have been asked about, and it never
     # carries a conversation id; it is named in `no_identity` rather than dropped, so a read that leans
@@ -3035,6 +3048,20 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
     `_slice_boundary`), and it is a *gap* only where another conversation was refused or waiting during
     it: a long run with nobody else asking is inefficient at worst, and calling it unfair sends someone
     to fix a machine that has nothing to fix. The run-length numbers print either way.
+
+    A third condition, added by #749 because the hint at the bottom of this check has stated it since
+    #473 and the count did not obey it: the pair's machine must be able to run the rule. No boundary
+    decision and no hold row exist on a box where the fleet's `conv_residency_enabled` or that server's
+    own `residency_enabled` is off (`proxy/router.py` returns before the gate), so a contended overrun
+    there is named in `out_of_reach_pairs` and in the summary rather than counted in
+    `pairs_over_while_waited`. A fleet switch this reader cannot see is treated as **on**, so an unknown
+    never suppresses the one finding this check exists to produce.
+
+    The switch is read as it stands today, which is not necessarily as it stood when the rows were
+    written, so a counted gap on a pair whose rows carry no residency answer at all
+    (`_residency_consulted`) is named in `unproven_pairs` too: the finding stands — a build older than
+    #532's columns would otherwise hide a real one — but its attribution to this rule rests on the
+    checkbox, not on the ledger.
     """
     slice_s, floor_replies, slice_source, reply_source = _slice_knobs(
         knobs, slice_s=slice_s, floor_replies=floor_replies)
@@ -3054,6 +3081,30 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
     per_pair: list[dict[str, Any]] = []
     gaps = 0
     fired_totals: dict[str, int] = {}
+    # #749: a run that went past its boundary breaks the rule only where the rule was in force. The
+    # boundary is written where the fleet's `conv_residency_enabled` **and** that server's own
+    # `residency_enabled` are both on; with either off the router records no boundary decision and no
+    # hold, so such a run is a shape in the ledger rather than a rule the router broke. A fleet switch
+    # this reader could not see counts as on — the ruling #528 made for SPEC-F4's switch applies here
+    # too, because reading an unanswered question as "off" silently suppresses the one finding this
+    # check exists to produce.
+    fleet_residency = knobs.get("conv_residency_enabled")
+    off_machines = sorted({str((meta.get(sid) or {}).get("name") or sid)
+                           for (sid, _model) in pairs
+                           if not (meta.get(sid) or {}).get("residency_enabled")})
+
+    def _in_force(sid: int) -> bool:
+        if fleet_residency is False:
+            return False
+        return bool((meta.get(sid) or {}).get("residency_enabled"))
+
+    # Contended overruns on machines the rule cannot reach: named, counted, never mixed into `gaps`.
+    out_of_reach: list[dict[str, Any]] = []
+    # Counted gaps the ledger cannot corroborate: the switch says the rule runs there today, and no row
+    # in this window carries a residency answer for that machine, so the switch may have been thrown
+    # after the rows were written. Still a gap — a build older than #532's columns would otherwise hide
+    # a real finding — but attributed to the checkbox rather than to the rows.
+    unproven: list[dict[str, Any]] = []
     # #473 item 3: the monopoly read. A run-length distribution and a share are the only instruments a
     # machine with residency **off** has at all — such a box writes no hold, so SPEC-H1 and the slice
     # reads see nothing, and a conversation keeping it for 98 replies in a row (`box-anon`, 1 slot,
@@ -3066,8 +3117,23 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
         slices = _slice_read(runs, demand.get(model, []), sid,
                              slice_s=slice_s, floor_replies=floor_replies)
         held = _sat_out(turns)
-        if slices["runs_over_contended"]:
+        in_force = _in_force(sid)
+        consulted_rows = sum(1 for r in turns if _residency_consulted(r))
+        if slices["runs_over_contended"] and in_force:
             gaps += 1
+            if not consulted_rows:
+                unproven.append({
+                    "pair": f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
+                    "runs_over_contended": slices["runs_over_contended"],
+                    "worst_overrun_replies": slices["worst_overrun_replies"],
+                })
+        elif slices["runs_over_contended"]:
+            out_of_reach.append({
+                "pair": f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
+                "runs_over_contended": slices["runs_over_contended"],
+                "worst_overrun_replies": slices["worst_overrun_replies"],
+                "worst_over_span_s": round((slices["worst_over"] or {}).get("span_s", 0.0), 1),
+            })
         for reason, count in slices["bound_fired"].items():
             fired_totals[reason] = fired_totals.get(reason, 0) + count
         engine = sum(r["engine_ms"] for r in runs)
@@ -3088,6 +3154,12 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
                              mono["longest_run_turns"], mono["engine_share"])
         per_pair.append({
             "pair": f"{(meta.get(sid) or {}).get('name') or sid} x {model}",
+            # #749: whether this pair's machine can run the rule at all, and how many of its rows the
+            # residency gate actually answered — so a reader of `worst_pairs` knows whether a contended
+            # overrun on it is a finding, a shape on an ungoverned box, or a claim resting on today's
+            # checkbox rather than on the rows.
+            "rule_in_force": in_force,
+            "residency_consulted_rows": consulted_rows,
             "turns": len(turns),
             "conversations": len({str(r.conversation_id) for r in turns}),
             "longest_run_turns": longest["turns"],
@@ -3138,6 +3210,25 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
         f"{total_over} overrun run(s) with nobody else asking; longest sliceable run "
         f"{worst['longest_run_turns']} replies / {worst['longest_run_span_s']} s on {worst['pair']}, "
         f"and a held caller watched up to {loneliest['held_worst_sat_out_turns']} other turns")
+    # #749: a contended overrun the rule had no power to prevent is named rather than counted, so an
+    # `info` verdict never reads as "nothing was kept while others waited" on a machine that had no
+    # boundary to exceed.
+    if out_of_reach:
+        parts = []
+        for p in out_of_reach:
+            replies = p["worst_overrun_replies"]
+            parts.append(f"{p['pair']} ({p['runs_over_contended']} run(s), {replies} "
+                         f"{'reply' if replies == 1 else 'replies'} past) at {p['worst_over_span_s']} s")
+        summary += (f"; {len(out_of_reach)} pair(s) did keep the machine while another caller waited, "
+                    f"on a box where the rule is not in force — {'; '.join(parts)} — reported, not "
+                    "counted as a gap: no boundary is written where residency is off (#749).")
+    # #749's other half: a counted gap on a box whose rows never met the residency gate rests on the
+    # checkbox, and the summary has to say so rather than let the number carry an attribution it lacks.
+    if unproven:
+        summary += (f"; {len(unproven)} counted pair(s) — "
+                    f"{', '.join(p['pair'] for p in unproven)} — carry no row in this window with a "
+                    "residency answer, so the switch, not the ledger, is what says the rule was running "
+                    "there: rows written before it was switched on would read exactly the same (#749)")
     # #473 item 3: the monopoly sentence rides **both** verdicts. The instrument exists for exactly the
     # machines where the slice rule cannot speak — residency off, so no boundary and no hold row — and a
     # bare `match` would otherwise read as "nobody owns this box" when all it means is that nobody was
@@ -3154,13 +3245,27 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
             f"ruled boundary ({slice_s:.0f} s of ownership with the {floor_replies}-reply floor spent) "
             "first permitted a hand-over, how many replies the run went on past it, and refusals or "
             "waiters for that model inside the run. Since #664 the clock is the only bound a run can "
-            "end at, so what this walk reports is how far past the clock a machine let a run go",
+            "end at, so what this walk reports is how far past the clock a machine let a run go. Only "
+             "pairs whose machine can run the rule count as a gap — the fleet's "
+             "`conv_residency_enabled` and that server's own `residency_enabled` (#749) — and a "
+             "contended overrun elsewhere is named in the summary instead. A counted gap whose rows "
+             "carry no residency answer at all is named as well: then the switch, not the ledger, is "
+             "what says the rule was in force",
         verdict=verdict,
         summary=summary,
         metrics={"slice_s": slice_s,
                  "slice_floor_replies": floor_replies, "clock_source": slice_source,
                  "reply_source": reply_source, "pairs": len(pairs),
                  "pairs_over_while_waited": gaps, "runs_past_slice": total_over,
+                 # #749: the other half of a contended overrun (pairs the rule could not reach), the
+                 # counted half the rows cannot corroborate, and which boxes this window never
+                 # governed — all three published rather than folded into the verdict.
+                 "pairs_over_while_waited_out_of_reach": len(out_of_reach),
+                 "out_of_reach_pairs": out_of_reach,
+                 "pairs_over_while_waited_unproven": len(unproven),
+                 "unproven_pairs": unproven,
+                 "fleet_residency_enabled": fleet_residency,
+                 "residency_off_machines_in_window": off_machines,
                  "bound_fired": fired_totals, "runs_over_clock_under_floor": under_floor,
                  # #473 item 3: the monopoly read, fleet-wide. The histogram is every run on every
                  # pair bucketed by length, so a fleet that rotates and one with a monopolist tail
@@ -3195,7 +3300,20 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
                f"the bound is measured against {slice_source} and {reply_source}. "
                "The bound acts only where `conv_residency_enabled` **and** a server's own "
                "`residency_enabled` are on, so runs past it on a machine with neither switched on are "
-               "reported rather than counted as a rule the router broke"],
+               "reported rather than counted as a rule the router broke — since #749 the count follows "
+                "that sentence: `pairs_over_while_waited` is pairs where the rule was in force, "
+                "`out_of_reach_pairs` names the rest, and `residency_off_machines_in_window` says which "
+                "boxes this window never governed. A fleet switch this reader could not see counts as "
+                "on, so an unknown cannot suppress a gap (#528's ruling for SPEC-F4's switch). "
+                "`unproven_pairs` names a counted gap whose rows carry no residency answer at all: the "
+                "switch is read as it stands today, so for those pairs the checkbox, not the ledger, is "
+                "what calls this a rule the router broke"]
+               + ([f"a contended overrun on a machine the rule cannot reach is #473's monopoly "
+                   f"evidence, not SPEC-F1's: {len(out_of_reach)} pair(s) in that state here"
+                   f"{', on ' + ', '.join(off_machines) if off_machines else ''}. Turn residency on "
+                   "for that box and the same rows become a gap; leave it off and "
+                   "`run_length_histogram` and `biggest_engine_share` are the reads that speak"]
+                  if out_of_reach else []),
     )
 
 

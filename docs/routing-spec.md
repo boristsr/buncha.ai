@@ -779,9 +779,38 @@ at all — on `box-anon` (residency **off**, 1 slot, 1 model, 2,129 turns, 26 co
 conversation held the machine for **98 replies in a row**, and nothing the router records said so: no
 hold is written where residency is off, and no read asked how long one conversation keeps a box. That
 run-length shape — 625 single-reply runs beside runs of 98, 83, 67, 57, 53 and 49 — is now visible from
-the ledger alone, on the same admin read the rest of the guard already uses. No red *monopolist* test is written deliberately: under rank-then-arrival, a request
-queued behind twelve others *should* wait, so a simulated monopolist could only be built by rigging the
-harness — the same division of labour as SPEC-H1–H3.
+the ledger alone, on the same admin read the rest of the guard already uses. No red *monopolist* test is
+written deliberately: under rank-then-arrival, a request queued behind twelve others *should* wait, so a
+simulated monopolist could only be built by rigging the harness — the same division of labour as
+SPEC-H1–H3.
+
+**#749 added the third condition a gap needs: the pair's machine must have been able to run the rule.**
+The check's own hint had said since #473 that runs past the bound on a machine without residency were
+"reported rather than counted", and the count ignored it. `pairs_over_while_waited` now counts only pairs
+where the fleet's `conv_residency_enabled` — a switch this reader cannot see counts as **on**, so an
+unknown can never suppress the one finding this check produces, which is #528's ruling for `SPEC-F4`'s
+switch — **and** that server's own `residency_enabled` are on; `proxy/router.py` returns before the gate
+when either is off, so on such a box there was no boundary decision to exceed and a contended overrun is
+a shape in the ledger. Those overruns go to `out_of_reach_pairs` and are named in the summary, and
+`residency_off_machines_in_window` lists the boxes the window never governed. Two more figures keep the
+attribution honest in both directions: `worst_pairs` carries `rule_in_force` and
+`residency_consulted_rows` per pair, and `unproven_pairs` names a *counted* gap whose rows carry no
+residency answer at all — the server checkbox is read as it stands today, so for such a pair the
+checkbox, not the ledger, is what calls the run a broken rule, and the report says so instead of letting
+the number imply the rows agreed. The verdict follows the narrowed count; the monopoly read is unchanged,
+and it is precisely the read that speaks on the machines this check now declines to blame.
+
+**What that changed on the live fleet, measured (#749):** 7 d to 2026-12-11 13:27 UTC on this instance,
+94,597 rows, slices read from the router (90 s / 5 replies) — `secure_content/probe_fairness_7d_rerun.py`.
+The verdict is still **gap**, and that is the honest answer rather than the fix failing: **1 of 33 pairs**
+is a contended overrun on a governed box (the same `box-anon` pair), **0** moved to
+`out_of_reach_pairs`, and **0** landed in `unproven_pairs`. What the read gained is the part the old one
+left to the reader: `residency_off_machines_in_window` names the **8** boxes this window never governed
+— and those are exactly the pairs the monopoly read is loudest on, a **392-reply** run on `box-anon` x
+qwen3.5-2b and one conversation holding **94.8 %** of `box-anon` x google/gemma-3-4b — so the report now
+says which machines it is *not* blaming while it blames one it can. Of the 1,180 overrun runs,
+`bound_fired` is `{"wall clock": 1180}`: one key, which is what #664's AND leaves it.
+
 **Measured** (1 h to 2026-12-11 08:37 UTC, this instance on `dev-cf06e32`, 695 rows, 7 machines with
 traffic — the first read since #664 changed the rule and shipped the checks together): **info** — 3 pairs
 carried two or more conversations, and **no run kept the machine past its slice boundary while another
@@ -806,11 +835,15 @@ qwen3.5-9b, and one conversation holding **94.8 %** of the machine time on `box-
 33 pairs let a run go past its boundary while another conversation was refused or waiting — `box-anon` x
 qwen3.8-flash-next-iq3_xxs, **51 replies past the boundary over 969.3 s**, 1 refusal for that model inside the
 run, 10 such contended runs on that pair among 1,163 overruns fleet-wide. It is not in the last 24 h (that
-window reads 0 too), so it was written by a build before the one being measured, and it carries the caveat
-this check has always had: the pair's machine has `residency_enabled` **on** today, and it did not when #473
-measured the same box at 1 slot and 98 replies in a row, and nothing on the row or in the report dates the
-switch. Reading it as "the AND rule failed on a contended pair" would therefore be a guess; reading it as
-"this pair was kept while another caller was refused" is what the check can actually say.
+window reads 0 too), so it was written by a build before the one being measured. What #749 then asked —
+whether the rule was even running on that box — the ledger answers: on **every** day this pair carried
+sliceable traffic in that window the residency gate answered for it (Dec 4: 1 row, Dec 5: 74, Dec 6: 640,
+Dec 7: 602, Dec 8: 1,829, Dec 9: **1,252 of 1,252**; `secure_content/probe_fairness_7d_rerun.py`), the
+answered share rising to 100 % as the builds that write #532's columns rolled out, and the pair wrote no
+rows at all on Dec 10 or Dec 11. So the gap is attributable — that box was governed while it served that
+model, which is the fact the guard could not print before #749 and now prints as `rule_in_force` and
+`residency_consulted_rows`. It is still not evidence about #664's AND, for the reason above: the run
+predates the rule.
 **Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 8 machines with traffic;
 `secure_content/guard_480_slice_24h_post480.json`). This read predates #664 and is kept whole: the run
 lengths and the floor's 291 runs stand, and it is the measurement the reply cap was invented for, which #664
