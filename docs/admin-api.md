@@ -2496,8 +2496,17 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (a request whose whole prompt was cached has no prefill to measure — its first byte is a cache
   lookup). `prefill_measured` counts those requests and `prefill_cached_reported` how many of them
   carried a cached count at all; `0` there means the engine reports none, so the rate fell back to
-  the whole prompt and is not comparable with a machine that does report them. The denominator has a
-  split of its own (#436): a non-streamed attempt has no first token the router could time, and its
+  the whole prompt and is not comparable with a machine that does report them. The server cards and
+  the per-server stats tables badge that case as **`cache blind`** (#706) — amber, warning not
+  refusing — when `prefill_measured > 0` and `prefill_cached_reported == 0` over the window, and
+  the roll-up row carries the same verdict as `engine_cache_blind`. Measured, not a per-engine
+  flag: the **LM Studio / llama.cpp** family answers Chat Completions with no cache field at all
+  (0 cached rows in 17,830 and 0 in 28,744 on two hosts, #210's table) while reporting
+  `cache_read_input_tokens` on Messages and `input_tokens_details.cached_tokens` on Responses, so a
+  host that only ever sees Chat Completions traffic reads blind on every door its clients use;
+  **oMLX** and **Strata** report a cached count on the doors tested and never carry the badge. A
+  cold server (no measured prefill) carries no badge either — an absent reading is not a blind
+  one. The denominator has a split of its own (#436): a non-streamed attempt has no first token the router could time, and its
   ledger row carries `ttft_ms` equal to `latency_ms`, so its `prefill_ms` is the **whole request** and
   its rate is the prompt over a window that contains the reply. `prefill_streamed_samples` is how many
   of `prefill_samples` were timed to a first token, and `prefill_samples - prefill_streamed_samples` is

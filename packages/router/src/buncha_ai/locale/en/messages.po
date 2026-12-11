@@ -506,6 +506,30 @@ msgid "shared"
 msgstr "shared"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Cached-ratio readings are blind on this engine: no request in the window "
+"reported how many prompt tokens the engine served from its own prefix "
+"cache, so a cached ratio read here cannot tell a warm cache from an empty "
+"one. LM Studio's Chat Completions door and the llama.cpp family behind it "
+"answer no cache field on that door; the prefill rate is measured on the "
+"whole prompt instead. Nothing is refused and the row keeps routing — this "
+"is a statement about the reading, not about the machine."
+msgstr ""
+"Cached-ratio readings are blind on this engine: no request in the window "
+"reported how many prompt tokens the engine served from its own prefix "
+"cache, so a cached ratio read here cannot tell a warm cache from an empty "
+"one. LM Studio's Chat Completions door and the llama.cpp family behind it "
+"answer no cache field on that door; the prefill rate is measured on the "
+"whole prompt instead. Nothing is refused and the row keeps routing — this "
+"is a statement about the reading, not about the machine."
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "cache blind"
+msgstr "cache blind"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid "of %(cap)s"
 msgstr "of %(cap)s"

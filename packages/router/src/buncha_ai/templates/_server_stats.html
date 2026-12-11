@@ -205,6 +205,13 @@
                 {% if s.connect_mode %}
                 <span class="muted">{{ s.connect_mode }}{% if s.node_type %} · {{ s.node_type }}{% endif %}</span>
                 {% endif %}
+                {# #706: the engine reported no cached count on any measured prefill in the window,
+                   so every cached-ratio reading here is blind — LM Studio's Chat Completions door
+                   and the llama.cpp family behind it (#437, #209/#210). Amber, like the Servers
+                   card's badge: a reading the instrument cannot see is a warning, not a refusal.
+                   #206: a boolean about the engine, not a windowed figure, so a grantee keeps it
+                   (like `status` and the engine tag); the tooltip quotes no windowed count. #}
+                {% if s.engine_cache_blind %}<span class="tag tag-warn" title="{% trans trimmed %}Cached-ratio readings are blind on this engine: no request in the window reported how many prompt tokens the engine served from its own prefix cache, so a cached ratio read here cannot tell a warm cache from an empty one. LM Studio's Chat Completions door and the llama.cpp family behind it answer no cache field on that door; the prefill rate is measured on the whole prompt instead. Nothing is refused and the row keeps routing — this is a statement about the reading, not about the machine.{% endtrans %}">{% trans %}cache blind{% endtrans %}</span>{% endif %}
               </td>
               {# #115: "unreachable" is what a degraded engine reads as; the ids are what the live
                  dashboard poll (#120) refreshes without a reload. Health status is deliberately

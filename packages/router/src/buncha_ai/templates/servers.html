@@ -111,6 +111,11 @@
      Tombstones always live in their own collapsed section below, so no chip controls them. #}
   {% set live_servers = servers | rejectattr('deleted_at') | list %}
   {% set deleted_servers = servers | selectattr('deleted_at') | list %}
+  {# #706: the roll-up rows keyed by server id, so the card loop below can read one row's
+     `engine_cache_blind` without re-deriving it. `server_rows` is the shared per-server stat set
+     (#204) the table above renders; the cards are the same servers, so the two cannot disagree. #}
+  {% set server_rows_by_id = {} %}
+  {% for row in server_rows %}{% set _ = server_rows_by_id.update({row.id: row}) %}{% endfor %}
   {% if status == 'online' %}
     {% set live_servers = live_servers | selectattr('status', 'equalto', 'online') | list %}
   {% elif status == 'offline' %}
@@ -264,6 +269,16 @@
           {% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="{% if s.engine_version %}{% trans when=s.engine_detected_at | iso_utc, ver=s.engine_version %}Engine family detected {{ when }} · version {{ ver }}{% endtrans %}{% else %}{% trans when=s.engine_detected_at | iso_utc %}Engine family detected {{ when }}{% endtrans %}{% endif %}">{% trans label=s.engine_type | engine_label %}engine: {{ label }}{% endtrans %}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
+          {# #706: the engine reported no cached count on any measured prefill in the window, so
+             every cached-ratio reading here is blind — LM Studio's Chat Completions door and the
+             llama.cpp family behind it (#437, #209/#210). Amber, like `insecure transport`: a
+             reading the instrument cannot see is a warning, not a refusal, and the row keeps
+             routing. Derived from measured rows, not from a per-engine flag: a cold server has
+             nothing measured and carries no badge, and an engine that reports a cache on any
+             measured row does not. #206: a boolean about the engine rather than a windowed
+             figure, so a grantee keeps it — the same class as the status and the engine tag
+             above; the tooltip quotes no windowed count for exactly that reason. #}
+          {% if server_rows_by_id.get(s.id) and server_rows_by_id[s.id].engine_cache_blind %}<span class="tag tag-warn" title="{% trans trimmed %}Cached-ratio readings are blind on this engine: no request in the window reported how many prompt tokens the engine served from its own prefix cache, so a cached ratio read here cannot tell a warm cache from an empty one. LM Studio's Chat Completions door and the llama.cpp family behind it answer no cache field on that door; the prefill rate is measured on the whole prompt instead. Nothing is refused and the row keeps routing — this is a statement about the reading, not about the machine.{% endtrans %}">{% trans %}cache blind{% endtrans %}</span>{% endif %}
           {# #192: a protocol tag beyond the OpenAI floor — the server shows it once a probe has
              confirmed the engine answers Anthropic Messages here (#239: a probe is the only source,
              so the tag never means "somebody ticked it").

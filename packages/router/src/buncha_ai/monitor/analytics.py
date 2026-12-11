@@ -2809,6 +2809,11 @@ PER_SERVER_STATS: tuple[str, ...] = (
     "speed_decode_samples", "speed_output_samples",
     # live EWMA, kept distinct
     "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps",
+    # #706: the engine reported no cached count on any measured prefill in the window, so cached-ratio
+    # readings are blind on this box. A boolean, not a windowed figure, so #206 keeps it for a grantee
+    # (it describes the engine, like `status` and the engine tag) — see `server_rollup` for the ruling.
+    # Per-window, not per-engine: the speed report is scoped to the viewer's own traffic.
+    "engine_cache_blind",
 )
 
 
@@ -2888,6 +2893,29 @@ async def server_rollup(
             # slow".
             "speed_decode_samples": sp.get("decode_samples", 0),
             "speed_output_samples": sp.get("output_samples", 0),
+            # #706: the engine reported no cached count on any measured prefill in the window, so
+            # every cached-ratio reading here is blind — LM Studio's Chat Completions door and the
+            # llama.cpp family behind it (#437, #209/#210). Derived from the rows with thrash's
+            # `unmeasured` discipline: `prefill_measured > 0` with `prefill_cached_reported == 0`
+            # says the instrument saw prefill to measure and the engine never confessed a cache,
+            # while a cold server (nothing measured) stays False — an absent reading is not a blind
+            # one. The speed report is scoped to the viewer's own traffic, so the verdict is
+            # per-window: a grantee with no traffic of their own reads False, not blind.
+            #
+            # #206 visibility: this is *not* in `WINDOWED_SERVER_FIELDS`, so the key survives the
+            # masking that nulls the owner-only set — like `status` and the engine-type tag, it is
+            # meant to describe the engine rather than the traffic. Note what that does and does not
+            # buy: the derivation reads `sp`, the *viewer's* speed report, and `speed_report` above is
+            # scoped to `user_id=scope`, so for a grantee `sp` is empty and this evaluates False. The
+            # badge is therefore owner-or-admin-only in practice, and a grantee sees the key as False
+            # rather than seeing the engine's real verdict. That is the honest reading of a figure
+            # this function cannot compute for them; widening it would mean deriving cache-blindness
+            # from something not scoped to the viewer, which no current read offers. The counts behind
+            # it are the owner's and are masked with the rest of the windowed set; the badge's tooltip
+            # quotes no windowed figure for exactly that reason.
+            "engine_cache_blind": bool(
+                sp.get("prefill_measured", 0) and not sp.get("prefill_cached_reported", 0)
+            ),
         }
         if not s["owned"]:
             # Zeroes would read as "this engine served nothing", which is a claim about someone
