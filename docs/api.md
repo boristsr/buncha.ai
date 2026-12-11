@@ -636,7 +636,9 @@ the client is merely late while the machine is full. The router now asks that at
 records the answer on the row — `flip_verdict` with `displaced` (outranked there, another server this
 key may use could start it now, and its flip window is clear), `cooldown` (the same situation inside
 the per-(key, model) flip window `pin_flip_cooldown_s`), `load` (moved off the pin for capacity with
-nobody outranking it), `no_alt` (outranked with no peer able to start), and `chain` (a
+nobody outranking it), `no_alt` (the pinned machine could not start it and no peer could either — a
+fact about capacity, not priority: the verdict comes before the outranking is read, so a caller with
+nobody ahead of it and a caller behind three `high` requests both land here, #672), and `chain` (a
 `previous_response_id` turn, where the reply's state lives on that engine and a flip is not an option
 — #355 asks whether that constraint should stay absolute) — beside `flip_pinned_server_id`, the
 machine the pin pointed at, and `flip_cost_ms`, what rebuilding this client's prompt there would cost
@@ -647,7 +649,10 @@ rather than claiming nothing was displaced (#66). The wait a flip would remove i
 `queue_wait_ms`, so the two halves of the trade sit on one row; `GET /admin/api/v1/analytics/flips`
 prices them together per (key, model, pinned server) and reports how often the window refused to move
 the same client twice, which is the evidence for choosing the window — and for ever spending a
-client's cache deliberately.
+client's cache deliberately. The shadow's own log line is written at `info` only when the verdict
+weighed something — a peer that could start the request, or waiters that outrank the caller — and
+`no_alt` with nobody outranking goes to `debug` (#672): on the live fleet that single case was 130 of
+the container's last 500 log lines, and the row carries every verdict either way.
 
 Each refusal row records the request's own transport (#215): `streamed = 1` when the refusal was
 answered on a streaming request, SSE or a realtime turn, so a refusal family that only fires on

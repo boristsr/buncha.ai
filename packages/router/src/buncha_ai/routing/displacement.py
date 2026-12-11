@@ -69,8 +69,11 @@ VERDICT_LOAD = "load"
 """The client is being moved off its pin with nobody outranking it — the cache is spent for
 capacity, not for priority. The rule does not endorse this one, so it is counted apart."""
 VERDICT_NO_ALT = "no_alt"
-"""Outranked on the pinned machine, and no other authorized candidate could start this request now:
-there is nothing to move to, so staying is the honest answer."""
+"""The pinned machine could not start this request this instant and no other authorized candidate
+could either, so staying is the honest answer. **It says nothing about priority**: `decide` returns
+this before it reads `outranking`, so a caller with nobody ahead of it and a caller waiting behind
+three high-priority requests both land here (#672). The outranking count is on the shadow's log line,
+not on the row, and the line is `debug` in exactly the case where it is 0."""
 VERDICT_CHAIN = "chain"
 """A `previous_response_id` turn: a hard constraint (§6.8), never a flip candidate. Recorded so #355
 can see how often the chain is the only thing preventing a justified flip."""

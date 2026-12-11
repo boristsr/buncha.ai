@@ -1828,7 +1828,15 @@ def _shadow_displacement(ctx: _Ctx, choices: list[Choice], engine_path: str | No
     # every other verdict leaves it to run out (#352 item 3). Nothing reads the return value — the
     # shadow has no `Retry-After` to give — so the hold is visible on the log line below instead.
     hold = displacement.note(decision.verdict, ctx.principal.key_id, ctx.requested)
-    log.info("pin_flip_shadow", key_id=ctx.principal.key_id, model=ctx.requested,
+    # #672: the line is news only when the verdict weighed something. `no_alt` with nobody outranking
+    # the caller says "the pin is busy and there is nowhere else", which is not a fact about priority
+    # and, on a fleet where each model lives on one authorized machine, is every pinned request: the
+    # live instance measured 130 of its last 500 log lines doing exactly that, 126 of them with
+    # `outranking: 0`. The ledger row is the census of every verdict either way, so the line the
+    # operator reads without the ledger now reports the case the rule turns on and lets the rest go to
+    # `debug` — the shape #618 gave the residency floor's per-poll line, for the same reason.
+    report = log.info if outranking > 0 or alt_count > 0 else log.debug
+    report("pin_flip_shadow", key_id=ctx.principal.key_id, model=ctx.requested,
              server_id=ctx.pinned_id, verdict=decision.verdict,
              # `alt_startable_count`, not `alt_startable`: that key means a *state* everywhere else —
              # `shared_backlog_shadow` logs one of `startability.START_STATES` under it, and so do the

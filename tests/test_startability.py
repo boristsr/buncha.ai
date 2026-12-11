@@ -828,7 +828,12 @@ def test_startability_is_a_leaf():
 # --------------------------------------------------------------------------- the word keeps its meaning
 _SRC = ROUTING_DIR.parent
 
-_LOG_CALL = re.compile(r'log\.info\(\s*"(?P<event>pin_flip_shadow|shared_backlog_shadow)"'
+# The callee is matched rather than assumed: since #672 the flip line's level is chosen at the call
+# (`log.info` when the verdict weighed something, `log.debug` for the case the fleet produces on every
+# pinned request), so the call sits behind a local name. What this guard protects is the key names on
+# the line, which no level choice can fix, so it must not be coupled to the level.
+_LOG_CALL = re.compile(r'(?P<callee>log\.(?:info|debug|warning)|report)\(\s*'
+                       r'"(?P<event>pin_flip_shadow|shared_backlog_shadow)"'
                        r'(?P<args>.*?)\)\n', re.S)
 _ALT_STARTABLE_COLUMN = re.compile(r"^\s*(\w*alt_startable):\s*([^=]+)=\s*None", re.M)
 
@@ -844,7 +849,7 @@ def _shadow_log_args(path: pathlib.Path, event: str) -> str:
             continue
         args = match.group("args")
         return "\n".join(line for line in args.splitlines() if not line.strip().startswith("#"))
-    raise AssertionError(f'{path.name} no longer calls log.info("{event}", …)')
+    raise AssertionError(f'{path.name} no longer writes the "{event}" line the guard reads')
 
 
 def test_alt_startable_names_a_state_and_never_a_count():

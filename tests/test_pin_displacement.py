@@ -295,6 +295,11 @@ def test_the_verdict_names_the_reason_the_pin_is_being_dropped():
     with _clock():
         # Outranked with nowhere to go: staying is the honest answer, so it is not a flip.
         assert _decide(alt_count=0, outranking=2).verdict == displacement.VERDICT_NO_ALT
+        # #672: and the same verdict with nobody outranking it. `decide` returns `no_alt` on
+        # `alt_count <= 0` before it looks at `outranking`, so this verdict is a statement about
+        # capacity and never about priority — which is why its wording, and the operator's reading of
+        # a fleet where it is 99.5 % of verdicts, had to be corrected rather than re-derived.
+        assert _decide(alt_count=0, outranking=0).verdict == displacement.VERDICT_NO_ALT
         # A peer could start it, but nobody ahead of it beats this request's rank: the cache is
         # spent for capacity, not for priority, which the maintainer's rule does not endorse.
         assert _decide(alt_count=1, outranking=0).verdict == displacement.VERDICT_LOAD
