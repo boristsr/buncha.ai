@@ -539,6 +539,25 @@ left open — whether a pair-level count of hands should cap a run at all — is
 What no window answers is the second: what "the rule that ended the wait" means once two bounds are within
 milliseconds of each other, which since #664 can only be the clock against the floor, and is what
 `residency_wait_bound` is read for.
+**Read again over 5 h that sit wholly on that build** (#669's re-read: 07:43–12:43 UTC 2026-12-11 on
+`dev-cf06e32`, deployed 07:16:34Z, 6,163 rows, 8 machines with traffic —
+`secure_content/guard-5h-cf06e32.json`. `--window` counts back from now, so a clean window cannot be older
+than the deploy, and five hours was as wide as it got): **info** — **604 holds, median 59.8 s, 0 at the
+300 s cap**, 40,643 s of caller time, every ending a name this build writes (`grace-elapsed` 9,
+`window-elapsed` 28, `award-elsewhere` 327) and the bounds read from the router (`window` 350, `grace` 134,
+`turn` 117; the 3 rows labelled `hold-cap` are #438's nothing-measured label, not cap hits). The longest
+hold in it ran **284.7 s** — 95 % of the ceiling — so callers reach the edge of the starvation floor at
+this load without reaching it, and both shapes the cap-only view exists to separate are **0** for a reason
+that is now a fact about offered load rather than a short window. **What the 7 d window still reports is
+history, and it is dated**: 4 holds at the cap, 3 of them with a queue standing for the pair, and 105 rows
+naming `pair-contended`; walking the ledger in five-minute slices from 07:00Z — before the deploy — to 12:45Z
+finds **no** row naming `hold-cap-reached`, `pair-contended`, `turns-elapsed` or `cap-spent` across 6,605
+rows (`secure_content/probe_cap_rows_since_deploy.py`). All four cap waits and all 105 retired endings were
+written before this build started serving, which is also to say while #446's release still read a queue: they
+are the last evidence that rule produced, not a cost the AND rule is charging now. What #669 asked on #446's
+behalf — whether a cap-length wait is acceptable now that only the clock and the floor end a run — is
+therefore **not answered by this read**, because at this load under this rule there is no cap-length wait to
+weigh; the same window on a day this fleet is busier is what would answer it, and the ticket stays open for it.
 
 ### SPEC-H2 — the reason a hold was declined must describe the arrival
 
@@ -775,6 +794,23 @@ while still under the floor, held open by the AND exactly as ruled. Both bounds 
 and **5 replies**, not 60 and 3. SPEC-F3 on the same rows: **3 of 3 pairs** can reach 90 s of ownership
 before 5 replies, so the clock is the bound that binds here (`enforceable_share` 1.0), and the floor costs
 more than the clock on 0 pairs.
+**Read again over the same build's first 5 h** (07:43–12:43 UTC 2026-12-11, `dev-cf06e32`, 6,163 rows — why
+that window is the clean one is on SPEC-H1's entry and on #669): **info** — 18 pairs carried two or more
+conversations, and **no run kept the machine past its boundary while another conversation was refused or
+waiting**. **34 overrun runs had nobody else asking**, and the wall clock was the bound on every one of them;
+**132 runs** ran past 90 s still under the 5-reply floor, held open by the AND exactly as ruled. Longest
+sliceable run **2 replies / 1,884.2 s** on `box-anon` x qwen3.5-4b — a pair whose replies run in
+minutes, which is the shape the floor exists for — longest single run 88 replies on `box-anon` x
+qwen3.5-9b, and one conversation holding **94.8 %** of the machine time on `box-anon` x google/gemma-3-4b.
+**The 7 d window on the same instance reads `gap`, and what it adds is a queue rather than a new rule**: 1 of
+33 pairs let a run go past its boundary while another conversation was refused or waiting — `box-anon` x
+qwen3.8-flash-next-iq3_xxs, **51 replies past the boundary over 969.3 s**, 1 refusal for that model inside the
+run, 10 such contended runs on that pair among 1,163 overruns fleet-wide. It is not in the last 24 h (that
+window reads 0 too), so it was written by a build before the one being measured, and it carries the caveat
+this check has always had: the pair's machine has `residency_enabled` **on** today, and it did not when #473
+measured the same box at 1 slot and 98 replies in a row, and nothing on the row or in the report dates the
+switch. Reading it as "the AND rule failed on a contended pair" would therefore be a guess; reading it as
+"this pair was kept while another caller was refused" is what the check can actually say.
 **Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 8 machines with traffic;
 `secure_content/guard_480_slice_24h_post480.json`). This read predates #664 and is kept whole: the run
 lengths and the floor's 291 runs stand, and it is the measurement the reply cap was invented for, which #664
@@ -1441,6 +1477,41 @@ no tier cohort of 10 queued attempts, so the proxy has no cohorts to compare and
 partly-inverted medians cannot be reproduced from a window this quiet. `SPEC-H3` stays `gap` for the same
 reason on a build that has #664's yield rule in it — the acting gate is still milliseconds against
 milliseconds, so #610's ruling is what would move it, not another read.
+
+**First read taken wholly on the deployed build** (#669: 5 h, 07:43–12:43 UTC 2026-12-11, the same instance
+on `dev-cf06e32` — Coolify's service updated at 07:16:34Z, so every row in the window post-dates the deploy —
+6,163 rows, 8 machines with traffic; admin API only, no inference load;
+`secure_content/guard-5h-cf06e32.json`). Where the table above had to be taken 84 minutes after a deploy,
+this is the window #669 was opened for: every row was written under the AND rule by the build that measures
+it, so no figure here spans a rule change:
+
+| Check | Verdict | Measured |
+|---|---|---|
+| SPEC-Q1 | match | 3,050 evaluated awards, all of a shape #497 can produce (3,050 `same`, 0 order disagreement) |
+| SPEC-Q2 | info | 207 of 6,163 rows passed a warm machine over: 206 `wait-cheaper`, 1 `start-cheaper`, 0 unpriceable; 199 of the wait figures are the one-second floor |
+| SPEC-P1 | match | no award was decided by the owner rung (3,050 evaluated by the shadow); owners waited 7,440 ms median against strangers' 0 ms |
+| SPEC-M1 | match | the one single-model machine held ≥2 turns per model change and re-loaded nothing inside its 180 s lease |
+| SPEC-C1 | info | 604 holds, median 59.8 s; 564 rows credit 58,990,137 ms of re-prefill; 0 chains re-homed or died; 941 turns resumed after a minute |
+| SPEC-H1 | info | **0 of 604 holds at the 300 s cap**; endings grace 9 / window 28 / award-elsewhere 327; **0 rows naming either retired ending**; longest hold 284.7 s |
+| SPEC-H2 | info | every decline reason names the conversation it measured |
+| SPEC-H3 | gap | 40,643 s of hold wait, 0 `price` declines, `conv_residency_enforce_ratio` 0.0 read live; 27.0 tokens processed per token produced (#610, #438) |
+| SPEC-H4 | match | all 1,918 rows served on a residency machine were consulted: 604 paid a hold, 1,314 owed nothing, 507 carry #531's second ask |
+| SPEC-F1 | info | 0 runs past the boundary while another conversation waited; 34 overruns with nobody asking; clock the only bound that fired; 132 runs held open by the floor |
+| SPEC-F3 | info | the clock can bind on 6 of 18 pairs before 5 replies; the floor costs more than the clock on 0; 12 pairs never reached 5 replies |
+| SPEC-F2 | nodata | 3,097 rows waited for a slot, 0 displacement rows, no tier cohort reached 10 queued attempts (#622's rule) |
+| SPEC-F4 | nodata | no row carries a displacement count; 3 refusals reached the depth bound (#528's switch read) |
+| SPEC-R1 | match | 343 refusals, 3 at a depth bound, 0 at the patience bound; `boristsr/claude-mem` took all 3 |
+| SPEC-Q2 (hop) | nodata | 3 refusals name a full queue, no served row carries a #314 hop |
+| SPEC-S1 | info | no boot boundary in the window — nothing restarted, or the fleet was never idle enough for that to show |
+
+Read this table beside SPEC-H1's and SPEC-F1's entries above, which carry what the two slice verdicts mean
+and why the 7 d window's `gap`s (`SPEC-F1`'s contended pair, `SPEC-H1`'s four cap waits) are all on the
+pre-deploy side: `secure_content/probe_cap_rows_since_deploy.py` walks 6,605 rows from 07:00Z forward and
+finds no row naming `hold-cap-reached`, `pair-contended`, `turns-elapsed` or `cap-spent`, so nothing in the
+clean window was written by a rule #664 retired. Two of the older `gap`s outlive the deploy for other
+reasons and are unchanged by it: `SPEC-H3` is #610's unwired price gate, and the `nodata`s are #513's
+displacement instrument on a fleet whose depth bound three refusals reached without any row recording a
+count.
 
 `docs/routing.md` §13 stays the place knob defaults are stated; this file names a knob only to say what was
 ruled about it.
