@@ -1055,8 +1055,11 @@ async def profile_locale(
 @router.post("/profile/password")
 async def profile_password(
     request: Request,
-    current_password: str = Form(...),
-    new_password: str = Form(...),
+    # #755: an empty box is `None`, which the two checks below already answer in words — "Current
+    # password is incorrect." and the minimum-length sentence. Mandatory bindings meant the framework
+    # answered a cleared box with its JSON body instead of this page's flash.
+    current_password: str | None = Form(default=None),
+    new_password: str | None = Form(default=None),
     confirm_password: str = Form(default=""),
     # A checkbox: the browser sends the field only when ticked, so presence is the tick (#288).
     # Unticked is the default, and that is the point — routine password hygiene must not stop
@@ -1071,11 +1074,13 @@ async def profile_password(
     validate_csrf(request, csrf_token)
 
     errors: list[str] = []
-    if not await verify_password_async(user.password_hash, current_password):
+    current_raw = current_password or ""
+    new_raw = new_password or ""
+    if not await verify_password_async(user.password_hash, current_raw):
         errors.append("Current password is incorrect.")
-    if len(new_password) < MIN_PASSWORD_LEN:
+    if len(new_raw) < MIN_PASSWORD_LEN:
         errors.append(f"New password must be at least {MIN_PASSWORD_LEN} characters.")
-    elif new_password != confirm_password:
+    elif new_raw != confirm_password:
         errors.append("New passwords do not match.")
     if errors:
         return render(request, "profile.html", user=user, errors=errors, status_code=422,
@@ -1086,7 +1091,7 @@ async def profile_password(
                       locale_options=i18n.locale_options(),
                       default_locale=get_settings().ui_locale)
 
-    user.password_hash = await hash_password_async(new_password)
+    user.password_hash = await hash_password_async(new_raw)
     # #276: the change is also the revocation. Every browser that signed in before this moment is
     # refused from its next request, which is why rotating a password is the recovery step for an
     # account someone else has reached. The caller's own cookie is stamped with it — signing in
@@ -2209,6 +2214,27 @@ def _form_number(
     return getattr(parsed, field), None
 
 
+def _form_word(field: str, raw: str | None) -> tuple[str, str | None]:
+    """The text a **mandatory** form field means, or the page's own sentence refusing it (#755).
+
+    FastAPI 0.165 reports an empty form value as `missing` — the same fact #745 measured for a number
+    — so a field bound as `Form(...)` never shows its handler a cleared box: the framework answers its
+    JSON 422, and a browser renders that as a page of JSON, with the card gone, the other edits on it
+    gone, and no sentence naming the box. Binding the field as `str | None` and refusing the blank
+    here moves the answer onto the page while keeping the refusal as loud as #660 required.
+
+    A value of only spaces is the same refusal. It is *not* blank to the framework, so it used to
+    reach the handler and be swallowed by a `raw.strip() or <previous value>` fallback: the card
+    flashed **"Server updated."** over an edit that had not happened, which is the quiet success #660
+    refused. One sentence covers both shapes: `<field>: Field required`, the wording
+    :func:`_form_number` already uses, so the fields that refuse a blank refuse it alike.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return "", f"{field}: Field required"
+    return text, None
+
+
 async def _owned_server(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server | None:
@@ -2631,7 +2657,12 @@ async def servers_register(
 async def servers_update(
     request: Request,
     server_id: int,
-    name: str = Form(...),
+    # #755: text, not `Form(...)`, for the three mandatory boxes on this card. FastAPI 0.165 reports an
+    # empty form value as *missing*, so a box the operator cleared was answered by the framework with a
+    # page of JSON — the card gone, the other edits on it gone, nothing naming the box — while the same
+    # card refused a bad `share_scope` *value* with a flash. #745 ruled this shape for the numeric box
+    # below; `None` is refused with `_form_word`'s sentence before anything is read or mutated.
+    name: str | None = Form(default=None),
     # #207: label, replace semantics like the other settings on this form: the field always
     # renders, so a blank submit clears the label and the card falls back to the slug.
     display_name: str = Form(default=""),
@@ -2648,8 +2679,8 @@ async def servers_update(
     # replace semantics for every field it renders. The loudness just moves from a page of JSON to the
     # page's own flash.
     max_concurrent: str | None = Form(default=None),
-    node_type: str = Form(...),
-    share_scope: str = Form(...),
+    node_type: str | None = Form(default=None),
+    share_scope: str | None = Form(default=None),
     share_user_ids: list[int] = Form(default=[]),
     # #99: model availability control. The form always submits the full state: the mode select
     # and every discovered model's checkbox, so unchecked models clear and checked ones select.
@@ -2690,13 +2721,24 @@ async def servers_update(
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
 
+    # #755: the three mandatory boxes first, so a cleared one is this page's refusal rather than the
+    # framework's JSON. The card writes replace semantics for every field it renders, so a blank Name
+    # is not "leave the slug alone" — the fallback that used to read it that way flashed
+    # **"Server updated."** over a name that had not changed (#660's quiet success).
+    name_form, name_error = _form_word("name", name)
+    node_word, node_error = _form_word("node_type", node_type)
+    scope_word, scope_error = _form_word("share_scope", share_scope)
+    for blank_error in (name_error, node_error, scope_error):
+        if blank_error is not None:
+            return await _redirect(request, "/servers", category="error", message=blank_error)
+
     # #141: the settings form posts the full sharing state; validate it before anything is
     # mutated — an admin editing someone else's server may narrow sharing, never widen it.
     try:
-        scope_form = ShareScope(share_scope)
+        scope_form = ShareScope(scope_word)
     except ValueError:
         return await _redirect(
-            request, "/servers", category="error", message=f"Unknown share scope {share_scope!r}."
+            request, "/servers", category="error", message=f"Unknown share scope {scope_word!r}."
         )
     error = await sharing_widen_check(db, server, user.id, scope_form, set(share_user_ids))
     if error is not None:
@@ -2711,10 +2753,10 @@ async def servers_update(
     # value normalized into something wider afterwards.
     full = server.owner_id == user.id or full_settings is not None
     try:
-        node_form = NodeType(node_type)
+        node_form = NodeType(node_word)
     except ValueError:
         return await _redirect(
-            request, "/servers", category="error", message=f"Unknown node type {node_type!r}."
+            request, "/servers", category="error", message=f"Unknown node type {node_word!r}."
         )
     try:
         mode_form = ModelAccessMode(model_access_mode)
@@ -2724,7 +2766,9 @@ async def servers_update(
         )
 
     url_form = (engine_url.strip() or server.engine_url) if full else server.engine_url
-    name_form = name.strip() or server.name
+    # `name_form` is already this card's value or a refusal (#755): the `or server.name` fallback that
+    # sat here was unreachable for a cleared box — the framework answered that first — and read a
+    # whitespace-only name as "unchanged", so it is gone rather than revived.
     # #745: refused here, with the three enum fields above it and before anything is mutated — the
     # value is also what the authority check below is run against, so a refusal cannot be reached past
     # by a number that would have been clamped into something permitted.
@@ -3229,7 +3273,10 @@ async def keys_page(
 @router.post("/keys")
 async def keys_create(
     request: Request,
-    name: str = Form(...),
+    # #755: `None` is a cleared box, refused with the page's flash instead of the framework's JSON
+    # (see `_form_word`). The `or "key"` fallback this field used to have is gone: an unnamed
+    # credential is the thing an operator cannot tell apart from the next one.
+    name: str | None = Form(default=None),
     priority: str = Form(default="medium"),
     privacy_mode: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -3239,6 +3286,9 @@ async def keys_create(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    name, name_error = _form_word("name", name)
+    if name_error is not None:
+        return await _redirect(request, "/keys", category="error", message=name_error)
     # #292: minting an inference credential is producing something new, so a suspended account is
     # refused. Revoking the keys it already has is not gated — that is the recourse the ticket exists
     # to preserve.
@@ -3259,7 +3309,7 @@ async def keys_create(
     raw = generate_client_key()
     record = ClientKey(
         user_id=user.id,
-        name=name.strip() or "key",
+        name=name,
         key_hash=hash_token(raw),
         key_prefix=key_prefix(raw),
         priority=key_priority,
@@ -3506,7 +3556,9 @@ async def tokens_page(
 @router.post("/tokens")
 async def tokens_create(
     request: Request,
-    name: str = Form(...),
+    # #755: a cleared box is `None` here, which `_parse_token_name` already refuses with the door's
+    # own `name: Field required`. Bound `Form(...)` it was the framework's JSON page instead.
+    name: str | None = Form(default=None),
     expires_in_days: str = Form(default=""),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -3638,8 +3690,11 @@ async def users_page(
 @router.post("/users")
 async def users_create(
     request: Request,
-    username: str = Form(...),
-    password: str = Form(...),
+    # #755: `None` is a cleared box. `validate_username_password` below already refuses an empty
+    # username and an empty password in words, so binding these as mandatory only meant the framework
+    # answered first, with its JSON body rather than this page's flash.
+    username: str | None = Form(default=None),
+    password: str | None = Form(default=None),
     email: str | None = Form(default=""),
     is_admin: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -3649,9 +3704,10 @@ async def users_create(
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
-    username = username.strip()
+    username = (username or "").strip()
+    secret = password or ""  # `None` is a cleared box, and #246's validator below refuses it
     email_raw = (email or "").strip()
-    account_errors = validate_username_password(username, password)  # the same rule as signup (#246)
+    account_errors = validate_username_password(username, secret)  # the same rule as signup (#246)
     if account_errors:
         return await _redirect(
             request, "/users", category="error", message=" ".join(account_errors.values()))
@@ -3665,7 +3721,7 @@ async def users_create(
     if email and await email_taken(db, email):
         return await _redirect(request, "/users", category="error", message="That email is already registered.")
     db.add(User(
-        username=username, email=email, password_hash=await hash_password_async(password),
+        username=username, email=email, password_hash=await hash_password_async(secret),
         is_admin=is_admin is not None,
     ))
     await db.commit()
@@ -4124,7 +4180,9 @@ async def virtual_page(
 @router.post("/virtual")
 async def virtual_create(
     request: Request,
-    name: str = Form(...),
+    # #755: a cleared box arrives as `None` and the slug check below refuses it with the same hint the
+    # empty value always deserved; bound mandatory it was the framework's JSON page first.
+    name: str | None = Form(default=None),
     strategy: str = Form(default="any"),
     entries: str = Form(default=""),
     share_scope: str = Form(default="owner"),
@@ -4141,7 +4199,7 @@ async def virtual_create(
         return resp
     import json
 
-    name = name.strip()
+    name = (name or "").strip()
     if not is_slug(name):
         return await _redirect(request, "/virtual", category="error", message=f"Profile name: {SLUG_HINT}")
     if (await db.exec(select(VirtualProfile).where(

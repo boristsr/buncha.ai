@@ -213,6 +213,19 @@ reading an empty cap as "leave it alone" would report success for an edit that d
 limits take the model's defaults, as `POST /admin/api/v1/invite-codes {}` does, and the flash quotes both
 numbers it applied.
 
+Mandatory **text** fields follow the same rule through their own helper (`admin/web.py::_form_word`), and
+that same `missing` report hides a second failure worth knowing about: a field bound `Form(...)` never
+reaches its handler when the box is cleared, so the framework answered it — and a value of only spaces,
+which *is* a value to the framework, used to be swallowed by a `strip() or <previous value>` fallback that
+flashed **"Server updated."** over an edit that had not happened. So the server card's `name`,
+`node_type` and `share_scope`, the Keys and Tokens name boxes, the Users username and password, Profile's
+two password boxes and the virtual-profile name are all refused in words, and a whitespace-only value is
+the same refusal as an empty one (#755). Three mandatory fields keep the framework's `422` because they
+have no box an operator can clear: the card's hidden `enabled` — where a blank must not be read as
+"disable this server" — the benchmark button's hidden `model`, and the params page's integer `copy_from`.
+One more, the virtual edit form's `strategy`, keeps it by #660's recorded decision, which #757 asks
+whether #745 superseded.
+
 **Every admin write is bounded, and bounded before it is read** (#258, #600). The inference surface has
 §7's `max_request_body_bytes` (64 MB by default); the admin surfaces have a fixed **2 MiB** that is not a
 setting, because nothing an operator would tune lives there. The ceiling is enforced in the ASGI stack
