@@ -31,6 +31,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -39,7 +40,12 @@ from sqlmodel import select
 
 from buncha_ai.auth.tokens import generate_admin_token, generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
-from buncha_ai.genparams import KNOWN_PARAM_FIELDS
+from buncha_ai.genparams import (
+    KNOWN_PARAM_FIELDS,
+    ParamsError,
+    build_params,
+    parse_params_json,
+)
 from buncha_ai.main import app
 from buncha_ai.models import (
     AdminApiToken,
@@ -813,3 +819,77 @@ def test_params_page_and_rest_are_owner_or_admin_scoped():
         assert cleared.status_code == 200
         assert cleared.json()["params"] == {}
         assert asyncio.run(_read_params(gamma)) == "{}"
+
+
+# --------------------------------------------------------------------------- non-finite numbers (#754)
+def test_a_non_finite_default_is_refused_at_both_param_doors():
+    """NaN and infinity are refused, because the text they would store is unreadable (#754).
+
+    Python lets a non-finite number reach this column on every path: `float("nan")` succeeds,
+    `json.loads` accepts the bare `NaN` / `Infinity` / `-Infinity` literals, and `json.dumps` writes
+    them back unquoted. What lands in the column is then text `stored_params` reads as "no
+    defaults", and that is the harm rather than a typing nit: the page answers *Params updated*,
+    the audit entry compares `{}` with `{}` and records nothing, and every default the row did hold
+    is gone — while `/apply` hands the unusable blob to every other model on the server. A range
+    guard cannot see it either: `nan < min` and `nan > max` are both `False`, and an engine extra
+    is never range-guarded at all.
+    """
+    _uid, username, password = asyncio.run(_seed_owner())
+    _sid, _sname, rows = asyncio.run(_seed_params_server(_uid))
+    alpha = rows["p150-alpha"]
+    with TestClient(app) as c:
+        _login_as(c, username, password)
+        _post_form(c, f"/model-params/{alpha}", f_temperature="0.6", f_top_p="0.9")
+        good = asyncio.run(_read_params(alpha))
+        assert json.loads(good) == {"temperature": 0.6, "top_p": 0.9}
+
+        # Every float knob, spelled the way Python accepts it.
+        for key in ("temperature", "top_p", "min_p", "repetition_penalty",
+                    "presence_penalty", "frequency_penalty"):
+            for raw in ("nan", "NaN", "inf", "-inf", "Infinity", "1e999"):
+                html = _post_form(c, f"/model-params/{alpha}", **{f"f_{key}": raw})
+                assert "finite" in html, (key, raw)
+                assert asyncio.run(_read_params(alpha)) == good, (key, raw)
+
+        # An int knob keeps its existing wording — `int("nan")` is not a number to begin with.
+        html = _post_form(c, f"/model-params/{alpha}", f_max_tokens="nan")
+        assert "Max tokens must be a number" in html
+        assert asyncio.run(_read_params(alpha)) == good
+
+        # The custom-fields textarea: Python's JSON literals are refused, nested ones included.
+        for extras in ('{"seed": NaN}', '{"x": Infinity}', '{"a": {"b": -Infinity}}'):
+            html = _post_form(c, f"/model-params/{alpha}", params_extra=extras)
+            assert "must not contain" in html, extras
+            assert asyncio.run(_read_params(alpha)) == good, extras
+
+        # The REST door sends the same literals in a JSON body, which FastAPI's own parser accepts.
+        for payload in (b'{"params": {"temperature": NaN}}', b'{"params": {"seed": Infinity}}'):
+            refused = c.patch(f"/admin/api/v1/model-params/{alpha}", content=payload,
+                              headers={"Content-Type": "application/json"})
+            assert refused.status_code == 400, refused.text
+            assert "not JSON" in refused.json()["detail"], refused.text
+            assert asyncio.run(_read_params(alpha)) == good
+
+        # A refusal leaves the row readable: what this prevents is a blob that parses as nothing.
+        assert json.loads(asyncio.run(_read_params(alpha))) == {"temperature": 0.6, "top_p": 0.9}
+
+
+def test_no_params_door_can_write_text_that_is_not_json():
+    """The serializer is a gate too, so no path can store text that reads back as no defaults.
+
+    The doors' own checks are the first line; `allow_nan=False` is the last. Asserting the last
+    line is the point — the property that matters is about what reaches the column, not about
+    which check caught the value.
+    """
+    for raw in ('{"a": NaN}', '{"a": Infinity}', '{"a": -Infinity}', '{"a": {"b": NaN}}'):
+        with pytest.raises(ParamsError, match="must not contain"):
+            parse_params_json(raw)
+    with pytest.raises(ParamsError, match="finite"):
+        build_params({"temperature": "nan"}, "")
+    with pytest.raises(ParamsError, match="must not contain"):
+        build_params({}, '{"seed": NaN}')
+
+    # The ordinary shapes still round-trip, including an extra nested object.
+    assert json.loads(parse_params_json('{"seed": 7}')) == {"seed": 7}
+    assert json.loads(build_params({"top_p": "0.5"}, '{"chat_template_kwargs": {"e": 1}}')) == {
+        "top_p": 0.5, "chat_template_kwargs": {"e": 1}}

@@ -7,6 +7,11 @@ per-field inputs (#152): a blank field stores nothing and injects nothing; a typ
 that model's default for requests that leave the field unset. Engine extras stay free-form JSON
 in the page's collapsed advanced section, so the REST blob keeps its full generality.
 
+One rule the two write doors share: what they store must be readable JSON (#754). A non-finite
+number is refused rather than written, because `json.dumps` emits `NaN` and `Infinity` unquoted —
+text `stored_params` reads back as "no defaults", so a save would report success while erasing the
+row's defaults, and *apply* would hand that blob to every model on the server.
+
 Three surfaces touch the blob and must agree on it:
 
 - the Model params page merges its form fields with :func:`build_params`; the admin REST router
@@ -20,6 +25,7 @@ Three surfaces touch the blob and must agree on it:
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +33,18 @@ from .models import ServerModel
 
 # A stored blob is small config, not payload: cap what a form or a REST update may write.
 MAX_PARAMS_JSON_CHARS = 8192
+
+# A number that cannot survive a JSON round-trip is not a value this router stores (#754).
+# Python is generous on both ends and the generosity is invisible: `float("nan")` succeeds,
+# `json.loads` accepts the bare literals `NaN` / `Infinity` / `-Infinity`, and `json.dumps`
+# writes them back unquoted — text no JSON reader accepts. `stored_params` then behaves exactly
+# as it does for any broken blob and returns "no defaults", so a save that answered *"Params
+# updated"* stores nothing, the audit entry compares `{}` with `{}` and records no change, and
+# `/apply` copies the unusable blob to every model on that server. Every range check is a
+# comparison, so a bound cannot catch it either: `nan < min` and `nan > max` are both `False`.
+# #666 ruled this for numeric settings and #667 for a config document; this is the same rule at
+# the door that edits a model's defaults.
+NON_FINITE_REASON = "NaN and infinity are not JSON, and a blob holding one stores no defaults at all"
 
 # Fields that define *what* a request asks for. Generation defaults fill gaps in *how* the
 # model generates; they must never replace the prompt content, the stream switch, the routing
@@ -39,6 +57,20 @@ RESERVED_PARAM_KEYS = frozenset(
 
 class ParamsError(ValueError):
     """The submitted params cannot be stored; the message is user-facing."""
+
+
+def _finite_error(label: str) -> ParamsError:
+    return ParamsError(f"{label} must be a finite number ({NON_FINITE_REASON}).")
+
+
+def _reject_constant(name: str) -> Any:
+    """`json.loads`' `parse_constant` hook: refuse the literals where they are written (#754).
+
+    Raising here rather than post-walking the parsed object is what covers a nested value
+    (`{"chat_template_kwargs": {"x": NaN}}`) as cheaply as a top-level one, and it names the
+    literal the caller actually typed.
+    """
+    raise ParamsError(f"Params must not contain {name} ({NON_FINITE_REASON}).")
 
 
 @dataclass(frozen=True)
@@ -106,6 +138,10 @@ def check_known_value(key: str, value: Any) -> Any:
         return value.strip()
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ParamsError(f"{field.label} must be a number.")
+    # Before the range test, because a range test cannot see it: `nan < min` and `nan > max` are
+    # both False, so a bounded field would accept NaN as comfortably as it accepts 0 (#754).
+    if isinstance(value, float) and not math.isfinite(value):
+        raise _finite_error(field.label)
     if field.kind == "int":
         if isinstance(value, float) and not value.is_integer():
             raise ParamsError(f"{field.label} must be a whole number.")
@@ -143,7 +179,7 @@ def _parse_obj(raw: str) -> dict:
             f"{MAX_PARAMS_JSON_CHARS})."
         )
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(raw, parse_constant=_reject_constant)
     except json.JSONDecodeError as exc:
         raise ParamsError(f"Params must be a valid JSON object: {exc.msg}.") from exc
     if not isinstance(parsed, dict):
@@ -158,14 +194,29 @@ def _parse_obj(raw: str) -> dict:
     return parsed
 
 
+def _serialize(merged: dict[str, Any]) -> str:
+    """The last gate before a blob is stored (#754): `allow_nan=False`.
+
+    The doors above already refuse a non-finite number, so this should never fire. It stays
+    because the alternative failure is silent rather than loud: an unwritable number would be
+    written as unquoted `NaN`, read back by `stored_params` as "no defaults", and reported to the
+    operator as a save that worked. A refusal here costs one message; the alternative costs a
+    model's defaults and the audit row that would have named their loss.
+    """
+    try:
+        return json.dumps(merged, allow_nan=False)
+    except ValueError as exc:
+        raise ParamsError(f"Params must contain only finite numbers ({NON_FINITE_REASON}).") from exc
+
+
 def parse_params_json(raw: str) -> str:
     """Validate a submitted blob and return the canonical JSON text to store.
 
     Empty input clears the defaults (``"{}"``). Anything else must be a JSON object of at
     most ``MAX_PARAMS_JSON_CHARS`` characters, may not name a reserved request field, and a
-    known sampling knob must carry a typed, in-range value (#152).
+    known sampling knob must carry a typed, in-range and finite value (#152, #754).
     """
-    return json.dumps(_parse_obj(raw))
+    return _serialize(_parse_obj(raw))
 
 
 def build_params(known_raw: dict[str, str], extras_json: str) -> str:
@@ -187,7 +238,7 @@ def build_params(known_raw: dict[str, str], extras_json: str) -> str:
                 "custom fields — edit it in one place."
             )
         merged[key] = value
-    text = json.dumps(merged)
+    text = _serialize(merged)
     if len(text) > MAX_PARAMS_JSON_CHARS:
         raise ParamsError(
             f"Params are too large ({len(text)} characters; the limit is "

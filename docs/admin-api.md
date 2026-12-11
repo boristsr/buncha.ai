@@ -1512,7 +1512,10 @@ answers `restore_skipped` — see §6a)
   plus the form's `hint`. Build the same structured form from the API if you want.
 - `PATCH /model-params/{row_id}` `{params: {...}}` sets it (validated: a JSON object, ≤ 8 KiB, no
   request-defining keys such as `model`/`messages`/`stream`; known knobs must carry a typed,
-  in-range value — the guards are typo-sized, not engine-strict); `{params: null}` clears it.
+  in-range value — the guards are typo-sized, not engine-strict — and every number in the blob must
+  be **finite**, since `NaN` and `Infinity` are Python's extension rather than JSON: text holding
+  one is stored, then read back by the proxy as *no defaults at all*, so the row's good defaults
+  would vanish behind a `200` (#754)); `{params: null}` clears it.
   Unknown keys stay free-form for engine extras.
 - `POST /model-params/{row_id}/copy` `{copy_from: row_id}` copies another visible row's params;
   `POST /model-params/{row_id}/apply-to-server` writes this row's stored params into every other
