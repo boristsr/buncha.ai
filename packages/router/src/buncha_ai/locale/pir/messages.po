@@ -12,7 +12,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 1970-01-01 00:00+0000\n"
+"POT-Creation-Date: 2026-12-12 20:14+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -1168,6 +1168,18 @@ msgstr "By the API key"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
+"The account that owns this key. An admin sees every name; a row that "
+"belongs to another account reads &#8220;another user&#8221;, because the "
+"key label beside it is withheld on the same rule. &#8220;anonymous&#8221; "
+"means the request carried no credential, so there is no account behind it."
+msgstr ""
+"The crewmate who claims this key. An officer sees every name; if a row "
+"belongs to a different soul, it reads &#8220;another user&#8221;, for the "
+"same law hides the key's label. &#8220;anonymous&#8221; means the request "
+"carried no papers, so no account be behind it."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
 "The client key these requests authenticated with, by label and id. A masked"
 " row is other accounts' keys used on servers you own: their labels stay "
 "theirs. An &#8220;anonymous&#8221; row carried no key — keyless traffic "
@@ -1256,6 +1268,27 @@ msgstr ""
 "failures included — a failed attempt counts the latency it reached, so a "
 "broken engine can drag the average down without a single slow success. It "
 "leaves out the waitin' in the queue, arrr."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"Requests that presented no credential, or that an older router left without"
+" one. There is no account to name, and no account's cap governed this "
+"traffic."
+msgstr ""
+"Requests that showed no papers, or that an old router left without 'em. "
+"There be no account to name, and no account's gold governed this plunder."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"Keys other accounts used on your servers: their accounts are theirs, the "
+"load they caused on your engine is yours."
+msgstr ""
+"Keys from other crews used on yer fleet: their accounts be theirs, but the "
+"strain they put on yer engine be yours."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "another user"
+msgstr "another bilge rat"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""

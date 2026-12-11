@@ -1055,7 +1055,11 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   **another user** / **another user's key** with a `null` id, plus `account_count` / `key_count` so
   the owner still knows how many accounts or keys hit them; `/analytics/requests` masks `username`
   and `key_name` on each foreign row and sets `key_id` to `null`, so a row cannot be linked back to
-  a stranger's key. The pages render the same labels, and the request log states the rule.
+  a stranger's key. The pages render the same labels, and the request log states the rule. Since
+  #679 a `/analytics/keys` row also names the account that owns its key (`username` + `user_id`), so
+  the by-key table can print "who, then which key" the way the request log does — on the same mask
+  rule: a foreign key's row reads **another user** with a `null` `user_id`, and a keyless row has no
+  account at all.
 - **Stated decision — `client_ip` is kept.** A masked row still shows the address the request came
   from: it is what an owner diagnoses an unreachable engine, an unexpected client, or an allow-list
   against (#25), and it identifies a network source rather than an account in this router. An

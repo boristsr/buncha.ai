@@ -814,14 +814,25 @@ async def usage_by_key(
     #208: a keyless request is *known* to have carried no key, so it gets its own anonymous row
     (`anonymous` = True) for every viewer instead of the masked one — the owner needs to see that
     strangers used their engine, and a masked row would promise a key that was never presented.
+
+    #679: every row also carries the account that owns its key (`username` + `user_id`), so a
+    surface can print "who, then which key" the way the request log does. The owner is reached
+    through the key row (`ClientKey.user_id`), never through the ledger's own `user_id`: the key's
+    owner is what makes the account nameable on the row the key belongs to, and it stays the key's
+    answer even for a legacy row whose ledger attribution is NULL. The same #206 mask shapes the
+    value — an admin sees every name, a non-admin sees `OTHER_USER` on the masked bucket and the
+    anonymous label on keyless traffic — so the by-key table cannot become the surface that names
+    a stranger the key label already withholds.
     """
     conds = _window([], since, user_id, until)
     err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
     kid_expr: ColumnElement[Any]
     name_expr: ColumnElement[Any]
+    owner_expr: ColumnElement[Any]
     if user_id is None:
         kid_expr, name_expr = (cast("ColumnElement[Any]", RequestLog.key_id),
                                cast("ColumnElement[Any]", ClientKey.name))
+        owner_expr = cast("ColumnElement[Any]", ClientKey.user_id)
     else:
         kid_expr = case(
             (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, _ANON_BUCKET),
@@ -833,11 +844,19 @@ async def usage_by_key(
             (RequestLog.user_id == user_id, ClientKey.name),
             else_=OTHER_KEY,
         )
+        # The key's owner, masked on the same three-way split as the key's name: an anonymous row
+        # has no account, a foreign row is `OTHER_USER`, and the viewer's own rows keep the name.
+        owner_expr = case(
+            (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, _ANON_BUCKET),
+            (RequestLog.user_id == user_id, ClientKey.user_id),
+            else_=_OTHER_BUCKET,
+        )
     rows = (
         await db.exec(
             select(
                 kid_expr,
                 name_expr,
+                owner_expr,
                 func.count(),
                 func.sum(err),
                 func.sum(_GAP_FLAG),
@@ -846,10 +865,12 @@ async def usage_by_key(
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
                 func.avg(RequestLog.latency_ms),
                 func.count(func.distinct(RequestLog.key_id)),
+                User.username,
             )
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
+            .outerjoin(User, ClientKey.user_id == User.id)
             .where(*conds)
-            .group_by(kid_expr, name_expr)
+            .group_by(kid_expr, name_expr, owner_expr, User.username)
             .order_by(func.count().desc())
             .limit(limit)
         )
@@ -862,6 +883,14 @@ async def usage_by_key(
             # No key on this row: keyless traffic (#208), or a legacy row the router never
             # attributed to one. Either way the label says "anonymous", never a key someone else owns.
             "anonymous": kid == _ANON_BUCKET or kid is None,
+            # #679: the account behind the key. A masked row says "another user" — the same rule
+            # `_request_row` applies per row — and a keyless or legacy row has no account at all,
+            # so both read as an empty owner rather than a stranger's name.
+            "username": (
+                OTHER_USER if kid == _OTHER_BUCKET
+                else (None if kid == _ANON_BUCKET else username)
+            ),
+            "user_id": None if owner in (_OTHER_BUCKET, _ANON_BUCKET) else owner,
             "key_count": int(keys or 0),
             "count": int(cnt),
             "errors": int(errs or 0),
@@ -875,7 +904,7 @@ async def usage_by_key(
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for kid, name, cnt, errs, uns, ptok, ctok, cached, avg, keys in rows
+        for kid, name, owner, cnt, errs, uns, ptok, ctok, cached, avg, keys, username in rows
     ]
 
 

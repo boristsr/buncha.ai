@@ -989,6 +989,14 @@ msgstr "通过 API 密钥"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
+"The account that owns this key. An admin sees every name; a row that "
+"belongs to another account reads &#8220;another user&#8221;, because the "
+"key label beside it is withheld on the same rule. &#8220;anonymous&#8221; "
+"means the request carried no credential, so there is no account behind it."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
 "The client key these requests authenticated with, by label and id. A masked"
 " row is other accounts' keys used on servers you own: their labels stay "
 "theirs. An &#8220;anonymous&#8221; row carried no key — keyless traffic "
@@ -1055,6 +1063,26 @@ msgid ""
 msgstr ""
 "该窗口内这些行在引擎侧的总时间平均值，包括失败情况 —— "
 "失败的尝试会记录其实际达到的延迟，因此损坏的引擎可以在没有一次缓慢成功的情况下拉低平均值。它不包括队列等待时间。"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, fuzzy
+msgid ""
+"Requests that presented no credential, or that an older router left without"
+" one. There is no account to name, and no account's cap governed this "
+"traffic."
+msgstr "未提供密钥的请求，或由旧版路由程序遗留的无密钥请求。这类请求没有可以命名的密钥，且其流量不受任何密钥的上限控制。"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, fuzzy
+msgid ""
+"Keys other accounts used on your servers: their accounts are theirs, the "
+"load they caused on your engine is yours."
+msgstr "其他账号在你服务器上使用的密钥：其标签归原账号所有，其对你引擎造成的负载归你所有。"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, fuzzy
+msgid "another user"
+msgstr "不在此处"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""

@@ -96,7 +96,7 @@ def _seed() -> dict:
             await session.commit()
             info.update(
                 alice=alice, bob=bob, alice_id=u_a.id, bob_id=u_b.id,
-                a1=k_a1.name, a2=k_a2.name, b1=k_b1.name,
+                a1=k_a1.name, a2=k_a2.name, b1=k_b1.name, model=model,
             )
 
     asyncio.run(_go())
@@ -156,6 +156,38 @@ def test_usage_grouping_is_scoped_to_the_requesting_user():
     keys = _run(lambda s: analytics.usage_by_key(
         s, since=utcnow() - timedelta(hours=1), user_id=info["bob_id"], limit=1000))
     assert {r["key_name"] for r in keys} == {info["b1"]}
+
+
+def test_usage_by_key_names_the_account_that_owns_each_key():
+    """#679: an admin reading the by-key table should not have to cross-reference.
+
+    Every row carries the username of the account its key belongs to, so the analytics page can
+    print "who, then which key" the way the request log already does.
+    """
+    info = _seed()
+    rows = _run(lambda s: analytics.usage_by_key(s, since=utcnow() - timedelta(hours=1), limit=1000))
+    a1 = next((r for r in rows if r["key_name"] == info["a1"]), None)
+    b1 = next((r for r in rows if r["key_name"] == info["b1"]), None)
+    assert a1 and b1
+    assert a1["username"] == info["alice"] and a1["user_id"] == info["alice_id"]
+    assert b1["username"] == info["bob"] and b1["user_id"] == info["bob_id"]
+
+
+def test_usage_by_key_keeps_a_foreign_account_unnamed():
+    """#679 rides #206: a key row the viewer does not own says "another user", never the name.
+
+    A server owner sees the guest's key bucket (the load is theirs), and the username column on
+    that row must be masked exactly like the key label beside it — the request log's `_request_row`
+    already does this per row; the by-key aggregate must not be the surface that leaks it.
+    """
+    info = _seed_owner()
+    rows = _run(lambda s: analytics.usage_by_key(
+        s, since=utcnow() - timedelta(hours=1), user_id=info["owner_id"], limit=1000))
+    own = next(r for r in rows if not r["masked"])
+    masked = next(r for r in rows if r["masked"])
+    assert own["username"] == info["owner"] and own["user_id"] == info["owner_id"]
+    assert masked["username"] == analytics.OTHER_USER and masked["user_id"] is None
+    assert info["guest"] not in {r["username"] for r in rows}
 
 
 def _seed_owner() -> dict:
@@ -645,6 +677,46 @@ def test_analytics_rest_users_and_keys():
         assert keys.status_code == 200
         kbody = keys.json()
         assert {info["a1"], info["a2"], info["b1"]} <= {r["key_name"] for r in kbody}
+        # #679: the by-key rows carry the owner's username and id, so the page can name the
+        # account beside the key without a second lookup.
+        assert all("username" in r and "user_id" in r for r in kbody)
+
+
+def test_analytics_by_key_table_names_the_user_before_the_key():
+    """#679: the admin reads "who, then which key" on one row of the by-key table.
+
+    The Requests page has carried a User column beside Key for years; the analytics by-key table
+    did not, so an admin reading a busy key had to cross-reference. The account name now leads the
+    row's identity, the key label follows, and the key id stays the muted suffix.
+    """
+    info = _seed()
+    # The table shows the top 20 keys by request count, and the test database accumulates rows
+    # across the file, so this test's two-request key would sit below the cut. Give it enough
+    # traffic to top the table — the assertion is about the row's shape, not its rank.
+    async def _boost() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            key = (await session.exec(
+                select(ClientKey).where(ClientKey.name == info["a1"]))).first()
+            session.add_all([
+                RequestLog(
+                    ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+                    user_id=info["alice_id"], key_id=key.id, status=200, latency_ms=10.0,
+                )
+                for _ in range(30)
+            ])
+            await session.commit()
+
+    asyncio.run(_boost())
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/analytics?window=1").text
+    i = page.index("<h2>By API key</h2>")
+    segment = page[i:page.index("</table>", i)]
+    assert "User" in segment and "API key" in segment
+    # The username leads the key's identity on the row: name, then label, then muted id.
+    row = segment[segment.index(info["a1"]) - 400:segment.index(info["a1"])]
+    assert info["alice"] in row
 
 
 # --------------------------------------------------------------------------- absolute period (#351)

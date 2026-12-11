@@ -1167,6 +1167,18 @@ msgstr "By API key"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
+"The account that owns this key. An admin sees every name; a row that "
+"belongs to another account reads &#8220;another user&#8221;, because the "
+"key label beside it is withheld on the same rule. &#8220;anonymous&#8221; "
+"means the request carried no credential, so there is no account behind it."
+msgstr ""
+"The account that owns this key. An admin sees every name; a row that "
+"belongs to another account reads &#8220;another user&#8221;, because the "
+"key label beside it is withheld on the same rule. &#8220;anonymous&#8221; "
+"means the request carried no credential, so there is no account behind it."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
 "The client key these requests authenticated with, by label and id. A masked"
 " row is other accounts' keys used on servers you own: their labels stay "
 "theirs. An &#8220;anonymous&#8221; row carried no key — keyless traffic "
@@ -1254,6 +1266,28 @@ msgstr ""
 "included — a failed attempt records the latency it did reach, so a broken "
 "engine can pull the average down without a single slow success. It excludes"
 " the queue wait."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"Requests that presented no credential, or that an older router left without"
+" one. There is no account to name, and no account's cap governed this "
+"traffic."
+msgstr ""
+"Requests that presented no credential, or that an older router left without"
+" one. There is no account to name, and no account's cap governed this "
+"traffic."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"Keys other accounts used on your servers: their accounts are theirs, the "
+"load they caused on your engine is yours."
+msgstr ""
+"Keys other accounts used on your servers: their accounts are theirs, the "
+"load they caused on your engine is yours."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "another user"
+msgstr "another user"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""

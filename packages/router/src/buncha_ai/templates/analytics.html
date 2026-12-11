@@ -237,6 +237,11 @@
   {% if by_key %}
     <table class="data">
       <thead><tr>
+        {# #679: the account leads the row, the key follows — "who, then which key" is how an admin
+           reads a busy table, and the Requests page has carried the same order for years. The name
+           is masked exactly like the key label beside it (#206): a foreign row says "another user",
+           an anonymous row says "anonymous", and neither names a stranger. #}
+        <th title="{% trans trimmed %}The account that owns this key. An admin sees every name; a row that belongs to another account reads &#8220;another user&#8221;, because the key label beside it is withheld on the same rule. &#8220;anonymous&#8221; means the request carried no credential, so there is no account behind it.{% endtrans %}">{% trans %}User{% endtrans %}</th>
         <th title="{% trans trimmed %}The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own: their labels stay theirs. An &#8220;anonymous&#8221; row carried no key — keyless traffic admitted by policy, or a row an older router left unattributed.{% endtrans %}">{% trans %}API key{% endtrans %}</th>
         <th title="{% trans trimmed %}Logged attempts in the window, failures included; Errors and Unsupported beside it are slices of this count.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
         <th title="{% trans trimmed %}Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server. An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it. A slice of the Requests column.{% endtrans %}">{% trans %}Errors{% endtrans %}</th>
@@ -251,6 +256,10 @@
       <tbody>
         {% for row in by_key %}
           <tr>
+            {# #679: the account behind the key, masked on the same rule as the key cell beside it.
+               A masked row says "another user"; an anonymous row says "anonymous"; an unowned
+               legacy row reads as an em dash. #}
+            <td>{% if row.anonymous %}<span class="muted" title="{% trans trimmed %}Requests that presented no credential, or that an older router left without one. There is no account to name, and no account's cap governed this traffic.{% endtrans %}">{% trans %}anonymous{% endtrans %}</span>{% elif row.masked %}<span class="muted" title="{% trans trimmed %}Keys other accounts used on your servers: their accounts are theirs, the load they caused on your engine is yours.{% endtrans %}">{% trans %}another user{% endtrans %}</span>{% elif row.username %}{{ row.username }}{% else %}—{% endif %}</td>
             <td>{% if row.anonymous %}<span class="muted" title="{% trans trimmed %}Requests that presented no key, or that an older router left without one. There is no key to name, and no key's cap governed this traffic.{% endtrans %}">{% trans %}anonymous{% endtrans %}</span>{% elif row.masked %}<span class="muted" title="{% trans trimmed %}Keys other accounts used on your servers: their labels are theirs, the load they caused on your engine is yours.{% endtrans %}">{% trans name=row.key_name, keys=row.key_count %}{{ name }} · {{ keys }} key(s){% endtrans %}</span>{% elif row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
