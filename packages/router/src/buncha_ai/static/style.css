@@ -318,6 +318,19 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
 /* An undecided route gets grey, not either verdict. `not measured` is an admission that the probe could
    not decide, and colouring it like a refusal is exactly the lie #239 removed for protocols. */
 .tag-muted { background: rgba(160, 160, 170, 0.12); color: var(--muted); }
+/* #687: the sharing badges. Accent-blue rather than a state colour, because sharing is a decision the
+   owner made and not a fault or a health verdict — the red/amber/green families on this page all mean
+   something is wrong or unreachable, and a machine shared on purpose is neither. `tag-shared-all` is
+   the wider of the two openings, so it takes the amber the page already spends on "acceptable but
+   worth a second look" (#284's plain HTTP): still not an error, just wider than most.
+   The icon is inline SVG (this app ships no font and loads no CDN); it inherits `currentColor` and
+   sits on the text baseline beside the words. */
+.tag-shared { background: rgba(96, 165, 250, 0.16); color: #7db4fb; }
+.tag-shared-all { background: rgba(255, 179, 71, 0.15); color: var(--warn); }
+.tag-icon {
+  width: 0.8em; height: 0.8em; margin-right: 0.28em;
+  vertical-align: -0.1em; flex: none;
+}
 /* #292: a suspended account's servers stay visible and dimmed, badged with whose account stopped
    them. Hiding them would make a grantee's vanished route undiagnosable — the row is the evidence
    that the machine exists and is parked, not gone. Amber rather than red: the row is intact and a

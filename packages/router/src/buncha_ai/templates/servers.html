@@ -212,6 +212,56 @@
           {% if owned and s.single_model_mode %}<span class="tag" title="{% trans trimmed %}Single-model mode: this server only runs concurrent requests for one model; requests for other models queue until the served model drains.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
           {# #439: residency spends other callers' waiting time, so a fleet view that let you miss which machines run it would be worse than having it off. The tooltip carries the second half of the condition, because a box ticked here holds nothing until the Settings switch is on too. #}
           {% if owned and s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency: a long conversation keeps this server's model pair while its reply runs, briefly after it, and only up to the residency window; a request from another conversation waits for that, never past the hold cap. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
+          {# #687: the sharing state was only readable inside the collapsed "Sharing settings" block,
+             so an owner scanning their own fleet could not tell which machines were offered to anyone
+             without opening every card. Two badges, one per shape of sharing, because they mean
+             different things and carry different risk: `specific` is a list this owner chose, while
+             `all` is open to every account on the router. Both are shown to the owner and to an
+             admin; a **grantee gets neither**, because #206 is a read rule and "this machine is
+             shared with everyone" is a fact about the owner's sharing choices, not about the route
+             the grantee was given.
+
+             The icon is inline SVG rather than FontAwesome: this app ships no third-party assets and
+             loads no CDN, so a font icon would add a network dependency to the one page that must
+             work while the rest of the internet is unreachable. A 12px path in the badge costs
+             nothing and inherits the badge's colour. #}
+          {# #687, review: the badge is gated on `mine`, not `owned`. `owned` is `user.is_admin or
+             s.owner_id == user.id` (#194), so on an admin's card for somebody else's machine the
+             first draft printed "accounts **you** chose" about a list the admin never touched. The
+             sharing state is the owner's decision and the wording says so; an admin reading it gets
+             the same fact without being told they picked it. #}
+          {% if mine %}
+            {% if s.share_scope.value == 'all' %}
+              <span class="tag tag-shared tag-shared-all" title="{% trans trimmed %}Shared with all: every account on this router can route to this server's models. Only the owner can narrow it.{% endtrans %}">
+                <svg class="tag-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/>
+                  <path d="M1.8 8h12.4M8 1.8c3.2 3.4 3.2 9 0 12.4M8 1.8C4.8 5.2 4.8 10.8 8 14.2"
+                        fill="none" stroke="currentColor" stroke-width="1.1"/>
+                </svg>{% trans %}shared with all{% endtrans %}
+              </span>
+            {% elif s.share_scope.value == 'specific' %}
+              {# The grantee count is a plain number in the tooltip, not a pluralised sentence: a
+                 `{% trans %}` with a `{{ 's' if … }}` inline does not parse inside a `title`
+                 attribute, and the Sharing settings block below already names everyone.
+
+                 The count reads `share_selected`, not `grant_users`: that name is `set` further down
+                 this same loop, at the Sharing settings block, so at the badge it is undefined and
+                 the `{% if %}` took its else branch on every card — the count never rendered, and
+                 the branch that would have rendered it was dead. `share_selected` is the page's own
+                 per-server map and is in scope here. #}
+              {% set badge_grantees = share_selected.get(s.id) or [] %}
+              <span class="tag tag-shared" title="{% if badge_grantees %}{% trans count=badge_grantees | length %}Shared with {{ count }} account(s) you chose; the names are in the Sharing settings below.{% endtrans %}{% else %}{% trans %}Shared with specific accounts you chose; the list is in the Sharing settings below.{% endtrans %}{% endif %}">
+                <svg class="tag-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <circle cx="6" cy="5.4" r="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+                  <path d="M1.6 13.4c0-2.4 2-3.9 4.4-3.9s4.4 1.5 4.4 3.9" fill="none"
+                        stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                  <circle cx="12" cy="6" r="1.8" fill="none" stroke="currentColor" stroke-width="1.2"/>
+                  <path d="M11.4 9.7c1.9-.3 3.2 1 3.2 2.6" fill="none" stroke="currentColor"
+                        stroke-width="1.2" stroke-linecap="round"/>
+                </svg>{% trans %}shared{% endtrans %}
+              </span>
+            {% endif %}
+          {% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="{% if s.engine_version %}{% trans when=s.engine_detected_at | iso_utc, ver=s.engine_version %}Engine family detected {{ when }} · version {{ ver }}{% endtrans %}{% else %}{% trans when=s.engine_detected_at | iso_utc %}Engine family detected {{ when }}{% endtrans %}{% endif %}">{% trans label=s.engine_type | engine_label %}engine: {{ label }}{% endtrans %}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {# #192: a protocol tag beyond the OpenAI floor — the server shows it once a probe has

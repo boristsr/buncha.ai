@@ -141,6 +141,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # already rendered on every *owned* card and this only adds them to the foreign ones, and nothing
     # was shortened to fit: #243 had stripped them out, which left an administrator reading the fleet
     # unable to see how the machines they administer are wired. 3,518 bytes of headroom left.
+    #
+    # #687 adds the two **sharing badges** to the card head — `shared` for a list the owner chose,
+    # `shared with all` for the scope open to every account — each with an inline SVG icon and a tooltip
+    # saying who can now reach the machine: 195,148 bytes before it, 197,202 after (+2,054 on a fixture
+    # whose six servers are 2 `all`, 1 `specific` and 3 `owner`, so only three cards carry a badge).
+    # Nothing was shortened to fit. The icon is inline SVG rather than a font glyph because the
+    # app ships no third-party assets and loads no CDN, and a badge that depends on a network is a
+    # badge that is missing exactly when the router's own machines are unreachable. 1,454 bytes of
+    # headroom left, which is tight enough that the next card-head badge should be measured first.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 254 * KB,  # #649 raised this line 250 → 254 KB, for a control and its copy.

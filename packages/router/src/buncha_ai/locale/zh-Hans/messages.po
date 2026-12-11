@@ -36,7 +36,7 @@ msgid "online"
 msgstr "在线"
 
 #: packages/router/src/buncha_ai/admin/display.py:44
-#: packages/router/src/buncha_ai/admin/web.py:394
+#: packages/router/src/buncha_ai/admin/web.py:396
 msgid "offline"
 msgstr "离线"
 
@@ -100,50 +100,50 @@ msgstr ""
 "已被所有者禁用：在此期间不再向此处路由新请求，直到此服务器队列中正在运行或正在排队的请求自行结束 —— 禁用操作是排空队列而非直接切断 "
 "%(owner)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:371
+#: packages/router/src/buncha_ai/admin/web.py:373
 msgid "ready"
 msgstr "就绪"
 
-#: packages/router/src/buncha_ai/admin/web.py:373
+#: packages/router/src/buncha_ai/admin/web.py:375
 msgid "loading"
 msgstr "加载中"
 
-#: packages/router/src/buncha_ai/admin/web.py:375
+#: packages/router/src/buncha_ai/admin/web.py:377
 msgid "unloaded"
 msgstr "已卸载"
 
-#: packages/router/src/buncha_ai/admin/web.py:392
+#: packages/router/src/buncha_ai/admin/web.py:394
 msgid "ok"
 msgstr "正常"
 
-#: packages/router/src/buncha_ai/admin/web.py:396
+#: packages/router/src/buncha_ai/admin/web.py:398
 msgid "unknown"
 msgstr "未知"
 
-#: packages/router/src/buncha_ai/admin/web.py:1245
+#: packages/router/src/buncha_ai/admin/web.py:1257
 #, python-format
 msgid "at %(at)s"
 msgstr "时间 %(at)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:1248
+#: packages/router/src/buncha_ai/admin/web.py:1260
 #, python-format
 msgid "%(count)d request"
 msgid_plural "%(count)d requests"
 msgstr[0] "%(count)d 个请求"
 
-#: packages/router/src/buncha_ai/admin/web.py:1253
+#: packages/router/src/buncha_ai/admin/web.py:1265
 #, python-format
 msgid "%(count)d fault"
 msgid_plural "%(count)d faults"
 msgstr[0] "%(count)d 个故障"
 
-#: packages/router/src/buncha_ai/admin/web.py:1257
+#: packages/router/src/buncha_ai/admin/web.py:1269
 #, python-format
 msgid "%(count)d unsupported route"
 msgid_plural "%(count)d unsupported routes"
 msgstr[0] "%(count)d 个路由缺失"
 
-#: packages/router/src/buncha_ai/admin/web.py:1264
+#: packages/router/src/buncha_ai/admin/web.py:1276
 #, python-format
 msgid "latency %(ms)s ms"
 msgstr "延迟 %(ms)s ms"
@@ -200,7 +200,7 @@ msgid ""
 msgstr "不向你展示：此数值属于他人的引擎运行情况，因此路由不会将其发送给你。这是被隐藏了，而非零，也不代表该窗口未能测量出速率。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:87
-#: packages/router/src/buncha_ai/templates/dashboard.html:177
+#: packages/router/src/buncha_ai/templates/dashboard.html:185
 #: packages/router/src/buncha_ai/templates/requests.html:92
 msgid "In / Out tok"
 msgstr "输入 / 输出令牌"
@@ -296,11 +296,11 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:152
 #: packages/router/src/buncha_ai/templates/analytics.html:521
-#: packages/router/src/buncha_ai/templates/dashboard.html:145
-#: packages/router/src/buncha_ai/templates/dashboard.html:173
+#: packages/router/src/buncha_ai/templates/dashboard.html:153
+#: packages/router/src/buncha_ai/templates/dashboard.html:181
 #: packages/router/src/buncha_ai/templates/leaderboard.html:116
-#: packages/router/src/buncha_ai/templates/models.html:93
-#: packages/router/src/buncha_ai/templates/models.html:160
+#: packages/router/src/buncha_ai/templates/models.html:100
+#: packages/router/src/buncha_ai/templates/models.html:167
 #: packages/router/src/buncha_ai/templates/request_detail.html:88
 #: packages/router/src/buncha_ai/templates/requests.html:85
 msgid "Server"
@@ -324,13 +324,13 @@ msgstr ""
 "是引擎地址防护。仅凭状态并不能保证这台机器可以接收请求：禁用操作会保留其当前的健康状态。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:153
-#: packages/router/src/buncha_ai/templates/dashboard.html:174
+#: packages/router/src/buncha_ai/templates/dashboard.html:182
 #: packages/router/src/buncha_ai/templates/keys.html:96
 #: packages/router/src/buncha_ai/templates/keys.html:151
-#: packages/router/src/buncha_ai/templates/models.html:162
+#: packages/router/src/buncha_ai/templates/models.html:169
 #: packages/router/src/buncha_ai/templates/request_detail.html:30
 #: packages/router/src/buncha_ai/templates/requests.html:86
-#: packages/router/src/buncha_ai/templates/servers.html:940
+#: packages/router/src/buncha_ai/templates/servers.html:990
 #: packages/router/src/buncha_ai/templates/settings.html:298
 #: packages/router/src/buncha_ai/templates/tokens.html:83
 #: packages/router/src/buncha_ai/templates/tokens.html:141
@@ -425,10 +425,10 @@ msgstr ""
 "个已服务的请求时，单元格显示冷启动，而回复长度短于 %(tokens)s 令牌的请求则不进行生成测量。 (, )"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:170
-#: packages/router/src/buncha_ai/templates/dashboard.html:147
-#: packages/router/src/buncha_ai/templates/models.html:167
-#: packages/router/src/buncha_ai/templates/models.html:214
-#: packages/router/src/buncha_ai/templates/servers.html:814
+#: packages/router/src/buncha_ai/templates/dashboard.html:155
+#: packages/router/src/buncha_ai/templates/models.html:174
+#: packages/router/src/buncha_ai/templates/models.html:221
+#: packages/router/src/buncha_ai/templates/servers.html:864
 msgid "Tok/s avg"
 msgstr "平均 Tok/s"
 
@@ -448,7 +448,8 @@ msgid ""
 msgstr "由 %(name)s 所有，且该服务器与你共享。你可以将其作为路由目标，并查看健康状态检查是否能到达；但其容量、加载、模型和指标仍由其所有者掌握。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:200
-#: packages/router/src/buncha_ai/templates/servers.html:280
+#: packages/router/src/buncha_ai/templates/servers.html:261
+#: packages/router/src/buncha_ai/templates/servers.html:330
 msgid "shared"
 msgstr "共享"
 
@@ -478,7 +479,7 @@ msgstr "单模型模式：只有一个模型的请求可以并发运行；其余
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:229
 #: packages/router/src/buncha_ai/templates/servers.html:212
-#: packages/router/src/buncha_ai/templates/servers.html:391
+#: packages/router/src/buncha_ai/templates/servers.html:441
 msgid "single-model"
 msgstr "单模型"
 
@@ -493,7 +494,7 @@ msgstr "会话保持：长对话在回复生成期间及其后的一小段时间
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html:230
 #: packages/router/src/buncha_ai/templates/servers.html:214
-#: packages/router/src/buncha_ai/templates/servers.html:391
+#: packages/router/src/buncha_ai/templates/servers.html:441
 msgid "residency"
 msgstr "常驻"
 
@@ -723,19 +724,19 @@ msgid ""
 msgstr "所有已记录尝试中的错误。分子不包含路由缺失，因此此项反映的是集群实际失败的频率。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:93
-#: packages/router/src/buncha_ai/templates/dashboard.html:71
+#: packages/router/src/buncha_ai/templates/dashboard.html:79
 msgid "Error rate"
 msgstr "失败率"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:94
 #: packages/router/src/buncha_ai/templates/analytics.html:213
 #: packages/router/src/buncha_ai/templates/analytics.html:249
-#: packages/router/src/buncha_ai/templates/dashboard.html:75
+#: packages/router/src/buncha_ai/templates/dashboard.html:83
 msgid "Avg latency (ms)"
 msgstr "平均延迟 (ms)"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:95
-#: packages/router/src/buncha_ai/templates/dashboard.html:79
+#: packages/router/src/buncha_ai/templates/dashboard.html:87
 msgid "Avg TTFT (ms)"
 msgstr "平均 TTFT (ms)"
 
@@ -867,14 +868,14 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:187
 #: packages/router/src/buncha_ai/templates/analytics.html:386
 #: packages/router/src/buncha_ai/templates/analytics.html:437
-#: packages/router/src/buncha_ai/templates/dashboard.html:144
-#: packages/router/src/buncha_ai/templates/dashboard.html:172
+#: packages/router/src/buncha_ai/templates/dashboard.html:152
+#: packages/router/src/buncha_ai/templates/dashboard.html:180
 #: packages/router/src/buncha_ai/templates/leaderboard.html:118
-#: packages/router/src/buncha_ai/templates/model_costs.html:91
+#: packages/router/src/buncha_ai/templates/model_costs.html:98
 #: packages/router/src/buncha_ai/templates/requests.html:84
-#: packages/router/src/buncha_ai/templates/servers.html:807
-#: packages/router/src/buncha_ai/templates/servers.html:902
-#: packages/router/src/buncha_ai/templates/servers.html:939
+#: packages/router/src/buncha_ai/templates/servers.html:857
+#: packages/router/src/buncha_ai/templates/servers.html:952
+#: packages/router/src/buncha_ai/templates/servers.html:989
 msgid "Model"
 msgstr "模型"
 
@@ -1172,9 +1173,9 @@ msgstr ""
 " 或 `queue_timeout`。这些类别在窗口内的所有服务器和密钥中进行分组；「请求」页面会逐行列出相同的行。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:295
-#: packages/router/src/buncha_ai/templates/dashboard.html:175
+#: packages/router/src/buncha_ai/templates/dashboard.html:183
 #: packages/router/src/buncha_ai/templates/requests.html:87
-#: packages/router/src/buncha_ai/templates/servers.html:941
+#: packages/router/src/buncha_ai/templates/servers.html:991
 msgid "Error class"
 msgstr "错误类别"
 
@@ -1983,7 +1984,7 @@ msgid "Dashboard"
 msgstr "概览"
 
 #: packages/router/src/buncha_ai/templates/base.html:82
-#: packages/router/src/buncha_ai/templates/dashboard.html:114
+#: packages/router/src/buncha_ai/templates/dashboard.html:122
 #: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:5
 #: packages/router/src/buncha_ai/templates/servers.html:10
@@ -2002,8 +2003,8 @@ msgstr "令牌"
 
 #: packages/router/src/buncha_ai/templates/base.html:89
 #: packages/router/src/buncha_ai/templates/leaderboard.html:74
-#: packages/router/src/buncha_ai/templates/servers.html:332
-#: packages/router/src/buncha_ai/templates/servers.html:799
+#: packages/router/src/buncha_ai/templates/servers.html:382
+#: packages/router/src/buncha_ai/templates/servers.html:849
 msgid "Models"
 msgstr "模型列表"
 
@@ -2094,68 +2095,70 @@ msgid "Live counts and the graph refresh every 5 s without a reload."
 msgstr "实时计数和图表每 5 s 自动刷新，无需重新加载。"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html:33
+#: packages/router/src/buncha_ai/templates/dashboard.html:41
 msgid "Requests in flight"
 msgstr "进行中的请求"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html:33
-#: packages/router/src/buncha_ai/templates/dashboard.html:37
+#: packages/router/src/buncha_ai/templates/dashboard.html:45
 msgid "on your servers"
 msgstr "在你的服务器上"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:37
-msgid "Requests queued"
-msgstr "排队中的请求"
-
 #: packages/router/src/buncha_ai/templates/dashboard.html:41
-msgid "Realtime sessions"
-msgstr "实时会话"
-
-#: packages/router/src/buncha_ai/templates/dashboard.html:41
+#: packages/router/src/buncha_ai/templates/dashboard.html:49
 msgid "from your keys"
 msgstr "来自你的密钥"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:47
-#: packages/router/src/buncha_ai/templates/dashboard.html:51
+#: packages/router/src/buncha_ai/templates/dashboard.html:45
+msgid "Requests queued"
+msgstr "排队中的请求"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html:49
+msgid "Realtime sessions"
+msgstr "实时会话"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html:55
+#: packages/router/src/buncha_ai/templates/dashboard.html:59
 msgid "Realtime sessions by key:"
 msgstr "按密钥划分的实时会话："
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:57
+#: packages/router/src/buncha_ai/templates/dashboard.html:65
 msgid "Requests (24h)"
 msgstr "请求 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:61
+#: packages/router/src/buncha_ai/templates/dashboard.html:69
 msgid "Errors (24h)"
 msgstr "错误 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:66
+#: packages/router/src/buncha_ai/templates/dashboard.html:74
 msgid "Unsupported routes (24h)"
 msgstr "不支持的路由 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:86
+#: packages/router/src/buncha_ai/templates/dashboard.html:94
 msgid "Input (24h)"
 msgstr "输入 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:90
+#: packages/router/src/buncha_ai/templates/dashboard.html:98
 msgid "Cached input (24h)"
 msgstr "缓存输入 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:94
+#: packages/router/src/buncha_ai/templates/dashboard.html:102
 msgid "Uncached input (24h)"
 msgstr "非缓存输入 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:98
+#: packages/router/src/buncha_ai/templates/dashboard.html:106
 msgid "Output (24h)"
 msgstr "输出 (24h)"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:102
+#: packages/router/src/buncha_ai/templates/dashboard.html:110
 msgid "Total tokens (24h)"
 msgstr "24 小时总计 Tokens"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:106
+#: packages/router/src/buncha_ai/templates/dashboard.html:114
 msgid "Last hour"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:109
+#: packages/router/src/buncha_ai/templates/dashboard.html:117
 msgid ""
 "Bars: requests per minute (red = faults, amber = attempts an engine "
 "answered \"no such route\" to, which the router failed over rather than "
@@ -2165,27 +2168,27 @@ msgstr ""
 "柱状图：每分钟请求数（红色 = 故障，琥珀色 = 引擎回答「无此路由」的尝试，此类请求由路由器进行故障切换而非视为该服务器的失败） · "
 "虚线：平均延迟，独立刻度 · 分钟分桶包含当前（部分）分钟。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:115
+#: packages/router/src/buncha_ai/templates/dashboard.html:123
 msgid "Servers your keys can route to: ones you own, plus ones shared with you"
 msgstr "你的密钥可路由到的服务器：你拥有的服务器，以及与你共享的服务器"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:115
+#: packages/router/src/buncha_ai/templates/dashboard.html:123
 msgid "a server you don't own is configured by its owner"
 msgstr "非你所有的服务器由其所有者配置"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:122
+#: packages/router/src/buncha_ai/templates/dashboard.html:130
 msgid "No servers yet."
 msgstr "这里还没有服务器。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:122
+#: packages/router/src/buncha_ai/templates/dashboard.html:130
 msgid "Register one"
 msgstr "注册一个"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:129
+#: packages/router/src/buncha_ai/templates/dashboard.html:137
 msgid "Model speeds"
 msgstr "模型速度"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:131
+#: packages/router/src/buncha_ai/templates/dashboard.html:139
 #, python-format
 msgid ""
 "<em>Tok/s avg</em> is this model's mean per-request rate on that server "
@@ -2198,36 +2201,36 @@ msgid ""
 " generation. Neither is a zero: a measured rate prints as a number."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:146
+#: packages/router/src/buncha_ai/templates/dashboard.html:154
 msgid "Served"
 msgstr "已服务"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:163
+#: packages/router/src/buncha_ai/templates/dashboard.html:171
 msgid ""
 "No models are advertised yet. Register a server and its models will appear "
 "here."
 msgstr "尚未有模型发布。注册服务器后，其模型将显示在这里。"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:166
+#: packages/router/src/buncha_ai/templates/dashboard.html:174
 msgid "Recent activity"
 msgstr "最近活动"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:171
+#: packages/router/src/buncha_ai/templates/dashboard.html:179
 #: packages/router/src/buncha_ai/templates/requests.html:80
-#: packages/router/src/buncha_ai/templates/servers.html:938
+#: packages/router/src/buncha_ai/templates/servers.html:988
 msgid "Time"
 msgstr "时间"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:176
+#: packages/router/src/buncha_ai/templates/dashboard.html:184
 msgid "Latency"
 msgstr "延迟"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:178
+#: packages/router/src/buncha_ai/templates/dashboard.html:186
 #: packages/router/src/buncha_ai/templates/request_detail.html:94
 msgid "Streamed"
 msgstr "流式输出"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:197
+#: packages/router/src/buncha_ai/templates/dashboard.html:205
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2235,7 +2238,7 @@ msgstr "流式输出"
 msgid "yes"
 msgstr "是"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:197
+#: packages/router/src/buncha_ai/templates/dashboard.html:205
 #: packages/router/src/buncha_ai/templates/request_detail.html:97
 #: packages/router/src/buncha_ai/templates/request_detail.html:285
 #: packages/router/src/buncha_ai/templates/users.html:137
@@ -2243,7 +2246,7 @@ msgstr "是"
 msgid "no"
 msgstr "否"
 
-#: packages/router/src/buncha_ai/templates/dashboard.html:203
+#: packages/router/src/buncha_ai/templates/dashboard.html:211
 msgid "No requests logged yet."
 msgstr "尚未记录请求。"
 
@@ -2298,11 +2301,11 @@ msgid ""
 msgstr "当影子判定输出结论但报告未进行任何判定时，该行显示为「未测量」而非零：开关处于关闭状态与集群从未发起该请求是不同的事实，且其中只有一个与你的硬件相关。"
 
 #: packages/router/src/buncha_ai/templates/digest.html:40
-#: packages/router/src/buncha_ai/templates/keys_config.html:61
-#: packages/router/src/buncha_ai/templates/models.html:121
-#: packages/router/src/buncha_ai/templates/models.html:186
-#: packages/router/src/buncha_ai/templates/models.html:225
-#: packages/router/src/buncha_ai/templates/models.html:264
+#: packages/router/src/buncha_ai/templates/keys_config.html:69
+#: packages/router/src/buncha_ai/templates/models.html:128
+#: packages/router/src/buncha_ai/templates/models.html:193
+#: packages/router/src/buncha_ai/templates/models.html:232
+#: packages/router/src/buncha_ai/templates/models.html:271
 msgid "Copy"
 msgstr "复制"
 
@@ -2324,7 +2327,7 @@ msgstr "请求日志"
 
 #: packages/router/src/buncha_ai/templates/keys.html:2
 #: packages/router/src/buncha_ai/templates/keys.html:7
-#: packages/router/src/buncha_ai/templates/keys_config.html:111
+#: packages/router/src/buncha_ai/templates/keys_config.html:119
 msgid "Client Keys"
 msgstr "客户端密钥"
 
@@ -2359,7 +2362,7 @@ msgstr "创建密钥"
 #: packages/router/src/buncha_ai/templates/keys.html:90
 #: packages/router/src/buncha_ai/templates/keys.html:145
 #: packages/router/src/buncha_ai/templates/servers.html:56
-#: packages/router/src/buncha_ai/templates/servers.html:343
+#: packages/router/src/buncha_ai/templates/servers.html:393
 #: packages/router/src/buncha_ai/templates/tokens.html:46
 #: packages/router/src/buncha_ai/templates/tokens.html:78
 #: packages/router/src/buncha_ai/templates/tokens.html:136
@@ -2396,7 +2399,7 @@ msgid "Your keys"
 msgstr "你的密钥"
 
 #: packages/router/src/buncha_ai/templates/keys.html:76
-#: packages/router/src/buncha_ai/templates/model_costs.html:28
+#: packages/router/src/buncha_ai/templates/model_costs.html:35
 #: packages/router/src/buncha_ai/templates/models.html:32
 #: packages/router/src/buncha_ai/templates/servers.html:128
 #: packages/router/src/buncha_ai/templates/users.html:87
@@ -2404,8 +2407,8 @@ msgid "Show:"
 msgstr "显示："
 
 #: packages/router/src/buncha_ai/templates/keys.html:77
-#: packages/router/src/buncha_ai/templates/model_costs.html:29
-#: packages/router/src/buncha_ai/templates/model_costs.html:33
+#: packages/router/src/buncha_ai/templates/model_costs.html:36
+#: packages/router/src/buncha_ai/templates/model_costs.html:40
 #: packages/router/src/buncha_ai/templates/servers.html:129
 #: packages/router/src/buncha_ai/templates/servers.html:133
 #: packages/router/src/buncha_ai/templates/users.html:88
@@ -2555,7 +2558,7 @@ msgid ""
 "new key first."
 msgstr "此密钥已撤销 —— 下方的代码段将无法通过身份验证。请先创建一个新密钥。"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:49
+#: packages/router/src/buncha_ai/templates/keys_config.html:57
 #, python-format
 msgid ""
 "<code>%(model)s</code> is not a model this key can address — it is printed "
@@ -2565,28 +2568,28 @@ msgstr ""
 "<code>%(model)s</code> 不是此密钥可以访问的模型 —— "
 "它会按你的要求打印，但针对该模型的请求会收到此密钥自身的拒绝响应。请从下方列表中选择一个。"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:53
+#: packages/router/src/buncha_ai/templates/keys_config.html:61
 msgid "Snippets"
 msgstr "代码段"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:64
+#: packages/router/src/buncha_ai/templates/keys_config.html:72
 msgid "Options"
 msgstr "选项"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:66
+#: packages/router/src/buncha_ai/templates/keys_config.html:74
 msgid "Base URL override for this page"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:71
+#: packages/router/src/buncha_ai/templates/keys_config.html:79
 msgid "Model to bake into the snippets"
 msgstr "嵌入代码段的模型"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:79
+#: packages/router/src/buncha_ai/templates/keys_config.html:87
 #, python-format
 msgid "%(size)s context"
 msgstr "%(size)s 上下文"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:88
+#: packages/router/src/buncha_ai/templates/keys_config.html:96
 #, python-format
 msgid ""
 "%(count)s model this key can route to — the same list <code>GET "
@@ -2600,7 +2603,7 @@ msgid_plural ""
 "someone else's key offers what <em>that</em> credential reaches."
 msgstr[0] ""
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:93
+#: packages/router/src/buncha_ai/templates/keys_config.html:101
 msgid ""
 "This key routes to no models right now, so the snippets print the "
 "<code>MODEL_ID</code> placeholder. A key reaches what its owner owns or has"
@@ -2609,11 +2612,11 @@ msgstr ""
 "此密钥目前未路由到任何模型，因此代码段将打印 <code>MODEL_ID</code> "
 "占位符。密钥可以访问其所有者拥有或已共享给它的内容；目前没有任何在线资源符合要求。"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:98
+#: packages/router/src/buncha_ai/templates/keys_config.html:106
 msgid "Write this key's model ids into OpenCode's <code>models</code> block"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:100
+#: packages/router/src/buncha_ai/templates/keys_config.html:108
 msgid ""
 "OpenCode discovers nothing for a custom OpenAI-compatible provider, so that"
 " block is the only thing its picker can offer — without it a pasted "
@@ -2632,16 +2635,16 @@ msgstr ""
 "<code>false</code>。此处特意省略了窗口大小 —— OpenCode 的 <code>limit</code> "
 "需要上下文和输出数值，但没有引擎会报告其最大输出，因此填写不全的 <code>limit</code> 会导致模型完全从选择器中消失。"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:104
+#: packages/router/src/buncha_ai/templates/keys_config.html:112
 msgid "Include this model's pinned generation params in snippets that support them"
 msgstr "在支持的模型代码段中包含此模型的固定生成参数"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:105
+#: packages/router/src/buncha_ai/templates/keys_config.html:113
 #: packages/router/src/buncha_ai/templates/models.html:56
 msgid "Apply"
 msgstr "应用"
 
-#: packages/router/src/buncha_ai/templates/keys_config.html:108
+#: packages/router/src/buncha_ai/templates/keys_config.html:116
 #, python-format
 msgid ""
 "Snippets use <code>%(base_url)s</code> — the <code>public_url</code> "
@@ -2942,70 +2945,70 @@ msgstr ""
 " <em>编辑价格</em> "
 "可修改该行：此字段会原样保留存储的值，因此分币以下的价格也会保持精确。只有服务器的所有者才能对其上的模型定价；管理员可以查看所有服务器的价格，并编辑其拥有的服务器。"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:30
+#: packages/router/src/buncha_ai/templates/model_costs.html:37
 msgid "Priced"
 msgstr "已定价"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:31
+#: packages/router/src/buncha_ai/templates/model_costs.html:38
 msgid "Unpriced"
 msgstr "未定价"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:32
+#: packages/router/src/buncha_ai/templates/model_costs.html:39
 msgid "On server:"
 msgstr "在服务器上："
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:42
+#: packages/router/src/buncha_ai/templates/model_costs.html:49
 #, python-format
 msgid "%(shown)s shown of %(total)s live · %(priced_total)s priced"
 msgstr "%(shown)s / %(total)s 在线 · %(priced_total)s 已定价"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:53
+#: packages/router/src/buncha_ai/templates/model_costs.html:60
 msgid "Search model or server"
 msgstr "搜索模型或服务器"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:56
+#: packages/router/src/buncha_ai/templates/model_costs.html:63
 #: packages/router/src/buncha_ai/templates/servers.html:148
 #: packages/router/src/buncha_ai/templates/virtual.html:39
 msgid "Search"
 msgstr "搜索"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:58
+#: packages/router/src/buncha_ai/templates/model_costs.html:65
 msgid "clear search"
 msgstr "清除搜索"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:69
+#: packages/router/src/buncha_ai/templates/model_costs.html:76
 #, python-format
 msgid "%(count)s model · %(priced)s priced"
 msgid_plural "%(count)s models · %(priced)s priced"
 msgstr[0] "%(count)s 个模型 · %(priced)s 个已定价"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:75
+#: packages/router/src/buncha_ai/templates/model_costs.html:82
 msgid ""
 "Read-only: this server belongs to another account, and only its owner sets "
 "its prices. Disabling it or taking it out of rotation is still available to"
 " you."
 msgstr "只读：此服务器属于另一个账户，仅其所有者可以设置价格。你仍然可以将其停用或将其移出轮转。"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:91
+#: packages/router/src/buncha_ai/templates/model_costs.html:98
 msgid ""
 "This server's model id as the engine advertises it, not a public id: the "
 "table sits under its server's heading, so a client addresses it as the "
 "server's name, a slash, then this id."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:92
+#: packages/router/src/buncha_ai/templates/model_costs.html:99
 msgid ""
 "Dollars per million prompt tokens for this model on this server. An unset "
 "price prints an em dash: cost analytics then report this model as unpriced "
 "rather than as free."
 msgstr "该服务器上此模型的每百万提示词令牌美元单价。未设置的价格会显示为破折号：统计数据会将此模型报告为未定价，而非免费。"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:92
-#: packages/router/src/buncha_ai/templates/model_costs.html:132
+#: packages/router/src/buncha_ai/templates/model_costs.html:99
+#: packages/router/src/buncha_ai/templates/model_costs.html:139
 msgid "Cost in ($/Mtok)"
 msgstr "费用 ($/Mtok)"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:93
+#: packages/router/src/buncha_ai/templates/model_costs.html:100
 msgid ""
 "Dollars per million prompt tokens served from the engine's prompt cache. "
 "Where the engine reports cached tokens, cost analytics price that slice "
@@ -3013,21 +3016,21 @@ msgid ""
 "saving against the input price."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:93
-#: packages/router/src/buncha_ai/templates/model_costs.html:136
+#: packages/router/src/buncha_ai/templates/model_costs.html:100
+#: packages/router/src/buncha_ai/templates/model_costs.html:143
 msgid "Cost cached in ($/Mtok)"
 msgstr "缓存费用 ($/Mtok)"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:94
+#: packages/router/src/buncha_ai/templates/model_costs.html:101
 msgid "Dollars per million completion tokens for this model on this server."
 msgstr "该服务器上此模型每百万输出 Tokens 的费用（美元）。"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:94
-#: packages/router/src/buncha_ai/templates/model_costs.html:140
+#: packages/router/src/buncha_ai/templates/model_costs.html:101
+#: packages/router/src/buncha_ai/templates/model_costs.html:147
 msgid "Cost out ($/Mtok)"
 msgstr "费用 ($/Mtok)"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:95
+#: packages/router/src/buncha_ai/templates/model_costs.html:102
 msgid ""
 "Per-model price editing, behind a collapsed summary so the column reads as "
 "money rather than as 47 spinners. A closed box still submits, and whether "
@@ -3038,7 +3041,7 @@ msgstr ""
 "按模型编辑单价，通过折叠摘要进行展示，使列显示为金额而非 47 "
 "个加载器。即使处于关闭状态，提交操作依然有效，且每行是否处于展开状态会由浏览器记录。该功能仅在你拥有的服务器上显示：管理员可以查看外部服务器的价格，但无法重新定价。"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:95
+#: packages/router/src/buncha_ai/templates/model_costs.html:102
 #: packages/router/src/buncha_ai/templates/users.html:105
 #: packages/router/src/buncha_ai/templates/users.html:244
 #: packages/router/src/buncha_ai/templates/users.html:300
@@ -3046,62 +3049,62 @@ msgstr ""
 msgid "Actions"
 msgstr "操作"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:102
+#: packages/router/src/buncha_ai/templates/model_costs.html:109
 msgid "priced"
 msgstr "已定价"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:106
-#: packages/router/src/buncha_ai/templates/model_costs.html:107
 #: packages/router/src/buncha_ai/templates/model_costs.html:113
+#: packages/router/src/buncha_ai/templates/model_costs.html:114
+#: packages/router/src/buncha_ai/templates/model_costs.html:120
 #, python-format
 msgid "Stored value: %(stored)s"
 msgstr "存储价值：%(stored)s"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:110
+#: packages/router/src/buncha_ai/templates/model_costs.html:117
 #, python-format
 msgid "saves %(pct)s%%"
 msgstr "节省 %(pct)s%% (, )"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:110
+#: packages/router/src/buncha_ai/templates/model_costs.html:117
 msgid "no discount"
 msgstr "无折扣"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:120
+#: packages/router/src/buncha_ai/templates/model_costs.html:127
 msgid "Edit prices"
 msgstr "编辑单价"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:134
-#: packages/router/src/buncha_ai/templates/model_costs.html:138
-#: packages/router/src/buncha_ai/templates/model_costs.html:142
+#: packages/router/src/buncha_ai/templates/model_costs.html:141
+#: packages/router/src/buncha_ai/templates/model_costs.html:145
+#: packages/router/src/buncha_ai/templates/model_costs.html:149
 msgid "unset"
 msgstr "未设置"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:146
-#: packages/router/src/buncha_ai/templates/model_params.html:58
+#: packages/router/src/buncha_ai/templates/model_costs.html:153
+#: packages/router/src/buncha_ai/templates/model_params.html:65
 #: packages/router/src/buncha_ai/templates/virtual.html:267
 msgid "Save"
 msgstr "保存"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:147
+#: packages/router/src/buncha_ai/templates/model_costs.html:154
 msgid "Clear"
 msgstr "清除"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:152
+#: packages/router/src/buncha_ai/templates/model_costs.html:159
 msgid "Only this server's owner may set its prices."
 msgstr "只有此服务器的所有者可以设置其单价。"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:153
+#: packages/router/src/buncha_ai/templates/model_costs.html:160
 msgid "owner only"
 msgstr "仅所有者"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:164
+#: packages/router/src/buncha_ai/templates/model_costs.html:171
 #, python-format
 msgid ""
 "No live model matches this filter — <a href=\"/model-costs\">show all "
 "%(total)s live models</a>."
 msgstr "没有匹配此过滤条件的在线模型 —— <a href=\"/model-costs\">显示全部 %(total)s 个在线模型</a>。 (, , )"
 
-#: packages/router/src/buncha_ai/templates/model_costs.html:167
+#: packages/router/src/buncha_ai/templates/model_costs.html:174
 msgid "No discovered models yet."
 msgstr "还没有发现模型。"
 
@@ -3134,50 +3137,50 @@ msgstr ""
 "<code>chat_template_kwargs</code>，将放入 "
 "<em>自定义字段</em>。定义请求本身的字段（<code>model</code>、<code>messages</code>、<code>input</code>、<code>prompt</code>、<code>stream</code>、<code>previous_response_id</code>）不能携带默认值。"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:16
+#: packages/router/src/buncha_ai/templates/model_params.html:23
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
 msgstr "已过滤至单台服务器 —— <a href=\"/model-params\">显示所有服务器</a>。"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:44
+#: packages/router/src/buncha_ai/templates/model_params.html:51
 #, python-format
 msgid "More about %(key)s"
 msgstr "更多关于 %(key)s"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:47
+#: packages/router/src/buncha_ai/templates/model_params.html:54
 msgid "Default"
 msgstr "默认"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:53
+#: packages/router/src/buncha_ai/templates/model_params.html:60
 msgid "Custom fields"
 msgstr "自定义字段"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:53
+#: packages/router/src/buncha_ai/templates/model_params.html:60
 msgid "engine extras, JSON"
 msgstr "引擎额外项，JSON"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:65
+#: packages/router/src/buncha_ai/templates/model_params.html:72
 #, python-format
 msgid "Copy params into %(model)s from another model on %(server)s"
 msgstr "将 %(model)s 的参数从 %(server)s 上的另一个模型复制过来"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:71
+#: packages/router/src/buncha_ai/templates/model_params.html:78
 msgid "Replace these fields with another model's stored params."
 msgstr "用另一个模型的已存储参数替换这些字段。"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:71
+#: packages/router/src/buncha_ai/templates/model_params.html:78
 msgid "Copy from"
 msgstr "复制自"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:76
+#: packages/router/src/buncha_ai/templates/model_params.html:83
 #, python-format
 msgid "Write these saved params into every other model on %(server)s."
 msgstr "将这些已保存的参数写入 %(server)s 上的每一个其他模型。"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:76
+#: packages/router/src/buncha_ai/templates/model_params.html:83
 msgid "Apply to all on server"
 msgstr "应用至该服务器上的所有模型"
 
-#: packages/router/src/buncha_ai/templates/model_params.html:85
+#: packages/router/src/buncha_ai/templates/model_params.html:92
 msgid ""
 "No models yet. A model appears here once its server's first health check "
 "has listed it, and its row stays editable while that server is offline."
@@ -3199,7 +3202,7 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/models.html:33
-#: packages/router/src/buncha_ai/templates/models.html:131
+#: packages/router/src/buncha_ai/templates/models.html:138
 msgid "Requestable now"
 msgstr "当前可请求"
 
@@ -3271,7 +3274,7 @@ msgstr "作为隐私模式密钥"
 msgid "reset filters"
 msgstr "重置筛选器"
 
-#: packages/router/src/buncha_ai/templates/models.html:75
+#: packages/router/src/buncha_ai/templates/models.html:82
 #, python-format
 msgid ""
 "Previewing %(name)s's access: every id below is marked requestable for that"
@@ -3279,11 +3282,11 @@ msgid ""
 "The sharing itself is on the Servers page."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:80
+#: packages/router/src/buncha_ai/templates/models.html:87
 msgid "All known model rows"
 msgstr "所有已知模型行"
 
-#: packages/router/src/buncha_ai/templates/models.html:82
+#: packages/router/src/buncha_ai/templates/models.html:89
 msgid ""
 "Every model row on the servers this account can see — offline and switched-"
 "off servers included, and rows the engine has stopped advertising. A row "
@@ -3295,38 +3298,38 @@ msgstr ""
 "此账号可见的所有服务器上的每个模型行 —— "
 "包括离线和已关闭的服务器，以及引擎已停止广播的行。在所选接入点无法请求的行会保留其位置并说明原因，因为此视图的作用正是解释「为什么我无法请求这一个」。已移除服务器的行不会在此列出；服务器页面会保留这些记录。"
 
-#: packages/router/src/buncha_ai/templates/models.html:92
+#: packages/router/src/buncha_ai/templates/models.html:99
 msgid ""
 "The public id a client would paste — the server's name, a slash, then the "
 "model. An id here that is not requestable is deliberately not a copy "
 "target: handing out an id that 404s is the bug."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:92
-#: packages/router/src/buncha_ai/templates/models.html:159
+#: packages/router/src/buncha_ai/templates/models.html:99
+#: packages/router/src/buncha_ai/templates/models.html:166
 msgid "Model id"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:93
+#: packages/router/src/buncha_ai/templates/models.html:100
 msgid ""
 "Which server the row lives on. A row whose server has been removed is not "
 "listed here at all; the Servers page keeps that history."
 msgstr "该行所属的服务器。服务器已被移除的行完全不会在此列出；服务器页面会保留该历史记录。"
 
-#: packages/router/src/buncha_ai/templates/models.html:94
-#: packages/router/src/buncha_ai/templates/models.html:161
+#: packages/router/src/buncha_ai/templates/models.html:101
+#: packages/router/src/buncha_ai/templates/models.html:168
 msgid ""
 "The engine family detected at that server's address. An em dash means "
 "detection has not decided, so nothing engine-specific — context, "
 "capabilities, single-model gating — is assumed about it."
 msgstr "在该服务器地址检测到的引擎系列。破折号表示检测尚未得出结论，因此不对其进行任何特定于引擎的假设 —— 如上下文、能力、单模型准入。"
 
-#: packages/router/src/buncha_ai/templates/models.html:94
-#: packages/router/src/buncha_ai/templates/models.html:161
+#: packages/router/src/buncha_ai/templates/models.html:101
+#: packages/router/src/buncha_ai/templates/models.html:168
 msgid "Engine"
 msgstr "引擎"
 
-#: packages/router/src/buncha_ai/templates/models.html:95
+#: packages/router/src/buncha_ai/templates/models.html:102
 msgid ""
 "How the engine reported this model's own state: &#8220;ready&#8221;, "
 "&#8220;loading&#8221;, or &#8220;unloaded&#8221;. That is warmth on that "
@@ -3336,11 +3339,11 @@ msgstr ""
 "引擎报告该模型自身状态的方式：&#8220;就绪&#8221;，&#8220;加载中&#8221;，或 "
 "&#8220;已卸载&#8221;。这代表该引擎的预热状态，而非请求是否可以到达该行 —— 后两列将回答该问题。"
 
-#: packages/router/src/buncha_ai/templates/models.html:95
+#: packages/router/src/buncha_ai/templates/models.html:102
 msgid "Row status"
 msgstr "行状态"
 
-#: packages/router/src/buncha_ai/templates/models.html:96
+#: packages/router/src/buncha_ai/templates/models.html:103
 msgid ""
 "Whether a request can reach this row at the door selected above (`/v1` or "
 "`/v1/messages`). &#8220;not here&#8221; means it cannot, and the reason is "
@@ -3349,11 +3352,11 @@ msgstr ""
 "请求是否可以通过上方选择的入口（`/v1` 或 `/v1/messages`）到达该行。&#8220;此处不可用&#8221; "
 "表示无法到达，原因见旁边的列。"
 
-#: packages/router/src/buncha_ai/templates/models.html:96
+#: packages/router/src/buncha_ai/templates/models.html:103
 msgid "At this door"
 msgstr "在此接入点"
 
-#: packages/router/src/buncha_ai/templates/models.html:97
+#: packages/router/src/buncha_ai/templates/models.html:104
 msgid ""
 "Why a row cannot be requested here, stated rather than hidden — this view "
 "exists to answer that question: the server is offline or switched off, the "
@@ -3364,28 +3367,28 @@ msgstr ""
 "无法在此处请求该行的原因，会直接说明而非隐藏 —— "
 "此视图的存在正是为了回答这个问题：服务器离线或已关闭、模型可用性控制将其隐藏、引擎停止了其广播、接入点不支持、或隐私规则将其排除。破折号表示该行在此接入点可以被请求。"
 
-#: packages/router/src/buncha_ai/templates/models.html:97
+#: packages/router/src/buncha_ai/templates/models.html:104
 msgid "Why not"
 msgstr "原因"
 
-#: packages/router/src/buncha_ai/templates/models.html:98
-#: packages/router/src/buncha_ai/templates/models.html:164
-#: packages/router/src/buncha_ai/templates/servers.html:811
+#: packages/router/src/buncha_ai/templates/models.html:105
+#: packages/router/src/buncha_ai/templates/models.html:171
+#: packages/router/src/buncha_ai/templates/servers.html:861
 msgid ""
 "What the engine itself says this model can do. An operator's declaration in"
 " the next column overrides it, and an em dash means nothing was declared or"
 " observed yet."
 msgstr "引擎本身声明该模型具备的能力。下一列的操作员声明会覆盖此项，破折号表示尚未声明或观测到任何信息。"
 
-#: packages/router/src/buncha_ai/templates/models.html:98
-#: packages/router/src/buncha_ai/templates/models.html:164
-#: packages/router/src/buncha_ai/templates/servers.html:811
+#: packages/router/src/buncha_ai/templates/models.html:105
+#: packages/router/src/buncha_ai/templates/models.html:171
+#: packages/router/src/buncha_ai/templates/servers.html:861
 msgid "Capabilities"
 msgstr "能力"
 
-#: packages/router/src/buncha_ai/templates/models.html:99
-#: packages/router/src/buncha_ai/templates/models.html:165
-#: packages/router/src/buncha_ai/templates/servers.html:812
+#: packages/router/src/buncha_ai/templates/models.html:106
+#: packages/router/src/buncha_ai/templates/models.html:172
+#: packages/router/src/buncha_ai/templates/servers.html:862
 msgid ""
 "How this row answers a capability question: what an operator declares here "
 "beats what a wire was observed doing, and both beat the engine's own answer"
@@ -3394,14 +3397,14 @@ msgid ""
 "below one that says yes."
 msgstr "该行如何回答能力问题：此处操作员的声明优先于实际观测到的行为，两者都优先于旁边「能力」列中引擎自身的回答。明确的「否」会将模型从需要该能力的请求中移除；尚未回答的状态仅将其排名低于显示为「是」的模型。"
 
-#: packages/router/src/buncha_ai/templates/models.html:99
-#: packages/router/src/buncha_ai/templates/models.html:165
-#: packages/router/src/buncha_ai/templates/servers.html:812
+#: packages/router/src/buncha_ai/templates/models.html:106
+#: packages/router/src/buncha_ai/templates/models.html:172
+#: packages/router/src/buncha_ai/templates/servers.html:862
 msgid "Declared / observed"
 msgstr "声明 / 观测"
 
-#: packages/router/src/buncha_ai/templates/models.html:100
-#: packages/router/src/buncha_ai/templates/models.html:166
+#: packages/router/src/buncha_ai/templates/models.html:107
+#: packages/router/src/buncha_ai/templates/models.html:173
 msgid ""
 "Which thinking levels this model's chat template accepts, and who said so. "
 "An operator's declaration outranks what an engine answered, and the source "
@@ -3413,24 +3416,24 @@ msgstr ""
 "该模型的聊天模板接受哪些思考层级，以及该信息的来源。运营者的声明优先级高于引擎的回答，且需注明来源，因为两者含义不同：引擎的读取结果表示该模板经过了探测，而声明则表示有人对其进行了断言。破折号表示从未有过相关说明"
 " —— 这与不支持任何层级的模型含义不同。"
 
-#: packages/router/src/buncha_ai/templates/models.html:100
-#: packages/router/src/buncha_ai/templates/models.html:166
+#: packages/router/src/buncha_ai/templates/models.html:107
+#: packages/router/src/buncha_ai/templates/models.html:173
 msgid "Thinking levels"
 msgstr "思维层级"
 
-#: packages/router/src/buncha_ai/templates/models.html:115
+#: packages/router/src/buncha_ai/templates/models.html:122
 msgid "requestable"
 msgstr "可请求"
 
-#: packages/router/src/buncha_ai/templates/models.html:115
+#: packages/router/src/buncha_ai/templates/models.html:122
 msgid "not here"
 msgstr "不在此处"
 
-#: packages/router/src/buncha_ai/templates/models.html:128
+#: packages/router/src/buncha_ai/templates/models.html:135
 msgid "No model rows are known on the servers this account can see."
 msgstr "此账号可见的服务器上没有已知的模型行。"
 
-#: packages/router/src/buncha_ai/templates/models.html:133
+#: packages/router/src/buncha_ai/templates/models.html:140
 msgid ""
 "These ids are what <code>/v1/models</code> answers for the selected door "
 "and account, so a copied id routes: a model the engine stopped advertising,"
@@ -3439,14 +3442,14 @@ msgid ""
 "Look at <em>All known rows</em> for those."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:144
+#: packages/router/src/buncha_ai/templates/models.html:151
 #, python-format
 msgid ""
 "<em>Tok/s avg</em> is this model's mean per-request rate on that server "
 "over the last %(hours)s h, as prefill / decode."
 msgstr "<em>Tok/s 平均</em> 是该模型在最近 %(hours)s h 内，在该服务器上的平均每请求速率（预填充 / 解码）。"
 
-#: packages/router/src/buncha_ai/templates/models.html:147
+#: packages/router/src/buncha_ai/templates/models.html:154
 #, python-format
 msgid ""
 "<em>Tok/s avg</em> is this model's mean per-request rate on that server "
@@ -3455,7 +3458,7 @@ msgstr ""
 "<em>Tok/s 平均</em> 是该模型在最近 %(hours)s h 内，在该服务器上的平均每请求速率（预填充 / 解码） —— "
 "基于你自己的请求。"
 
-#: packages/router/src/buncha_ai/templates/models.html:149
+#: packages/router/src/buncha_ai/templates/models.html:156
 #, python-format
 msgid ""
 "<em>Cold</em> means fewer than %(samples)s served requests, so a cold model"
@@ -3467,20 +3470,20 @@ msgstr ""
 "<em>冷启动</em> 表示已服务的请求少于 %(samples)s 个，因此单次采样不会对冷启动模型进行排名；<em>无文本</em> "
 "表示生成的回复中，至少包含 %(tokens)s 令牌的回复少于该数量，这衡量的是调度而非生成。两者都不是零 —— 测得的速率会以数字形式打印。"
 
-#: packages/router/src/buncha_ai/templates/models.html:159
+#: packages/router/src/buncha_ai/templates/models.html:166
 msgid ""
 "The public id a client pastes — the server's name, a slash, then the model."
 " Every row here is an id `/v1/models` answers at the selected door and "
 "account, so copying it is safe."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:160
+#: packages/router/src/buncha_ai/templates/models.html:167
 msgid ""
 "Which engine serves it. The same model id on two servers is two rows here, "
 "because the two machines are measured separately."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:162
+#: packages/router/src/buncha_ai/templates/models.html:169
 msgid ""
 "How the engine reported this model's own state: &#8220;ready&#8221;, "
 "&#8220;loading&#8221; or &#8220;unloaded&#8221; — warmth on that engine, "
@@ -3491,20 +3494,20 @@ msgstr ""
 "引擎报告的该模型自身状态：&#8220;就绪&#8221;、&#8220;加载中&#8221; 或 &#8220;已卸载&#8221; —— "
 "这是该引擎的预热状态，而非请求是否能到达该行。服务器隐藏或引擎停止投放的模型在此处直接缺失；请在「所有已知行」中查找。"
 
-#: packages/router/src/buncha_ai/templates/models.html:163
-#: packages/router/src/buncha_ai/templates/servers.html:810
+#: packages/router/src/buncha_ai/templates/models.html:170
+#: packages/router/src/buncha_ai/templates/servers.html:860
 msgid ""
 "The context window the engine publishes for this model. An em dash means it"
 " published none, so the router cannot plan a request against a limit it "
 "does not know."
 msgstr "引擎为该模型发布的上下文窗口。破折号表示未发布，因此路由器无法针对未知的上限来规划请求。"
 
-#: packages/router/src/buncha_ai/templates/models.html:163
-#: packages/router/src/buncha_ai/templates/servers.html:810
+#: packages/router/src/buncha_ai/templates/models.html:170
+#: packages/router/src/buncha_ai/templates/servers.html:860
 msgid "Context"
 msgstr "上下文"
 
-#: packages/router/src/buncha_ai/templates/models.html:167
+#: packages/router/src/buncha_ai/templates/models.html:174
 msgid ""
 "The mean of each served request's own rate for this model on this server, "
 "written prefill / decode. &#8220;cold&#8221; means the sample gate is not "
@@ -3514,7 +3517,7 @@ msgstr ""
 "该模型在此服务器上每个已服务请求的平均速率，以预填充 / 解码形式表示。&#8220;冷启动&#8221; "
 "表示未达到采样阈值，&#8220;无文本&#8221; 表示足够长的回复太少，无法衡量生成 —— 两者都不是零。"
 
-#: packages/router/src/buncha_ai/templates/models.html:194
+#: packages/router/src/buncha_ai/templates/models.html:201
 msgid ""
 "Nothing is requestable on this door for this account. A server that is "
 "offline, switched off, or missing from this account's access contributes "
@@ -3523,11 +3526,11 @@ msgstr ""
 "此账号在此接入点上没有任何可请求的内容。离线、已关停或在此账号访问权限之外的服务器不会在此处产生任何贡献 —— <em>所有已知行</em> "
 "会说明属于哪种情况。"
 
-#: packages/router/src/buncha_ai/templates/models.html:200
+#: packages/router/src/buncha_ai/templates/models.html:207
 msgid "Bare model ids"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:202
+#: packages/router/src/buncha_ai/templates/models.html:209
 #, python-format
 msgid ""
 "Each engine's own model id, without the <code>server/</code> prefix. One "
@@ -3539,29 +3542,29 @@ msgid ""
 "(prefill / decode over the last %(hours)s h)."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:212
+#: packages/router/src/buncha_ai/templates/models.html:219
 msgid ""
 "The engine's own model id with no `server/` prefix. A client can request it"
 " as written, and the router resolves it across the servers that key may use"
 " — so which machine answers is the router's choice, not the client's."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:212
+#: packages/router/src/buncha_ai/templates/models.html:219
 msgid "Bare model id"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:213
+#: packages/router/src/buncha_ai/templates/models.html:220
 msgid ""
 "Every server that offers this id to the account you are viewing as. A "
 "server that is offline, switched off, or hides the model is not among them,"
 " which is why a bare id can be requestable on some machines and not others."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:213
+#: packages/router/src/buncha_ai/templates/models.html:220
 msgid "Servers offering it"
 msgstr "提供该模型的服务器"
 
-#: packages/router/src/buncha_ai/templates/models.html:214
+#: packages/router/src/buncha_ai/templates/models.html:221
 msgid ""
 "The same rate figure pooled across every server offering this bare id, "
 "written prefill / decode. Read it as a fleet average for the id, not as "
@@ -3570,15 +3573,15 @@ msgid ""
 "&#8220;no text&#8221; are sample gates, not zeros."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:232
+#: packages/router/src/buncha_ai/templates/models.html:239
 msgid "No concrete models are advertised yet."
 msgstr "暂无具体模型。"
 
-#: packages/router/src/buncha_ai/templates/models.html:235
+#: packages/router/src/buncha_ai/templates/models.html:242
 msgid "Virtual profiles"
 msgstr "虚拟档案"
 
-#: packages/router/src/buncha_ai/templates/models.html:238
+#: packages/router/src/buncha_ai/templates/models.html:245
 msgid ""
 "The Anthropic Messages door lists concrete engine models only: a pool id is"
 " a router construct, with no engine-side display name and no discovery date"
@@ -3590,13 +3593,13 @@ msgid ""
 "pool ids this account may request."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:245
+#: packages/router/src/buncha_ai/templates/models.html:252
 msgid ""
 "Request these as <code>username/profile</code>; the router picks a concrete"
 " model from the pool."
 msgstr "请按 <code>username/profile</code> 请求这些内容；路由器会从资源池中选择一个具体模型。"
 
-#: packages/router/src/buncha_ai/templates/models.html:249
+#: packages/router/src/buncha_ai/templates/models.html:256
 msgid ""
 "A model id you invent rather than one an engine hosts: a client requests it"
 " and the router chooses among the concrete models behind the pool (§8). It "
@@ -3605,11 +3608,11 @@ msgid ""
 "either door, so naming it in a Messages request resolves too."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:249
+#: packages/router/src/buncha_ai/templates/models.html:256
 msgid "Profile id"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/models.html:250
+#: packages/router/src/buncha_ai/templates/models.html:257
 msgid ""
 "How the pool ranks its members before it dispatches: `any` prefers a model "
 "already loaded, then free capacity, then the cheapest; `fastest` prefers a "
@@ -3621,27 +3624,27 @@ msgstr ""
 "优先选择已加载的模型，其次是吞吐量最高的模型，最后是费用最低的模型；`best` 和 `custom` "
 "则遵循你在资源池本身设置的顺序，因为那里的列表顺序即为排序顺序（§8）。"
 
-#: packages/router/src/buncha_ai/templates/models.html:250
+#: packages/router/src/buncha_ai/templates/models.html:257
 #: packages/router/src/buncha_ai/templates/virtual.html:59
 #: packages/router/src/buncha_ai/templates/virtual.html:172
 msgid "Strategy"
 msgstr "策略"
 
-#: packages/router/src/buncha_ai/templates/models.html:255
+#: packages/router/src/buncha_ai/templates/models.html:262
 msgid ""
 "Who created the pool, and so who may edit it. A pool shared with you can be"
 " requested but not changed."
 msgstr "资源池的创建者，即可编辑者。与你共享的资源池可以被请求，但不能被修改。"
 
-#: packages/router/src/buncha_ai/templates/models.html:255
+#: packages/router/src/buncha_ai/templates/models.html:262
 msgid "Owner"
 msgstr "所有者"
 
-#: packages/router/src/buncha_ai/templates/models.html:263
+#: packages/router/src/buncha_ai/templates/models.html:270
 msgid "this account"
 msgstr "此账号"
 
-#: packages/router/src/buncha_ai/templates/models.html:271
+#: packages/router/src/buncha_ai/templates/models.html:278
 msgid "No virtual profiles yet."
 msgstr "这里还没有虚拟档案。"
 
@@ -4897,7 +4900,7 @@ msgid "Roll a different generated name. Nothing is registered until you submit."
 msgstr "换一个生成的名称。在提交之前不会进行注册。"
 
 #: packages/router/src/buncha_ai/templates/servers.html:70
-#: packages/router/src/buncha_ai/templates/servers.html:361
+#: packages/router/src/buncha_ai/templates/servers.html:411
 #: packages/router/src/buncha_ai/templates/settings.html:227
 msgid "Regenerate name"
 msgstr "重新生成名称"
@@ -4928,12 +4931,12 @@ msgid ""
 msgstr "将生成的标签填入此框。使用空格而非 slug：此标签供人阅读，而非用于客户端配置。"
 
 #: packages/router/src/buncha_ai/templates/servers.html:87
-#: packages/router/src/buncha_ai/templates/servers.html:381
+#: packages/router/src/buncha_ai/templates/servers.html:431
 msgid "Regenerate label"
 msgstr "重新生成标签"
 
 #: packages/router/src/buncha_ai/templates/servers.html:88
-#: packages/router/src/buncha_ai/templates/servers.html:435
+#: packages/router/src/buncha_ai/templates/servers.html:485
 msgid "Engine URL"
 msgstr "引擎 URL"
 
@@ -4968,8 +4971,8 @@ msgstr ""
 "你可以在此处轮换密钥，而无需重新部署代理。"
 
 #: packages/router/src/buncha_ai/templates/servers.html:101
-#: packages/router/src/buncha_ai/templates/servers.html:561
-#: packages/router/src/buncha_ai/templates/servers.html:576
+#: packages/router/src/buncha_ai/templates/servers.html:611
+#: packages/router/src/buncha_ai/templates/servers.html:626
 msgid "Allow nested router"
 msgstr "允许嵌套路由器"
 
@@ -5004,12 +5007,12 @@ msgid "· State:"
 msgstr "· 状态："
 
 #: packages/router/src/buncha_ai/templates/servers.html:134
-#: packages/router/src/buncha_ai/templates/servers.html:300
+#: packages/router/src/buncha_ai/templates/servers.html:350
 msgid "Enabled"
 msgstr "已启用"
 
 #: packages/router/src/buncha_ai/templates/servers.html:135
-#: packages/router/src/buncha_ai/templates/servers.html:300
+#: packages/router/src/buncha_ai/templates/servers.html:350
 msgid "Disabled"
 msgstr "已禁用"
 
@@ -5019,7 +5022,7 @@ msgid "(%(count)s shown)"
 msgstr "(显示 %(count)s)"
 
 #: packages/router/src/buncha_ai/templates/servers.html:145
-#: packages/router/src/buncha_ai/templates/servers.html:672
+#: packages/router/src/buncha_ai/templates/servers.html:722
 #: packages/router/src/buncha_ai/templates/virtual.html:36
 #: packages/router/src/buncha_ai/templates/virtual.html:124
 #: packages/router/src/buncha_ai/templates/virtual.html:235
@@ -5048,7 +5051,7 @@ msgid "· last %(hours)s hours"
 msgstr "· 最近 %(hours)s 小时"
 
 #: packages/router/src/buncha_ai/templates/servers.html:184
-#: packages/router/src/buncha_ai/templates/servers.html:972
+#: packages/router/src/buncha_ai/templates/servers.html:1022
 #, python-format
 msgid "Public-id prefix: clients address %(name)s/&lt;model&gt;"
 msgstr ""
@@ -5099,22 +5102,46 @@ msgid ""
 " requests for other models queue until the served model drains."
 msgstr "单模型模式：此服务器仅运行单个模型的并发请求；对其他模型的请求会进入排队，直到已服务的模型跑完"
 
-#: packages/router/src/buncha_ai/templates/servers.html:216
+#: packages/router/src/buncha_ai/templates/servers.html:235
+msgid ""
+"Shared with all: every account on this router can route to this server's "
+"models. Only the owner can narrow it."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html:240
+#, fuzzy
+msgid "shared with all"
+msgstr "当前共享对象"
+
+#: packages/router/src/buncha_ai/templates/servers.html:253
+#, python-format
+msgid ""
+"Shared with %(count)s account(s) you chose; the names are in the Sharing "
+"settings below."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html:253
+msgid ""
+"Shared with specific accounts you chose; the list is in the Sharing "
+"settings below."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html:266
 #, python-format
 msgid "Engine family detected %(when)s · version %(ver)s"
 msgstr "检测到引擎系列 %(when)s · 版本 %(ver)s"
 
-#: packages/router/src/buncha_ai/templates/servers.html:216
+#: packages/router/src/buncha_ai/templates/servers.html:266
 #, python-format
 msgid "Engine family detected %(when)s"
 msgstr "检测到引擎系列 %(when)s"
 
-#: packages/router/src/buncha_ai/templates/servers.html:216
+#: packages/router/src/buncha_ai/templates/servers.html:266
 #, python-format
 msgid "engine: %(label)s"
 msgstr "引擎：%(label)s"
 
-#: packages/router/src/buncha_ai/templates/servers.html:229
+#: packages/router/src/buncha_ai/templates/servers.html:279
 msgid ""
 "Wire protocols: a probe found this engine answers the Anthropic Messages "
 "API as well, on the same address, so a /v1/messages client can route here. "
@@ -5122,14 +5149,14 @@ msgid ""
 "the two, and nothing pins this."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:233
+#: packages/router/src/buncha_ai/templates/servers.html:283
 msgid ""
 "nested router: allowed — you have told the router this server's engine may "
 "be another Buncha.AI, so the ids that router advertises are routed as they "
 "come"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:233
+#: packages/router/src/buncha_ai/templates/servers.html:283
 msgid ""
 "nested router: refused — engine_url points at another Buncha.AI, so its "
 "models are pulled from the catalogue and this server takes no traffic. "
@@ -5139,37 +5166,37 @@ msgstr ""
 "嵌套路由：拒绝 —— engine_url 指向另一个 Buncha.AI，因此其模型会从模型列表中提取，且此服务器不接收流量。请将 URL "
 "指向真实的引擎，或在连接设置中勾选「允许嵌套路由」以强制进行路由"
 
-#: packages/router/src/buncha_ai/templates/servers.html:233
+#: packages/router/src/buncha_ai/templates/servers.html:283
 msgid "nested router: allowed"
 msgstr "嵌套路由：允许"
 
-#: packages/router/src/buncha_ai/templates/servers.html:233
+#: packages/router/src/buncha_ai/templates/servers.html:283
 msgid "nested router: refused"
 msgstr "嵌套路由：拒绝"
 
-#: packages/router/src/buncha_ai/templates/servers.html:239
+#: packages/router/src/buncha_ai/templates/servers.html:289
 #, python-format
 msgid "%(shown)s/%(total)s model(s)"
 msgstr "%(shown)s/%(total)s 个模型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:239
+#: packages/router/src/buncha_ai/templates/servers.html:289
 #, python-format
 msgid "%(shown)s model(s)"
 msgstr "%(shown)s 个模型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:240
+#: packages/router/src/buncha_ai/templates/servers.html:290
 msgid "key set"
 msgstr "密钥集"
 
-#: packages/router/src/buncha_ai/templates/servers.html:262
+#: packages/router/src/buncha_ai/templates/servers.html:312
 msgid "not measured"
 msgstr "未测量"
 
-#: packages/router/src/buncha_ai/templates/servers.html:264
+#: packages/router/src/buncha_ai/templates/servers.html:314
 msgid "routes not probed"
 msgstr "未探测路由"
 
-#: packages/router/src/buncha_ai/templates/servers.html:270
+#: packages/router/src/buncha_ai/templates/servers.html:320
 msgid ""
 "Direct engine URL over plain HTTP: the prompt, the answer and this server's"
 " engine API key travel unencrypted across the public internet to the "
@@ -5183,7 +5210,7 @@ msgstr ""
 "URL 应使用 https://，或者服务器应以代理模式注册，以便其代理直接拨号访问引擎所在机器上的引擎。没有任何请求会被拒绝 —— "
 "该行保持路由，且对于局域网或本地回环地址上的引擎不会发出警告，因为此反向代理会为客户端终止 TLS。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:270
+#: packages/router/src/buncha_ai/templates/servers.html:320
 msgid ""
 "Direct engine URL over plain HTTP: the prompt, the answer travel "
 "unencrypted across the public internet to the address in its engine URL. "
@@ -5197,19 +5224,19 @@ msgstr ""
 "https://，或者服务器应以代理模式注册，以便其代理直接拨号访问引擎所在机器上的引擎。没有任何请求会被拒绝 —— "
 "该行保持路由，且对于局域网或本地回环地址上的引擎不会发出警告，因为此反向代理会为客户端终止 TLS。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:270
-#: packages/router/src/buncha_ai/templates/servers.html:444
+#: packages/router/src/buncha_ai/templates/servers.html:320
+#: packages/router/src/buncha_ai/templates/servers.html:494
 msgid "insecure transport"
 msgstr "不安全传输"
 
-#: packages/router/src/buncha_ai/templates/servers.html:280
+#: packages/router/src/buncha_ai/templates/servers.html:330
 #, python-format
 msgid ""
 "Owned by %(name)s, who shares it with you. You may route to it; how busy it"
 " is stays its owner's."
 msgstr "由 %(name)s 所有，并与你共享。你可以将其路由至此；其繁忙程度仅所有者可见。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:298
+#: packages/router/src/buncha_ai/templates/servers.html:348
 msgid ""
 "Disable: no new requests are admitted; requests already running finish, and"
 " queued ones keep their place and drain. Its tunnel agent stays connected "
@@ -5217,54 +5244,54 @@ msgid ""
 "disabled. Disconnecting or deleting the server is what cuts them."
 msgstr "禁用：不再接收新请求；正在运行的请求将执行完毕，排队中的请求将保持原有位置并排空。其隧道代理将保持连接并持续刷新模型列表，因此即便在禁用状态下，此卡片仍显示为在线。断开连接或删除服务器才会终止这些操作。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:298
+#: packages/router/src/buncha_ai/templates/servers.html:348
 msgid ""
 "Enable is refused while the engine URL of this server resolves to an "
 "address that is never a legitimate engine target. Re-point the engine URL "
 "at the real address of the engine, then enable this server."
 msgstr "当此服务器的引擎 URL 解析到非合法引擎目标地址时，无法启用。请将引擎 URL 指向引擎的真实地址，然后启用此服务器。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:298
+#: packages/router/src/buncha_ai/templates/servers.html:348
 msgid ""
 "Enable is refused while the private-engine URL switch is off: the engine "
 "URL of this server aims at a private or loopback address. Turn that switch "
 "back on in Settings, and this server returns by itself."
 msgstr "当私有引擎 URL 开关关闭时，无法启用：此服务器的引擎 URL 指向私有或回环地址。请在设置中重新开启该开关，此服务器将自动恢复。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:298
+#: packages/router/src/buncha_ai/templates/servers.html:348
 msgid "Enable: routable again; its pins and discovered models are unchanged."
 msgstr "启用：恢复可路由状态；其固定内容和已发现的模型保持不变。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:314
+#: packages/router/src/buncha_ai/templates/servers.html:364
 msgid "(an administrator) changed this server"
 msgstr "（管理员）修改了此服务器"
 
-#: packages/router/src/buncha_ai/templates/servers.html:320
+#: packages/router/src/buncha_ai/templates/servers.html:370
 msgid ""
 "You can put any of it back: only an owner re-enables a server, re-points "
 "its engine, or mints its token."
 msgstr "你可以恢复任何内容：只有所有者才能重新启用服务器、重新指向引擎或签发令牌。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:323
+#: packages/router/src/buncha_ai/templates/servers.html:373
 msgid "Full edit history"
 msgstr "完整编辑历史"
 
-#: packages/router/src/buncha_ai/templates/servers.html:332
+#: packages/router/src/buncha_ai/templates/servers.html:382
 msgid "Settings &amp; models"
 msgstr "设置 &amp; 模型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:342
+#: packages/router/src/buncha_ai/templates/servers.html:392
 msgid "Identity"
 msgstr "身份"
 
-#: packages/router/src/buncha_ai/templates/servers.html:361
+#: packages/router/src/buncha_ai/templates/servers.html:411
 msgid ""
 "Roll a fresh generated name into this box. Nothing changes until you save. "
 "This name is the server's public-id prefix, so saving a new one changes "
 "every model id clients address."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:363
+#: packages/router/src/buncha_ai/templates/servers.html:413
 #, python-format
 msgid ""
 "This box is the server's <strong>public-id prefix</strong>. Renaming it "
@@ -5274,7 +5301,7 @@ msgid ""
 " request was made with. Save to apply it."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:365
+#: packages/router/src/buncha_ai/templates/servers.html:415
 #, python-format
 msgid ""
 "Type any slug you like, or roll a generated name with 🎲 Regenerate name "
@@ -5284,11 +5311,11 @@ msgid ""
 "keeps the id each request was made with."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:373
+#: packages/router/src/buncha_ai/templates/servers.html:423
 msgid "Display name"
 msgstr "显示名称"
 
-#: packages/router/src/buncha_ai/templates/servers.html:376
+#: packages/router/src/buncha_ai/templates/servers.html:426
 #, python-format
 msgid ""
 "Shown beside the name in this UI. Clients still address this server as "
@@ -5297,30 +5324,30 @@ msgid ""
 "text is not an id."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:381
+#: packages/router/src/buncha_ai/templates/servers.html:431
 msgid ""
 "Roll a generated label into this box. Nothing changes until you save, and "
 "no model id moves: this label is for people, not for client configs."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:390
+#: packages/router/src/buncha_ai/templates/servers.html:440
 msgid "Connection settings"
 msgstr "连接设置"
 
-#: packages/router/src/buncha_ai/templates/servers.html:391
+#: packages/router/src/buncha_ai/templates/servers.html:441
 msgid "key stored"
 msgstr "密钥已存储"
 
-#: packages/router/src/buncha_ai/templates/servers.html:391
+#: packages/router/src/buncha_ai/templates/servers.html:441
 #, python-format
 msgid "(max %(max)s concurrent · %(node)s%(tail)s)"
 msgstr "(最大 %(max)s 并发 · %(node)s%(tail)s)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:394
+#: packages/router/src/buncha_ai/templates/servers.html:444
 msgid "Connection"
 msgstr "连接"
 
-#: packages/router/src/buncha_ai/templates/servers.html:402
+#: packages/router/src/buncha_ai/templates/servers.html:452
 msgid ""
 "This server belongs to another user. You may reduce what the cluster asks "
 "of it — lower its concurrency, make it a less preferred node, hide its "
@@ -5332,13 +5359,13 @@ msgstr ""
 "此服务器属于另一位用户。你可以减少集群对其的要求 —— 降低其并发数、将其设为非首选节点、隐藏其模型、将其停用 —— 并对其重命名。其引擎 "
 "URL、引擎密钥、协议固定和代理令牌仍归对方所有：若要在不接管的情况下停止服务器，请将其停用或撤销其令牌。你的每一项更改都会记录在此卡片上并通知其所有者。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:409
+#: packages/router/src/buncha_ai/templates/servers.html:459
 msgid ""
 "The greyed fields below are shown so you can read how this server is "
 "configured; only its owner can change them."
 msgstr "下方的灰色字段仅供查看此服务器的配置；只有其所有者可以修改。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:445
+#: packages/router/src/buncha_ai/templates/servers.html:495
 msgid ""
 "This engine URL is plain HTTP to a public address, so the prompt, the "
 "answer and this server's engine API key travel unencrypted to it. The URL "
@@ -5351,7 +5378,7 @@ msgstr ""
 "<code>https://</code>，或者服务器应以隧道模式注册，以便其代理在本地拨号至引擎。对于 <code>localhost</code>"
 " 或您局域网上的引擎不会发出警告 —— 此反向代理会为自己的客户端终止 TLS，且没有任何请求会被拒绝。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:445
+#: packages/router/src/buncha_ai/templates/servers.html:495
 msgid ""
 "This engine URL is plain HTTP to a public address, so the prompt, the "
 "answer travel unencrypted to it. The URL should be <code>https://</code>, "
@@ -5364,28 +5391,28 @@ msgstr ""
 "<code>https://</code>，或者服务器应以隧道模式注册，以便其代理在本地拨号至引擎。对于 <code>localhost</code>"
 " 或您局域网上的引擎不会发出警告 —— 此反向代理会为自己的客户端终止 TLS，且没有任何请求会被拒绝。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:447
+#: packages/router/src/buncha_ai/templates/servers.html:497
 msgid "Max concurrent"
 msgstr "最大并发数"
 
-#: packages/router/src/buncha_ai/templates/servers.html:450
+#: packages/router/src/buncha_ai/templates/servers.html:500
 msgid "You may lower this, never raise it."
 msgstr "你可以降低此项，但绝不能提高。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:452
+#: packages/router/src/buncha_ai/templates/servers.html:502
 msgid "Node type"
 msgstr "节点类型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:460
+#: packages/router/src/buncha_ai/templates/servers.html:510
 msgid "(asks more traffic — not yours to set)"
 msgstr "(占用更多流量 —— 非你设定)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:477
-#: packages/router/src/buncha_ai/templates/servers.html:505
+#: packages/router/src/buncha_ai/templates/servers.html:527
+#: packages/router/src/buncha_ai/templates/servers.html:555
 msgid "Single-model mode"
 msgstr "单模型模式"
 
-#: packages/router/src/buncha_ai/templates/servers.html:480
+#: packages/router/src/buncha_ai/templates/servers.html:530
 msgid ""
 "Run concurrent requests only for one model at a time (llama.cpp / LM Studio"
 " / oMLX); other models queue until the served model fully drains, then "
@@ -5397,37 +5424,37 @@ msgstr ""
 "每次仅针对单个模型运行并发请求（llama.cpp / LM Studio / "
 "oMLX）；其余模型进入排队，直到当前模型跑完，随后根据路由的请求顺序优先级进行准入。勾选并保存后，该值将永久生效：路由在首次识别此引擎时已对其进行了推理，且永远不会触碰你修改过的标志。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:481
+#: packages/router/src/buncha_ai/templates/servers.html:531
 msgid ""
 "Run concurrent requests only for one model at a time; other models queue "
 "until the served model fully drains. Moving this box retires the router's "
 "inference for good."
 msgstr "每次仅针对单个模型运行并发请求；其余模型进入排队，直到当前模型跑完。勾选此框将永久停用路由的推理。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:484
+#: packages/router/src/buncha_ai/templates/servers.html:534
 msgid ""
 "Your setting — the router inferred this flag once at registration and "
 "stopped asking when you moved it."
 msgstr "你的设置 —— 路由器在注册时推理过此标志，并在你修改后停止询问。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:488
+#: packages/router/src/buncha_ai/templates/servers.html:538
 #, python-format
 msgid ""
 "The router turned this on from what your engine reported at its last "
 "fingerprint: %(ev)s."
 msgstr "路由器根据你的引擎在上次指纹识别时报告的情况开启了此项：%(ev)s。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:488
+#: packages/router/src/buncha_ai/templates/servers.html:538
 #, python-format
 msgid "The router turned this on from what your engine reported: %(ev)s."
 msgstr "路由器根据你的引擎报告的情况开启了此项：%(ev)s。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:490
+#: packages/router/src/buncha_ai/templates/servers.html:540
 #, python-format
 msgid "Nothing was inferred, so the flag is off: %(ev)s."
 msgstr "未进行推理，因此该标志处于关闭状态：%(ev)s。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:508
+#: packages/router/src/buncha_ai/templates/servers.html:558
 msgid ""
 "Run concurrent requests only for one model at a time (llama.cpp / LM Studio"
 " / oMLX); other models queue until the served model fully drains, then "
@@ -5436,33 +5463,33 @@ msgstr ""
 "一次仅能为单个模型运行并发请求（llama.cpp / LM Studio / "
 "oMLX）；其余模型进入排队，直到当前模型跑完，随后按照路由器的请求顺序优先级进行准入。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:509
+#: packages/router/src/buncha_ai/templates/servers.html:559
 msgid ""
 "Run concurrent requests only for one model at a time; other models queue "
 "until the served model fully drains."
 msgstr "一次仅能为单个模型运行并发请求；其余模型进入排队，直到当前模型跑完。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:511
+#: packages/router/src/buncha_ai/templates/servers.html:561
 msgid "Single-model mode: <strong>on</strong> — its owner's setting."
 msgstr "单模型模式：<strong>开启</strong> —— 其所有者的设置。 (, )"
 
-#: packages/router/src/buncha_ai/templates/servers.html:511
+#: packages/router/src/buncha_ai/templates/servers.html:561
 msgid "Single-model mode: <strong>off</strong> — its owner's setting."
 msgstr "单模型模式：<strong>关闭</strong> —— 其所有者的设置。 (, )"
 
-#: packages/router/src/buncha_ai/templates/servers.html:516
+#: packages/router/src/buncha_ai/templates/servers.html:566
 msgid ""
 "Not the owner's choice: the router inferred it from what the engine "
 "reported, and only the owner can change it."
 msgstr "非所有者选择：由路由器根据引擎报告的情况推理得出，仅所有者可以更改。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:530
-#: packages/router/src/buncha_ai/templates/servers.html:546
+#: packages/router/src/buncha_ai/templates/servers.html:580
+#: packages/router/src/buncha_ai/templates/servers.html:596
 msgid "Hold conversations here"
 msgstr "在此处保持会话"
 
-#: packages/router/src/buncha_ai/templates/servers.html:533
-#: packages/router/src/buncha_ai/templates/servers.html:549
+#: packages/router/src/buncha_ai/templates/servers.html:583
+#: packages/router/src/buncha_ai/templates/servers.html:599
 msgid ""
 "Let a long conversation keep this machine's model pair while its reply is "
 "in flight, for a short grace while it thinks between calls, and up to the "
@@ -5477,30 +5504,30 @@ msgstr ""
 " —— "
 "绝不会在占用位期间进行，也绝不会超过会话保持上限。这仅在「设置」中的「会话保持」已开启时生效，因此仅勾选此框不会改变任何内容。对于能保持预热前缀但在竞争下会丢失前缀的引擎，开启此项是有意义的；对于不保留任何前缀的引擎，这只会增加等待。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:534
-#: packages/router/src/buncha_ai/templates/servers.html:550
+#: packages/router/src/buncha_ai/templates/servers.html:584
+#: packages/router/src/buncha_ai/templates/servers.html:600
 msgid ""
 "A long conversation keeps this machine's model pair while it is answering "
 "and briefly after; other conversations wait for that, up to a ceiling. "
 "Needs Residency enforcement on in Settings too."
 msgstr "长会话在回答期间及其后的短暂时间内会保持该机器的模型对；其他会话会等待，直至达到上限。同样需要在「设置」中开启「会话保持」。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:536
+#: packages/router/src/buncha_ai/templates/servers.html:586
 msgid ""
 "Also needs <strong>Settings → Conversation residency → Residency "
 "enforcement</strong> on; this box alone holds nothing."
 msgstr "还需在 <strong>设置 → 会话保持 → 会话保持强制执行</strong> 中开启；仅勾选此框不会生效。 (, )"
 
-#: packages/router/src/buncha_ai/templates/servers.html:552
+#: packages/router/src/buncha_ai/templates/servers.html:602
 msgid "Conversation residency: <strong>on</strong> — its owner's setting."
 msgstr "会话保持：<strong>开启</strong> —— 其所有者的设置。 (, )"
 
-#: packages/router/src/buncha_ai/templates/servers.html:552
+#: packages/router/src/buncha_ai/templates/servers.html:602
 msgid "Conversation residency: <strong>off</strong> — its owner's setting."
 msgstr "会话保持：<strong>关闭</strong> —— 其所有者的设置。 (, )"
 
-#: packages/router/src/buncha_ai/templates/servers.html:564
-#: packages/router/src/buncha_ai/templates/servers.html:579
+#: packages/router/src/buncha_ai/templates/servers.html:614
+#: packages/router/src/buncha_ai/templates/servers.html:629
 msgid ""
 "Let this server route even when discovery detects its engine URL is another"
 " Buncha.AI. Unchecked — the default — that detection refuses the server: "
@@ -5511,22 +5538,22 @@ msgstr ""
 "Buncha.AI，也允许此服务器进行路由。若不勾选（默认值），则该检测会拒绝该服务器：模型将被标记为已停用，保持为无法访问，并不断退避重试，直到 "
 "URL 指向真实的引擎。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:565
-#: packages/router/src/buncha_ai/templates/servers.html:580
+#: packages/router/src/buncha_ai/templates/servers.html:615
+#: packages/router/src/buncha_ai/templates/servers.html:630
 msgid ""
 "Route this server even if its engine is another Buncha.AI; by default that "
 "nesting is refused."
 msgstr "即使其引擎是另一个 Buncha.AI，也允许此服务器进行路由；默认情况下，这种嵌套是被拒绝的。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:582
+#: packages/router/src/buncha_ai/templates/servers.html:632
 msgid "Nested-router gate: <strong>open</strong> — its owner's setting."
 msgstr "嵌套路由开关：<strong>开启</strong> —— 这是其所有者的设置。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:582
+#: packages/router/src/buncha_ai/templates/servers.html:632
 msgid "Nested-router gate: <strong>closed</strong> — its owner's setting."
 msgstr "嵌套路由开关：<strong>关闭</strong> —— 这是其所有者的设置。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:591
+#: packages/router/src/buncha_ai/templates/servers.html:641
 #, python-format
 msgid ""
 "Wire protocols: <strong>%(labels)s</strong> — what the engine's own probe "
@@ -5536,7 +5563,7 @@ msgstr ""
 "线缆协议：<strong>%(labels)s</strong> —— "
 "引擎自身探测在上次运行时返回的结果；点击「刷新模型」会再次进行探测。此项不可固定。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:591
+#: packages/router/src/buncha_ai/templates/servers.html:641
 msgid ""
 "Wire protocols: <strong>not probed yet</strong> — the protocol probe has "
 "never run on this engine, so nothing is known about what it speaks. Routing"
@@ -5547,77 +5574,77 @@ msgstr ""
 "线缆协议：<strong>尚未探测</strong> —— 此引擎从未运行过协议探测，因此尚不清楚其支持哪些协议。路由仍会向其发送 OpenAI "
 "/v1 流量 —— 这仅是假设而非实测结果 —— 点击「刷新模型」会询问引擎（无需进行推理）是否也响应 /v1/messages。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:598
+#: packages/router/src/buncha_ai/templates/servers.html:648
 #, python-format
 msgid "Route matrix: <strong>%(summary)s</strong> — %(note)s"
 msgstr "路由矩阵：<strong>%(summary)s</strong> —— %(note)s"
 
-#: packages/router/src/buncha_ai/templates/servers.html:598
+#: packages/router/src/buncha_ai/templates/servers.html:648
 msgid "not probed yet"
 msgstr "尚未探测"
 
-#: packages/router/src/buncha_ai/templates/servers.html:613
+#: packages/router/src/buncha_ai/templates/servers.html:663
 msgid "Engine API key"
 msgstr "引擎 API 密钥"
 
-#: packages/router/src/buncha_ai/templates/servers.html:615
+#: packages/router/src/buncha_ai/templates/servers.html:665
 msgid "unchanged"
 msgstr "未更改"
 
-#: packages/router/src/buncha_ai/templates/servers.html:615
+#: packages/router/src/buncha_ai/templates/servers.html:665
 msgid "none set"
 msgstr "未设置"
 
-#: packages/router/src/buncha_ai/templates/servers.html:616
+#: packages/router/src/buncha_ai/templates/servers.html:666
 msgid "Stored — leave blank to keep, type to replace."
 msgstr "已存储 —— 留空以保留，输入以替换。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:616
+#: packages/router/src/buncha_ai/templates/servers.html:666
 msgid "Optional — set if the engine requires a key."
 msgstr "可选 —— 若引擎需要密钥，请进行设置。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:618
+#: packages/router/src/buncha_ai/templates/servers.html:668
 msgid "Clear stored key"
 msgstr "清除已存密钥"
 
-#: packages/router/src/buncha_ai/templates/servers.html:621
+#: packages/router/src/buncha_ai/templates/servers.html:671
 msgid ""
 "Engine API key: <strong>stored</strong> — only its owner can set or clear "
 "it."
 msgstr "引擎 API 密钥：<strong>已存储</strong> —— 仅其所有者可以设置或清除。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:621
+#: packages/router/src/buncha_ai/templates/servers.html:671
 msgid ""
 "Engine API key: <strong>none set</strong> — only its owner can set or clear"
 " it."
 msgstr "引擎 API 密钥：<strong>未设置</strong> —— 仅其所有者可以设置或清除。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:628
+#: packages/router/src/buncha_ai/templates/servers.html:678
 msgid "Sharing settings"
 msgstr "共享设置"
 
-#: packages/router/src/buncha_ai/templates/servers.html:634
+#: packages/router/src/buncha_ai/templates/servers.html:684
 #, python-format
 msgid "(%(scope)s · %(count)s granted)"
 msgstr "(%(scope)s · 已授予 %(count)s)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:637
+#: packages/router/src/buncha_ai/templates/servers.html:687
 msgid "Sharing"
 msgstr "共享"
 
-#: packages/router/src/buncha_ai/templates/servers.html:641
+#: packages/router/src/buncha_ai/templates/servers.html:691
 msgid ""
 "You are editing a server owned by another user: you may narrow sharing here"
 " (tighten the scope, drop grantees), never widen it."
 msgstr "你正在编辑另一个用户拥有的服务器：你可以在此处缩小共享范围（收紧范围、移除已授权人员），但绝不能扩大范围。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:644
+#: packages/router/src/buncha_ai/templates/servers.html:694
 #: packages/router/src/buncha_ai/templates/virtual.html:106
 #: packages/router/src/buncha_ai/templates/virtual.html:212
 msgid "Share scope"
 msgstr "共享范围"
 
-#: packages/router/src/buncha_ai/templates/servers.html:654
+#: packages/router/src/buncha_ai/templates/servers.html:704
 #: packages/router/src/buncha_ai/templates/virtual.html:116
 #: packages/router/src/buncha_ai/templates/virtual.html:222
 msgid ""
@@ -5625,33 +5652,33 @@ msgid ""
 "<code>specific</code>)</span>"
 msgstr "与 <span class=\"muted\">(当范围 = <code>specific</code>)共享</span>"
 
-#: packages/router/src/buncha_ai/templates/servers.html:672
+#: packages/router/src/buncha_ai/templates/servers.html:722
 #: packages/router/src/buncha_ai/templates/virtual.html:124
 #: packages/router/src/buncha_ai/templates/virtual.html:235
 msgid "Search users to share with…"
 msgstr "搜索要共享的用户…"
 
-#: packages/router/src/buncha_ai/templates/servers.html:673
+#: packages/router/src/buncha_ai/templates/servers.html:723
 #: packages/router/src/buncha_ai/templates/virtual.html:125
 #: packages/router/src/buncha_ai/templates/virtual.html:236
 msgid "Currently shared with"
 msgstr "当前共享对象"
 
-#: packages/router/src/buncha_ai/templates/servers.html:674
+#: packages/router/src/buncha_ai/templates/servers.html:724
 #: packages/router/src/buncha_ai/templates/virtual.html:126
 #: packages/router/src/buncha_ai/templates/virtual.html:237
 msgid "Users you can add"
 msgstr "可添加的用户"
 
-#: packages/router/src/buncha_ai/templates/servers.html:682
-#: packages/router/src/buncha_ai/templates/servers.html:689
+#: packages/router/src/buncha_ai/templates/servers.html:732
+#: packages/router/src/buncha_ai/templates/servers.html:739
 #: packages/router/src/buncha_ai/templates/virtual.html:133
 #: packages/router/src/buncha_ai/templates/virtual.html:245
 #: packages/router/src/buncha_ai/templates/virtual.html:252
 msgid "· admin"
 msgstr "· 管理员"
 
-#: packages/router/src/buncha_ai/templates/servers.html:693
+#: packages/router/src/buncha_ai/templates/servers.html:743
 #: packages/router/src/buncha_ai/templates/virtual.html:140
 #: packages/router/src/buncha_ai/templates/virtual.html:256
 #, python-format
@@ -5659,7 +5686,7 @@ msgid "+%(count)s more user — search to list them"
 msgid_plural "+%(count)s more users — search to list them"
 msgstr[0] "还有 %(count)s 位用户 —— 搜索以列出他们"
 
-#: packages/router/src/buncha_ai/templates/servers.html:693
+#: packages/router/src/buncha_ai/templates/servers.html:743
 #: packages/router/src/buncha_ai/templates/virtual.html:140
 #: packages/router/src/buncha_ai/templates/virtual.html:256
 #, python-format
@@ -5667,85 +5694,85 @@ msgid "%(count)s other user available — search to list them"
 msgid_plural "%(count)s other users available — search to list them"
 msgstr[0] "还有 %(count)s 位其他可用用户 —— 搜索以列出他们"
 
-#: packages/router/src/buncha_ai/templates/servers.html:697
+#: packages/router/src/buncha_ai/templates/servers.html:747
 #: packages/router/src/buncha_ai/templates/virtual.html:144
 #: packages/router/src/buncha_ai/templates/virtual.html:260
 msgid "More matching users — keep typing to narrow"
 msgstr "更多匹配用户 —— 继续输入以缩小范围"
 
-#: packages/router/src/buncha_ai/templates/servers.html:697
+#: packages/router/src/buncha_ai/templates/servers.html:747
 #: packages/router/src/buncha_ai/templates/virtual.html:144
 #: packages/router/src/buncha_ai/templates/virtual.html:260
 msgid "Other users available — type a username to search"
 msgstr "其他可用用户 —— 输入用户名进行搜索"
 
-#: packages/router/src/buncha_ai/templates/servers.html:701
+#: packages/router/src/buncha_ai/templates/servers.html:751
 #: packages/router/src/buncha_ai/templates/virtual.html:148
 #: packages/router/src/buncha_ai/templates/virtual.html:264
 msgid "No other users to share with."
 msgstr "没有其他可共享的用户。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:709
-#: packages/router/src/buncha_ai/templates/servers.html:716
+#: packages/router/src/buncha_ai/templates/servers.html:759
+#: packages/router/src/buncha_ai/templates/servers.html:766
 msgid "Model availability"
 msgstr "模型可用性"
 
-#: packages/router/src/buncha_ai/templates/servers.html:713
+#: packages/router/src/buncha_ai/templates/servers.html:763
 #, python-format
 msgid "(%(mode)s · %(count)s selected)"
 msgstr "(%(mode)s · 已选择 %(count)s)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:717
+#: packages/router/src/buncha_ai/templates/servers.html:767
 msgid "Mode"
 msgstr "模式"
 
-#: packages/router/src/buncha_ai/templates/servers.html:718
+#: packages/router/src/buncha_ai/templates/servers.html:768
 msgid ""
 "Which of this server's models the router advertises and routes. The server "
 "and its models stay on the engine either way."
 msgstr "路由器所宣告并路由的该服务器模型。无论何种方式，服务器及其模型都会保留在引擎上。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:719
+#: packages/router/src/buncha_ai/templates/servers.html:769
 msgid "all except selected (blocklist)"
 msgstr "除已选外的全部（黑名单）"
 
-#: packages/router/src/buncha_ai/templates/servers.html:720
+#: packages/router/src/buncha_ai/templates/servers.html:770
 msgid "only selected (allowlist)"
 msgstr "仅限已选（白名单）"
 
-#: packages/router/src/buncha_ai/templates/servers.html:721
+#: packages/router/src/buncha_ai/templates/servers.html:771
 msgid "all disabled"
 msgstr "全部已禁用"
 
-#: packages/router/src/buncha_ai/templates/servers.html:725
+#: packages/router/src/buncha_ai/templates/servers.html:775
 msgid "Selected models"
 msgstr "已选模型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:726
+#: packages/router/src/buncha_ai/templates/servers.html:776
 msgid "hidden from clients"
 msgstr "对客户端隐藏"
 
-#: packages/router/src/buncha_ai/templates/servers.html:726
+#: packages/router/src/buncha_ai/templates/servers.html:776
 msgid "the only routable ones"
 msgstr "仅有的可路由模型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:726
+#: packages/router/src/buncha_ai/templates/servers.html:776
 msgid "selection unused while disabled"
 msgstr "禁用时所选内容无效"
 
-#: packages/router/src/buncha_ai/templates/servers.html:743
+#: packages/router/src/buncha_ai/templates/servers.html:793
 msgid ""
 "No live models to select yet — selections bind to bare engine ids and take "
 "effect as models are discovered."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:750
+#: packages/router/src/buncha_ai/templates/servers.html:800
 #: packages/router/src/buncha_ai/templates/settings.html:557
 #: packages/router/src/buncha_ai/templates/settings.html:566
 msgid "Save settings"
 msgstr "保存设置"
 
-#: packages/router/src/buncha_ai/templates/servers.html:761
+#: packages/router/src/buncha_ai/templates/servers.html:811
 msgid ""
 "Re-probe the engine now: re-detect its engine family, re-read context and "
 "capabilities for every advertised model, re-run the protocol probe — its "
@@ -5759,59 +5786,59 @@ msgstr ""
 "现在重新探测引擎：重新检测其引擎系列，重新读取每个已发布模型的上下文和能力，重新运行协议探测 —— 其结果将替换此卡片报告的线缆协议 —— "
 "并重新运行路由探测，这会完整替换此卡片上的路由矩阵状态标签，包括引擎此后挂载或移除的任何路由。每个模型探测到的「嵌入」观测值也会重新导出，对于探测无法确定的项则会撤回。你声明的标签、模型参数和单价将保持不变。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:761
+#: packages/router/src/buncha_ai/templates/servers.html:811
 msgid "Refresh models"
 msgstr "刷新模型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:770
+#: packages/router/src/buncha_ai/templates/servers.html:820
 msgid "Regenerate token"
 msgstr "重新生成令牌"
 
-#: packages/router/src/buncha_ai/templates/servers.html:779
+#: packages/router/src/buncha_ai/templates/servers.html:829
 #, python-format
 msgid ""
 "Rename %(name)s to a new generated name? Clients that address "
 "%(name)s/<model> must change it."
 msgstr "将 %(name)s 重命名为新生成的名称？访问 %(name)s/<model> 的客户端必须进行更改。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:782
+#: packages/router/src/buncha_ai/templates/servers.html:832
 msgid ""
 "Rename this server to a fresh generated name. Its models are advertised as "
 "<name>/<model>, so clients must update their config."
 msgstr "将此服务器重命名为一个新生成的名称。其模型被声明为 <name>/<model>，因此客户端必须更新其配置。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:782
+#: packages/router/src/buncha_ai/templates/servers.html:832
 msgid "New generated name"
 msgstr "新生成的名称"
 
-#: packages/router/src/buncha_ai/templates/servers.html:787
+#: packages/router/src/buncha_ai/templates/servers.html:837
 msgid ""
 "Per-model generation defaults for this server's models: the router fills "
 "them into a request only where the request left the field unset."
 msgstr "此服务器模型的每个模型生成默认值：仅当请求未设置该字段时，路由才会将其填入请求。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:787
+#: packages/router/src/buncha_ai/templates/servers.html:837
 msgid "Model params"
 msgstr "模型参数"
 
-#: packages/router/src/buncha_ai/templates/servers.html:789
+#: packages/router/src/buncha_ai/templates/servers.html:839
 #, python-format
 msgid "Delete server %(name)s? Its metrics and history are kept."
 msgstr "删除服务器 %(name)s？其指标和历史记录将被保留。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:791
+#: packages/router/src/buncha_ai/templates/servers.html:841
 msgid "Delete server"
 msgstr "删除服务器"
 
-#: packages/router/src/buncha_ai/templates/servers.html:795
+#: packages/router/src/buncha_ai/templates/servers.html:845
 msgid "Shared server — settings, sharing, and deletion are managed by its owner."
 msgstr "共享服务器 —— 设置、共享和删除由其所有者管理。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:799
+#: packages/router/src/buncha_ai/templates/servers.html:849
 msgid "Models you can route to"
 msgstr "你可以路由到的模型"
 
-#: packages/router/src/buncha_ai/templates/servers.html:802
+#: packages/router/src/buncha_ai/templates/servers.html:852
 #, python-format
 msgid ""
 "Auto-refreshed each health cycle; new models are enriched on first sight. "
@@ -5829,7 +5856,7 @@ msgstr ""
 "内每个请求速率的平均值（预填充 / 解码）；<em>冷启动</em> 表示该模型在此处的已服务请求少于 %(samples)s 个，而 "
 "<em>无文本</em> 表示其中生成至少 %(tokens)s 令牌的请求少于该数量 —— 较短的回复衡量的是调度而非生成。两者都不是零。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:807
+#: packages/router/src/buncha_ai/templates/servers.html:857
 msgid ""
 "The model id as the engine advertises it; a client addresses it as this "
 "server's name, a slash, then this id. A struck-through row is one the "
@@ -5837,7 +5864,7 @@ msgid ""
 "routed to."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:808
+#: packages/router/src/buncha_ai/templates/servers.html:858
 msgid ""
 "How the engine reported this model's state: &#8220;ready&#8221;, "
 "&#8220;loading&#8221; or &#8220;unloaded&#8221;. That is warmth, not "
@@ -5849,23 +5876,23 @@ msgstr ""
 "&#8220;已卸载&#8221;。这代表预热状态而非可用性 —— "
 "旁边的「路由」列回答的是第二个问题，而引擎仍在承担的负载则是预热网关占用空闲并发位的原因。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:808
+#: packages/router/src/buncha_ai/templates/servers.html:858
 msgid "Load state"
 msgstr "加载状态"
 
-#: packages/router/src/buncha_ai/templates/servers.html:809
+#: packages/router/src/buncha_ai/templates/servers.html:859
 msgid ""
 "Whether the router advertises this model and dispatches to it. The server's"
 " availability control can hide a model the engine has loaded and is happy "
 "to serve; hiding never removes it from the engine."
 msgstr "路由是否声明该模型并将其分发。服务器的可用性控制可以隐藏引擎已加载并愿意提供服务的模型；隐藏操作不会将其从引擎中移除。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:809
-#: packages/router/src/buncha_ai/templates/servers.html:903
+#: packages/router/src/buncha_ai/templates/servers.html:859
+#: packages/router/src/buncha_ai/templates/servers.html:953
 msgid "Routing"
 msgstr "路由"
 
-#: packages/router/src/buncha_ai/templates/servers.html:813
+#: packages/router/src/buncha_ai/templates/servers.html:863
 msgid ""
 "Dollars per million prompt tokens and per million completion tokens, as "
 "priced for this model on this server. Each cell's own tooltip keeps the "
@@ -5876,11 +5903,11 @@ msgstr ""
 "该服务器上此模型的定价，即每百万输入 Tokens 和每百万输出 Tokens "
 "的美元费用。每个单元格自带的工具提示保留了确切的存储值：对显示的金额进行四舍五入是一种显示选择，而非重新定价。未定价的模型显示为破折号，此时费用统计会将其标记为未定价而非免费。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:813
+#: packages/router/src/buncha_ai/templates/servers.html:863
 msgid "Cost in / out ($/Mtok)"
 msgstr "输入 / 输出费用 ($/Mtok)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:814
+#: packages/router/src/buncha_ai/templates/servers.html:864
 msgid ""
 "The mean of each served request's own rate, written prefill / decode. "
 "&#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; "
@@ -5892,7 +5919,7 @@ msgstr ""
 "表示未达到采样门槛；&#8220;无文本&#8221; 表示回复内容过短，完全无法测量生成速率。两者均非零 —— "
 "测得的速率会以数字显示。本表上方的文字说明了该列覆盖的窗口范围及其使用的门槛。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:820
+#: packages/router/src/buncha_ai/templates/servers.html:870
 msgid ""
 "What a benchmark measured on this machine for this model, as three figures:"
 " the first answer (a fixed prompt asked once, so it pays any model load "
@@ -5911,42 +5938,42 @@ msgstr ""
 " &#8220;Tok/s 平均值&#8221; "
 "列进行平均计算，后者是实际流量产生的数值。点击单元格中的基准测试以发起请求：若机器当前有正在运行或排队中的任务，请求将被拒绝，且每台机器每天的点击次数受限。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:820
+#: packages/router/src/buncha_ai/templates/servers.html:870
 msgid "Measured"
 msgstr "已测量"
 
-#: packages/router/src/buncha_ai/templates/servers.html:830
+#: packages/router/src/buncha_ai/templates/servers.html:880
 msgid "The engine stopped advertising this model; it may come back."
 msgstr "引擎已停止投放此模型；稍后可能恢复。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:830
+#: packages/router/src/buncha_ai/templates/servers.html:880
 msgid "may be available later"
 msgstr "稍后可能可用"
 
-#: packages/router/src/buncha_ai/templates/servers.html:840
-#: packages/router/src/buncha_ai/templates/servers.html:913
+#: packages/router/src/buncha_ai/templates/servers.html:890
+#: packages/router/src/buncha_ai/templates/servers.html:963
 msgid "routable"
 msgstr "可路由"
 
-#: packages/router/src/buncha_ai/templates/servers.html:842
+#: packages/router/src/buncha_ai/templates/servers.html:892
 #, python-format
 msgid ""
 "Blocked by this server's model availability control (%(mode)s; selected). "
 "It stays on the engine; toggle its checkbox (or the mode) to re-enable it."
 msgstr "被此服务器的模型可用性控制阻断（已选择 %(mode)s）。模型仍保留在引擎上；勾选其复选框（或切换模式）即可重新启用。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:842
+#: packages/router/src/buncha_ai/templates/servers.html:892
 #, python-format
 msgid ""
 "Blocked by this server's model availability control (%(mode)s). It stays on"
 " the engine; toggle its checkbox (or the mode) to re-enable it."
 msgstr "被此服务器的模型可用性控制阻断（%(mode)s）。模型仍保留在引擎上；勾选其复选框（或切换模式）即可重新启用。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:842
+#: packages/router/src/buncha_ai/templates/servers.html:892
 msgid "blocked"
 msgstr "已屏蔽"
 
-#: packages/router/src/buncha_ai/templates/servers.html:863
+#: packages/router/src/buncha_ai/templates/servers.html:913
 #, python-format
 msgid ""
 "First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
@@ -5959,11 +5986,11 @@ msgstr ""
 "tok/s。运行时的实际流量中该组合的中位数负载：%(observed)s。测量时间 %(at)s —— 测量时无等待任务，请将其与 "
 "&#8220;Tok/s 平均&#8221; 列分开阅读，切勿合并计算。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:870
+#: packages/router/src/buncha_ai/templates/servers.html:920
 msgid "run incomplete"
 msgstr "本次测量未完成"
 
-#: packages/router/src/buncha_ai/templates/servers.html:879
+#: packages/router/src/buncha_ai/templates/servers.html:929
 #, python-format
 msgid ""
 "Measure what %(name)s costs on this machine now: load, prefill and decode, "
@@ -5973,29 +6000,29 @@ msgstr ""
 "测量当前此机器上 %(name)s "
 "的费用：包括通过三个重复请求同一个固定提示词所产生的负载、预填充和解码费用。若此服务器当前有正在运行或排队的任务，测量将被拒绝。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:879
+#: packages/router/src/buncha_ai/templates/servers.html:929
 msgid "Benchmark"
 msgstr "基准测试"
 
-#: packages/router/src/buncha_ai/templates/servers.html:888
+#: packages/router/src/buncha_ai/templates/servers.html:938
 msgid "No models discovered yet."
 msgstr "尚未发现模型。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:897
+#: packages/router/src/buncha_ai/templates/servers.html:947
 msgid ""
 "The ids this server offers you, and whether the router will dispatch them. "
 "Its load state, context, capabilities, cost and speed are its owner's, and "
 "so is its error log."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:902
+#: packages/router/src/buncha_ai/templates/servers.html:952
 msgid ""
 "The model id on this engine, as the engine advertises it — not the public "
 "id a client pastes, which puts the server's name and a slash in front of "
 "it."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:903
+#: packages/router/src/buncha_ai/templates/servers.html:953
 msgid ""
 "Whether a request carrying this id reaches the engine: "
 "&#8220;routable&#8221;, or &#8220;hidden&#8221; by the server's own model "
@@ -6003,41 +6030,41 @@ msgid ""
 "its owner can put it back."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:915
+#: packages/router/src/buncha_ai/templates/servers.html:965
 msgid ""
 "Hidden by this server's model availability control. The model stays on the "
 "engine; only its owner can make it routable."
 msgstr "被此服务器的模型可用性控制隐藏。模型仍保留在引擎上；只有其所有者可以使其变为可路由。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:915
+#: packages/router/src/buncha_ai/templates/servers.html:965
 msgid "hidden"
 msgstr "已隐藏"
 
-#: packages/router/src/buncha_ai/templates/servers.html:923
+#: packages/router/src/buncha_ai/templates/servers.html:973
 msgid "Nothing routable here yet."
 msgstr "这里还没有可路由的内容。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:934
+#: packages/router/src/buncha_ai/templates/servers.html:984
 msgid "Recent errors (24h)"
 msgstr "最近错误 (24 小时)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:938
+#: packages/router/src/buncha_ai/templates/servers.html:988
 msgid ""
 "When the attempt was logged, in UTC; your browser shows local time once "
 "JavaScript runs."
 msgstr "尝试被记录的时间，采用 UTC 时间；一旦 JavaScript 运行，你的浏览器将显示本地时间。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:939
+#: packages/router/src/buncha_ai/templates/servers.html:989
 msgid "The model id this failed attempt was attributed to, on this server."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/servers.html:940
+#: packages/router/src/buncha_ai/templates/servers.html:990
 msgid ""
 "The HTTP status the attempt ended with. A `0` means the engine never "
 "answered at all — a transport failure — rather than a status a client saw."
 msgstr "尝试结束时的 HTTP 状态。`0` 表示引擎完全没有响应 —— 即传输失败 —— 而非客户端看到的响应状态。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:941
+#: packages/router/src/buncha_ai/templates/servers.html:991
 msgid ""
 "Why it failed, in the router's terms: `upstream_5xx` the engine answered "
 "5xx, `upstream_4xx` the engine rejected the request, `transport_error` the "
@@ -6048,30 +6075,30 @@ msgstr ""
 "表示引擎拒绝了请求，`transport_error` 表示引擎未响应，`warm_probe_failed` "
 "表示预热探测因模型加载失败而中断，`other` 表示在分发前中断。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:960
+#: packages/router/src/buncha_ai/templates/servers.html:1010
 msgid "No servers match these filters."
 msgstr "没有匹配这些筛选条件的服务器。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:960
+#: packages/router/src/buncha_ai/templates/servers.html:1010
 msgid "No live servers."
 msgstr "没有在线服务器。"
 
-#: packages/router/src/buncha_ai/templates/servers.html:966
+#: packages/router/src/buncha_ai/templates/servers.html:1016
 #, python-format
 msgid "Deleted servers (%(count)s)"
 msgstr "已删除的服务器 (%(count)s)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:973
+#: packages/router/src/buncha_ai/templates/servers.html:1023
 #: packages/router/src/buncha_ai/templates/users.html:229
 #: packages/router/src/buncha_ai/templates/virtual.html:308
 msgid "deleted"
 msgstr "已删除"
 
-#: packages/router/src/buncha_ai/templates/servers.html:976
+#: packages/router/src/buncha_ai/templates/servers.html:1026
 msgid "anonymized"
 msgstr "已匿名"
 
-#: packages/router/src/buncha_ai/templates/servers.html:978
+#: packages/router/src/buncha_ai/templates/servers.html:1028
 msgid "Deleted server — its metrics and request history are retained for analytics."
 msgstr "已删除的服务器 —— 其指标和请求历史将保留用于统计。"
 

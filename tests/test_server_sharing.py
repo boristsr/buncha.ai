@@ -344,6 +344,164 @@ def test_servers_page_hides_management_for_shared_servers():
     assert DEAD_ENGINE in html
 
 
+def test_the_card_badges_the_sharing_state_and_a_grantee_gets_no_badge():
+    """#687: which machines are shared is readable on the card, without opening the settings block.
+
+    Before this, the sharing state lived only inside the collapsed "Sharing settings" block, so an
+    owner scanning their own fleet could not tell an open machine from a closed one without expanding
+    every card. Two badges now sit beside the status: `shared with all` for the scope that opens the
+    server to every account on the router, and `shared` for the list the owner chose.
+
+    The second half is the boundary. A **grantee gets neither badge**: #206 is a read rule, and "this
+    machine is shared with everybody" is a fact about the owner's sharing choices rather than about
+    the route the grantee was handed. That is asserted here rather than assumed, because the badge
+    renders from `share_scope` — a field the row carries for every viewer — so the guard is the
+    template's own `{% if owned %}`, and this is the test that stops it being lifted.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/servers", data={"name": "badge-srv", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "tunnel", "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "badgeviewer", "password": "badgeviewerpw",
+                               "csrf_token": _csrf(c)})
+
+    sid = _id_by_name(Server, "badge-srv")
+    viewer = _user_id_by_name("badgeviewer")
+
+    # 1. private by default: no sharing badge at all, because nothing is shared.
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/servers").text
+    assert "badge-srv" in html
+    assert "tag-shared" not in html, "a private server must not claim to be shared"
+
+    # 2. shared with named accounts: the narrower badge, naming a count and not the names.
+    with TestClient(app) as c:
+        _login(c)
+        _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="badge-srv")
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/servers").text
+    assert 'class="tag tag-shared"' in html
+    assert "shared with all" not in html, "a named list is not the same claim as an open door"
+    # The badge itself carries no names — it points at the Sharing block, which is the owner's own
+    # editor and may list them. Asserted on the badge's own markup, because a page-wide "no
+    # usernames" check would fail on the editor the owner is entitled to see.
+    badge = html[html.index('class="tag tag-shared"'):]
+    badge = badge[: badge.index("</span>")]
+    assert "badgeviewer" not in badge, (
+        "the badge names a count, not people; the Sharing block below is where the names live")
+
+    # 3. shared with all: the wider badge, and the narrower one is gone rather than doubled.
+    with TestClient(app) as c:
+        _login(c)
+        _update(c, sid, share_scope="all", name="badge-srv")
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/servers").text
+    assert "tag-shared-all" in html
+    assert "shared with all" in html
+
+    # 4. The grantee sees the route (#489) and no badge saying how widely it is shared.
+    with TestClient(app) as c:
+        _login_as(c, "badgeviewer", "badgeviewerpw")
+        html = c.get("/servers").text
+    assert "badge-srv" in html
+    assert "shared · admin" in html, "the grantee still sees whose server it is (#489)"
+    assert "tag-shared" not in html, (
+        "#206: a grantee must not learn the owner's sharing scope from a badge")
+
+
+def test_the_shared_badge_counts_the_grantees_it_names():
+    """The badge's tooltip says *how many* accounts, and the count is the real number.
+
+    The first draft read `grant_users`, a name `set` further down the same loop at the Sharing
+    settings block — so at the badge it was undefined, the `{% if %}` took its else branch on every
+    card, and the branch that would have printed a count was dead code. Nothing failed, because the
+    fallback sentence is also true; it was simply never the sentence the template intended. Read from
+    `share_selected`, the page's own per-server map, the count renders — and this asserts the number
+    rather than the shape, so a map that stops matching the grants fails here instead of quietly
+    reverting to the count-less wording.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/servers", data={"name": "count-srv", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "tunnel", "csrf_token": _csrf(c)})
+        for n in ("countgrantee1", "countgrantee2", "countgrantee3"):
+            c.post("/users", data={"username": n, "password": f"{n}pw", "csrf_token": _csrf(c)})
+    sid = _id_by_name(Server, "count-srv")
+    ids = [_user_id_by_name(n) for n in ("countgrantee1", "countgrantee2", "countgrantee3")]
+
+    with TestClient(app) as c:
+        _login(c)
+        _update(c, sid, share_scope="specific", share_user_ids=ids, name="count-srv")
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/servers").text
+
+    badge = html[html.index('class="tag tag-shared"'):]
+    badge = badge[: badge.index("</span>")]
+    # The two wordings differ only by the count, so the assertion is on the digits: the fallback
+    # sentence begins "Shared with specific accounts", the count branch "Shared with 3 account(s)".
+    assert "Shared with 3 account(s) you chose" in badge, (
+        f"the badge does not carry the grantee count: {badge!r}")
+    assert "specific accounts you chose" not in badge, (
+        "the count-less fallback rendered, so the count branch is still unreachable")
+
+
+def test_an_admin_reading_a_foreign_card_is_not_told_they_chose_the_grantees():
+    """The badge is the owner's decision, and the wording says whose it is.
+
+    `owned` is `user.is_admin or s.owner_id == user.id` (#194), so gating the badge on it printed
+    "accounts **you** chose" on an admin's card for somebody else's machine — a list the admin never
+    touched, described as the admin's choosing. `mine` is the test that says whose machine it is, and
+    that is the test the wording needs. The badge still renders for the admin: an admin is entitled
+    to read the sharing state (#141), it just must not be told they picked it.
+    """
+    # The accounts first, so `forowner` can create the machine itself. Creating it as the admin and
+    # then repointing `owner_id` does not work: the share form is submitted by whoever holds the row,
+    # and `sharing_widen_check` refuses a non-owner widening — so the admin-owned row would have
+    # refused the very edit this test needs, and the badge would be missing for the wrong reason.
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/users", data={"username": "forowner", "password": "forownerpw",
+                               "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "forgrantee", "password": "forgranteepw",
+                               "csrf_token": _csrf(c)})
+
+    with TestClient(app) as c:
+        _login_as(c, "forowner", "forownerpw")
+        c.post("/servers", data={"name": "foreign-srv", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "tunnel", "csrf_token": _csrf(c)})
+
+    sid = _id_by_name(Server, "foreign-srv")
+    grantee = _user_id_by_name("forgrantee")
+    owner_id = _user_id_by_name("forowner")
+    assert owner_id != _user_id_by_name(ADMIN_USER), "the machine must not belong to the admin"
+
+    # The owner shares it with one named account.
+    with TestClient(app) as c:
+        _login_as(c, "forowner", "forownerpw")
+        _update(c, sid, share_scope="specific", share_user_ids=[grantee], name="foreign-srv")
+
+    # The owner sees their own machine described as their choosing.
+    with TestClient(app) as c:
+        _login_as(c, "forowner", "forownerpw")
+        owner_html = c.get("/servers").text
+    owner_badge = owner_html[owner_html.index('class="tag tag-shared"'):]
+    owner_badge = owner_badge[: owner_badge.index("</span>")]
+    assert "you chose" in owner_badge, "the owner is the one who chose; that wording is theirs"
+
+    # The admin reads the same state without being told they chose it.
+    with TestClient(app) as c:
+        _login(c)
+        admin_html = c.get("/servers").text
+    assert "foreign-srv" in admin_html, "an admin still sees the machine (#141)"
+    assert "tag-shared" not in admin_html, (
+        "the badge claimed the admin chose a list they never touched; the sharing state is the "
+        "owner's decision and `mine` is the test that says so")
+
+
 def test_rest_share_grants_reject_invalid_targets():
     """#168 gap 3: REST share grants are validated against live accounts before any write.
 
