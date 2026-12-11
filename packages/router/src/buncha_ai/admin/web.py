@@ -4277,7 +4277,14 @@ def _cost_model_view(row: ServerModel) -> dict:
         row.cost_in_per_mtok, row.cost_cached_in_per_mtok, row.cost_out_per_mtok
     )
     discount: int | None = None
-    if in_price and cached is not None:
+    # A discount is a comparison between two finite numbers, and this page has to survive rows that
+    # are not (#667). `round()` raises on a non-finite value — `round(-inf)` is an `OverflowError`,
+    # `round(nan)` a `ValueError` — so one poisoned price took the whole Costs page down with a 500.
+    # That page is how an operator clears such a row, which made the poison unrecoverable from the UI:
+    # `DELETE /models/{id}/cost` or sqlite, to mend something the router's own import route wrote.
+    # The price itself still renders as `$inf`, which is the honest display of a poisoned row and the
+    # thing that tells someone to go and clear it.
+    if (in_price and cached is not None and math.isfinite(in_price) and math.isfinite(cached)):
         pct = max(0, round((1 - cached / in_price) * 100))
         # Rounding must never claim cached tokens are free when the row prices them above zero: a
         # $0.0025 cached price beside a $1,234.57 input rounds to 100% and reads as "free".

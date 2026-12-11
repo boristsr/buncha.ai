@@ -270,6 +270,14 @@ entry, field and value, and the box boots on the rest. `POST /admin/api/v1/confi
 whole document instead, naming every such field at once; both doors check values before anything
 is applied, so a bad value no longer leaves the entries before it written.
 
+A number that is not finite counts as one of those values too (#667), which is worth saying because
+the door's check *is* the applier's cast, and a cast is exactly what cannot see it: `float("inf")`
+parses, and `int(inf)` raises `OverflowError`, which the door did not catch. Measured with
+`max_concurrent: .inf` on the second entry of an otherwise valid `data/config.yaml`, the box
+answered `Application startup failed. Exiting.` with the traceback inside that very drop helper —
+#658's own failure mode, one value later. `.inf` is also what `GET /config?format=yaml` writes for a
+price that is already infinite, so a poisoned box's backup was the file that bricked the next one.
+
 The section worth writing is a starter pool, which is the reason to seed a file at all:
 
 ```yaml

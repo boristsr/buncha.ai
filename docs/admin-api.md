@@ -1468,7 +1468,13 @@ answers `restore_skipped` — see §6a)
   value, and the stored prices are left exactly as they were: an unreadable field used to arrive as
   `None`, the same value an empty field means, and the page approved the deletion of a price nobody had
   asked to remove — `1,5`, a comma decimal point, was enough (#661). Emptying a field is still the only
-  way to unprice that one price, and *Clear* still clears all three (#203). The page is an owner page now (#243): a signed-in user sees the servers they
+  way to unprice that one price, and *Clear* still clears all three (#203). A row whose stored price is
+  not a finite number — which only an older build's config import could leave behind (#667) — still
+  renders: the price prints as `$inf`, and the cached discount says nothing rather than deriving a
+  percentage from a pair that cannot be compared. It used to answer `500`, and this page is how an
+  operator clears such a row, so the crash left sqlite or `DELETE /models/{id}/cost` as the only way
+  out of something the router had written itself.
+  The page is an owner page now (#243): a signed-in user sees the servers they
   own, an administrator sees the whole fleet read-only and gets an editor only on the servers they own —
   a foreign group is labelled read-only and posts to it are refused with the same sentence.
 
@@ -2663,7 +2669,15 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     `virtual_profiles[].{strategy,share_scope}`, and the three `model_costs[].cost_*` prices. The check
     *is* the applier's own cast, so it cannot refuse a value the applier would have taken:
     `max_concurrent: "8"` and a negative price still import, `null` and `""` on an enum field mean the
-    entry says nothing, and this router's own export round-trips. Checked at the same shared door as the
+    entry says nothing, and this router's own export round-trips. Two values made that identity
+    insufficient rather than wrong (#667), and both are refused now: `int()` refuses an infinity by
+    raising `OverflowError`, which is neither of the two exceptions the door used to catch, so
+    `max_concurrent: 1e999` answered `500` on both import routes and `max_concurrent: .inf` in
+    `data/config.yaml` answered `Application startup failed. Exiting.`; and `NaN`/`Infinity` *parse*
+    as floats, so they waved themselves through into a stored price. The wording keeps the two
+    mistakes apart — `cost_in_per_mtok: "free"` reads `not a number`, `Infinity` reads
+    `not a finite number` — because an operator reading the second goes looking for a division by
+    zero, not a typo. Checked at the same shared door as the
     shapes, before any section is applied — which is also what makes the refusal mean what #325 says it
     means, since the appliers commit per entry and a 500 half-way through a document used to leave the
     entries before it written. The seed again degrades rather than refusing: it drops that **entry**
@@ -2839,7 +2853,14 @@ still read**, and read as fleet-wide: it has no server to attribute its number t
 would misstate more than applying it everywhere does. What version 1 no longer reaches is a tombstoned
 model row and a row on a deleted server, which is the half of the bug that billed a live server from a
 row nothing routes to (#229's rule). Export skips both, and skips a row whose three prices are all
-unset, so an export carries only prices somebody actually set. Entries are sorted by
+unset, so an export carries only prices somebody actually set. **A price that is not a finite number is
+not exported either** (#667): the field is left out of the entry it sat on, logged as
+`config_export_price_skipped` naming the server, model and field, and a row whose only price was such a
+value exports no entry at all — the same rule #325 applies to a stored credential and #666 to a setting
+no cast accepts, that a document must stay one this router could be rebuilt from. Leaving the value in
+was not a quiet alternative: Starlette will not encode `Infinity`, so a single poisoned price had the
+JSON export answering `500` (an operator with no backup at all) while the YAML export answered `200` and
+wrote `.inf` into the file — the spelling a first-boot seed reads back as an infinity. Entries are sorted by
 `(server, model)` to keep a round trip byte-stable. A bare engine id may itself contain a `/`
 (`meta-llama/Llama-3.2-3B`), which is why the entry carries the server as its own key instead of a
 `server/model` public id. An entry naming a server this instance does not have, or a model no engine

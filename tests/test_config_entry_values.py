@@ -25,9 +25,11 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import json
 import os
 import uuid
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, delete, select
@@ -44,7 +46,7 @@ from buncha_ai.admin.config_io import (
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
-from buncha_ai.models import Server
+from buncha_ai.models import ConnectMode, Server, ServerModel, User
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -366,6 +368,226 @@ def test_a_clean_seed_seeds_without_the_skip_line():
             asyncio.run(seed_config_from_yaml())
         assert _entry_skips(logs) == []
         assert name in _server_names()
+    finally:
+        _remove_seed()
+
+
+# --------------------------------------------------------------------------- #667: the value that parses
+# The two values `entry_value_problems`' own cast cannot see, measured on a throwaway router. The
+# float ones *parse* — `float("nan")` and `float("inf")` are perfectly good calls — so before #667 the
+# door waved them through and the applier stored them. The int one raises `OverflowError`, which is
+# neither of the two exceptions the `except` named, so it escaped the door, the route, and the seed
+# file's drop: `max_concurrent: .inf` in `data/config.yaml` answered
+# `ERROR: Application startup failed. Exiting.` with the traceback pointing at this function.
+NON_FINITE = [
+    ("servers", "max_concurrent", float("inf"), "a whole number"),
+    ("servers", "max_concurrent", float("-inf"), "a whole number"),
+    ("model_costs", "cost_in_per_mtok", float("inf"), "a finite number"),
+    ("model_costs", "cost_cached_in_per_mtok", float("nan"), "a finite number"),
+    ("model_costs", "cost_out_per_mtok", float("-inf"), "a finite number"),
+]
+# `1e999` in a JSON body *is* `inf` by the time any handler sees it — `json.loads` does that on the way
+# in — and these are the spellings a hand-written YAML file carries, including `.inf`, which is what
+# `GET /config?format=yaml` writes for a price that is already infinite.
+NON_FINITE_STRINGS = ["inf", "Infinity", "-Infinity", "nan", "NaN", "1e999", ".inf"]
+
+
+def test_a_non_finite_number_is_refused_though_the_cast_accepts_it():
+    """Every tracked numeric field, for each spelling: named, with the expectation it broke.
+
+    Asserted on the problem tuple rather than a status code because the two halves failed differently
+    — the int half as a `500`, the float half as a `200` that wrote the row — and both are supposed to
+    end up here, in the same sentence the door already writes for `node_type: gpu`.
+    """
+    for section, field, value, expectation in NON_FINITE:
+        problems = entry_value_problems(section, _entry(section, field, value))
+        assert [p[0] for p in problems] == [field], (section, field, value, problems)
+        assert problems[0][2] == expectation, (field, value, problems[0][2])
+
+        refusal = entry_value_refusal({"version": 2, section: [_entry(section, field, value)]})
+        assert refusal is not None and f"`{field}`" in refusal, (field, value, refusal)
+        assert expectation in refusal, (field, value, refusal)
+
+
+@pytest.mark.parametrize("spelling", NON_FINITE_STRINGS)
+def test_a_non_finite_number_written_as_a_string_is_refused_too(spelling: str):
+    """A YAML file carries an infinity as text, and `float(text)` is just as happy as the number.
+
+    `.inf` is the spelling that matters: it is what this router's own YAML export writes for a stored
+    infinite price, so the poison's route into the next box is a backup file, and it lands in
+    `data/config.yaml` — the file whose malformed values #658 promised would never stop a boot.
+    """
+    problems = entry_value_problems("model_costs", {
+        "server": "s", "model": "m", "cost_in_per_mtok": spelling})
+    assert [p[0] for p in problems] == ["cost_in_per_mtok"], (spelling, problems)
+
+
+def test_a_typo_and_a_non_finite_number_are_named_apart():
+    """The wording is the product, and the order of the two checks is a decision (#667).
+
+    `cost_in_per_mtok: "free"` used to read `not a number`, which is the sentence that tells an
+    operator to look at the value. Refusing `Infinity` with that same sentence would have been true
+    and less useful, so the finiteness check sits *after* the parse and names its own expectation:
+    an operator reading `not a finite number` goes looking for a division by zero, not a typo.
+    """
+    problems = entry_value_problems("model_costs", {
+        "server": "s", "model": "m", "cost_in_per_mtok": "free"})
+    assert problems == [("cost_in_per_mtok", "'free'", "a number")], problems
+    problems = entry_value_problems("model_costs", {
+        "server": "s", "model": "m", "cost_in_per_mtok": float("inf")})
+    assert problems == [("cost_in_per_mtok", "inf", "a finite number")], problems
+    assert entry_value_problems("servers", {"name": "a", "max_concurrent": "eight"}) == [
+        ("max_concurrent", "'eight'", "a whole number")]
+
+
+def _plant_priced_model(server_name: str, model_id: str, price: float) -> tuple[str, int]:
+    """A server this router owns and one priced model row, for the door test that has to prove it
+    wrote nothing. Returns the pair a repricing document has to name."""
+    async def _go() -> tuple[str, int]:
+        async with get_session_factory()() as s:
+            admin = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+            srv = Server(owner_id=admin.id, name=server_name, connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:9/")
+            s.add(srv)
+            await s.commit()
+            await s.refresh(srv)
+            row = ServerModel(server_id=srv.id, model_id=model_id, cost_in_per_mtok=price)
+            s.add(row)
+            await s.commit()
+            await s.refresh(row)
+            return srv.name, row.id
+
+    return asyncio.run(_go())
+
+
+def _price_of(row_id: int):
+    async def _go():
+        async with get_session_factory()() as s:
+            row = await s.get(ServerModel, row_id)
+            return row.cost_in_per_mtok if row else None
+
+    return asyncio.run(_go())
+
+
+def _forget(server_name: str, row_id: int) -> None:
+    """Remove what the plant added, model row first.
+
+    Not tidiness: this module's own seed tests, and other modules', empty the server table with
+    `DELETE FROM server`, which a leftover child row turns into a FOREIGN KEY failure.
+    """
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            row = await s.get(ServerModel, row_id)
+            if row is not None:
+                await s.delete(row)
+                await s.commit()
+            srv = (await s.exec(select(Server).where(Server.name == server_name))).first()
+            if srv is not None:
+                await s.delete(srv)
+                await s.commit()
+
+    asyncio.run(_go())
+
+
+@pytest.mark.parametrize("door", [ADMIN_POST, SCOPED_POST])
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_both_import_doors_refuse_a_non_finite_price_and_change_nothing(door: str, value: float):
+    """The write side of #661's ruling, on the third door.
+
+    #661 refused a non-finite price on the Costs form and on `PATCH /models/{id}` — "a row that said
+    infinity while every read of it said unset" — and left the config document alone. Measured on a
+    throwaway router, `{"model_costs":[…, "cost_in_per_mtok": Infinity]}` answered `200` with
+    `costs_updated: 1` on **both** import routes, and the row then read `null` from
+    `GET /admin/api/v1/models`, `$inf` on the Costs page, and `inf` in the cost tie-breaker that
+    `routing/virtual.py` sums. The assertion is the stored number, never the status code: `200` was
+    the bug's answer.
+    """
+    _tables_ready()
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as client:
+        _login(client)  # creates the bootstrap admin the plant needs an owner id from
+        server_name, row_id = _plant_priced_model(f"nfsrv-{tag}", f"nf-{tag}", 1.5)
+        try:
+            body = {"version": 2, "model_costs": [
+                {"server": server_name, "model": f"nf-{tag}", "cost_in_per_mtok": value}]}
+            # Raw bytes, because a caller does not choose to send this: `json.dumps` writes `NaN` and
+            # `Infinity` for a non-finite float without asking (#663's sender).
+            r = client.post(door, content=json.dumps(body).encode(),
+                            headers={"Content-Type": "application/json"})
+            assert r.status_code == 422, (door, value, r.status_code, r.text[:200])
+            assert "cost_in_per_mtok" in r.text, r.text[:200]
+            stored = _price_of(row_id)
+        finally:
+            _forget(server_name, row_id)
+    assert stored == 1.5, "the stored price moved behind a refusal"
+
+
+def test_a_valid_server_and_an_overflowed_one_import_nothing():
+    """The whole-document promise, on the value the door used to miss.
+
+    #658 established that a refused document creates nothing, because the appliers commit per entry;
+    this pins that the new refusal joins the same door rather than arriving after the apply.
+    `max_concurrent: 1e999` was measured answering `500` on both routes *after* nothing had been
+    written — so this test would also have caught the 500 on its own.
+    """
+    _tables_ready()
+    good, bad = _name("nfok"), _name("nfbad")
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(ADMIN_POST, content=json.dumps({"version": 2, "servers": [
+            {"name": good, "connect_mode": "tunnel", "max_concurrent": 3},
+            {"name": bad, "connect_mode": "tunnel", "max_concurrent": float("inf")},
+        ]}).encode(), headers={"Content-Type": "application/json"})
+        assert r.status_code == 422, r.text
+        names = _server_names()
+        assert good not in names, "a refused document must not leave its valid entry behind"
+        assert bad not in names
+
+
+def test_the_seed_boots_past_a_yaml_file_holding_an_infinity():
+    """The file that used to brick the box, run through `main.py`'s lifespan.
+
+    Measured on a fresh data directory: `max_concurrent: .inf` on the second entry of an otherwise
+    valid `data/config.yaml` gave `OverflowError: cannot convert float infinity to integer` inside
+    `entry_value_problems`, reached from `_drop_unparsable_seed_entries`, and
+    `ERROR: Application startup failed. Exiting.` That is the exact failure #658's helper was written
+    to remove — "a one-line file edit nobody can walk back" — reappearing for the one value that
+    helper's own cast could not see.
+    """
+    _tables_ready()
+    _wipe_servers()
+    good = _name("nfgood")
+    _write_seed({"version": 2, "servers": [
+        {"name": good, "connect_mode": "tunnel", "max_concurrent": 2},
+        {"name": _name("nfbricks"), "connect_mode": "tunnel", "max_concurrent": float("inf")},
+    ]})
+    try:
+        with TestClient(app) as client:
+            assert client.get("/login").status_code == 200
+    finally:
+        _remove_seed()
+
+
+def test_the_seed_drops_the_infinite_entry_and_still_seeds_the_file():
+    """The drop is named, and a bad value in one row still costs only that row."""
+    _tables_ready()
+    _wipe_servers()
+    good, bad = _name("nfkeep"), _name("nfdrop")
+    _write_seed({"version": 2, "servers": [
+        {"name": good, "connect_mode": "tunnel", "max_concurrent": 2},
+        {"name": bad, "connect_mode": "tunnel", "max_concurrent": float("inf")},
+    ]})
+    try:
+        with capture_logs() as logs:
+            asyncio.run(seed_config_from_yaml())
+        skips = _entry_skips(logs)
+        assert [e["field"] for e in skips] == ["max_concurrent"], skips
+        assert skips[0]["found"] == "inf"
+        assert skips[0]["expected"] == "a whole number"
+        assert bad in skips[0]["entry"]
+        names = _server_names()
+        assert good in names, "the infinite row must not cost the valid one"
+        assert bad not in names
     finally:
         _remove_seed()
 

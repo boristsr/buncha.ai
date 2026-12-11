@@ -21,6 +21,7 @@ The same builder/section-appliers also seed the system on first boot from ``data
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from enum import Enum
 from typing import Any
@@ -221,7 +222,9 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
     The numeric fields are read behind `is not None`, so `""` reaches `int()` and 500s today, and
     is refused here like any other value that cannot parse. A present key with anything else in it
     must survive exactly the cast the applier will perform — which is why the check *is* the cast,
-    and cannot disagree with it.
+    and cannot disagree with it. Two values make that identity insufficient rather than wrong (#667),
+    and both are handled below: `int()` refuses an infinity by raising `OverflowError`, and a
+    non-finite float parses cleanly, so the cast alone cannot see it.
     """
     problems: list[tuple[str, str, str]] = []
     for field, kind in CONFIG_ENTRY_VALUE_KINDS.get(section, {}).items():
@@ -233,9 +236,27 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
         if _is_enum(kind) and not value:
             continue  # "" is an omission under the applier's truthiness test, not a value
         try:
-            kind(value)
-        except (TypeError, ValueError):
+            parsed = kind(value)
+        except (TypeError, ValueError, OverflowError):
+            # `OverflowError` joins the list for one value: `int(inf)` raises it, and until #667 it
+            # walked straight out of this function, out of the route, and — reached from
+            # `_drop_unparsable_seed_entries` — out of `main.py`'s lifespan, where a one-line edit to
+            # `data/config.yaml` answered `Application startup failed. Exiting.` and the only recovery
+            # was shell access on the box. That is the precise failure this helper was written to
+            # remove (#658); `max_concurrent: .inf` brought it back.
             problems.append((field, repr(value), _value_expectation(kind)))
+            continue
+        if kind is float and not math.isfinite(parsed):
+            # The same blind spot's quieter half. A non-finite float *parses*, so a check that is the
+            # applier's own cast waves it through and the applier stores it — and every reader then
+            # disagrees about one number: the models API reports `null` (pydantic serialises non-finite
+            # floats that way, which is #661's whole complaint), the Costs page shows `$inf`, and
+            # `routing/virtual.py` sums the column into the cost tie-breaker and sees infinity, so that
+            # model wins every comparison it appears in, forever. Naming it `a finite number` rather
+            # than `a number` is what makes the sentence actionable, and it is deliberately only ever
+            # applied to a value that *did* parse, so `cost_in_per_mtok: "free"` still reads
+            # `not a number`.
+            problems.append((field, repr(value), "a finite number"))
     return problems
 
 
@@ -482,10 +503,13 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
 
     One override never appears in either shape: a **stored credential** (#325) is dropped from
     `settings` rather than masked, so neither the plaintext nor #247's ciphertext leaves the machine in
-    a file an operator may commit or copy to another host.
+    a file an operator may commit or copy to another host. The same reasoning covers a **price that is
+    not a number** (#667): a non-finite price is left out of the entry it sits on, named in the log, and
+    a row whose only price was such a value exports no entry at all.
     """
     from ..settings_runtime import get_runtime_overrides
 
+    log = get_logger("config")
     servers_stmt = select(Server).where(Server.deleted_at.is_(None))
     if owner_id is not None:
         servers_stmt = servers_stmt.where(Server.owner_id == owner_id)
@@ -557,17 +581,36 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
         name = names.get(row.server_id)
         if name is None:
             continue
-        if (row.cost_in_per_mtok is None and row.cost_cached_in_per_mtok is None
-                and row.cost_out_per_mtok is None):
+        stored = [
+            (key, value)
+            for key, value in (
+                ("cost_in_per_mtok", row.cost_in_per_mtok),
+                ("cost_cached_in_per_mtok", row.cost_cached_in_per_mtok),
+                ("cost_out_per_mtok", row.cost_out_per_mtok),
+            )
+            if value is not None
+        ]
+        # A price this router would refuse to write does not belong in the document either (#667):
+        # the same rule #325 applies to a stored credential and #666 to a stored setting, that an
+        # export has to stay a document this router could be rebuilt from. Leaving it in was not even
+        # a quiet problem — Starlette refuses to encode a non-finite float, so one poisoned price had
+        # the JSON export answering 500 (an operator with no backup at all) while the YAML export
+        # answered 200 and carried `.inf` on, straight into the seed file that then refused to boot.
+        # Each dropped field is named in the log, so the document is auditable rather than quietly
+        # shorter, and a row whose only price was poisoned exports no entry at all: an entry with no
+        # price keys is not a statement about a price, and on import it would read as one.
+        exported: list[tuple[str, Any]] = []
+        for key, value in stored:
+            if math.isfinite(value):
+                exported.append((key, value))
+            else:
+                log.warning(
+                    "config_export_price_skipped", server=name, model=row.model_id, field=key,
+                    rule="a non-finite price is never exported; clearing the row restores the backup",
+                )
+        if not exported:
             continue
-        entry: dict[str, Any] = {"server": name, "model": row.model_id}
-        if row.cost_in_per_mtok is not None:
-            entry["cost_in_per_mtok"] = row.cost_in_per_mtok
-        if row.cost_cached_in_per_mtok is not None:
-            entry["cost_cached_in_per_mtok"] = row.cost_cached_in_per_mtok
-        if row.cost_out_per_mtok is not None:
-            entry["cost_out_per_mtok"] = row.cost_out_per_mtok
-        costs_out.append(entry)
+        costs_out.append({"server": name, "model": row.model_id, **dict(exported)})
     # Sorted by (server, model) so a round-trip is byte-stable. A bare engine model id may itself
     # contain a `/` (`meta-llama/Llama-3.2-3B`), which is why the entry carries the server as a
     # separate key rather than a `server/model` public id.
