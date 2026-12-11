@@ -26,7 +26,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # Code defaults (env_file is disabled in conftest). The repo link is a fixed source constant.
 DEFAULT_REPO = REPO_URL
-TAGLINE = "One OpenAI-compatible endpoint in front of all your inference engines."
+TAGLINE = "One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in front of all your inference engines."
 
 
 def _ensure_admin() -> None:

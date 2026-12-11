@@ -1,16 +1,16 @@
 # Buncha.AI
 
-**One OpenAI-compatible endpoint in front of all your inference engines.**
+**One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in front of all your inference engines.**
 
 Formerly **LLM Router**. The product was renamed in December 2026, and history is not rewritten:
 commit messages and issue threads written before that say `LLM Router` and mean this product, so
 a reference you follow from outside the tree still resolves.
 
 Buncha.AI is a fully async FastAPI reverse proxy that sits in front of many OpenAI-compatible
-engines — LM Studio, oMLX, vLLM, llama.cpp, Strata, whatever you have running — and exposes a
-single OpenAI-compatible API. It is not an inference engine or a cluster: it is the smart layer
-between your apps and your hardware, handling routing, priorities, load balancing, private
-connectivity, monitoring, and administration.
+engines — LM Studio, oMLX, vLLM, llama.cpp, Strata, whatever you have running — and exposes two
+client doors on one address: the OpenAI-compatible /v1 API and the Anthropic Messages API. It is
+not an inference engine or a cluster: it is the smart layer between your apps and your hardware,
+handling routing, priorities, load balancing, private connectivity, monitoring, and administration.
 
 It is built for the messy reality of self-hosted inference: your PCs shut down, engines unload
 models when idle, one box is fast but small and another is slow but huge. The router prefers

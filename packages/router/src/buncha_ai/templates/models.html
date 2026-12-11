@@ -32,7 +32,7 @@
     {% trans %}Show:{% endtrans %}
     <a class="chip {% if view == 'key' %}chip-active{% endif %}" href="{{ href('key', protocol) }}">{% trans %}Requestable now{% endtrans %}</a>
     <a class="chip {% if view == 'all' %}chip-active{% endif %}" href="{{ href('all', protocol) }}">{% trans %}All known rows{% endtrans %}</a>
-    · {% trans %}Door:{% endtrans %}
+    · <span title="{% trans trimmed %}A door is one client-facing API surface on this address. The router serves two: OpenAI-compatible /v1 (chat, embeddings, images, audio and the rest of the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the door re-answers this page the way that door's GET /v1/models would — only models an engine on that door can serve appear under Requestable now, and a Messages request names concrete engine models only, never a virtual profile.{% endtrans %}">{% trans %}Door:{% endtrans %}</span>
     <a class="chip {% if protocol == 'openai' %}chip-active{% endif %}" href="{{ href(view, 'openai') }}">{% trans %}OpenAI /v1{% endtrans %}</a>
     <a class="chip {% if protocol == 'anthropic' %}chip-active{% endif %}" href="{{ href(view, 'anthropic') }}">{% trans %}Anthropic Messages{% endtrans %}</a>
     <span class="muted">({% if privacy %}{% if viewing_as_other %}{% trans name=identity_label %}as {{ name }}, as a privacy-mode key{% endtrans %}{% else %}{% trans %}as you, as a privacy-mode key{% endtrans %}{% endif %}{% else %}{% if viewing_as_other %}{% trans name=identity_label %}as {{ name }}{% endtrans %}{% else %}{% trans %}as you{% endtrans %}{% endif %}{% endif %})</span>

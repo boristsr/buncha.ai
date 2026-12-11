@@ -233,6 +233,7 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `oMLX` | an engine name, kept like `MLX`, `vLLM` and `LM Studio`; the corpus names it beside them |
 | `Strata` | an engine name, in the same list as those four on the landing page and in the code that probes it |
 | `Responses` | the API shape's own name (`/v1/responses`): the reader meets it in a path, an SDK and a request log, so a translated label would not match what they search for |
+| `Messages` | the Anthropic API's own name (`/v1/messages`): same reason as `Responses` — a path, an SDK and a request log all carry it in Latin |
 | `Mtok` | the per-million-token unit on a compact price header (`Cost cached in ($/Mtok)`); the same reason this table keeps `Tok/s` |
 
 ### Kept shapes

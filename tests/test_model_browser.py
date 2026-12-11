@@ -533,3 +533,21 @@ def test_the_profile_id_column_says_the_router_answers_it_on_either_door():
         pools = _section(c.get("/models").text, "Virtual profiles", "</main>")
         assert "no engine answers it" not in pools
         assert "the router answers it on either door" in pools
+
+
+def test_the_door_tooltip_explains_what_a_door_is_and_what_changing_it_means():
+    """#761: the filter bar's `Door:` label needs a tooltip explaining what a door is (one client-facing
+    API surface), that the router serves two (OpenAI /v1 and Anthropic Messages), and what switching
+    the door does (re-answers the page the way that door's listing would)."""
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/models").text
+
+    # The tooltip is present and explains both the concept and the effect.
+    assert 'title="A door is one client-facing API surface' in page
+    assert "The router serves two:" in page
+    assert "OpenAI-compatible /v1" in page
+    assert "Anthropic Messages (/v1/messages)" in page
+    assert "Switching the door re-answers this page" in page
+    assert "only models an engine on that door can serve appear under Requestable now" in page
+    assert "a Messages request names concrete engine models only, never a virtual profile" in page

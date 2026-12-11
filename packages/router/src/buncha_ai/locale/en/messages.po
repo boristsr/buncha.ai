@@ -3088,114 +3088,122 @@ msgstr ""
 "applies its defaults at request time regardless."
 
 #: packages/router/src/buncha_ai/templates/landing.html:144
-msgid "One OpenAI-compatible endpoint in front of all your inference engines."
-msgstr "One OpenAI-compatible endpoint in front of all your inference engines."
+msgid ""
+"One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in "
+"front of all your inference engines."
+msgstr ""
+"One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in "
+"front of all your inference engines."
 
 #: packages/router/src/buncha_ai/templates/landing.html:151
 msgid ""
 "Buncha.AI is a fast, self-hosted reverse proxy that sits in front of every "
 "OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
-"Strata, and anything else — and exposes a single OpenAI-compatible API. It "
-"is not an inference engine or a cluster: it is the smart layer between your"
-" apps and your hardware, handling routing, priorities, load balancing, "
-"private connectivity, monitoring, and administration. It is built for the "
-"messy reality of self-hosted inference: your PCs shut down, engines unload "
-"models when idle, one box is fast but small and another is slow but huge. "
-"The router prefers warm models, fails over before the first byte, and never"
-" assumes a static datacenter behind it."
+"Strata, and anything else — and exposes two client doors on one address: "
+"the OpenAI-compatible /v1 API and the Anthropic Messages API. It is not an "
+"inference engine or a cluster: it is the smart layer between your apps and "
+"your hardware, handling routing, priorities, load balancing, private "
+"connectivity, monitoring, and administration. It is built for the messy "
+"reality of self-hosted inference: your PCs shut down, engines unload models"
+" when idle, one box is fast but small and another is slow but huge. The "
+"router prefers warm models, fails over before the first byte, and never "
+"assumes a static datacenter behind it."
 msgstr ""
 "Buncha.AI is a fast, self-hosted reverse proxy that sits in front of every "
 "OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
-"Strata, and anything else — and exposes a single OpenAI-compatible API. It "
-"is not an inference engine or a cluster: it is the smart layer between your"
-" apps and your hardware, handling routing, priorities, load balancing, "
-"private connectivity, monitoring, and administration. It is built for the "
-"messy reality of self-hosted inference: your PCs shut down, engines unload "
-"models when idle, one box is fast but small and another is slow but huge. "
-"The router prefers warm models, fails over before the first byte, and never"
-" assumes a static datacenter behind it."
+"Strata, and anything else — and exposes two client doors on one address: "
+"the OpenAI-compatible /v1 API and the Anthropic Messages API. It is not an "
+"inference engine or a cluster: it is the smart layer between your apps and "
+"your hardware, handling routing, priorities, load balancing, private "
+"connectivity, monitoring, and administration. It is built for the messy "
+"reality of self-hosted inference: your PCs shut down, engines unload models"
+" when idle, one box is fast but small and another is slow but huge. The "
+"router prefers warm models, fails over before the first byte, and never "
+"assumes a static datacenter behind it."
 
-#: packages/router/src/buncha_ai/templates/landing.html:161
+#: packages/router/src/buncha_ai/templates/landing.html:162
 msgid "Log in"
 msgstr "Log in"
 
-#: packages/router/src/buncha_ai/templates/landing.html:162
+#: packages/router/src/buncha_ai/templates/landing.html:163
 msgid "Create an account"
 msgstr "Create an account"
 
-#: packages/router/src/buncha_ai/templates/landing.html:163
+#: packages/router/src/buncha_ai/templates/landing.html:164
 msgid "View the project repository"
 msgstr "View the project repository"
 
-#: packages/router/src/buncha_ai/templates/landing.html:168
+#: packages/router/src/buncha_ai/templates/landing.html:169
 msgid "What it does"
 msgstr "What it does"
 
-#: packages/router/src/buncha_ai/templates/landing.html:174
-msgid ""
-"<strong>One API, many engines.</strong> Chat completions, the stateful "
-"Responses API, legacy text completions, embeddings, images, audio, "
-"moderations, and a model catalog — all through a single OpenAI-compatible "
-"endpoint."
-msgstr ""
-"<strong>One API, many engines.</strong> Chat completions, the stateful "
-"Responses API, legacy text completions, embeddings, images, audio, "
-"moderations, and a model catalog — all through a single OpenAI-compatible "
-"endpoint."
-
 #: packages/router/src/buncha_ai/templates/landing.html:175
 msgid ""
-"<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
-"model preference, and failover before the first byte, so a cold or "
-"overloaded engine never stalls your request."
+"<strong>One address, many engines.</strong> Chat completions, the stateful "
+"Responses API, legacy text completions, embeddings, images, audio, "
+"moderations, and a model catalog on the OpenAI-compatible door — and the "
+"Anthropic Messages API alongside it, each request routed to whichever "
+"engine answers it."
 msgstr ""
-"<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
-"model preference, and failover before the first byte, so a cold or "
-"overloaded engine never stalls your request."
+"<strong>One address, many engines.</strong> Chat completions, the stateful "
+"Responses API, legacy text completions, embeddings, images, audio, "
+"moderations, and a model catalog on the OpenAI-compatible door — and the "
+"Anthropic Messages API alongside it, each request routed to whichever "
+"engine answers it."
 
 #: packages/router/src/buncha_ai/templates/landing.html:176
 msgid ""
-"<strong>Private by default.</strong> A reverse tunnel lets an inference "
-"host connect without exposing any public port — ideal for a home or LAN box"
-" behind NAT."
+"<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
+"model preference, and failover before the first byte, so a cold or "
+"overloaded engine never stalls your request."
 msgstr ""
-"<strong>Private by default.</strong> A reverse tunnel lets an inference "
-"host connect without exposing any public port — ideal for a home or LAN box"
-" behind NAT."
+"<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
+"model preference, and failover before the first byte, so a cold or "
+"overloaded engine never stalls your request."
 
 #: packages/router/src/buncha_ai/templates/landing.html:177
 msgid ""
-"<strong>Share and pool.</strong> Virtual models combine engines across "
-"machines into one requestable id, with per-model add, remove, and reorder "
-"control."
+"<strong>Private by default.</strong> A reverse tunnel lets an inference "
+"host connect without exposing any public port — ideal for a home or LAN box"
+" behind NAT."
 msgstr ""
-"<strong>Share and pool.</strong> Virtual models combine engines across "
-"machines into one requestable id, with per-model add, remove, and reorder "
-"control."
+"<strong>Private by default.</strong> A reverse tunnel lets an inference "
+"host connect without exposing any public port — ideal for a home or LAN box"
+" behind NAT."
 
 #: packages/router/src/buncha_ai/templates/landing.html:178
 msgid ""
-"<strong>Ownership and privacy.</strong> Per-server and per-model share "
-"scopes, a privacy mode that hides your activity from admins, and analytics "
-"scoped to what each user owns."
+"<strong>Share and pool.</strong> Virtual models combine engines across "
+"machines into one requestable id, with per-model add, remove, and reorder "
+"control."
 msgstr ""
-"<strong>Ownership and privacy.</strong> Per-server and per-model share "
-"scopes, a privacy mode that hides your activity from admins, and analytics "
-"scoped to what each user owns."
+"<strong>Share and pool.</strong> Virtual models combine engines across "
+"machines into one requestable id, with per-model add, remove, and reorder "
+"control."
 
 #: packages/router/src/buncha_ai/templates/landing.html:179
 msgid ""
+"<strong>Ownership and privacy.</strong> Per-server and per-model share "
+"scopes, a privacy mode that hides your activity from admins, and analytics "
+"scoped to what each user owns."
+msgstr ""
+"<strong>Ownership and privacy.</strong> Per-server and per-model share "
+"scopes, a privacy mode that hides your activity from admins, and analytics "
+"scoped to what each user owns."
+
+#: packages/router/src/buncha_ai/templates/landing.html:180
+msgid ""
 "<strong>Monitoring and analytics.</strong> Live server status, model "
 "discovery, and usage broken down by user, key, server, and model."
 msgstr ""
 "<strong>Monitoring and analytics.</strong> Live server status, model "
 "discovery, and usage broken down by user, key, server, and model."
 
-#: packages/router/src/buncha_ai/templates/landing.html:184
+#: packages/router/src/buncha_ai/templates/landing.html:185
 msgid "Inside the router"
 msgstr "Inside the router"
 
-#: packages/router/src/buncha_ai/templates/landing.html:185
+#: packages/router/src/buncha_ai/templates/landing.html:186
 msgid ""
 "Screenshots coming soon — the boxes below describe what each image will "
 "show."
@@ -3203,7 +3211,7 @@ msgstr ""
 "Screenshots coming soon — the boxes below describe what each image will "
 "show."
 
-#: packages/router/src/buncha_ai/templates/landing.html:192
+#: packages/router/src/buncha_ai/templates/landing.html:193
 msgid ""
 "Dashboard: live server status, request volume over the last 24 hours, and "
 "recent activity"
@@ -3211,11 +3219,11 @@ msgstr ""
 "Dashboard: live server status, request volume over the last 24 hours, and "
 "recent activity"
 
-#: packages/router/src/buncha_ai/templates/landing.html:194
+#: packages/router/src/buncha_ai/templates/landing.html:195
 msgid "Dashboard — live server status, request volume, and recent activity"
 msgstr "Dashboard — live server status, request volume, and recent activity"
 
-#: packages/router/src/buncha_ai/templates/landing.html:197
+#: packages/router/src/buncha_ai/templates/landing.html:198
 msgid ""
 "Virtual models: an ordered model pool with per-model remove, drag-to-"
 "reorder, and offline highlighting"
@@ -3223,11 +3231,11 @@ msgstr ""
 "Virtual models: an ordered model pool with per-model remove, drag-to-"
 "reorder, and offline highlighting"
 
-#: packages/router/src/buncha_ai/templates/landing.html:199
+#: packages/router/src/buncha_ai/templates/landing.html:200
 msgid "Virtual models — an ordered pool with per-model control"
 msgstr "Virtual models — an ordered pool with per-model control"
 
-#: packages/router/src/buncha_ai/templates/landing.html:202
+#: packages/router/src/buncha_ai/templates/landing.html:203
 msgid ""
 "Servers: register a tunnel server and copy the one-line docker command that"
 " connects it"
@@ -3235,11 +3243,11 @@ msgstr ""
 "Servers: register a tunnel server and copy the one-line docker command that"
 " connects it"
 
-#: packages/router/src/buncha_ai/templates/landing.html:204
+#: packages/router/src/buncha_ai/templates/landing.html:205
 msgid "Servers — register a tunnel host and copy its connect command"
 msgstr "Servers — register a tunnel host and copy its connect command"
 
-#: packages/router/src/buncha_ai/templates/landing.html:207
+#: packages/router/src/buncha_ai/templates/landing.html:208
 msgid ""
 "Analytics: request usage broken down by user, key, server, and model over "
 "time"
@@ -3247,7 +3255,7 @@ msgstr ""
 "Analytics: request usage broken down by user, key, server, and model over "
 "time"
 
-#: packages/router/src/buncha_ai/templates/landing.html:209
+#: packages/router/src/buncha_ai/templates/landing.html:210
 msgid "Analytics — usage by user, key, server, and model"
 msgstr "Analytics — usage by user, key, server, and model"
 
@@ -3714,6 +3722,24 @@ msgstr "Requestable now"
 #: packages/router/src/buncha_ai/templates/models.html:34
 msgid "All known rows"
 msgstr "All known rows"
+
+#: packages/router/src/buncha_ai/templates/models.html:35
+msgid ""
+"A door is one client-facing API surface on this address. The router serves "
+"two: OpenAI-compatible /v1 (chat, embeddings, images, audio and the rest of"
+" the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the "
+"door re-answers this page the way that door's GET /v1/models would — only "
+"models an engine on that door can serve appear under Requestable now, and a"
+" Messages request names concrete engine models only, never a virtual "
+"profile."
+msgstr ""
+"A door is one client-facing API surface on this address. The router serves "
+"two: OpenAI-compatible /v1 (chat, embeddings, images, audio and the rest of"
+" the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the "
+"door re-answers this page the way that door's GET /v1/models would — only "
+"models an engine on that door can serve appear under Requestable now, and a"
+" Messages request names concrete engine models only, never a virtual "
+"profile."
 
 #: packages/router/src/buncha_ai/templates/models.html:35
 msgid "Door:"

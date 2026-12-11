@@ -1097,6 +1097,8 @@ msgid ""
 "engine can pull the average down without a single slow success. It excludes"
 " the queue wait."
 msgstr ""
+"该窗口内这些行在引擎侧的总时间平均值，包括失败情况 —— "
+"失败的尝试会记录其实际达到的延迟，因此损坏的引擎可以在没有一次缓慢成功的情况下拉低平均值。它不包括队列等待时间。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html:254
 msgid ""
@@ -2654,53 +2656,59 @@ msgstr ""
 " —— 因为路由器在请求时始终应用其默认值。"
 
 #: packages/router/src/buncha_ai/templates/landing.html:144
-msgid "One OpenAI-compatible endpoint in front of all your inference engines."
-msgstr "在你所有的推理引擎前提供一个与 OpenAI 兼容的接入点。"
+msgid ""
+"One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in "
+"front of all your inference engines."
+msgstr "在你所有的推理引擎之前，提供一个接入点，两个入口 —— OpenAI 兼容接口与 Anthropic Messages 接口。"
 
 #: packages/router/src/buncha_ai/templates/landing.html:151
 msgid ""
 "Buncha.AI is a fast, self-hosted reverse proxy that sits in front of every "
 "OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
-"Strata, and anything else — and exposes a single OpenAI-compatible API. It "
-"is not an inference engine or a cluster: it is the smart layer between your"
-" apps and your hardware, handling routing, priorities, load balancing, "
-"private connectivity, monitoring, and administration. It is built for the "
-"messy reality of self-hosted inference: your PCs shut down, engines unload "
-"models when idle, one box is fast but small and another is slow but huge. "
-"The router prefers warm models, fails over before the first byte, and never"
-" assumes a static datacenter behind it."
+"Strata, and anything else — and exposes two client doors on one address: "
+"the OpenAI-compatible /v1 API and the Anthropic Messages API. It is not an "
+"inference engine or a cluster: it is the smart layer between your apps and "
+"your hardware, handling routing, priorities, load balancing, private "
+"connectivity, monitoring, and administration. It is built for the messy "
+"reality of self-hosted inference: your PCs shut down, engines unload models"
+" when idle, one box is fast but small and another is slow but huge. The "
+"router prefers warm models, fails over before the first byte, and never "
+"assumes a static datacenter behind it."
 msgstr ""
-"Buncha.AI 是一个快速、自托管的反向代理，位于你运行的每个 OpenAI 兼容引擎之前 —— 包括 LM "
-"Studio、oMLX、vLLM、llama.cpp、Strata 以及其他任何引擎 —— 并公开单个 OpenAI 兼容 "
-"API。它不是推理引擎或集群：它是你的应用与硬件之间的智能层，负责处理路由、优先级、负载均衡、私有连接、监控和管理。它是为自托管推理的复杂现实而构建的：你的个人电脑会关机，引擎在空闲时会卸载模型，有的机器快但容量小，有的机器慢但容量大。路由器倾向于使用预热模型，在第一个字节传输前进行故障切换，并且绝不假设其背后有一个静态的数据中心。"
+"Buncha.AI 是一个快速的自托管反向代理，位于你运行的所有 OpenAI 兼容引擎（包括 LM "
+"Studio、oMLX、vLLM、llama.cpp、Strata 等）之前，并在单个地址上暴露两个客户端入口：OpenAI 兼容的 /v1 API "
+"和 Anthropic Messages "
+"API。它不是推理引擎或集群：它是你的应用与硬件之间的智能层，负责处理路由、优先级、负载均衡、私有连接、监控和管理。它是为自托管推理的复杂现实而构建的：你的个人电脑会关机，引擎在空闲时会卸载模型，有的机器很快但容量小，有的机器很慢但容量大。路由器优先选择预热模型，在首个字节传输前完成故障切换，并且永远不会假设其背后有一个静态的数据中心。"
 
-#: packages/router/src/buncha_ai/templates/landing.html:161
+#: packages/router/src/buncha_ai/templates/landing.html:162
 msgid "Log in"
 msgstr "登录"
 
-#: packages/router/src/buncha_ai/templates/landing.html:162
+#: packages/router/src/buncha_ai/templates/landing.html:163
 msgid "Create an account"
 msgstr "注册账号"
 
-#: packages/router/src/buncha_ai/templates/landing.html:163
+#: packages/router/src/buncha_ai/templates/landing.html:164
 msgid "View the project repository"
 msgstr "查看项目仓库"
 
-#: packages/router/src/buncha_ai/templates/landing.html:168
+#: packages/router/src/buncha_ai/templates/landing.html:169
 msgid "What it does"
 msgstr "功能简介"
 
-#: packages/router/src/buncha_ai/templates/landing.html:174
-msgid ""
-"<strong>One API, many engines.</strong> Chat completions, the stateful "
-"Responses API, legacy text completions, embeddings, images, audio, "
-"moderations, and a model catalog — all through a single OpenAI-compatible "
-"endpoint."
-msgstr ""
-"<strong>一个 API，多种引擎。</strong> 对话输出、有状态的 Responses "
-"API、传统文本输出、嵌入、图片、音频、内容审核以及模型列表 —— 全部通过单一的 OpenAI 兼容接入点实现。"
-
 #: packages/router/src/buncha_ai/templates/landing.html:175
+msgid ""
+"<strong>One address, many engines.</strong> Chat completions, the stateful "
+"Responses API, legacy text completions, embeddings, images, audio, "
+"moderations, and a model catalog on the OpenAI-compatible door — and the "
+"Anthropic Messages API alongside it, each request routed to whichever "
+"engine answers it."
+msgstr ""
+"<strong>一个地址，多个引擎。</strong> 在 OpenAI 兼容入口上提供聊天输出、有状态的 Responses "
+"API、传统文本输出、嵌入、图片、音频、内容审核以及模型列表 —— 旁边还有 Anthropic Messages "
+"API，每个请求都会被路由到响应它的引擎。"
+
+#: packages/router/src/buncha_ai/templates/landing.html:176
 msgid ""
 "<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
 "model preference, and failover before the first byte, so a cold or "
@@ -2709,80 +2717,80 @@ msgstr ""
 "<strong>智能路由。</strong> "
 "优先级队列、负载均衡、预热模型偏好以及在首字节传输前进行故障切换，确保冷启动或过载的引擎不会导致你的请求停滞。"
 
-#: packages/router/src/buncha_ai/templates/landing.html:176
+#: packages/router/src/buncha_ai/templates/landing.html:177
 msgid ""
 "<strong>Private by default.</strong> A reverse tunnel lets an inference "
 "host connect without exposing any public port — ideal for a home or LAN box"
 " behind NAT."
 msgstr "<strong>默认私有。</strong> 反向隧道允许推理宿主在不暴露任何公开端口的情况下进行连接 —— 非常适合 NAT 后面的家庭或局域网机器。"
 
-#: packages/router/src/buncha_ai/templates/landing.html:177
+#: packages/router/src/buncha_ai/templates/landing.html:178
 msgid ""
 "<strong>Share and pool.</strong> Virtual models combine engines across "
 "machines into one requestable id, with per-model add, remove, and reorder "
 "control."
 msgstr "<strong>共享与资源池化。</strong> 虚拟模型将跨机器的引擎组合成一个可请求的标识符，并提供针对每个模型的添加、移除和重排控制。"
 
-#: packages/router/src/buncha_ai/templates/landing.html:178
+#: packages/router/src/buncha_ai/templates/landing.html:179
 msgid ""
 "<strong>Ownership and privacy.</strong> Per-server and per-model share "
 "scopes, a privacy mode that hides your activity from admins, and analytics "
 "scoped to what each user owns."
 msgstr "<strong>所有权与隐私。</strong> 提供按服务器和按模型的共享范围、一种向管理员隐藏你活动的隐私模式，以及针对每个用户所拥有内容的统计。"
 
-#: packages/router/src/buncha_ai/templates/landing.html:179
+#: packages/router/src/buncha_ai/templates/landing.html:180
 msgid ""
 "<strong>Monitoring and analytics.</strong> Live server status, model "
 "discovery, and usage broken down by user, key, server, and model."
 msgstr "<strong>监控与统计.</strong> 实时服务器状态、模型发现，以及按用户、密钥、服务器和模型拆分的用量。"
 
-#: packages/router/src/buncha_ai/templates/landing.html:184
+#: packages/router/src/buncha_ai/templates/landing.html:185
 msgid "Inside the router"
 msgstr "在路由器内部"
 
-#: packages/router/src/buncha_ai/templates/landing.html:185
+#: packages/router/src/buncha_ai/templates/landing.html:186
 msgid ""
 "Screenshots coming soon — the boxes below describe what each image will "
 "show."
 msgstr "截图即将推出 —— 下方的方框描述了每张图片将显示的内容。"
 
-#: packages/router/src/buncha_ai/templates/landing.html:192
+#: packages/router/src/buncha_ai/templates/landing.html:193
 msgid ""
 "Dashboard: live server status, request volume over the last 24 hours, and "
 "recent activity"
 msgstr "概览：服务器实时状态、最近 24 小时请求量以及近期活动"
 
-#: packages/router/src/buncha_ai/templates/landing.html:194
+#: packages/router/src/buncha_ai/templates/landing.html:195
 msgid "Dashboard — live server status, request volume, and recent activity"
 msgstr "概览 —— 服务器实时状态、请求量及近期活动"
 
-#: packages/router/src/buncha_ai/templates/landing.html:197
+#: packages/router/src/buncha_ai/templates/landing.html:198
 msgid ""
 "Virtual models: an ordered model pool with per-model remove, drag-to-"
 "reorder, and offline highlighting"
 msgstr "虚拟模型：一个有序的模型资源池，支持单个模型移除、拖拽排序及离线状态高亮"
 
-#: packages/router/src/buncha_ai/templates/landing.html:199
+#: packages/router/src/buncha_ai/templates/landing.html:200
 msgid "Virtual models — an ordered pool with per-model control"
 msgstr "虚拟模型 —— 一个支持单个模型控制的有序资源池"
 
-#: packages/router/src/buncha_ai/templates/landing.html:202
+#: packages/router/src/buncha_ai/templates/landing.html:203
 msgid ""
 "Servers: register a tunnel server and copy the one-line docker command that"
 " connects it"
 msgstr "服务器：注册隧道服务器并复制其连接用的单行 docker 命令"
 
-#: packages/router/src/buncha_ai/templates/landing.html:204
+#: packages/router/src/buncha_ai/templates/landing.html:205
 msgid "Servers — register a tunnel host and copy its connect command"
 msgstr "服务器 —— 注册隧道主机并复制其连接命令"
 
-#: packages/router/src/buncha_ai/templates/landing.html:207
+#: packages/router/src/buncha_ai/templates/landing.html:208
 msgid ""
 "Analytics: request usage broken down by user, key, server, and model over "
 "time"
 msgstr "统计：按用户、密钥、服务器和模型拆分的随时间变化的请求用量"
 
-#: packages/router/src/buncha_ai/templates/landing.html:209
+#: packages/router/src/buncha_ai/templates/landing.html:210
 msgid "Analytics — usage by user, key, server, and model"
 msgstr "统计 —— 按用户、密钥、服务器和模型拆分的用量"
 
@@ -2792,30 +2800,29 @@ msgid "Ranking <strong>%(when)s</strong>."
 msgstr "排名时段：<strong>%(when)s</strong>。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:36
-#, fuzzy, python-format
+#, python-format
 msgid "Ranking the last %(hours)s hour."
-msgstr "返回最近 %(hours)s 小时"
+msgstr "最近 %(hours)s 小时的排行。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:38
-#, fuzzy, python-format
+#, python-format
 msgid "Ranking the last %(hours)s hours."
-msgstr "返回最近 %(hours)s 小时"
+msgstr "最近 %(hours)s 小时的排行。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:43
 #, python-format
 msgid ""
 "<strong>%(asked)s</strong> is not a metric this board ranks on — showing "
 "<strong>%(chosen)s</strong> instead."
-msgstr ""
+msgstr "<strong>%(asked)s</strong> 不是本面板的排名指标 —— 改为显示 <strong>%(chosen)s</strong>。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:66
-#, fuzzy
 msgid "Board:"
-msgstr "概览"
+msgstr "面板："
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:78
 msgid "Rank by:"
-msgstr ""
+msgstr "排序依据："
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:86
 #: packages/router/src/buncha_ai/templates/leaderboard.html:121
@@ -2838,6 +2845,8 @@ msgid ""
 "and your keys are hidden from every board. <a "
 "href=\"%(profile_url)s\">Change this on your Profile page</a>."
 msgstr ""
+"你的账户已退出排行榜：你的用户行、服务器和密钥在所有面板中均处于隐藏状态。<a "
+"href=\"%(profile_url)s\">在你的档案页面修改此设置</a>。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:113
 msgid "#"
@@ -2848,24 +2857,23 @@ msgid ""
 "Logged attempts over this range, failures included. This column is not the "
 "ranking unless the Requests metric is selected — the ranked column is the "
 "one whose metric is highlighted above."
-msgstr ""
+msgstr "该范围内的已登录尝试次数，包含失败次数。除非选择了「请求」指标，否则此列不作为排名依据 —— 排名列为上方高亮显示指标的那一列。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:121
-#, fuzzy
 msgid ""
 "Tokens generated in replies, as the engines reported them. A 0 means no "
 "engine reported usage on these rows, not that the replies were empty."
-msgstr "引擎报告的回复中所生成的令牌数。数字 0 表示未报告，并不代表回复内容为空。"
+msgstr "回复中生成的令牌数，以引擎报告的数据为准。数字 0 表示这些行中没有引擎报告用量，并不代表回复内容为空。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:137
 msgid "Nothing was logged for this board over this range."
-msgstr ""
+msgstr "该面板在此范围内没有任何日志。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html:141
 msgid ""
 "An account that opts out on its <a href=\"/profile\">Profile page</a> is "
 "hidden from every board — its user row, its servers and its keys together."
-msgstr ""
+msgstr "在 <a href=\"/profile\">档案页面</a>选择退出的账户会在所有看板中被隐藏 —— 包括其用户行、服务器和密钥。"
 
 #: packages/router/src/buncha_ai/templates/login.html:8
 #: packages/router/src/buncha_ai/templates/signup.html:35
@@ -3196,6 +3204,17 @@ msgid "All known rows"
 msgstr "所有已知行"
 
 #: packages/router/src/buncha_ai/templates/models.html:35
+msgid ""
+"A door is one client-facing API surface on this address. The router serves "
+"two: OpenAI-compatible /v1 (chat, embeddings, images, audio and the rest of"
+" the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the "
+"door re-answers this page the way that door's GET /v1/models would — only "
+"models an engine on that door can serve appear under Requestable now, and a"
+" Messages request names concrete engine models only, never a virtual "
+"profile."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/models.html:35
 msgid "Door:"
 msgstr "门："
 
@@ -3387,11 +3406,13 @@ msgid ""
 "means nothing has ever said — which is not the same as a model that takes "
 "none."
 msgstr ""
+"该模型的聊天模板接受哪些思考层级，以及该信息的来源。运营者的声明优先级高于引擎的回答，且需注明来源，因为两者含义不同：引擎的读取结果表示该模板经过了探测，而声明则表示有人对其进行了断言。破折号表示从未有过相关说明"
+" —— 这与不支持任何层级的模型含义不同。"
 
 #: packages/router/src/buncha_ai/templates/models.html:100
 #: packages/router/src/buncha_ai/templates/models.html:166
 msgid "Thinking levels"
-msgstr ""
+msgstr "思维层级"
 
 #: packages/router/src/buncha_ai/templates/models.html:115
 msgid "requestable"
@@ -3655,7 +3676,7 @@ msgstr "数字和时间保持其当前格式：这仅改变文字，不改变数
 
 #: packages/router/src/buncha_ai/templates/profile.html:55
 msgid "Hide me from the leaderboard"
-msgstr ""
+msgstr "从排行榜中隐藏我"
 
 #: packages/router/src/buncha_ai/templates/profile.html:57
 msgid ""
@@ -3665,17 +3686,19 @@ msgid ""
 " own usage figures are unaffected: they stay on the Analytics page and in "
 "the API, scoped to you as they are now."
 msgstr ""
+"选择退出会将此账号的用户行、其服务器及其密钥从 <a href=\"/leaderboard\">排行榜</a>页面的所有看板中隐藏 —— "
+"包括该账号、其拥有的机器及其签发的令牌。你自己的用量数据不受影响：它们仍保留在统计页面和 API 中，并像现在一样仅属于你。 (, )"
 
 #: packages/router/src/buncha_ai/templates/profile.html:61
 msgid ""
 "Turning this off puts the account back on the boards. History is not "
 "deleted by either choice — the boards read the same request log every other"
 " page does, and this flag decides only whether a row is ranked."
-msgstr ""
+msgstr "关闭此选项会将账号重新显示在看板上。无论选择哪种方式，历史记录都不会被删除 —— 看板读取的请求日志与其他页面完全一致，此标志仅决定某一行是否参与排名。"
 
 #: packages/router/src/buncha_ai/templates/profile.html:64
 msgid "Save leaderboard choice"
-msgstr ""
+msgstr "保存排行榜选择"
 
 #: packages/router/src/buncha_ai/templates/profile.html:66
 msgid "Change password"
@@ -3902,14 +3925,14 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:53
 msgid "Hopped past"
-msgstr ""
+msgstr "已跳过"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:55
 msgid ""
 "Servers this request was refused at because their queue was full, and then "
 "walked past to the one that served it. The wait shown above is the wait at "
 "the server that answered, so what the hop cost is not on this row."
-msgstr ""
+msgstr "该请求曾因队列已满而被拒绝的服务器，随后被路由至处理该请求的服务器。上方显示的等待时间是响应服务器的等待时间，因此此行不包含跳转消耗。"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:60
 #: packages/router/src/buncha_ai/templates/requests.html:81
@@ -4261,7 +4284,6 @@ msgid "buying about %(saved)s s of warm prefix"
 msgstr "购买约 %(saved)s 秒的预热前缀"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:317
-#, fuzzy
 msgid ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "
@@ -4271,9 +4293,9 @@ msgid ""
 "ended the run with time still left, and `pair-contended`, where another "
 "conversation waiting for this machine and model ended it."
 msgstr ""
-"尽管会话占用了机器，但允许该请求通过的规则。`grace-elapsed` 表示其回复已完成且未及时返回；`window-elapsed` "
-"表示该会话在整个运行期间一直占用机器；`turns-elapsed` 表示其运行在回复数达到上限时结束，时间尚有剩余；`pair-contended`"
-" 表示另一会话正在等待此机器和模型。"
+"即使有会话占用了机器，该规则仍允许请求通过。`grace-elapsed` 表示回复已完成但未及时返回；`window-elapsed` "
+"表示该会话在整个窗口内都占用了机器并产生了回复。此处可能出现旧版本中仅有的两个名称：`turns-elapsed` "
+"表示在剩余时间内因回复次数达到而结束运行；`pair-contended` 表示因另一个正在等待此机器和模型的会话而结束。"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html:318
 msgid "Hold declined by"
