@@ -3116,6 +3116,8 @@ async def recent_requests(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
     limit: int = 50, errors_only: bool = False, server_ids: list[int] | None = None,
     error_class: str | None = None,
+    key_id: int | None = None, user_filter: int | None = None, model: str | None = None,
+    text_match: str | None = None,
 ) -> list[dict]:
     """Per-request detail: client IP, key name, user, model, server, queue wait, warm-gate load
     window, total time, tokens, and derived prefill/decode rates — joined so tombstoned names survive.
@@ -3216,6 +3218,23 @@ async def recent_requests(
             conds.append(RequestLog.error_class.in_(list(GAP_ERROR_CLASSES)))
         else:
             conds.append(RequestLog.error_class == error_class)
+    # #764: filter controls for the request log page.
+    if key_id is not None:
+        conds.append(RequestLog.key_id == key_id)
+    if user_filter is not None:
+        conds.append(RequestLog.user_id == user_filter)
+    if model is not None:
+        conds.append(RequestLog.model_requested == model)
+    if text_match is not None:
+        # #764: quick text-match across model id, server name, key label, and username.
+        # Case-insensitive substring match. The OR spans four columns; NULL columns never match.
+        pattern = f"%{text_match}%"
+        conds.append(or_(
+            RequestLog.model_requested.ilike(pattern),
+            Server.name.ilike(pattern),
+            ClientKey.name.ilike(pattern),
+            User.username.ilike(pattern),
+        ))
     stmt = (
         select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
                PinnedServer.name)

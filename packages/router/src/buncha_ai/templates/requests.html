@@ -58,6 +58,58 @@
       <a href="/requests?{{ view_query }}">{% trans %}(clear){% endtrans %}</a>
     </p>
   {% endif %}
+  {# #764: filter surface for the request log. Each filter becomes a URL parameter so a filtered
+     view is bookmarkable. A non-admin sees only their own keys/users (#206 privacy boundary). #}
+  <form method="get" action="/requests" class="filterbar">
+    <input type="hidden" name="window" value="{{ window }}">
+    {% if period %}<input type="hidden" name="from" value="{{ period_from }}"><input type="hidden" name="to" value="{{ period_to }}">{% endif %}
+    <label>
+      {% trans %}Server{% endtrans %}
+      <select name="server_id">
+        <option value="">{% trans %}All{% endtrans %}</option>
+        {% for s in filter_servers %}
+          <option value="{{ s.id }}" {{ 'selected' if server_id == s.id else '' }}>{{ s.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      {% trans %}Key{% endtrans %}
+      <select name="key_id">
+        <option value="">{% trans %}All{% endtrans %}</option>
+        {% for k in filter_keys %}
+          <option value="{{ k.id }}" {{ 'selected' if key_id == k.id else '' }}>{{ k.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if user.is_admin %}
+    <label>
+      {% trans %}User{% endtrans %}
+      <select name="user_id">
+        <option value="">{% trans %}All{% endtrans %}</option>
+        {% for u in filter_users %}
+          <option value="{{ u.id }}" {{ 'selected' if user_id == u.id else '' }}>{{ u.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label>
+      {% trans %}Model{% endtrans %}
+      <select name="model">
+        <option value="">{% trans %}All{% endtrans %}</option>
+        {% for m in filter_models %}
+          <option value="{{ m }}" {{ 'selected' if model == m else '' }}>{{ m }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      {% trans %}Contains{% endtrans %}
+      <input type="text" name="q" value="{{ q or '' }}" placeholder="{% trans %}model, server, key, user…{% endtrans %}">
+    </label>
+    <button type="submit">{% trans %}Filter{% endtrans %}</button>
+    {% if server_id or key_id or user_id or model or q %}
+      <a href="/requests?{{ view_query }}{% if errors_only %}&errors_only=1{% endif %}">{% trans %}Clear{% endtrans %}</a>
+    {% endif %}
+  </form>
   <p class="muted">
     {% trans %}Request logs record metadata only (model, status, latency, token counts) — never prompt or completion text.{% endtrans %}
   </p>

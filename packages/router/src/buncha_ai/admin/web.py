@@ -72,6 +72,7 @@ from ..models import (
     NodeType,
     PendingSignup,
     ProfileUser,
+    RequestLog,
     Server,
     ServerModel,
     ServerUser,
@@ -1879,6 +1880,68 @@ def _window_filter(request: Request, default: int = _WINDOW_DEFAULT_HOURS) -> tu
     """
     return _q_int(request, "window", default, noun=_WINDOW_NOUN,
                   fallback=f"showing the last {_hours_phrase(default)}")
+async def _filter_options(
+    db: AsyncSession, user: User, since: datetime,
+) -> tuple[list[dict], list[dict], list[dict], list[str]]:
+    """#764: fetch the dropdown options for the request log filter surface.
+
+    Returns (servers, keys, users, models). A non-admin sees only servers they own, keys they own,
+    and their own user row (#206 privacy boundary). An admin sees everything. Models are the
+    distinct model_requested values in the window, scoped the same way as the requests themselves.
+    """
+    # Servers: a non-admin sees only servers they own.
+    if user.is_admin:
+        server_rows = (await db.exec(select(Server.id, Server.name).order_by(Server.name))).all()
+    else:
+        server_rows = (
+            await db.exec(
+                select(Server.id, Server.name)
+                .where(Server.owner_id == user.id)
+                .order_by(Server.name)
+            )
+        ).all()
+    servers = [{"id": r[0], "name": r[1]} for r in server_rows]
+
+    # Keys: a non-admin sees only their own keys.
+    if user.is_admin:
+        key_rows = (
+            await db.exec(select(ClientKey.id, ClientKey.name).order_by(ClientKey.name))
+        ).all()
+    else:
+        key_rows = (
+            await db.exec(
+                select(ClientKey.id, ClientKey.name)
+                .where(ClientKey.user_id == user.id)
+                .order_by(ClientKey.name)
+            )
+        ).all()
+    keys = [{"id": r[0], "name": r[1] or f"key #{r[0]}"} for r in key_rows]
+
+    # Users: a non-admin sees only themselves; an admin sees everyone.
+    if user.is_admin:
+        user_rows = (await db.exec(select(User.id, User.username).order_by(User.username))).all()
+    else:
+        user_rows = [(user.id, user.username)]
+    users = [{"id": r[0], "name": r[1]} for r in user_rows]
+
+    # Models: distinct model_requested in the window, scoped to what the user can see.
+    conds = [RequestLog.ts >= since]
+    if not user.is_admin:
+        conds.append(or_(
+            RequestLog.user_id == user.id,
+            RequestLog.server_id.in_(analytics._owned_server_ids(user.id)),
+        ))
+    model_rows = (
+        await db.exec(
+            select(RequestLog.model_requested)
+            .where(*conds)
+            .distinct()
+            .order_by(RequestLog.model_requested)
+        )
+    ).all()
+    models = sorted({r[0] for r in model_rows if r[0]})
+
+    return servers, keys, users, models
 
 
 # --------------------------------------------------------------------------- analytics
@@ -2078,6 +2141,11 @@ async def profile_leaderboard(
 async def requests_page(
     request: Request,
     error_class: str | None = None,
+    server_id: int | None = None,
+    key_id: int | None = None,
+    user_id: int | None = None,
+    model: str | None = None,
+    q: str | None = None,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -2097,17 +2165,30 @@ async def requests_page(
     window = max(1, min(window, 24 * 30))
     since = start or utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
+    # #764: filter parameters become URL parameters so a filtered view is bookmarkable.
+    server_ids = [server_id] if server_id is not None else None
     requests = await analytics.recent_requests(
         db, since=since, until=until, user_id=scope, limit=100, errors_only=errors_only,
         error_class=error_class,
+        server_ids=server_ids, key_id=key_id, user_filter=user_id, model=model, text_match=q,
     )
     period = _period_label(since, until)
+    # #764: fetch filter options for the dropdowns. A non-admin sees only their own keys/users
+    # (#206 privacy boundary); an admin sees everything.
+    filter_servers, filter_keys, filter_users, filter_models = await _filter_options(
+        db, user, since
+    )
     return render(
         request, "requests.html", user=user, window=window, requests=requests,
         errors_only=errors_only, period=period, note=note, error_class=error_class,
         period_in=_period_in(since, until, window),
         view_query=_bounds_query(since, until, window),
         range_url=f"/requests?{urlencode({'window': window})}" if period else None,
+        filter_servers=filter_servers, filter_keys=filter_keys,
+        filter_users=filter_users, filter_models=filter_models,
+        server_id=server_id, key_id=key_id, user_id=user_id, model=model, q=q,
+        period_from=_utc_stamp(since) if period else None,
+        period_to=_utc_stamp(until) if until else None,
     )
 
 
