@@ -68,8 +68,24 @@
       <ol class="pool-list" data-pool-list></ol>
       <textarea name="entries" class="pool-data" hidden></textarea>
       <small class="hint">{% trans trimmed %}Add models below, then drag to reorder — that order is the routing ranking only for the best and custom strategies.{% endtrans %}</small>
-      <div class="model-picker">
-        <select class="model-add" aria-label="{% trans %}Add a known model to the pool{% endtrans %}">
+      {# #711: the picker is searchable. The catalogue is already fully server-rendered here, so the
+         search is a client-side filter over the options below — no endpoint, and the page costs one
+         pass over a list the browser already has. The `<select>` stays the control of record: it is
+         what a browser without JavaScript submits, and `pool-editor.js` reads its value to decide
+         whether an add is a *known* model (`ok`) or a typed id (`unknown`), so the search enhances
+         the select rather than replacing it. Matching is a case-insensitive substring test on the id,
+         ranked exact → prefix → substring, the same order `_share_candidates()` ranks usernames in
+         (#241): an id is a slug an operator half-remembers, so "I remembered part of it" is the
+         failure worth serving, and ranking is what keeps the model they can see near the top. #}
+      <div class="model-picker" data-model-picker>
+        {% if available_models %}
+          <input type="search" class="model-search" autocomplete="off"
+                 placeholder="{% trans %}Search models…{% endtrans %}"
+                 aria-label="{% trans %}Search models to add to the pool{% endtrans %}"
+                 aria-controls="model-add-list">
+        {% endif %}
+        <select class="model-add" id="model-add-list"
+                aria-label="{% trans %}Add a known model to the pool{% endtrans %}">
           <option value="">{% trans %}Add a known model…{% endtrans %}</option>
           {% for m in available_models %}
             <option value="{{ m }}">{{ m }}</option>
@@ -78,6 +94,10 @@
         <input type="text" class="model-add-custom" placeholder="{% trans %}or type a model id{% endtrans %}"
                aria-label="{% trans %}Type a model id to add{% endtrans %}">
         <button type="button" class="btn-add-model">{% trans %}Add to pool{% endtrans %}</button>
+        {% if available_models %}
+          <small class="muted model-match-count" data-model-match-count hidden
+                 aria-live="polite"></small>
+        {% endif %}
       </div>
       {% if not available_models %}
         <small class="muted">{% trans %}No models discovered on your servers yet — type an id above.{% endtrans %}</small>

@@ -3078,7 +3078,7 @@ msgstr "未设置"
 
 #: packages/router/src/buncha_ai/templates/model_costs.html:146
 #: packages/router/src/buncha_ai/templates/model_params.html:58
-#: packages/router/src/buncha_ai/templates/virtual.html:247
+#: packages/router/src/buncha_ai/templates/virtual.html:267
 msgid "Save"
 msgstr "保存"
 
@@ -3623,7 +3623,7 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/models.html:250
 #: packages/router/src/buncha_ai/templates/virtual.html:59
-#: packages/router/src/buncha_ai/templates/virtual.html:152
+#: packages/router/src/buncha_ai/templates/virtual.html:172
 msgid "Strategy"
 msgstr "策略"
 
@@ -5021,8 +5021,8 @@ msgstr "(显示 %(count)s)"
 #: packages/router/src/buncha_ai/templates/servers.html:145
 #: packages/router/src/buncha_ai/templates/servers.html:672
 #: packages/router/src/buncha_ai/templates/virtual.html:36
-#: packages/router/src/buncha_ai/templates/virtual.html:104
-#: packages/router/src/buncha_ai/templates/virtual.html:215
+#: packages/router/src/buncha_ai/templates/virtual.html:124
+#: packages/router/src/buncha_ai/templates/virtual.html:235
 msgid "Search users to share with"
 msgstr "搜索用户以进行共享"
 
@@ -5612,76 +5612,76 @@ msgid ""
 msgstr "你正在编辑另一个用户拥有的服务器：你可以在此处缩小共享范围（收紧范围、移除已授权人员），但绝不能扩大范围。"
 
 #: packages/router/src/buncha_ai/templates/servers.html:644
-#: packages/router/src/buncha_ai/templates/virtual.html:86
-#: packages/router/src/buncha_ai/templates/virtual.html:192
+#: packages/router/src/buncha_ai/templates/virtual.html:106
+#: packages/router/src/buncha_ai/templates/virtual.html:212
 msgid "Share scope"
 msgstr "共享范围"
 
 #: packages/router/src/buncha_ai/templates/servers.html:654
-#: packages/router/src/buncha_ai/templates/virtual.html:96
-#: packages/router/src/buncha_ai/templates/virtual.html:202
+#: packages/router/src/buncha_ai/templates/virtual.html:116
+#: packages/router/src/buncha_ai/templates/virtual.html:222
 msgid ""
 "Share with <span class=\"muted\">(used when scope = "
 "<code>specific</code>)</span>"
 msgstr "与 <span class=\"muted\">(当范围 = <code>specific</code>)共享</span>"
 
 #: packages/router/src/buncha_ai/templates/servers.html:672
-#: packages/router/src/buncha_ai/templates/virtual.html:104
-#: packages/router/src/buncha_ai/templates/virtual.html:215
+#: packages/router/src/buncha_ai/templates/virtual.html:124
+#: packages/router/src/buncha_ai/templates/virtual.html:235
 msgid "Search users to share with…"
 msgstr "搜索要共享的用户…"
 
 #: packages/router/src/buncha_ai/templates/servers.html:673
-#: packages/router/src/buncha_ai/templates/virtual.html:105
-#: packages/router/src/buncha_ai/templates/virtual.html:216
+#: packages/router/src/buncha_ai/templates/virtual.html:125
+#: packages/router/src/buncha_ai/templates/virtual.html:236
 msgid "Currently shared with"
 msgstr "当前共享对象"
 
 #: packages/router/src/buncha_ai/templates/servers.html:674
-#: packages/router/src/buncha_ai/templates/virtual.html:106
-#: packages/router/src/buncha_ai/templates/virtual.html:217
+#: packages/router/src/buncha_ai/templates/virtual.html:126
+#: packages/router/src/buncha_ai/templates/virtual.html:237
 msgid "Users you can add"
 msgstr "可添加的用户"
 
 #: packages/router/src/buncha_ai/templates/servers.html:682
 #: packages/router/src/buncha_ai/templates/servers.html:689
-#: packages/router/src/buncha_ai/templates/virtual.html:113
-#: packages/router/src/buncha_ai/templates/virtual.html:225
-#: packages/router/src/buncha_ai/templates/virtual.html:232
+#: packages/router/src/buncha_ai/templates/virtual.html:133
+#: packages/router/src/buncha_ai/templates/virtual.html:245
+#: packages/router/src/buncha_ai/templates/virtual.html:252
 msgid "· admin"
 msgstr "· 管理员"
 
 #: packages/router/src/buncha_ai/templates/servers.html:693
-#: packages/router/src/buncha_ai/templates/virtual.html:120
-#: packages/router/src/buncha_ai/templates/virtual.html:236
+#: packages/router/src/buncha_ai/templates/virtual.html:140
+#: packages/router/src/buncha_ai/templates/virtual.html:256
 #, python-format
 msgid "+%(count)s more user — search to list them"
 msgid_plural "+%(count)s more users — search to list them"
 msgstr[0] "还有 %(count)s 位用户 —— 搜索以列出他们"
 
 #: packages/router/src/buncha_ai/templates/servers.html:693
-#: packages/router/src/buncha_ai/templates/virtual.html:120
-#: packages/router/src/buncha_ai/templates/virtual.html:236
+#: packages/router/src/buncha_ai/templates/virtual.html:140
+#: packages/router/src/buncha_ai/templates/virtual.html:256
 #, python-format
 msgid "%(count)s other user available — search to list them"
 msgid_plural "%(count)s other users available — search to list them"
 msgstr[0] "还有 %(count)s 位其他可用用户 —— 搜索以列出他们"
 
 #: packages/router/src/buncha_ai/templates/servers.html:697
-#: packages/router/src/buncha_ai/templates/virtual.html:124
-#: packages/router/src/buncha_ai/templates/virtual.html:240
+#: packages/router/src/buncha_ai/templates/virtual.html:144
+#: packages/router/src/buncha_ai/templates/virtual.html:260
 msgid "More matching users — keep typing to narrow"
 msgstr "更多匹配用户 —— 继续输入以缩小范围"
 
 #: packages/router/src/buncha_ai/templates/servers.html:697
-#: packages/router/src/buncha_ai/templates/virtual.html:124
-#: packages/router/src/buncha_ai/templates/virtual.html:240
+#: packages/router/src/buncha_ai/templates/virtual.html:144
+#: packages/router/src/buncha_ai/templates/virtual.html:260
 msgid "Other users available — type a username to search"
 msgstr "其他可用用户 —— 输入用户名进行搜索"
 
 #: packages/router/src/buncha_ai/templates/servers.html:701
-#: packages/router/src/buncha_ai/templates/virtual.html:128
-#: packages/router/src/buncha_ai/templates/virtual.html:244
+#: packages/router/src/buncha_ai/templates/virtual.html:148
+#: packages/router/src/buncha_ai/templates/virtual.html:264
 msgid "No other users to share with."
 msgstr "没有其他可共享的用户。"
 
@@ -6063,7 +6063,7 @@ msgstr "已删除的服务器 (%(count)s)"
 
 #: packages/router/src/buncha_ai/templates/servers.html:973
 #: packages/router/src/buncha_ai/templates/users.html:229
-#: packages/router/src/buncha_ai/templates/virtual.html:288
+#: packages/router/src/buncha_ai/templates/virtual.html:308
 msgid "deleted"
 msgstr "已删除"
 
@@ -7528,84 +7528,92 @@ msgid ""
 "only for the best and custom strategies."
 msgstr "在下方添加模型，然后拖动以重新排序 —— 该顺序仅作为「最优」和「自定义」策略下的路由优先级。"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:72
-#: packages/router/src/buncha_ai/templates/virtual.html:181
+#: packages/router/src/buncha_ai/templates/virtual.html:83
+msgid "Search models…"
+msgstr "搜索模型…"
+
+#: packages/router/src/buncha_ai/templates/virtual.html:84
+msgid "Search models to add to the pool"
+msgstr "搜索要添加到资源池的模型"
+
+#: packages/router/src/buncha_ai/templates/virtual.html:88
+#: packages/router/src/buncha_ai/templates/virtual.html:201
 msgid "Add a known model to the pool"
 msgstr "向资源池添加已知模型"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:73
-#: packages/router/src/buncha_ai/templates/virtual.html:182
+#: packages/router/src/buncha_ai/templates/virtual.html:89
+#: packages/router/src/buncha_ai/templates/virtual.html:202
 msgid "Add a known model…"
 msgstr "添加已知模型…"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:78
-#: packages/router/src/buncha_ai/templates/virtual.html:187
+#: packages/router/src/buncha_ai/templates/virtual.html:94
+#: packages/router/src/buncha_ai/templates/virtual.html:207
 msgid "or type a model id"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/virtual.html:79
-#: packages/router/src/buncha_ai/templates/virtual.html:188
+#: packages/router/src/buncha_ai/templates/virtual.html:95
+#: packages/router/src/buncha_ai/templates/virtual.html:208
 msgid "Type a model id to add"
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/virtual.html:80
-#: packages/router/src/buncha_ai/templates/virtual.html:189
+#: packages/router/src/buncha_ai/templates/virtual.html:96
+#: packages/router/src/buncha_ai/templates/virtual.html:209
 msgid "Add to pool"
 msgstr "添加到资源池"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:83
+#: packages/router/src/buncha_ai/templates/virtual.html:103
 msgid "No models discovered on your servers yet — type an id above."
 msgstr ""
 
-#: packages/router/src/buncha_ai/templates/virtual.html:88
+#: packages/router/src/buncha_ai/templates/virtual.html:108
 msgid "owner (only you)"
 msgstr "所有者（仅限本人）"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:89
+#: packages/router/src/buncha_ai/templates/virtual.html:109
 msgid "all (every user)"
 msgstr "全部（所有用户）"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:90
+#: packages/router/src/buncha_ai/templates/virtual.html:110
 msgid "specific users"
 msgstr "特定用户"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:131
+#: packages/router/src/buncha_ai/templates/virtual.html:151
 msgid "Create profile"
 msgstr "创建档案"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:134
+#: packages/router/src/buncha_ai/templates/virtual.html:154
 msgid "Profiles"
 msgstr "档案"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:146
+#: packages/router/src/buncha_ai/templates/virtual.html:166
 #, python-format
 msgid "· shared by %(name)s"
 msgstr "· 由 %(name)s 共享"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:146
+#: packages/router/src/buncha_ai/templates/virtual.html:166
 msgid "· shared by another user"
 msgstr "· 由另一位用户共享"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:165
+#: packages/router/src/buncha_ai/templates/virtual.html:185
 msgid "Drag to reorder"
 msgstr "拖动排序"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:171
+#: packages/router/src/buncha_ai/templates/virtual.html:191
 #, python-format
 msgid "Move %(model)s up"
 msgstr "上移 %(model)s"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:172
+#: packages/router/src/buncha_ai/templates/virtual.html:192
 #, python-format
 msgid "Move %(model)s down"
 msgstr "下移 %(model)s"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:174
+#: packages/router/src/buncha_ai/templates/virtual.html:194
 #, python-format
 msgid "Remove %(model)s"
 msgstr "移除 %(model)s"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:179
+#: packages/router/src/buncha_ai/templates/virtual.html:199
 msgid ""
 "Pool order decides the first choice only for the best and custom "
 "strategies. any and fastest re-rank the pool: both prefer a warm model, "
@@ -7616,35 +7624,35 @@ msgstr ""
 "「任意」和「最快」会重新对资源池进行排序：「任意」优先选择预热模型，然后是空闲并发位；「最快」优先选择预热模型，然后是实时 "
 "Tok/s。通过拖动进行排序，或在不便拖动时使用 ↑ / ↓；✕ 仅移除该模型。"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:250
+#: packages/router/src/buncha_ai/templates/virtual.html:270
 #, python-format
 msgid "Delete profile %(name)s?"
 msgstr "删除档案 %(name)s？"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:252
+#: packages/router/src/buncha_ai/templates/virtual.html:272
 msgid "Delete"
 msgstr "删除"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:267
-#: packages/router/src/buncha_ai/templates/virtual.html:298
+#: packages/router/src/buncha_ai/templates/virtual.html:287
+#: packages/router/src/buncha_ai/templates/virtual.html:318
 msgid "Empty pool."
 msgstr "排空资源池。"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:272
+#: packages/router/src/buncha_ai/templates/virtual.html:292
 msgid "No virtual profiles yet. Create one above."
 msgstr "还没有虚拟档案。请在上方创建一个。"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:279
+#: packages/router/src/buncha_ai/templates/virtual.html:299
 #, python-format
 msgid "Deleted profiles (%(count)s)"
 msgstr "已删除档案 (%(count)s)"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:291
+#: packages/router/src/buncha_ai/templates/virtual.html:311
 #, python-format
 msgid "· owner %(name)s"
 msgstr "· 所有者 %(name)s"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:291
+#: packages/router/src/buncha_ai/templates/virtual.html:311
 msgid "· owner deleted user"
 msgstr "· 所有者已删除的用户"
 

@@ -1493,6 +1493,13 @@ answers `restore_skipped` — see §6a)
   immutable (`410` on `PATCH`), resolve for nobody in routing, and release their `(owner, name)`
   slot so the same name is live-recreatable after deletion. Deleting a *user* tombstones their
   profiles too and wipes the grant rows in both directions.
+- **Finding an id in the panel (#711).** The pool picker on `/virtual` carries a search box that
+  filters the catalogue as you type: case-insensitive substring, ranked exact, then prefix, then
+  substring — the same order the username picker ranks in (#241), because a model id is a slug an
+  operator half-remembers. It reads the options the page already rendered, so it adds no request;
+  the `<select>` stays what a browser without JavaScript submits, and an id with no match is still
+  addable by typing it. There is no search endpoint and there is no second list: the catalogue the
+  box filters is the one `/v1/models` and the REST surface already serve.
 
 ### Model prices (`/models`)
 - `GET /models` → `ModelCostOut` rows, at the caller's read scope (#243): the rows on servers you own,

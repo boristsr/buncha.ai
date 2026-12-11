@@ -188,6 +188,153 @@ def test_pool_renders_per_model_items_with_controls():
         _cleanup([live], [pid], [])
 
 
+def test_the_model_picker_is_searchable_and_still_submits_the_select():
+    """#711: the picker filters the catalogue as you type, and the `<select>` stays the control.
+
+    A pool over a long catalogue was a scroll-and-squint: the only way to reach `qwen3-32b` in a list
+    of two hundred ids was to find it by eye. The picker now carries a search box that filters the
+    already-rendered catalogue by case-insensitive substring, ranked exact, then prefix, then
+    substring — the order `_share_candidates()` ranks usernames in (#241), because an id is a slug an
+    operator half-remembers.
+
+    What this pins is the half the server owns, because the filtering itself is `pool-editor.js`'s:
+    the box exists, the catalogue is still rendered as the select's options for it to filter, and the
+    select is still what a browser without JavaScript submits. A search box that replaced the select
+    would satisfy the ask and break the no-JS path, so the two are asserted together.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    srv = _seed_server(f"srch-{tag}", admin)
+    for name in (f"qwen3-32b-{tag}", f"gemma-4-{tag}", f"qwen2-7b-{tag}"):
+        _seed_model(srv, name)
+    pid = _seed_profile(admin, f"srchpool-{tag}", [])
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            html = _virtual_html(c)
+
+        # The search box, labelled and wired to the list it controls.
+        assert 'class="model-search"' in html
+        assert 'type="search"' in html
+        assert "Search models…" in html
+        assert 'aria-label="Search models to add to the pool"' in html
+        assert "data-model-picker" in html
+        # The match count is a live region, so a screen reader hears how many ids answered.
+        assert "data-model-match-count" in html
+        assert 'aria-live="polite"' in html
+
+        # The catalogue is still the select's options: that is what the filter reads, and what a
+        # no-JS browser submits. Every seeded id is offered, placeholder first — and offered as the
+        # prefixed `server/model` id, which is what a pool entry may pin to one server (#99's
+        # availability filter is why only available models appear at all).
+        assert '<select class="model-add"' in html
+        for name in (f"qwen3-32b-{tag}", f"gemma-4-{tag}", f"qwen2-7b-{tag}"):
+            assert f'value="srch-{tag}/{name}"' in html
+        assert 'value="">Add a known model…</option>' in html
+
+        # The typed-id box survives: the search narrows *known* models, and an id the router has
+        # never seen is still addable. That is the escape hatch the empty-match message points at.
+        assert 'class="model-add-custom"' in html
+        assert "or type a model id" in html
+    finally:
+        _cleanup([srv], [pid], [])
+
+
+def test_the_search_box_is_absent_when_no_model_is_known():
+    """No catalogue means nothing to search, so the box is not rendered rather than rendered inert.
+
+    An operator with no servers yet sees the typed-id path and the "no models discovered" line. A
+    search box over an empty list would be a control that can only ever say "no matches", which is
+    the shape #671's greyed fields were about: a control that promises an action the page cannot take.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    pid = _seed_profile(admin, f"empty-{tag}", [])
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            html = _virtual_html(c)
+        # Other tests seed models for this admin, so assert on the page's own empty-state copy and
+        # that the picker's scaffolding is present only alongside a catalogue.
+        if "No models discovered on your servers yet" in html:
+            assert 'class="model-search"' not in html
+            assert "data-model-match-count" not in html
+        else:
+            assert 'class="model-search"' in html
+    finally:
+        _cleanup([], [pid], [])
+
+
+def test_the_picker_client_filters_without_an_endpoint_and_ranks_like_the_server():
+    """#711's client half: the filter reads the rendered options, and ranks them the way #241 does.
+
+    The catalogue is already on the page, so a search here must not grow a round trip — the same
+    argument #102 made for the user picker, arrived at from the other direction (that one needed an
+    endpoint because a router may hold hundreds of users; this one does not, because the model list
+    is already rendered for the select). Two things are worth pinning in the served source: that no
+    fetch appears, and that the ranking is exact, then prefix, then substring, because that order is
+    what puts the id the operator can see at the top of a two-hundred-model list.
+    """
+    with TestClient(app) as c:
+        body = c.get("/static/pool-editor.js").text
+
+    assert "function rankModel(model, q)" in body
+    assert "if (id === q) return 0" in body            # exact first, like _share_candidates() (#241)
+    assert "if (id.indexOf(q) === 0) return 1" in body  # then prefix
+    assert "if (id.indexOf(q) !== -1) return 2" in body  # then substring
+    assert "return -1" in body                          # and nothing else matches at all
+
+    # The catalogue comes from the select's own options, not from a request.
+    assert "sel.options" in body
+    # No endpoint: this filter is over what the page already rendered.
+    assert "fetch(" not in body, "the model search grew a round trip it does not need"
+
+    # Choosing a match writes the select, which is what makes the Add button record a *known* model
+    # rather than a typed one — the distinction `addModel`'s second argument carries.
+    assert "sel.value = model" in body
+    # The select stops being a second control once the script runs, but it is a *mirror*, not a
+    # removal: the class is added by the script and never by the template, so a browser without the
+    # script still has the dropdown to submit. Asserting the template side is what keeps that true.
+    assert "is-filtered" in body
+    # The list closes on a blur delayed past the mousedown that picks a match, or picking one would
+    # never land: the click fires after the list is already gone.
+    assert "mousedown" in body
+    # And an id with no match is not a dead end — the typed box takes it.
+    assert "model-add-custom" in body
+
+
+def test_the_template_never_hides_the_dropdown_itself():
+    """#711's no-JS path: the mirror class comes from the script, so a page without it keeps a dropdown.
+
+    The search box is the control a scripted browser sees, and two ways to pick one model id side by
+    side is the confusion #671 was about — so the script collapses the select. If the *template* were
+    the one to hide it, a browser that never ran the script would get a page with a search box that
+    does nothing and a dropdown that is not there: the ask satisfied, the form broken. The class is
+    therefore JS's to add, and this is the assertion that says so.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    srv = _seed_server(f"mirror-{tag}", admin)
+    _seed_model(srv, f"kept-{tag}")
+    pid = _seed_profile(admin, f"mirrorpool-{tag}", [])
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            html = _virtual_html(c)
+        # A catalogue is present, so the search box is rendered too: this is the page where the two
+        # controls would collide if the template hid either one.
+        assert 'class="model-search"' in html
+        assert "is-filtered" not in html, (
+            "the template hid the dropdown; a browser without the script would have neither control"
+        )
+        # The dropdown and its options are still served, which is what the script mirrors and what a
+        # no-JS submit carries.
+        assert '<select class="model-add"' in html
+        assert f'value="mirror-{tag}/kept-{tag}"' in html
+    finally:
+        _cleanup([srv], [pid], [])
+
+
 def test_offline_and_unknown_entries_are_highlighted():
     """A model cached only on a degraded server is flagged offline; an unknown id is flagged unknown."""
     admin = _admin_id()

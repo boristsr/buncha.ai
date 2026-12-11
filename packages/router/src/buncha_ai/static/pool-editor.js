@@ -17,6 +17,11 @@
 // Per-model pool editor (#36): remove one model, drag to reorder, add from the picker.
 // The visible list is the source of truth; a hidden textarea mirrors it in list order so the
 // existing server-side handler (which parses `entries` line by line) is unchanged.
+//
+// #711 added the searchable picker: a box that filters the already-rendered catalogue by
+// case-insensitive substring, ranked exact → prefix → substring. It filters, it does not replace —
+// the `<select>` keeps every option and stays what a no-JS browser submits, and what this file reads
+// to tell a known model from a typed id.
 (function () {
   function modelsIn(pool) {
     var list = pool.querySelector('[data-pool-list]');
@@ -168,6 +173,159 @@
     list.addEventListener('pointercancel', end);
   }
 
+  // #711: the searchable picker. The catalogue arrives fully rendered as the `<select>`'s options, so
+  // this is a filter over what the browser already has — no endpoint, no second copy of the list.
+  // The select stays the control of record (see the template's note): hiding an `<option>` is not
+  // something a browser will do reliably, so the matches are rebuilt into a listbox below the box
+  // and the select keeps every option, filtered or not. Choosing a match sets `sel.value`, which is
+  // what makes the Add button record it as a *known* model rather than a typed id.
+  //
+  // Ranking mirrors `rankOf()` in share-picker.js and `_share_candidates()` (#241): exact, then
+  // prefix, then substring, alphabetical within a rank. It is the difference between a 200-model
+  // catalogue where "qwen" puts `qwen3-32b` first and one where it puts whichever the server
+  // happened to sort first.
+  function rankModel(model, q) {
+    // -1 = no match; 0 = the query *is* the id; 1 = the id starts with it; 2 = substring.
+    if (!q) return 0;
+    var id = model.toLowerCase();
+    if (id === q) return 0;
+    if (id.indexOf(q) === 0) return 1;
+    if (id.indexOf(q) !== -1) return 2;
+    return -1;
+  }
+
+  function wireModelSearch(pool) {
+    var box = pool.querySelector('[data-model-picker]');
+    var search = pool.querySelector('input.model-search');
+    var sel = pool.querySelector('select.model-add');
+    var count = pool.querySelector('[data-model-match-count]');
+    if (!box || !search || !sel) return;
+
+    // Read the catalogue once: it is rendered from `available_models` and does not change while the
+    // form is open. Values only — the placeholder option carries an empty value and is not a model.
+    var catalogue = Array.prototype.map.call(sel.options, function (o) { return o.value; })
+      .filter(function (v) { return v !== ''; });
+    if (!catalogue.length) return;
+
+    var listEl = document.createElement('ul');
+    listEl.className = 'model-matches';
+    listEl.id = 'model-match-list';
+    listEl.hidden = true;
+    search.setAttribute('aria-controls', listEl.id);
+    search.setAttribute('aria-expanded', 'false');
+    // After the button, so the listbox does not push the controls it filters apart.
+    box.appendChild(listEl);
+    // The select becomes a mirror rather than a second control once this runs. The class is added
+    // here and never by the template, so a page served without the script keeps its dropdown.
+    sel.classList.add('is-filtered');
+
+    var shown = [];
+
+    function choose(model) {
+      sel.value = model;
+      search.value = '';
+      close();
+      search.focus();
+    }
+    function close() {
+      listEl.hidden = true;
+      shown = [];
+      search.setAttribute('aria-expanded', 'false');
+      search.removeAttribute('aria-activedescendant');
+    }
+    function render() {
+      var q = search.value.trim().toLowerCase();
+      listEl.textContent = '';
+      shown = catalogue
+        .map(function (m) { return { model: m, rank: rankModel(m, q) }; })
+        .filter(function (hit) { return hit.rank >= 0; })
+        .sort(function (a, b) {
+          return a.rank - b.rank || a.model.localeCompare(b.model);
+        })
+        .map(function (hit) { return hit.model; });
+
+      if (!q) { close(); if (count) count.hidden = true; return; }
+
+      listEl.hidden = false;
+      search.setAttribute('aria-expanded', 'true');
+      if (count) {
+        count.hidden = false;
+        count.textContent = shown.length
+          ? shown.length + (shown.length === 1 ? ' match' : ' matches')
+          : '';
+      }
+      if (!shown.length) {
+        var none = document.createElement('li');
+        none.className = 'model-matches-empty';
+        // Not an error: the box below the search takes any id, known or not, and says so.
+        none.textContent = 'No known model matches that — type the id below to add it anyway.';
+        listEl.appendChild(none);
+        return;
+      }
+      shown.forEach(function (m, i) {
+        var li = document.createElement('li');
+        li.className = 'model-match';
+        li.id = 'model-match-' + i;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', 'false');
+        var code = document.createElement('code');
+        code.textContent = m;
+        li.appendChild(code);
+        // mousedown, not click: the list closes when the box loses focus, and a click fires after
+        // that, so a click handler would never see the event.
+        li.addEventListener('mousedown', function (e) {
+          e.preventDefault();
+          choose(m);
+        });
+        listEl.appendChild(li);
+      });
+    }
+
+    search.addEventListener('input', render);
+    search.addEventListener('focus', function () { if (search.value.trim()) render(); });
+    search.addEventListener('blur', function () {
+      // Past the mousedown on a match, so picking one is not cancelled by the blur that precedes it.
+      window.setTimeout(function () { if (document.activeElement !== search) close(); }, 120);
+    });
+    search.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { close(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!shown.length) return;
+        e.preventDefault();
+        var at = shown.indexOf(search.getAttribute('data-cursor') || '');
+        if (e.key === 'ArrowDown') at = at + 1 >= shown.length ? 0 : at + 1;
+        else at = at <= 0 ? shown.length - 1 : at - 1;
+        var id = 'model-match-' + at;
+        search.setAttribute('data-cursor', shown[at]);
+        search.setAttribute('aria-activedescendant', id);
+        var node = listEl.querySelector('#' + id);
+        if (node) {
+          Array.prototype.forEach.call(listEl.children, function (c) {
+            c.setAttribute('aria-selected', c === node ? 'true' : 'false');
+          });
+          node.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        var picked = search.getAttribute('data-cursor');
+        // Enter takes the highlighted match; with nothing highlighted it takes the best-ranked one,
+        // which is the id the operator can see at the top of the list.
+        if (picked && shown.indexOf(picked) !== -1) choose(picked);
+        else if (shown.length) choose(shown[0]);
+        else {
+          var typed = search.value.trim();
+          if (typed) {
+            var custom = pool.querySelector('input.model-add-custom');
+            if (custom) { custom.value = typed; custom.focus(); }
+          }
+        }
+        search.removeAttribute('data-cursor');
+      }
+    });
+  }
+
   document.querySelectorAll('.pool').forEach(function (pool) {
     var list = pool.querySelector('[data-pool-list]');
     if (list) {
@@ -200,6 +358,7 @@
         }
       });
     }
+    wireModelSearch(pool);
     syncPool(pool);
   });
 })();

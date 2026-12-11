@@ -3583,7 +3583,7 @@ msgstr "none set"
 
 #: packages/router/src/buncha_ai/templates/model_costs.html:146
 #: packages/router/src/buncha_ai/templates/model_params.html:58
-#: packages/router/src/buncha_ai/templates/virtual.html:247
+#: packages/router/src/buncha_ai/templates/virtual.html:267
 msgid "Save"
 msgstr "Hoist it"
 
@@ -4247,7 +4247,7 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/models.html:250
 #: packages/router/src/buncha_ai/templates/virtual.html:59
-#: packages/router/src/buncha_ai/templates/virtual.html:152
+#: packages/router/src/buncha_ai/templates/virtual.html:172
 msgid "Strategy"
 msgstr "The scheme"
 
@@ -5905,8 +5905,8 @@ msgstr "(%(count)s seen)"
 #: packages/router/src/buncha_ai/templates/servers.html:145
 #: packages/router/src/buncha_ai/templates/servers.html:672
 #: packages/router/src/buncha_ai/templates/virtual.html:36
-#: packages/router/src/buncha_ai/templates/virtual.html:104
-#: packages/router/src/buncha_ai/templates/virtual.html:215
+#: packages/router/src/buncha_ai/templates/virtual.html:124
+#: packages/router/src/buncha_ai/templates/virtual.html:235
 msgid "Search users to share with"
 msgstr "Hunt for mateys to share with"
 
@@ -6608,14 +6608,14 @@ msgstr ""
 "share here (tighten the scope, drop grantees), but never widen it, arrr."
 
 #: packages/router/src/buncha_ai/templates/servers.html:644
-#: packages/router/src/buncha_ai/templates/virtual.html:86
-#: packages/router/src/buncha_ai/templates/virtual.html:192
+#: packages/router/src/buncha_ai/templates/virtual.html:106
+#: packages/router/src/buncha_ai/templates/virtual.html:212
 msgid "Share scope"
 msgstr "Divvy up the scope"
 
 #: packages/router/src/buncha_ai/templates/servers.html:654
-#: packages/router/src/buncha_ai/templates/virtual.html:96
-#: packages/router/src/buncha_ai/templates/virtual.html:202
+#: packages/router/src/buncha_ai/templates/virtual.html:116
+#: packages/router/src/buncha_ai/templates/virtual.html:222
 msgid ""
 "Share with <span class=\"muted\">(used when scope = "
 "<code>specific</code>)</span>"
@@ -6624,34 +6624,34 @@ msgstr ""
 "<code>specific</code>)</span>"
 
 #: packages/router/src/buncha_ai/templates/servers.html:672
-#: packages/router/src/buncha_ai/templates/virtual.html:104
-#: packages/router/src/buncha_ai/templates/virtual.html:215
+#: packages/router/src/buncha_ai/templates/virtual.html:124
+#: packages/router/src/buncha_ai/templates/virtual.html:235
 msgid "Search users to share with…"
 msgstr "Search for crew to share wi'..."
 
 #: packages/router/src/buncha_ai/templates/servers.html:673
-#: packages/router/src/buncha_ai/templates/virtual.html:105
-#: packages/router/src/buncha_ai/templates/virtual.html:216
+#: packages/router/src/buncha_ai/templates/virtual.html:125
+#: packages/router/src/buncha_ai/templates/virtual.html:236
 msgid "Currently shared with"
 msgstr "Currently shared wi'"
 
 #: packages/router/src/buncha_ai/templates/servers.html:674
-#: packages/router/src/buncha_ai/templates/virtual.html:106
-#: packages/router/src/buncha_ai/templates/virtual.html:217
+#: packages/router/src/buncha_ai/templates/virtual.html:126
+#: packages/router/src/buncha_ai/templates/virtual.html:237
 msgid "Users you can add"
 msgstr "Crew ye can add"
 
 #: packages/router/src/buncha_ai/templates/servers.html:682
 #: packages/router/src/buncha_ai/templates/servers.html:689
-#: packages/router/src/buncha_ai/templates/virtual.html:113
-#: packages/router/src/buncha_ai/templates/virtual.html:225
-#: packages/router/src/buncha_ai/templates/virtual.html:232
+#: packages/router/src/buncha_ai/templates/virtual.html:133
+#: packages/router/src/buncha_ai/templates/virtual.html:245
+#: packages/router/src/buncha_ai/templates/virtual.html:252
 msgid "· admin"
 msgstr "· the Captain"
 
 #: packages/router/src/buncha_ai/templates/servers.html:693
-#: packages/router/src/buncha_ai/templates/virtual.html:120
-#: packages/router/src/buncha_ai/templates/virtual.html:236
+#: packages/router/src/buncha_ai/templates/virtual.html:140
+#: packages/router/src/buncha_ai/templates/virtual.html:256
 #, python-format
 msgid "+%(count)s more user — search to list them"
 msgid_plural "+%(count)s more users — search to list them"
@@ -6659,8 +6659,8 @@ msgstr[0] "+%(count)s more soul — search to list 'em"
 msgstr[1] "+%(count)s more souls — search to list 'em"
 
 #: packages/router/src/buncha_ai/templates/servers.html:693
-#: packages/router/src/buncha_ai/templates/virtual.html:120
-#: packages/router/src/buncha_ai/templates/virtual.html:236
+#: packages/router/src/buncha_ai/templates/virtual.html:140
+#: packages/router/src/buncha_ai/templates/virtual.html:256
 #, python-format
 msgid "%(count)s other user available — search to list them"
 msgid_plural "%(count)s other users available — search to list them"
@@ -6668,20 +6668,20 @@ msgstr[0] "%(count)s other soul available — search to list 'em"
 msgstr[1] "%(count)s other souls available — search to list 'em"
 
 #: packages/router/src/buncha_ai/templates/servers.html:697
-#: packages/router/src/buncha_ai/templates/virtual.html:124
-#: packages/router/src/buncha_ai/templates/virtual.html:240
+#: packages/router/src/buncha_ai/templates/virtual.html:144
+#: packages/router/src/buncha_ai/templates/virtual.html:260
 msgid "More matching users — keep typing to narrow"
 msgstr "More mateys matchin' — keep typin' to narrow the crew"
 
 #: packages/router/src/buncha_ai/templates/servers.html:697
-#: packages/router/src/buncha_ai/templates/virtual.html:124
-#: packages/router/src/buncha_ai/templates/virtual.html:240
+#: packages/router/src/buncha_ai/templates/virtual.html:144
+#: packages/router/src/buncha_ai/templates/virtual.html:260
 msgid "Other users available — type a username to search"
 msgstr "Other crew available — type a name to search"
 
 #: packages/router/src/buncha_ai/templates/servers.html:701
-#: packages/router/src/buncha_ai/templates/virtual.html:128
-#: packages/router/src/buncha_ai/templates/virtual.html:244
+#: packages/router/src/buncha_ai/templates/virtual.html:148
+#: packages/router/src/buncha_ai/templates/virtual.html:264
 msgid "No other users to share with."
 msgstr "No other scallywags to share with."
 
@@ -7126,7 +7126,7 @@ msgstr "Scuttled hulls (%(count)s)"
 
 #: packages/router/src/buncha_ai/templates/servers.html:973
 #: packages/router/src/buncha_ai/templates/users.html:229
-#: packages/router/src/buncha_ai/templates/virtual.html:288
+#: packages/router/src/buncha_ai/templates/virtual.html:308
 msgid "deleted"
 msgstr "scuttled"
 
@@ -8854,84 +8854,92 @@ msgstr ""
 "Toss models below, then drag to reorder — that order be the routin' rankin'"
 " only for the best and custom strategies, matey"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:72
-#: packages/router/src/buncha_ai/templates/virtual.html:181
+#: packages/router/src/buncha_ai/templates/virtual.html:83
+msgid "Search models…"
+msgstr "Scour fer models…"
+
+#: packages/router/src/buncha_ai/templates/virtual.html:84
+msgid "Search models to add to the pool"
+msgstr "Scour fer models fer the pool"
+
+#: packages/router/src/buncha_ai/templates/virtual.html:88
+#: packages/router/src/buncha_ai/templates/virtual.html:201
 msgid "Add a known model to the pool"
 msgstr "Toss a known model into the pool"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:73
-#: packages/router/src/buncha_ai/templates/virtual.html:182
+#: packages/router/src/buncha_ai/templates/virtual.html:89
+#: packages/router/src/buncha_ai/templates/virtual.html:202
 msgid "Add a known model…"
 msgstr "Toss a known model…"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:78
-#: packages/router/src/buncha_ai/templates/virtual.html:187
+#: packages/router/src/buncha_ai/templates/virtual.html:94
+#: packages/router/src/buncha_ai/templates/virtual.html:207
 msgid "or type a model id"
 msgstr "or scrawl a model id, matey"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:79
-#: packages/router/src/buncha_ai/templates/virtual.html:188
+#: packages/router/src/buncha_ai/templates/virtual.html:95
+#: packages/router/src/buncha_ai/templates/virtual.html:208
 msgid "Type a model id to add"
 msgstr "Scrawl a model id to add it, matey"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:80
-#: packages/router/src/buncha_ai/templates/virtual.html:189
+#: packages/router/src/buncha_ai/templates/virtual.html:96
+#: packages/router/src/buncha_ai/templates/virtual.html:209
 msgid "Add to pool"
 msgstr "Add to the pool"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:83
+#: packages/router/src/buncha_ai/templates/virtual.html:103
 msgid "No models discovered on your servers yet — type an id above."
 msgstr "No models discovered on yer fleet yet — type an id above, ye bilge rat"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:88
+#: packages/router/src/buncha_ai/templates/virtual.html:108
 msgid "owner (only you)"
 msgstr "owner (only ye)"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:89
+#: packages/router/src/buncha_ai/templates/virtual.html:109
 msgid "all (every user)"
 msgstr "the whole crew"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:90
+#: packages/router/src/buncha_ai/templates/virtual.html:110
 msgid "specific users"
 msgstr "select mateys"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:131
+#: packages/router/src/buncha_ai/templates/virtual.html:151
 msgid "Create profile"
 msgstr "Join the crew"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:134
+#: packages/router/src/buncha_ai/templates/virtual.html:154
 msgid "Profiles"
 msgstr "The Crew"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:146
+#: packages/router/src/buncha_ai/templates/virtual.html:166
 #, python-format
 msgid "· shared by %(name)s"
 msgstr "· shared wi' %(name)s"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:146
+#: packages/router/src/buncha_ai/templates/virtual.html:166
 msgid "· shared by another user"
 msgstr "· shared by another matey"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:165
+#: packages/router/src/buncha_ai/templates/virtual.html:185
 msgid "Drag to reorder"
 msgstr "Drag to change the order, arrr"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:171
+#: packages/router/src/buncha_ai/templates/virtual.html:191
 #, python-format
 msgid "Move %(model)s up"
 msgstr "Hoist %(model)s higher"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:172
+#: packages/router/src/buncha_ai/templates/virtual.html:192
 #, python-format
 msgid "Move %(model)s down"
 msgstr "Lower %(model)s below"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:174
+#: packages/router/src/buncha_ai/templates/virtual.html:194
 #, python-format
 msgid "Remove %(model)s"
 msgstr "Scuttle %(model)s"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:179
+#: packages/router/src/buncha_ai/templates/virtual.html:199
 msgid ""
 "Pool order decides the first choice only for the best and custom "
 "strategies. any and fastest re-rank the pool: both prefer a warm model, "
@@ -8943,35 +8951,35 @@ msgstr ""
 "then free slots for any and live Tok/s for fastest. Drag to reorder, or use"
 " ↑ / ↓ where draggin' be a chore; ✕ scuttles just that model, arrr."
 
-#: packages/router/src/buncha_ai/templates/virtual.html:250
+#: packages/router/src/buncha_ai/templates/virtual.html:270
 #, python-format
 msgid "Delete profile %(name)s?"
 msgstr "Scuttle profile %(name)s?"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:252
+#: packages/router/src/buncha_ai/templates/virtual.html:272
 msgid "Delete"
 msgstr "Scuttle it"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:267
-#: packages/router/src/buncha_ai/templates/virtual.html:298
+#: packages/router/src/buncha_ai/templates/virtual.html:287
+#: packages/router/src/buncha_ai/templates/virtual.html:318
 msgid "Empty pool."
 msgstr "The pool be empty."
 
-#: packages/router/src/buncha_ai/templates/virtual.html:272
+#: packages/router/src/buncha_ai/templates/virtual.html:292
 msgid "No virtual profiles yet. Create one above."
 msgstr "No ghost profiles in these waters yet. Create one above, matey."
 
-#: packages/router/src/buncha_ai/templates/virtual.html:279
+#: packages/router/src/buncha_ai/templates/virtual.html:299
 #, python-format
 msgid "Deleted profiles (%(count)s)"
 msgstr "Scuttled profiles (%(count)s)"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:291
+#: packages/router/src/buncha_ai/templates/virtual.html:311
 #, python-format
 msgid "· owner %(name)s"
 msgstr "· the owner %(name)s"
 
-#: packages/router/src/buncha_ai/templates/virtual.html:291
+#: packages/router/src/buncha_ai/templates/virtual.html:311
 msgid "· owner deleted user"
 msgstr "· the owner be a ghost user"
 

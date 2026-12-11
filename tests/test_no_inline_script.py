@@ -591,13 +591,19 @@ def test_the_pool_editor_is_a_file_and_the_no_js_mirror_is_still_the_form():
     script = _script("pool-editor.js")
     for kept in ("syncPool", "modelsIn", "makeItem", "addModel", "dragstart", "dragover",
                  "pointerdown", "pointermove", "pool-remove", "pool-move-up", "pool-move-down",
-                 "model-add-custom"):
+                 "model-add-custom",
+                 # #711's searchable picker: the box, the filter it runs, and the select it mirrors.
+                 "model-search", "rankModel", "is-filtered"):
         assert kept in script, f"the pool editor lost {kept}"
     assert "\n(function () {" in script or script.lstrip().startswith("//")
 
     html = _pages()["/virtual"]
     assert 'class="pool-data" hidden' in html, "the mirror textarea the server parses is gone"
     assert "data-pool-list" in html
+    # The search is the enhancement, the select is the form: both have to survive, or a browser
+    # without the script loses the control it would have submitted.
+    assert 'class="model-search"' in html, "the searchable picker lost its box"
+    assert '<select class="model-add"' in html, "the searchable picker replaced the dropdown"
 
 
 def test_the_chrome_behaviours_moved_without_disappearing():
