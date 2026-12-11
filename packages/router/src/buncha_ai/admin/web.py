@@ -13,6 +13,7 @@ import jinja2
 from fastapi import APIRouter, Depends, Form, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import case, delete, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -117,6 +118,7 @@ from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_eng
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
+from ..schemas.admin import InviteCreate, ServerUpdate
 from ..security import (
     MIN_PASSWORD_LEN,
     hash_password_async,
@@ -2169,6 +2171,44 @@ def _enum_choice(enum, value: str | None, label: str) -> tuple[Any, str | None]:
         return None, f"Unknown {label} {text!r}: expected {accepted}."
 
 
+def _form_number(
+    model: type[BaseModel], field: str, raw: str | None, *, required: bool = False
+) -> tuple[Any, str | None]:
+    """The number a numeric form field means, or **the REST door's own sentence** refusing it (#745).
+
+    Returns `(value, None)` for a value the door accepts, and `(None, sentence)` for one it refuses,
+    the sentence being pydantic's from `model` — `max_concurrent: Input should be less than or equal
+    to 64` — so the web form and `PATCH /admin/api/v1/servers/{id}` cannot tell two stories about the
+    same field, and a bound that moves in `schemas/admin.py` moves the flash with it.
+
+    This is `_parse_token_expiry`'s rule (#60: *"a browser post and a JSON body refuse the same value
+    with the same words"*) read off the door instead of hand-copied from it, applied to the two forms
+    that never got it. Measured on `devnext` before this helper existed: `1e2` — which a
+    `<input type=number>` really does submit — was FastAPI's JSON 422 rendered as a page of raw JSON,
+    with the card gone and nothing naming the box, while a letter in the neighbouring `share_scope`
+    select was a flash naming the value; and `max_concurrent=0` answered **"Server updated."** and
+    stored 1 where the REST door answers 422 naming the bound. #660 and #661 removed that shape from
+    the profile and Costs forms.
+
+    A field that arrived **empty** cannot be told from one the request omitted: FastAPI 0.165 reports an
+    empty form value as `missing`, so both reach this helper as `None` — measured, not assumed. What
+    happens then is the field's own binding. `required=True` refuses it with the door's `Field required`
+    sentence, which is what the server card wants: that form writes replace semantics for every field it
+    renders, so reading an empty cap as "leave it alone" would flash success for an edit that did not
+    happen. With no `required`, `None` is what the REST door itself was not given, and the model's default
+    stands. Either way the answer stays a flash on the page rather than a page of JSON — trading a loud
+    failure for a quiet success is the mistake #660 refused, and the fix removes the JSON, not the noise.
+    """
+    if required and raw is None:
+        return None, f"{field}: Field required"
+    try:
+        parsed = model(**{field: raw})
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        return None, f"{field}: {error['msg']}"
+    return getattr(parsed, field), None
+
+
 async def _owned_server(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server | None:
@@ -2599,7 +2639,15 @@ async def servers_update(
     # form an admin sees for someone else's server omits it, because re-pointing the engine is the
     # owner's decision — and a crafted POST naming a different URL is refused below.
     engine_url: str = Form(default=""),
-    max_concurrent: int = Form(...),
+    # #745: text, not `int`. The type FastAPI bound this field to decided what a *malformed* value
+    # answered — FastAPI's JSON 422, which a browser shows as a page of JSON, with the card gone and no
+    # sentence naming the box — while the same card refused a bad `share_scope` with a flash. It is read
+    # through `ServerUpdate`, the REST door's model, so `0` and `65` are refused with that door's words
+    # rather than clamped into 1 and 64 behind "Server updated." It stays mandatory: an omitted or
+    # cleared value is refused loudly, not taken as "leave the cap alone", because this card writes
+    # replace semantics for every field it renders. The loudness just moves from a page of JSON to the
+    # page's own flash.
+    max_concurrent: str | None = Form(default=None),
     node_type: str = Form(...),
     share_scope: str = Form(...),
     share_user_ids: list[int] = Form(default=[]),
@@ -2677,7 +2725,12 @@ async def servers_update(
 
     url_form = (engine_url.strip() or server.engine_url) if full else server.engine_url
     name_form = name.strip() or server.name
-    max_form = max(1, min(int(max_concurrent), 64))
+    # #745: refused here, with the three enum fields above it and before anything is mutated — the
+    # value is also what the authority check below is run against, so a refusal cannot be reached past
+    # by a number that would have been clamped into something permitted.
+    max_form, max_error = _form_number(ServerUpdate, "max_concurrent", max_concurrent, required=True)
+    if max_error is not None:
+        return await _redirect(request, "/servers", category="error", message=max_error)
     selection_form = sorted({m.strip() for m in model_selected if m.strip()})
     # The credential: the clear checkbox wipes it, a non-empty field replaces it, and neither is a
     # no-op for the authority check — an admin who cannot read a server's key may not wipe it either.
@@ -3806,8 +3859,20 @@ async def users_deny(
 async def users_create_invite(
     request: Request,
     name: str = Form(default=""),
-    max_uses: int = Form(default=1),
-    expires_in_days: int = Form(default=7),
+    # #745: read as text and validated through `InviteCreate`, the model behind
+    # `POST /admin/api/v1/invite-codes`, for the same reason as the server card's `max_concurrent`
+    # above: `abc` was FastAPI's JSON page, and `0` was a code that quietly became 1 use.
+    #
+    # `None` is what FastAPI 0.165 delivers for **both** a box the operator cleared and a field the
+    # request omitted (measured: an empty form value is reported as `missing`, so the default binding
+    # wins). The handler cannot tell those apart, so it does what the REST door does with a limit it
+    # was not given — take the model's default — and the flash now states both numbers it applied
+    # ("valid for 1 sign-up(s), expires in 7 day(s)"), which is what made the old behaviour a defect
+    # rather than a preference: the page used to quote only the use count, and only ever the clamped
+    # one. Every value that *is* offered is refused with the door's sentence if the door would refuse
+    # it, so `2.5`, `0` and `99999` no longer reach a row.
+    max_uses: str | None = Form(default=None),
+    expires_in_days: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3819,18 +3884,30 @@ async def users_create_invite(
         return resp
     validate_csrf(request, csrf_token)
     name = name.strip()[:120]
-    max_uses = max(1, min(max_uses, 1000))
-    expires_in_days = max(1, min(expires_in_days, 365))
+    # Both bounds are read before the row is built: half a code — one limit accepted, the other
+    # refused — is #325's half-applied document again, and here it would also be a secret in the flash.
+    # `None` means no number was offered (a cleared box reads to FastAPI exactly like an omitted
+    # field), and then the model's default is what the REST door would have used.
+    if max_uses is None:
+        max_uses = "1"
+    if expires_in_days is None:
+        expires_in_days = "7"
+    uses, uses_error = _form_number(InviteCreate, "max_uses", max_uses)
+    if uses_error is not None:
+        return await _redirect(request, "/users", category="error", message=uses_error)
+    days, days_error = _form_number(InviteCreate, "expires_in_days", expires_in_days)
+    if days_error is not None:
+        return await _redirect(request, "/users", category="error", message=days_error)
     code = new_invite_code()
     db.add(InviteCode(
-        code=code, name=name, created_by=user.id, max_uses=max_uses,
-        expires_at=utcnow() + timedelta(days=expires_in_days),
+        code=code, name=name, created_by=user.id, max_uses=uses,
+        expires_at=utcnow() + timedelta(days=days),
     ))
     await db.commit()
     label = f"{name} ({code})" if name else code
     return await _redirect(
         request, "/users", category="success",
-        message=f"Invite code {label} created — valid for {max_uses} sign-up(s).",
+        message=f"Invite code {label} created — valid for {uses} sign-up(s), expires in {days} day(s).",
     )
 
 

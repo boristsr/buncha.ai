@@ -197,6 +197,22 @@ It is a `422` again, with the value quoted as its **spelling** (`"NaN"`, `"Infin
 an envelope otherwise identical to FastAPI's. The web forms share the handler; the `/v1` surface does not
 take this path at all, because it passes a body to the engine rather than validating it (#663).
 
+**A page refuses in the page's own words.** The SSR routes (`/servers`, `/users`, `/virtual`, `/tokens`)
+answer a malformed form field with a flash, not with the JSON envelope above — a browser shows that
+envelope as a page of JSON, the card disappears, and nothing names the box the operator just typed into.
+Each numeric field is bound as text and validated through the **same pydantic model as the REST door**
+(`admin/web.py::_form_number`), so the flash reads `max_concurrent: Input should be less than or equal to
+64`: the door's sentence, read off `schemas/admin.py`, which means a bound that moves moves the page's
+wording with it rather than leaving the clamp behind (#745, which applied `_parse_token_expiry`'s rule
+from #60 to the two forms that never had it; #660 and #661 did the enum and price fields). One behaviour
+is worth knowing when you script these forms: FastAPI 0.165 reports an **empty** form value as `missing`,
+so a box the operator cleared and a field the request omitted arrive identically, and what happens next is
+the field's own binding. The server card's `max_concurrent` is required, so both are refused with
+`max_concurrent: Field required` — that card writes replace semantics for every field it renders, so
+reading an empty cap as "leave it alone" would report success for an edit that did not happen. The invite
+limits take the model's defaults, as `POST /admin/api/v1/invite-codes {}` does, and the flash quotes both
+numbers it applied.
+
 **Every admin write is bounded, and bounded before it is read** (#258, #600). The inference surface has
 §7's `max_request_body_bytes` (64 MB by default); the admin surfaces have a fixed **2 MiB** that is not a
 setting, because nothing an operator would tune lives there. The ceiling is enforced in the ASGI stack
