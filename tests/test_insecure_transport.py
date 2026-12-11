@@ -284,7 +284,9 @@ def test_the_card_and_the_connection_block_both_say_it(monkeypatch):
         # The consequence, not just the label: the tooltip names what travels in the clear.
         assert "travel unencrypted" in page
         assert "engine API key" in page, "the key case must be named when the row has a key"
-        assert "register the server in tunnel mode" in page  # the fix, where the URL is editable
+        # The fix, phrased so it reads the same to the owner and to an admin reading a foreign card
+        # (#741): the remedy is named, but not as an order to the one reader who cannot perform it.
+        assert "should be registered in tunnel mode" in page
 
 
 def test_the_badge_is_not_shown_for_a_clean_row():

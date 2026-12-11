@@ -475,6 +475,75 @@ def test_a_foreign_card_shows_the_owner_only_settings_disabled_and_saves_no_wron
         assert after.name == server.name
 
 
+def test_a_foreign_card_never_orders_its_reader_to_do_the_owners_work():
+    """#741: the copy on a card an admin may only read names the remedy without commanding it.
+
+    #671 put the owner-only settings back on a foreign card, greyed. Two sentences there still spoke
+    to the reader as though they could act: the plain-HTTP warning ended "*Set the URL to https://, or
+    register the server in tunnel mode*", and the single-model tooltip explained "*saving with the box
+    moved makes the value yours for good … a flag you have changed*". On that card the URL field is
+    `disabled` and the box is `disabled` too, so both describe an action the reader cannot take, and
+    "yours" addresses the wrong person — the confusion #671 set out to remove, in the one place the
+    page deliberately explains itself.
+
+    The information is right and stays: an admin who cannot re-point an engine still needs to know the
+    link is plain HTTP, and still needs to know which flags the router inferred. What changed is the
+    imperative and the second person. This pins both halves — the warning reads as a statement of what
+    the URL *should* be, and the foreign tooltip drops the half about moving a box that is greyed —
+    while the owner's own card keeps the full explanation, because there the reader can act.
+    """
+    _ensure_tables()
+    owner = f"own-copy-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid, connect_mode=ConnectMode.direct, single_model=True, engine_key=True)
+
+        # The warning only renders when the stored verdict says the transport is plain HTTP to a
+        # public address; set the column directly rather than driving a save through the resolver.
+        async def _flag() -> None:
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(Server, sid)
+                row.insecure_transport = True
+                await session.commit()
+
+        asyncio.run(_flag())
+
+        card = _card(c.get("/servers").text, sid)
+        flat = re.sub(r"\s+", " ", card)
+
+        # The warning is present (the fact is worth showing) but no longer an order.
+        assert "insecure transport" in card, "the warning must still render on a foreign card"
+        assert "plain HTTP to a public address" in card
+        assert "Set the URL to" not in flat, (
+            "the foreign card must not command the reader to set the URL — the field is disabled"
+        )
+        assert "register the server in tunnel mode" not in flat, (
+            "the foreign card must not command the reader to register the server — that is the owner's"
+        )
+        # The neutral phrasing replaces the imperative: what the URL *should* be, not a command.
+        assert "should be registered in tunnel mode" in flat
+
+        # The single-model tooltip on this card drops the half about moving a greyed box.
+        assert "Saving with the box moved" not in flat, (
+            "the foreign card's tooltip must not describe saving a box that is disabled"
+        )
+        assert "a flag you have changed" not in flat, (
+            "the foreign card's tooltip must not address 'you have changed' — the reader changed nothing"
+        )
+        # The first half of the tooltip — what the mode *does* — is addressed to any reader and stays.
+        assert "Run concurrent requests only for one model at a time" in flat
+
+        # And the owner's own card keeps the full imperative explanation, because there it is actionable.
+        with TestClient(app) as o:
+            _login_as(o, owner)
+            own_card = _card(o.get("/servers").text, sid)
+            assert "Single-model mode" in own_card
+            # The owner can move the box, so the tooltip's second half belongs on their card.
+            assert "Saving with the box moved" in own_card or "Moving this box" in own_card
+
+
 # --------------------------------------------------------------------------- B2: names
 def test_an_admin_may_rename_a_foreign_server_and_the_rules_still_apply():
     """Answer B2: renaming is how a fleet gets identified, so an admin keeps it — with the slug and
