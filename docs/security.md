@@ -706,10 +706,16 @@ settings form and the bulk config import (`admin/server_authority.py`):
   same as the REST routes — a foreign price entry is skipped, a foreign capability entry lands and
   produces the trail line as if it had been declared by hand (#273).
 - **A field the actor echoes back is not a touch.** An agent that reads a foreign server and PATCHes
-  the same values back keeps working, and the settings form an admin sees for a foreign server renders
-  none of the owner-only controls — it reports the engine key as *stored* or *none set* and never as a
-  field. Those controls are inert rather than merely hidden: a hand-crafted POST naming them cannot
-  write them either.
+  the same values back keeps working, and the settings form an admin sees for a foreign server shows
+  the owner-only settings as **read-only controls** (#671): the engine URL with its stored value, and
+  the single-model / residency / nested-router boxes reflecting their stored state, each rendered
+  `disabled` with a line saying the setting is the owner's. The engine key is the one exception and
+  stays prose — *stored* or *none set*, never a field — because a disabled password box would render
+  empty whatever the key is. Showing the values changes no permission: the form's `full_settings`
+  marker is still absent on a foreign card, a disabled control does not submit, and a hand-crafted
+  POST naming any of them is refused by `foreign_edit_refusal` before anything is written. A
+  **grantee** — an account a server is merely shared with — still gets no settings form at all, since
+  #206 withholds the configuration from them and a disabled input would print its value.
 
 The audit trail is a *notification and record*, not a permission system: it exists so an owner finds
 out afterwards, and so an operator's decision is reconstructable. What an admin may not do is refused

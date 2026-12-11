@@ -2621,11 +2621,13 @@ async def servers_update(
     # There is no protocol field on this form (#239): what the engine speaks is reported, not set.
     # A crafted POST naming `protocols` therefore binds to nothing and cannot write the column.
     # #243: the marker saying this POST came from the full settings form. An admin editing someone
-    # else's server gets the reduced form, which renders no engine URL, no engine
-    # key and no single-model/nesting boxes — those are the owner's to set (answers A and C3). On a
-    # foreign server an omitted field is *inert*, so a hand-crafted POST naming it cannot write it;
-    # naming it *with* the marker is refused by the authority rule below. The owner's own form is the
-    # only form there is, so its fields are live with or without the marker.
+    # else's server gets a form whose owner-only fields render **disabled** (#671: they used to be
+    # absent, which left the configuration unreadable) — engine URL, engine key and the
+    # single-model/nesting boxes are the owner's to set (answers A and C3). Disabled controls do not
+    # submit and the marker is not rendered on a foreign card, so on a foreign server an omitted
+    # field is *inert*: a hand-crafted POST naming it cannot write it, and naming it *with* the
+    # marker is refused by the authority rule below. The owner's own form is the only form there is,
+    # so its fields are live with or without the marker.
     full_settings: str | None = Form(default=None),
     upstream_api_key: str | None = Form(default=None),
     clear_engine_key: str | None = Form(default=None),
@@ -2652,13 +2654,13 @@ async def servers_update(
     if error is not None:
         return await _redirect(request, "/servers", category="error", message=error)
 
-    # #243: the reduced form an admin gets for someone else's server renders no engine URL, no
-    # engine key and no single-model/nesting boxes, and posts `full_settings` as the
-    # marker that those fields are present. For an owner the full form is the only form there is, so
-    # its fields are always live — the marker is what stops a hand-crafted POST against a *foreign*
-    # server from writing fields its card never rendered. The authority rule below is then checked on
-    # the values this handler *would* write, parsed and clamped exactly as further down, so a refusal
-    # cannot be talked past by a value normalized into something wider afterwards.
+    # #243: the form an admin gets for someone else's server shows the owner-only fields disabled
+    # (#671) and posts no `full_settings` marker, because a disabled control does not submit. For an
+    # owner the full form is the only form there is, so its fields are always live — the marker is
+    # what stops a hand-crafted POST against a *foreign* server from writing fields its card never
+    # rendered as live. The authority rule below is then checked on the values this handler *would*
+    # write, parsed and clamped exactly as further down, so a refusal cannot be talked past by a
+    # value normalized into something wider afterwards.
     full = server.owner_id == user.id or full_settings is not None
     try:
         node_form = NodeType(node_type)

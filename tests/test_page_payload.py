@@ -133,6 +133,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # growth is one switch per card plus the copy that makes its two-halves condition impossible to
     # misread, and nothing was shortened to fit: an operator deciding whether to hold a machine's model
     # pair has to be able to see, from the card, that setting it is intent rather than behaviour.
+    #
+    # #671 puts the owner-only settings back on a foreign card, **disabled** rather than absent: the
+    # engine URL with its stored value, and the single-model / residency / nested-router boxes
+    # reflecting their stored state, each keeping the prose line that says the setting is the owner's
+    # — 193,945 bytes before it, 195,138 after (+1,193). The growth is small because the fields were
+    # already rendered on every *owned* card and this only adds them to the foreign ones, and nothing
+    # was shortened to fit: #243 had stripped them out, which left an administrator reading the fleet
+    # unable to see how the machines they administer are wired. 3,518 bytes of headroom left.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 254 * KB,  # #649 raised this line 250 → 254 KB, for a control and its copy.

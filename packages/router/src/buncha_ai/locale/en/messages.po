@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: buncha-ai 0.1.1\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-11 12:38+1100\n"
+"POT-Creation-Date: 2026-12-11 21:45+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -27,7 +27,7 @@ msgid "online"
 msgstr "online"
 
 #: packages/router/src/buncha_ai/admin/display.py:44
-#: packages/router/src/buncha_ai/admin/web.py:384
+#: packages/router/src/buncha_ai/admin/web.py:385
 msgid "offline"
 msgstr "offline"
 
@@ -101,53 +101,53 @@ msgstr ""
 "running or already waiting in this server's queue finish on their own — "
 "disabling drains it rather than cutting it off%(owner)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:361
+#: packages/router/src/buncha_ai/admin/web.py:362
 msgid "ready"
 msgstr "ready"
 
-#: packages/router/src/buncha_ai/admin/web.py:363
+#: packages/router/src/buncha_ai/admin/web.py:364
 msgid "loading"
 msgstr "loading"
 
-#: packages/router/src/buncha_ai/admin/web.py:365
+#: packages/router/src/buncha_ai/admin/web.py:366
 msgid "unloaded"
 msgstr "unloaded"
 
-#: packages/router/src/buncha_ai/admin/web.py:382
+#: packages/router/src/buncha_ai/admin/web.py:383
 msgid "ok"
 msgstr "ok"
 
-#: packages/router/src/buncha_ai/admin/web.py:386
+#: packages/router/src/buncha_ai/admin/web.py:387
 msgid "unknown"
 msgstr "unknown"
 
-#: packages/router/src/buncha_ai/admin/web.py:1223
+#: packages/router/src/buncha_ai/admin/web.py:1224
 #, python-format
 msgid "at %(at)s"
 msgstr "at %(at)s"
 
-#: packages/router/src/buncha_ai/admin/web.py:1226
+#: packages/router/src/buncha_ai/admin/web.py:1227
 #, python-format
 msgid "%(count)d request"
 msgid_plural "%(count)d requests"
 msgstr[0] "%(count)d request"
 msgstr[1] "%(count)d requests"
 
-#: packages/router/src/buncha_ai/admin/web.py:1231
+#: packages/router/src/buncha_ai/admin/web.py:1232
 #, python-format
 msgid "%(count)d fault"
 msgid_plural "%(count)d faults"
 msgstr[0] "%(count)d fault"
 msgstr[1] "%(count)d faults"
 
-#: packages/router/src/buncha_ai/admin/web.py:1235
+#: packages/router/src/buncha_ai/admin/web.py:1236
 #, python-format
 msgid "%(count)d unsupported route"
 msgid_plural "%(count)d unsupported routes"
 msgstr[0] "%(count)d unsupported route"
 msgstr[1] "%(count)d unsupported routes"
 
-#: packages/router/src/buncha_ai/admin/web.py:1242
+#: packages/router/src/buncha_ai/admin/web.py:1243
 #, python-format
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
@@ -371,7 +371,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/models.html:162
 #: packages/router/src/buncha_ai/templates/request_detail.html:30
 #: packages/router/src/buncha_ai/templates/requests.html:80
-#: packages/router/src/buncha_ai/templates/servers.html:857
+#: packages/router/src/buncha_ai/templates/servers.html:940
 #: packages/router/src/buncha_ai/templates/settings.html:290
 #: packages/router/src/buncha_ai/templates/tokens.html:83
 #: packages/router/src/buncha_ai/templates/tokens.html:141
@@ -488,7 +488,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/dashboard.html:145
 #: packages/router/src/buncha_ai/templates/models.html:167
 #: packages/router/src/buncha_ai/templates/models.html:214
-#: packages/router/src/buncha_ai/templates/servers.html:731
+#: packages/router/src/buncha_ai/templates/servers.html:814
 msgid "Tok/s avg"
 msgstr "Tok/s avg"
 
@@ -1021,9 +1021,9 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/leaderboard.html:118
 #: packages/router/src/buncha_ai/templates/model_costs.html:91
 #: packages/router/src/buncha_ai/templates/requests.html:78
-#: packages/router/src/buncha_ai/templates/servers.html:724
-#: packages/router/src/buncha_ai/templates/servers.html:819
-#: packages/router/src/buncha_ai/templates/servers.html:856
+#: packages/router/src/buncha_ai/templates/servers.html:807
+#: packages/router/src/buncha_ai/templates/servers.html:902
+#: packages/router/src/buncha_ai/templates/servers.html:939
 msgid "Model"
 msgstr "Model"
 
@@ -1393,7 +1393,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/analytics.html:295
 #: packages/router/src/buncha_ai/templates/dashboard.html:173
 #: packages/router/src/buncha_ai/templates/requests.html:81
-#: packages/router/src/buncha_ai/templates/servers.html:858
+#: packages/router/src/buncha_ai/templates/servers.html:941
 msgid "Error class"
 msgstr "Error class"
 
@@ -2376,7 +2376,7 @@ msgstr "Tokens"
 #: packages/router/src/buncha_ai/templates/base.html:89
 #: packages/router/src/buncha_ai/templates/leaderboard.html:74
 #: packages/router/src/buncha_ai/templates/servers.html:332
-#: packages/router/src/buncha_ai/templates/servers.html:716
+#: packages/router/src/buncha_ai/templates/servers.html:799
 msgid "Models"
 msgstr "Models"
 
@@ -2603,7 +2603,7 @@ msgstr "Recent activity"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html:169
 #: packages/router/src/buncha_ai/templates/requests.html:74
-#: packages/router/src/buncha_ai/templates/servers.html:855
+#: packages/router/src/buncha_ai/templates/servers.html:938
 msgid "Time"
 msgstr "Time"
 
@@ -3891,7 +3891,7 @@ msgstr "Why not"
 
 #: packages/router/src/buncha_ai/templates/models.html:98
 #: packages/router/src/buncha_ai/templates/models.html:164
-#: packages/router/src/buncha_ai/templates/servers.html:728
+#: packages/router/src/buncha_ai/templates/servers.html:811
 msgid ""
 "What the engine itself says this model can do. An operator's declaration in"
 " the next column overrides it, and an em dash means nothing was declared or"
@@ -3903,13 +3903,13 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/models.html:98
 #: packages/router/src/buncha_ai/templates/models.html:164
-#: packages/router/src/buncha_ai/templates/servers.html:728
+#: packages/router/src/buncha_ai/templates/servers.html:811
 msgid "Capabilities"
 msgstr "Capabilities"
 
 #: packages/router/src/buncha_ai/templates/models.html:99
 #: packages/router/src/buncha_ai/templates/models.html:165
-#: packages/router/src/buncha_ai/templates/servers.html:729
+#: packages/router/src/buncha_ai/templates/servers.html:812
 msgid ""
 "How this row answers a capability question: what an operator declares here "
 "beats what a wire was observed doing, and both beat the engine's own answer"
@@ -3925,7 +3925,7 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/models.html:99
 #: packages/router/src/buncha_ai/templates/models.html:165
-#: packages/router/src/buncha_ai/templates/servers.html:729
+#: packages/router/src/buncha_ai/templates/servers.html:812
 msgid "Declared / observed"
 msgstr "Declared / observed"
 
@@ -4043,7 +4043,7 @@ msgstr ""
 "known rows."
 
 #: packages/router/src/buncha_ai/templates/models.html:163
-#: packages/router/src/buncha_ai/templates/servers.html:727
+#: packages/router/src/buncha_ai/templates/servers.html:810
 msgid ""
 "The context window the engine publishes for this model. An em dash means it"
 " published none, so the router cannot plan a request against a limit it "
@@ -4054,7 +4054,7 @@ msgstr ""
 "does not know."
 
 #: packages/router/src/buncha_ai/templates/models.html:163
-#: packages/router/src/buncha_ai/templates/servers.html:727
+#: packages/router/src/buncha_ai/templates/servers.html:810
 msgid "Context"
 msgstr "Context"
 
@@ -5786,7 +5786,7 @@ msgid "Regenerate label"
 msgstr "Regenerate label"
 
 #: packages/router/src/buncha_ai/templates/servers.html:88
-#: packages/router/src/buncha_ai/templates/servers.html:405
+#: packages/router/src/buncha_ai/templates/servers.html:435
 msgid "Engine URL"
 msgstr "Engine URL"
 
@@ -5823,7 +5823,8 @@ msgstr ""
 " redeploying the agent."
 
 #: packages/router/src/buncha_ai/templates/servers.html:101
-#: packages/router/src/buncha_ai/templates/servers.html:499
+#: packages/router/src/buncha_ai/templates/servers.html:561
+#: packages/router/src/buncha_ai/templates/servers.html:576
 msgid "Allow nested router"
 msgstr "Allow nested router"
 
@@ -5875,7 +5876,7 @@ msgid "(%(count)s shown)"
 msgstr "(%(count)s shown)"
 
 #: packages/router/src/buncha_ai/templates/servers.html:145
-#: packages/router/src/buncha_ai/templates/servers.html:589
+#: packages/router/src/buncha_ai/templates/servers.html:672
 #: packages/router/src/buncha_ai/templates/virtual.html:36
 #: packages/router/src/buncha_ai/templates/virtual.html:104
 #: packages/router/src/buncha_ai/templates/virtual.html:215
@@ -5904,7 +5905,7 @@ msgid "· last %(hours)s hours"
 msgstr "· last %(hours)s hours"
 
 #: packages/router/src/buncha_ai/templates/servers.html:184
-#: packages/router/src/buncha_ai/templates/servers.html:889
+#: packages/router/src/buncha_ai/templates/servers.html:972
 #, python-format
 msgid "Public-id prefix: clients address %(name)s/&lt;model&gt;"
 msgstr "Public-id prefix: clients address %(name)s/&lt;model&gt;"
@@ -6081,7 +6082,7 @@ msgstr ""
 " warned about, because this router terminates TLS for its own clients."
 
 #: packages/router/src/buncha_ai/templates/servers.html:270
-#: packages/router/src/buncha_ai/templates/servers.html:411
+#: packages/router/src/buncha_ai/templates/servers.html:444
 msgid "insecure transport"
 msgstr "insecure transport"
 
@@ -6236,7 +6237,7 @@ msgstr "(max %(max)s concurrent · %(node)s%(tail)s)"
 msgid "Connection"
 msgstr "Connection"
 
-#: packages/router/src/buncha_ai/templates/servers.html:400
+#: packages/router/src/buncha_ai/templates/servers.html:402
 msgid ""
 "This server belongs to another user. You may reduce what the cluster asks "
 "of it — lower its concurrency, make it a less preferred node, hide its "
@@ -6252,7 +6253,15 @@ msgstr ""
 "over, disable it or revoke its token. Every change you do make is recorded "
 "on this card and notified to its owner."
 
-#: packages/router/src/buncha_ai/templates/servers.html:412
+#: packages/router/src/buncha_ai/templates/servers.html:409
+msgid ""
+"The greyed fields below are shown so you can read how this server is "
+"configured; only its owner can change them."
+msgstr ""
+"The greyed fields below are shown so you can read how this server is "
+"configured; only its owner can change them."
+
+#: packages/router/src/buncha_ai/templates/servers.html:445
 msgid ""
 "This engine URL is plain HTTP to a public address, so the prompt, the "
 "answer and this server's engine API key travel unencrypted to it. Set the "
@@ -6268,7 +6277,7 @@ msgstr ""
 " LAN is never warned about — this router terminates TLS for its own "
 "clients, and nothing here is refused."
 
-#: packages/router/src/buncha_ai/templates/servers.html:412
+#: packages/router/src/buncha_ai/templates/servers.html:445
 msgid ""
 "This engine URL is plain HTTP to a public address, so the prompt, the "
 "answer travel unencrypted to it. Set the URL to <code>https://</code>, or "
@@ -6284,27 +6293,29 @@ msgstr ""
 "this router terminates TLS for its own clients, and nothing here is "
 "refused."
 
-#: packages/router/src/buncha_ai/templates/servers.html:415
+#: packages/router/src/buncha_ai/templates/servers.html:447
 msgid "Max concurrent"
 msgstr "Max concurrent"
 
-#: packages/router/src/buncha_ai/templates/servers.html:418
+#: packages/router/src/buncha_ai/templates/servers.html:450
 msgid "You may lower this, never raise it."
 msgstr "You may lower this, never raise it."
 
-#: packages/router/src/buncha_ai/templates/servers.html:420
+#: packages/router/src/buncha_ai/templates/servers.html:452
 msgid "Node type"
 msgstr "Node type"
 
-#: packages/router/src/buncha_ai/templates/servers.html:428
+#: packages/router/src/buncha_ai/templates/servers.html:460
 msgid "(asks more traffic — not yours to set)"
 msgstr "(asks more traffic — not yours to set)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:445
+#: packages/router/src/buncha_ai/templates/servers.html:477
+#: packages/router/src/buncha_ai/templates/servers.html:505
 msgid "Single-model mode"
 msgstr "Single-model mode"
 
-#: packages/router/src/buncha_ai/templates/servers.html:448
+#: packages/router/src/buncha_ai/templates/servers.html:480
+#: packages/router/src/buncha_ai/templates/servers.html:508
 msgid ""
 "Run concurrent requests only for one model at a time (llama.cpp / LM Studio"
 " / oMLX); other models queue until the served model fully drains, then "
@@ -6320,7 +6331,8 @@ msgstr ""
 "first fingerprinted this engine, and it never touches a flag you have "
 "changed."
 
-#: packages/router/src/buncha_ai/templates/servers.html:449
+#: packages/router/src/buncha_ai/templates/servers.html:481
+#: packages/router/src/buncha_ai/templates/servers.html:509
 msgid ""
 "Run concurrent requests only for one model at a time; other models queue "
 "until the served model fully drains. Moving this box retires the router's "
@@ -6330,7 +6342,7 @@ msgstr ""
 "until the served model fully drains. Moving this box retires the router's "
 "inference for good."
 
-#: packages/router/src/buncha_ai/templates/servers.html:452
+#: packages/router/src/buncha_ai/templates/servers.html:484
 msgid ""
 "Your setting — the router inferred this flag once at registration and "
 "stopped asking when you moved it."
@@ -6338,7 +6350,7 @@ msgstr ""
 "Your setting — the router inferred this flag once at registration and "
 "stopped asking when you moved it."
 
-#: packages/router/src/buncha_ai/templates/servers.html:456
+#: packages/router/src/buncha_ai/templates/servers.html:488
 #, python-format
 msgid ""
 "The router turned this on from what your engine reported at its last "
@@ -6347,25 +6359,25 @@ msgstr ""
 "The router turned this on from what your engine reported at its last "
 "fingerprint: %(ev)s."
 
-#: packages/router/src/buncha_ai/templates/servers.html:456
+#: packages/router/src/buncha_ai/templates/servers.html:488
 #, python-format
 msgid "The router turned this on from what your engine reported: %(ev)s."
 msgstr "The router turned this on from what your engine reported: %(ev)s."
 
-#: packages/router/src/buncha_ai/templates/servers.html:458
+#: packages/router/src/buncha_ai/templates/servers.html:490
 #, python-format
 msgid "Nothing was inferred, so the flag is off: %(ev)s."
 msgstr "Nothing was inferred, so the flag is off: %(ev)s."
 
-#: packages/router/src/buncha_ai/templates/servers.html:463
+#: packages/router/src/buncha_ai/templates/servers.html:511
 msgid "Single-model mode: <strong>on</strong> — its owner's setting."
 msgstr "Single-model mode: <strong>on</strong> — its owner's setting."
 
-#: packages/router/src/buncha_ai/templates/servers.html:463
+#: packages/router/src/buncha_ai/templates/servers.html:511
 msgid "Single-model mode: <strong>off</strong> — its owner's setting."
 msgstr "Single-model mode: <strong>off</strong> — its owner's setting."
 
-#: packages/router/src/buncha_ai/templates/servers.html:468
+#: packages/router/src/buncha_ai/templates/servers.html:516
 msgid ""
 "Not the owner's choice: the router inferred it from what the engine "
 "reported, and only the owner can change it."
@@ -6373,11 +6385,13 @@ msgstr ""
 "Not the owner's choice: the router inferred it from what the engine "
 "reported, and only the owner can change it."
 
-#: packages/router/src/buncha_ai/templates/servers.html:482
+#: packages/router/src/buncha_ai/templates/servers.html:530
+#: packages/router/src/buncha_ai/templates/servers.html:546
 msgid "Hold conversations here"
 msgstr "Hold conversations here"
 
-#: packages/router/src/buncha_ai/templates/servers.html:485
+#: packages/router/src/buncha_ai/templates/servers.html:533
+#: packages/router/src/buncha_ai/templates/servers.html:549
 msgid ""
 "Let a long conversation keep this machine's model pair while its reply is "
 "in flight, for a short grace while it thinks between calls, and up to the "
@@ -6397,7 +6411,8 @@ msgstr ""
 "engine that keeps a warm prefix and loses it under contention; on one that "
 "retains no prefix it only adds waiting."
 
-#: packages/router/src/buncha_ai/templates/servers.html:486
+#: packages/router/src/buncha_ai/templates/servers.html:534
+#: packages/router/src/buncha_ai/templates/servers.html:550
 msgid ""
 "A long conversation keeps this machine's model pair while it is answering "
 "and briefly after; other conversations wait for that, up to a ceiling. "
@@ -6407,7 +6422,7 @@ msgstr ""
 "and briefly after; other conversations wait for that, up to a ceiling. "
 "Needs Residency enforcement on in Settings too."
 
-#: packages/router/src/buncha_ai/templates/servers.html:488
+#: packages/router/src/buncha_ai/templates/servers.html:536
 msgid ""
 "Also needs <strong>Settings → Conversation residency → Residency "
 "enforcement</strong> on; this box alone holds nothing."
@@ -6415,15 +6430,16 @@ msgstr ""
 "Also needs <strong>Settings → Conversation residency → Residency "
 "enforcement</strong> on; this box alone holds nothing."
 
-#: packages/router/src/buncha_ai/templates/servers.html:490
+#: packages/router/src/buncha_ai/templates/servers.html:552
 msgid "Conversation residency: <strong>on</strong> — its owner's setting."
 msgstr "Conversation residency: <strong>on</strong> — its owner's setting."
 
-#: packages/router/src/buncha_ai/templates/servers.html:490
+#: packages/router/src/buncha_ai/templates/servers.html:552
 msgid "Conversation residency: <strong>off</strong> — its owner's setting."
 msgstr "Conversation residency: <strong>off</strong> — its owner's setting."
 
-#: packages/router/src/buncha_ai/templates/servers.html:502
+#: packages/router/src/buncha_ai/templates/servers.html:564
+#: packages/router/src/buncha_ai/templates/servers.html:579
 msgid ""
 "Let this server route even when discovery detects its engine URL is another"
 " Buncha.AI. Unchecked — the default — that detection refuses the server: "
@@ -6435,7 +6451,8 @@ msgstr ""
 "models tombstoned, held unreachable, retries backing off until the URL "
 "points at a real engine."
 
-#: packages/router/src/buncha_ai/templates/servers.html:503
+#: packages/router/src/buncha_ai/templates/servers.html:565
+#: packages/router/src/buncha_ai/templates/servers.html:580
 msgid ""
 "Route this server even if its engine is another Buncha.AI; by default that "
 "nesting is refused."
@@ -6443,15 +6460,15 @@ msgstr ""
 "Route this server even if its engine is another Buncha.AI; by default that "
 "nesting is refused."
 
-#: packages/router/src/buncha_ai/templates/servers.html:506
+#: packages/router/src/buncha_ai/templates/servers.html:582
 msgid "Nested-router gate: <strong>open</strong> — its owner's setting."
 msgstr "Nested-router gate: <strong>open</strong> — its owner's setting."
 
-#: packages/router/src/buncha_ai/templates/servers.html:506
+#: packages/router/src/buncha_ai/templates/servers.html:582
 msgid "Nested-router gate: <strong>closed</strong> — its owner's setting."
 msgstr "Nested-router gate: <strong>closed</strong> — its owner's setting."
 
-#: packages/router/src/buncha_ai/templates/servers.html:515
+#: packages/router/src/buncha_ai/templates/servers.html:591
 #, python-format
 msgid ""
 "Wire protocols: <strong>%(labels)s</strong> — what the engine's own probe "
@@ -6462,7 +6479,7 @@ msgstr ""
 "answered the last time it ran; 'Refresh models' asks it again. Nothing pins"
 " this."
 
-#: packages/router/src/buncha_ai/templates/servers.html:515
+#: packages/router/src/buncha_ai/templates/servers.html:591
 msgid ""
 "Wire protocols: <strong>not probed yet</strong> — the protocol probe has "
 "never run on this engine, so nothing is known about what it speaks. Routing"
@@ -6476,40 +6493,40 @@ msgstr ""
 "finding — and 'Refresh models' is what asks the engine, inference-free, "
 "whether it also answers /v1/messages."
 
-#: packages/router/src/buncha_ai/templates/servers.html:522
+#: packages/router/src/buncha_ai/templates/servers.html:598
 #, python-format
 msgid "Route matrix: <strong>%(summary)s</strong> — %(note)s"
 msgstr "Route matrix: <strong>%(summary)s</strong> — %(note)s"
 
-#: packages/router/src/buncha_ai/templates/servers.html:522
+#: packages/router/src/buncha_ai/templates/servers.html:598
 msgid "not probed yet"
 msgstr "not probed yet"
 
-#: packages/router/src/buncha_ai/templates/servers.html:530
+#: packages/router/src/buncha_ai/templates/servers.html:613
 msgid "Engine API key"
 msgstr "Engine API key"
 
-#: packages/router/src/buncha_ai/templates/servers.html:532
+#: packages/router/src/buncha_ai/templates/servers.html:615
 msgid "unchanged"
 msgstr "unchanged"
 
-#: packages/router/src/buncha_ai/templates/servers.html:532
+#: packages/router/src/buncha_ai/templates/servers.html:615
 msgid "none set"
 msgstr "none set"
 
-#: packages/router/src/buncha_ai/templates/servers.html:533
+#: packages/router/src/buncha_ai/templates/servers.html:616
 msgid "Stored — leave blank to keep, type to replace."
 msgstr "Stored — leave blank to keep, type to replace."
 
-#: packages/router/src/buncha_ai/templates/servers.html:533
+#: packages/router/src/buncha_ai/templates/servers.html:616
 msgid "Optional — set if the engine requires a key."
 msgstr "Optional — set if the engine requires a key."
 
-#: packages/router/src/buncha_ai/templates/servers.html:535
+#: packages/router/src/buncha_ai/templates/servers.html:618
 msgid "Clear stored key"
 msgstr "Clear stored key"
 
-#: packages/router/src/buncha_ai/templates/servers.html:538
+#: packages/router/src/buncha_ai/templates/servers.html:621
 msgid ""
 "Engine API key: <strong>stored</strong> — only its owner can set or clear "
 "it."
@@ -6517,7 +6534,7 @@ msgstr ""
 "Engine API key: <strong>stored</strong> — only its owner can set or clear "
 "it."
 
-#: packages/router/src/buncha_ai/templates/servers.html:538
+#: packages/router/src/buncha_ai/templates/servers.html:621
 msgid ""
 "Engine API key: <strong>none set</strong> — only its owner can set or clear"
 " it."
@@ -6525,20 +6542,20 @@ msgstr ""
 "Engine API key: <strong>none set</strong> — only its owner can set or clear"
 " it."
 
-#: packages/router/src/buncha_ai/templates/servers.html:545
+#: packages/router/src/buncha_ai/templates/servers.html:628
 msgid "Sharing settings"
 msgstr "Sharing settings"
 
-#: packages/router/src/buncha_ai/templates/servers.html:551
+#: packages/router/src/buncha_ai/templates/servers.html:634
 #, python-format
 msgid "(%(scope)s · %(count)s granted)"
 msgstr "(%(scope)s · %(count)s granted)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:554
+#: packages/router/src/buncha_ai/templates/servers.html:637
 msgid "Sharing"
 msgstr "Sharing"
 
-#: packages/router/src/buncha_ai/templates/servers.html:558
+#: packages/router/src/buncha_ai/templates/servers.html:641
 msgid ""
 "You are editing a server owned by another user: you may narrow sharing here"
 " (tighten the scope, drop grantees), never widen it."
@@ -6546,13 +6563,13 @@ msgstr ""
 "You are editing a server owned by another user: you may narrow sharing here"
 " (tighten the scope, drop grantees), never widen it."
 
-#: packages/router/src/buncha_ai/templates/servers.html:561
+#: packages/router/src/buncha_ai/templates/servers.html:644
 #: packages/router/src/buncha_ai/templates/virtual.html:86
 #: packages/router/src/buncha_ai/templates/virtual.html:192
 msgid "Share scope"
 msgstr "Share scope"
 
-#: packages/router/src/buncha_ai/templates/servers.html:571
+#: packages/router/src/buncha_ai/templates/servers.html:654
 #: packages/router/src/buncha_ai/templates/virtual.html:96
 #: packages/router/src/buncha_ai/templates/virtual.html:202
 msgid ""
@@ -6562,33 +6579,33 @@ msgstr ""
 "Share with <span class=\"muted\">(used when scope = "
 "<code>specific</code>)</span>"
 
-#: packages/router/src/buncha_ai/templates/servers.html:589
+#: packages/router/src/buncha_ai/templates/servers.html:672
 #: packages/router/src/buncha_ai/templates/virtual.html:104
 #: packages/router/src/buncha_ai/templates/virtual.html:215
 msgid "Search users to share with…"
 msgstr "Search users to share with…"
 
-#: packages/router/src/buncha_ai/templates/servers.html:590
+#: packages/router/src/buncha_ai/templates/servers.html:673
 #: packages/router/src/buncha_ai/templates/virtual.html:105
 #: packages/router/src/buncha_ai/templates/virtual.html:216
 msgid "Currently shared with"
 msgstr "Currently shared with"
 
-#: packages/router/src/buncha_ai/templates/servers.html:591
+#: packages/router/src/buncha_ai/templates/servers.html:674
 #: packages/router/src/buncha_ai/templates/virtual.html:106
 #: packages/router/src/buncha_ai/templates/virtual.html:217
 msgid "Users you can add"
 msgstr "Users you can add"
 
-#: packages/router/src/buncha_ai/templates/servers.html:599
-#: packages/router/src/buncha_ai/templates/servers.html:606
+#: packages/router/src/buncha_ai/templates/servers.html:682
+#: packages/router/src/buncha_ai/templates/servers.html:689
 #: packages/router/src/buncha_ai/templates/virtual.html:113
 #: packages/router/src/buncha_ai/templates/virtual.html:225
 #: packages/router/src/buncha_ai/templates/virtual.html:232
 msgid "· admin"
 msgstr "· admin"
 
-#: packages/router/src/buncha_ai/templates/servers.html:610
+#: packages/router/src/buncha_ai/templates/servers.html:693
 #: packages/router/src/buncha_ai/templates/virtual.html:120
 #: packages/router/src/buncha_ai/templates/virtual.html:236
 #, python-format
@@ -6597,7 +6614,7 @@ msgid_plural "+%(count)s more users — search to list them"
 msgstr[0] "+%(count)s more user — search to list them"
 msgstr[1] "+%(count)s more users — search to list them"
 
-#: packages/router/src/buncha_ai/templates/servers.html:610
+#: packages/router/src/buncha_ai/templates/servers.html:693
 #: packages/router/src/buncha_ai/templates/virtual.html:120
 #: packages/router/src/buncha_ai/templates/virtual.html:236
 #, python-format
@@ -6606,39 +6623,39 @@ msgid_plural "%(count)s other users available — search to list them"
 msgstr[0] "%(count)s other user available — search to list them"
 msgstr[1] "%(count)s other users available — search to list them"
 
-#: packages/router/src/buncha_ai/templates/servers.html:614
+#: packages/router/src/buncha_ai/templates/servers.html:697
 #: packages/router/src/buncha_ai/templates/virtual.html:124
 #: packages/router/src/buncha_ai/templates/virtual.html:240
 msgid "More matching users — keep typing to narrow"
 msgstr "More matching users — keep typing to narrow"
 
-#: packages/router/src/buncha_ai/templates/servers.html:614
+#: packages/router/src/buncha_ai/templates/servers.html:697
 #: packages/router/src/buncha_ai/templates/virtual.html:124
 #: packages/router/src/buncha_ai/templates/virtual.html:240
 msgid "Other users available — type a username to search"
 msgstr "Other users available — type a username to search"
 
-#: packages/router/src/buncha_ai/templates/servers.html:618
+#: packages/router/src/buncha_ai/templates/servers.html:701
 #: packages/router/src/buncha_ai/templates/virtual.html:128
 #: packages/router/src/buncha_ai/templates/virtual.html:244
 msgid "No other users to share with."
 msgstr "No other users to share with."
 
-#: packages/router/src/buncha_ai/templates/servers.html:626
-#: packages/router/src/buncha_ai/templates/servers.html:633
+#: packages/router/src/buncha_ai/templates/servers.html:709
+#: packages/router/src/buncha_ai/templates/servers.html:716
 msgid "Model availability"
 msgstr "Model availability"
 
-#: packages/router/src/buncha_ai/templates/servers.html:630
+#: packages/router/src/buncha_ai/templates/servers.html:713
 #, python-format
 msgid "(%(mode)s · %(count)s selected)"
 msgstr "(%(mode)s · %(count)s selected)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:634
+#: packages/router/src/buncha_ai/templates/servers.html:717
 msgid "Mode"
 msgstr "Mode"
 
-#: packages/router/src/buncha_ai/templates/servers.html:635
+#: packages/router/src/buncha_ai/templates/servers.html:718
 msgid ""
 "Which of this server's models the router advertises and routes. The server "
 "and its models stay on the engine either way."
@@ -6646,35 +6663,35 @@ msgstr ""
 "Which of this server's models the router advertises and routes. The server "
 "and its models stay on the engine either way."
 
-#: packages/router/src/buncha_ai/templates/servers.html:636
+#: packages/router/src/buncha_ai/templates/servers.html:719
 msgid "all except selected (blocklist)"
 msgstr "all except selected (blocklist)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:637
+#: packages/router/src/buncha_ai/templates/servers.html:720
 msgid "only selected (allowlist)"
 msgstr "only selected (allowlist)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:638
+#: packages/router/src/buncha_ai/templates/servers.html:721
 msgid "all disabled"
 msgstr "all disabled"
 
-#: packages/router/src/buncha_ai/templates/servers.html:642
+#: packages/router/src/buncha_ai/templates/servers.html:725
 msgid "Selected models"
 msgstr "Selected models"
 
-#: packages/router/src/buncha_ai/templates/servers.html:643
+#: packages/router/src/buncha_ai/templates/servers.html:726
 msgid "hidden from clients"
 msgstr "hidden from clients"
 
-#: packages/router/src/buncha_ai/templates/servers.html:643
+#: packages/router/src/buncha_ai/templates/servers.html:726
 msgid "the only routable ones"
 msgstr "the only routable ones"
 
-#: packages/router/src/buncha_ai/templates/servers.html:643
+#: packages/router/src/buncha_ai/templates/servers.html:726
 msgid "selection unused while disabled"
 msgstr "selection unused while disabled"
 
-#: packages/router/src/buncha_ai/templates/servers.html:660
+#: packages/router/src/buncha_ai/templates/servers.html:743
 msgid ""
 "No live models to select yet — selections bind to bare engine ids and take "
 "effect as models are discovered."
@@ -6682,13 +6699,13 @@ msgstr ""
 "No live models to select yet — selections bind to bare engine ids and take "
 "effect as models are discovered."
 
-#: packages/router/src/buncha_ai/templates/servers.html:667
+#: packages/router/src/buncha_ai/templates/servers.html:750
 #: packages/router/src/buncha_ai/templates/settings.html:549
 #: packages/router/src/buncha_ai/templates/settings.html:558
 msgid "Save settings"
 msgstr "Save settings"
 
-#: packages/router/src/buncha_ai/templates/servers.html:678
+#: packages/router/src/buncha_ai/templates/servers.html:761
 msgid ""
 "Re-probe the engine now: re-detect its engine family, re-read context and "
 "capabilities for every advertised model, re-run the protocol probe — its "
@@ -6708,15 +6725,15 @@ msgstr ""
 " the probe cannot decide. Your declared tags, model params and prices are "
 "left alone."
 
-#: packages/router/src/buncha_ai/templates/servers.html:678
+#: packages/router/src/buncha_ai/templates/servers.html:761
 msgid "Refresh models"
 msgstr "Refresh models"
 
-#: packages/router/src/buncha_ai/templates/servers.html:687
+#: packages/router/src/buncha_ai/templates/servers.html:770
 msgid "Regenerate token"
 msgstr "Regenerate token"
 
-#: packages/router/src/buncha_ai/templates/servers.html:696
+#: packages/router/src/buncha_ai/templates/servers.html:779
 #, python-format
 msgid ""
 "Rename %(name)s to a new generated name? Clients that address "
@@ -6725,7 +6742,7 @@ msgstr ""
 "Rename %(name)s to a new generated name? Clients that address "
 "%(name)s/<model> must change it."
 
-#: packages/router/src/buncha_ai/templates/servers.html:699
+#: packages/router/src/buncha_ai/templates/servers.html:782
 msgid ""
 "Rename this server to a fresh generated name. Its models are advertised as "
 "<name>/<model>, so clients must update their config."
@@ -6733,11 +6750,11 @@ msgstr ""
 "Rename this server to a fresh generated name. Its models are advertised as "
 "<name>/<model>, so clients must update their config."
 
-#: packages/router/src/buncha_ai/templates/servers.html:699
+#: packages/router/src/buncha_ai/templates/servers.html:782
 msgid "New generated name"
 msgstr "New generated name"
 
-#: packages/router/src/buncha_ai/templates/servers.html:704
+#: packages/router/src/buncha_ai/templates/servers.html:787
 msgid ""
 "Per-model generation defaults for this server's models: the router fills "
 "them into a request only where the request left the field unset."
@@ -6745,28 +6762,28 @@ msgstr ""
 "Per-model generation defaults for this server's models: the router fills "
 "them into a request only where the request left the field unset."
 
-#: packages/router/src/buncha_ai/templates/servers.html:704
+#: packages/router/src/buncha_ai/templates/servers.html:787
 msgid "Model params"
 msgstr "Model params"
 
-#: packages/router/src/buncha_ai/templates/servers.html:706
+#: packages/router/src/buncha_ai/templates/servers.html:789
 #, python-format
 msgid "Delete server %(name)s? Its metrics and history are kept."
 msgstr "Delete server %(name)s? Its metrics and history are kept."
 
-#: packages/router/src/buncha_ai/templates/servers.html:708
+#: packages/router/src/buncha_ai/templates/servers.html:791
 msgid "Delete server"
 msgstr "Delete server"
 
-#: packages/router/src/buncha_ai/templates/servers.html:712
+#: packages/router/src/buncha_ai/templates/servers.html:795
 msgid "Shared server — settings, sharing, and deletion are managed by its owner."
 msgstr "Shared server — settings, sharing, and deletion are managed by its owner."
 
-#: packages/router/src/buncha_ai/templates/servers.html:716
+#: packages/router/src/buncha_ai/templates/servers.html:799
 msgid "Models you can route to"
 msgstr "Models you can route to"
 
-#: packages/router/src/buncha_ai/templates/servers.html:719
+#: packages/router/src/buncha_ai/templates/servers.html:802
 #, python-format
 msgid ""
 "Auto-refreshed each health cycle; new models are enriched on first sight. "
@@ -6789,7 +6806,7 @@ msgstr ""
 "least %(tokens)s tokens — a shorter reply measures scheduling rather than "
 "generation. Neither is a zero."
 
-#: packages/router/src/buncha_ai/templates/servers.html:724
+#: packages/router/src/buncha_ai/templates/servers.html:807
 msgid ""
 "The model id as the engine advertises it; a client addresses it as this "
 "server's name, a slash, then this id. A struck-through row is one the "
@@ -6801,7 +6818,7 @@ msgstr ""
 "engine stopped advertising — kept so its history stays readable, never "
 "routed to."
 
-#: packages/router/src/buncha_ai/templates/servers.html:725
+#: packages/router/src/buncha_ai/templates/servers.html:808
 msgid ""
 "How the engine reported this model's state: &#8220;ready&#8221;, "
 "&#8220;loading&#8221; or &#8220;unloaded&#8221;. That is warmth, not "
@@ -6815,11 +6832,11 @@ msgstr ""
 "load the engine is still carrying is what the warm gate holds a slot "
 "through."
 
-#: packages/router/src/buncha_ai/templates/servers.html:725
+#: packages/router/src/buncha_ai/templates/servers.html:808
 msgid "Load state"
 msgstr "Load state"
 
-#: packages/router/src/buncha_ai/templates/servers.html:726
+#: packages/router/src/buncha_ai/templates/servers.html:809
 msgid ""
 "Whether the router advertises this model and dispatches to it. The server's"
 " availability control can hide a model the engine has loaded and is happy "
@@ -6829,12 +6846,12 @@ msgstr ""
 " availability control can hide a model the engine has loaded and is happy "
 "to serve; hiding never removes it from the engine."
 
-#: packages/router/src/buncha_ai/templates/servers.html:726
-#: packages/router/src/buncha_ai/templates/servers.html:820
+#: packages/router/src/buncha_ai/templates/servers.html:809
+#: packages/router/src/buncha_ai/templates/servers.html:903
 msgid "Routing"
 msgstr "Routing"
 
-#: packages/router/src/buncha_ai/templates/servers.html:730
+#: packages/router/src/buncha_ai/templates/servers.html:813
 msgid ""
 "Dollars per million prompt tokens and per million completion tokens, as "
 "priced for this model on this server. Each cell's own tooltip keeps the "
@@ -6848,147 +6865,147 @@ msgstr ""
 "re-pricing. An unpriced model reads an em dash, and cost analytics then "
 "calls it unpriced rather than free."
 
-#: packages/router/src/buncha_ai/templates/servers.html:730
+#: packages/router/src/buncha_ai/templates/servers.html:813
 msgid "Cost in / out ($/Mtok)"
 msgstr "Cost in / out ($/Mtok)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:731
-msgid ""
-"The mean of each served request's own rate, written prefill / decode. "
-"&#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; "
-"means too few of its replies were long enough to measure generation at all."
-" Neither is a zero — a measured rate prints as a number. The prose above "
-"this table states the window this column covers and the gates it used."
-msgstr ""
-"The mean of each served request's own rate, written prefill / decode. "
-"&#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; "
-"means too few of its replies were long enough to measure generation at all."
-" Neither is a zero — a measured rate prints as a number. The prose above "
-"this table states the window this column covers and the gates it used."
-
-#: packages/router/src/buncha_ai/templates/servers.html:737
-msgid ""
-"What a benchmark measured on this machine for this model, as three figures:"
-" the first answer (a fixed prompt asked once, so it pays any model load "
-"plus a cold prefix), the prefill cost (that cost per thousand prompt "
-"characters) and the decode rate (tokens per second over a fixed output "
-"size). Three em dashes means nobody has ever benchmarked this pair. A "
-"benchmark is a deliberate ask, taken with the machine held and nothing "
-"waiting, so these figures are never averaged with the &#8220;Tok/s "
-"avg&#8221; column beside them, which is what traffic happened to pay. Press"
-" Benchmark in the cell to ask for one: it is refused while this machine has"
-" anything in flight or queued, and presses per machine per day are bounded."
-msgstr ""
-"What a benchmark measured on this machine for this model, as three figures:"
-" the first answer (a fixed prompt asked once, so it pays any model load "
-"plus a cold prefix), the prefill cost (that cost per thousand prompt "
-"characters) and the decode rate (tokens per second over a fixed output "
-"size). Three em dashes means nobody has ever benchmarked this pair. A "
-"benchmark is a deliberate ask, taken with the machine held and nothing "
-"waiting, so these figures are never averaged with the &#8220;Tok/s "
-"avg&#8221; column beside them, which is what traffic happened to pay. Press"
-" Benchmark in the cell to ask for one: it is refused while this machine has"
-" anything in flight or queued, and presses per machine per day are bounded."
-
-#: packages/router/src/buncha_ai/templates/servers.html:737
-msgid "Measured"
-msgstr "Measured"
-
-#: packages/router/src/buncha_ai/templates/servers.html:747
-msgid "The engine stopped advertising this model; it may come back."
-msgstr "The engine stopped advertising this model; it may come back."
-
-#: packages/router/src/buncha_ai/templates/servers.html:747
-msgid "may be available later"
-msgstr "may be available later"
-
-#: packages/router/src/buncha_ai/templates/servers.html:757
-#: packages/router/src/buncha_ai/templates/servers.html:830
-msgid "routable"
-msgstr "routable"
-
-#: packages/router/src/buncha_ai/templates/servers.html:759
-#, python-format
-msgid ""
-"Blocked by this server's model availability control (%(mode)s; selected). "
-"It stays on the engine; toggle its checkbox (or the mode) to re-enable it."
-msgstr ""
-"Blocked by this server's model availability control (%(mode)s; selected). "
-"It stays on the engine; toggle its checkbox (or the mode) to re-enable it."
-
-#: packages/router/src/buncha_ai/templates/servers.html:759
-#, python-format
-msgid ""
-"Blocked by this server's model availability control (%(mode)s). It stays on"
-" the engine; toggle its checkbox (or the mode) to re-enable it."
-msgstr ""
-"Blocked by this server's model availability control (%(mode)s). It stays on"
-" the engine; toggle its checkbox (or the mode) to re-enable it."
-
-#: packages/router/src/buncha_ai/templates/servers.html:759
-msgid "blocked"
-msgstr "blocked"
-
-#: packages/router/src/buncha_ai/templates/servers.html:780
-#, python-format
-msgid ""
-"First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
-"decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
-"stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
-"waiting, so read it beside the &#8220;Tok/s avg&#8221; column, never merged"
-" with it."
-msgstr ""
-"First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
-"decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
-"stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
-"waiting, so read it beside the &#8220;Tok/s avg&#8221; column, never merged"
-" with it."
-
-#: packages/router/src/buncha_ai/templates/servers.html:787
-msgid "run incomplete"
-msgstr "run incomplete"
-
-#: packages/router/src/buncha_ai/templates/servers.html:796
-#, python-format
-msgid ""
-"Measure what %(name)s costs on this machine now: load, prefill and decode, "
-"from one fixed prompt asked three times. Refused while this server has "
-"anything in flight or queued."
-msgstr ""
-"Measure what %(name)s costs on this machine now: load, prefill and decode, "
-"from one fixed prompt asked three times. Refused while this server has "
-"anything in flight or queued."
-
-#: packages/router/src/buncha_ai/templates/servers.html:796
-msgid "Benchmark"
-msgstr "Benchmark"
-
-#: packages/router/src/buncha_ai/templates/servers.html:805
-msgid "No models discovered yet."
-msgstr "No models discovered yet."
-
 #: packages/router/src/buncha_ai/templates/servers.html:814
 msgid ""
-"The ids this server offers you, and whether the router will dispatch them. "
-"Its load state, context, capabilities, cost and speed are its owner's, and "
-"so is its error log."
+"The mean of each served request's own rate, written prefill / decode. "
+"&#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; "
+"means too few of its replies were long enough to measure generation at all."
+" Neither is a zero — a measured rate prints as a number. The prose above "
+"this table states the window this column covers and the gates it used."
 msgstr ""
-"The ids this server offers you, and whether the router will dispatch them. "
-"Its load state, context, capabilities, cost and speed are its owner's, and "
-"so is its error log."
-
-#: packages/router/src/buncha_ai/templates/servers.html:819
-msgid ""
-"The model id on this engine, as the engine advertises it — not the public "
-"id a client pastes, which puts the server's name and a slash in front of "
-"it."
-msgstr ""
-"The model id on this engine, as the engine advertises it — not the public "
-"id a client pastes, which puts the server's name and a slash in front of "
-"it."
+"The mean of each served request's own rate, written prefill / decode. "
+"&#8220;cold&#8221; means the sample gate is not met; &#8220;no text&#8221; "
+"means too few of its replies were long enough to measure generation at all."
+" Neither is a zero — a measured rate prints as a number. The prose above "
+"this table states the window this column covers and the gates it used."
 
 #: packages/router/src/buncha_ai/templates/servers.html:820
 msgid ""
+"What a benchmark measured on this machine for this model, as three figures:"
+" the first answer (a fixed prompt asked once, so it pays any model load "
+"plus a cold prefix), the prefill cost (that cost per thousand prompt "
+"characters) and the decode rate (tokens per second over a fixed output "
+"size). Three em dashes means nobody has ever benchmarked this pair. A "
+"benchmark is a deliberate ask, taken with the machine held and nothing "
+"waiting, so these figures are never averaged with the &#8220;Tok/s "
+"avg&#8221; column beside them, which is what traffic happened to pay. Press"
+" Benchmark in the cell to ask for one: it is refused while this machine has"
+" anything in flight or queued, and presses per machine per day are bounded."
+msgstr ""
+"What a benchmark measured on this machine for this model, as three figures:"
+" the first answer (a fixed prompt asked once, so it pays any model load "
+"plus a cold prefix), the prefill cost (that cost per thousand prompt "
+"characters) and the decode rate (tokens per second over a fixed output "
+"size). Three em dashes means nobody has ever benchmarked this pair. A "
+"benchmark is a deliberate ask, taken with the machine held and nothing "
+"waiting, so these figures are never averaged with the &#8220;Tok/s "
+"avg&#8221; column beside them, which is what traffic happened to pay. Press"
+" Benchmark in the cell to ask for one: it is refused while this machine has"
+" anything in flight or queued, and presses per machine per day are bounded."
+
+#: packages/router/src/buncha_ai/templates/servers.html:820
+msgid "Measured"
+msgstr "Measured"
+
+#: packages/router/src/buncha_ai/templates/servers.html:830
+msgid "The engine stopped advertising this model; it may come back."
+msgstr "The engine stopped advertising this model; it may come back."
+
+#: packages/router/src/buncha_ai/templates/servers.html:830
+msgid "may be available later"
+msgstr "may be available later"
+
+#: packages/router/src/buncha_ai/templates/servers.html:840
+#: packages/router/src/buncha_ai/templates/servers.html:913
+msgid "routable"
+msgstr "routable"
+
+#: packages/router/src/buncha_ai/templates/servers.html:842
+#, python-format
+msgid ""
+"Blocked by this server's model availability control (%(mode)s; selected). "
+"It stays on the engine; toggle its checkbox (or the mode) to re-enable it."
+msgstr ""
+"Blocked by this server's model availability control (%(mode)s; selected). "
+"It stays on the engine; toggle its checkbox (or the mode) to re-enable it."
+
+#: packages/router/src/buncha_ai/templates/servers.html:842
+#, python-format
+msgid ""
+"Blocked by this server's model availability control (%(mode)s). It stays on"
+" the engine; toggle its checkbox (or the mode) to re-enable it."
+msgstr ""
+"Blocked by this server's model availability control (%(mode)s). It stays on"
+" the engine; toggle its checkbox (or the mode) to re-enable it."
+
+#: packages/router/src/buncha_ai/templates/servers.html:842
+msgid "blocked"
+msgstr "blocked"
+
+#: packages/router/src/buncha_ai/templates/servers.html:863
+#, python-format
+msgid ""
+"First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
+"decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
+"stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
+"waiting, so read it beside the &#8220;Tok/s avg&#8221; column, never merged"
+" with it."
+msgstr ""
+"First answer %(first)s; prefill %(prefill)s ms per thousand characters; "
+"decode %(decode)s tok/s. Traffic's own median load for this pair, as it "
+"stood when this ran: %(observed)s. Measured at %(at)s — with nothing "
+"waiting, so read it beside the &#8220;Tok/s avg&#8221; column, never merged"
+" with it."
+
+#: packages/router/src/buncha_ai/templates/servers.html:870
+msgid "run incomplete"
+msgstr "run incomplete"
+
+#: packages/router/src/buncha_ai/templates/servers.html:879
+#, python-format
+msgid ""
+"Measure what %(name)s costs on this machine now: load, prefill and decode, "
+"from one fixed prompt asked three times. Refused while this server has "
+"anything in flight or queued."
+msgstr ""
+"Measure what %(name)s costs on this machine now: load, prefill and decode, "
+"from one fixed prompt asked three times. Refused while this server has "
+"anything in flight or queued."
+
+#: packages/router/src/buncha_ai/templates/servers.html:879
+msgid "Benchmark"
+msgstr "Benchmark"
+
+#: packages/router/src/buncha_ai/templates/servers.html:888
+msgid "No models discovered yet."
+msgstr "No models discovered yet."
+
+#: packages/router/src/buncha_ai/templates/servers.html:897
+msgid ""
+"The ids this server offers you, and whether the router will dispatch them. "
+"Its load state, context, capabilities, cost and speed are its owner's, and "
+"so is its error log."
+msgstr ""
+"The ids this server offers you, and whether the router will dispatch them. "
+"Its load state, context, capabilities, cost and speed are its owner's, and "
+"so is its error log."
+
+#: packages/router/src/buncha_ai/templates/servers.html:902
+msgid ""
+"The model id on this engine, as the engine advertises it — not the public "
+"id a client pastes, which puts the server's name and a slash in front of "
+"it."
+msgstr ""
+"The model id on this engine, as the engine advertises it — not the public "
+"id a client pastes, which puts the server's name and a slash in front of "
+"it."
+
+#: packages/router/src/buncha_ai/templates/servers.html:903
+msgid ""
 "Whether a request carrying this id reaches the engine: "
 "&#8220;routable&#8221;, or &#8220;hidden&#8221; by the server's own model "
 "availability control. A hidden model is still loaded on the engine; only "
@@ -6999,7 +7016,7 @@ msgstr ""
 "availability control. A hidden model is still loaded on the engine; only "
 "its owner can put it back."
 
-#: packages/router/src/buncha_ai/templates/servers.html:832
+#: packages/router/src/buncha_ai/templates/servers.html:915
 msgid ""
 "Hidden by this server's model availability control. The model stays on the "
 "engine; only its owner can make it routable."
@@ -7007,19 +7024,19 @@ msgstr ""
 "Hidden by this server's model availability control. The model stays on the "
 "engine; only its owner can make it routable."
 
-#: packages/router/src/buncha_ai/templates/servers.html:832
+#: packages/router/src/buncha_ai/templates/servers.html:915
 msgid "hidden"
 msgstr "hidden"
 
-#: packages/router/src/buncha_ai/templates/servers.html:840
+#: packages/router/src/buncha_ai/templates/servers.html:923
 msgid "Nothing routable here yet."
 msgstr "Nothing routable here yet."
 
-#: packages/router/src/buncha_ai/templates/servers.html:851
+#: packages/router/src/buncha_ai/templates/servers.html:934
 msgid "Recent errors (24h)"
 msgstr "Recent errors (24h)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:855
+#: packages/router/src/buncha_ai/templates/servers.html:938
 msgid ""
 "When the attempt was logged, in UTC; your browser shows local time once "
 "JavaScript runs."
@@ -7027,11 +7044,11 @@ msgstr ""
 "When the attempt was logged, in UTC; your browser shows local time once "
 "JavaScript runs."
 
-#: packages/router/src/buncha_ai/templates/servers.html:856
+#: packages/router/src/buncha_ai/templates/servers.html:939
 msgid "The model id this failed attempt was attributed to, on this server."
 msgstr "The model id this failed attempt was attributed to, on this server."
 
-#: packages/router/src/buncha_ai/templates/servers.html:857
+#: packages/router/src/buncha_ai/templates/servers.html:940
 msgid ""
 "The HTTP status the attempt ended with. A `0` means the engine never "
 "answered at all — a transport failure — rather than a status a client saw."
@@ -7039,7 +7056,7 @@ msgstr ""
 "The HTTP status the attempt ended with. A `0` means the engine never "
 "answered at all — a transport failure — rather than a status a client saw."
 
-#: packages/router/src/buncha_ai/templates/servers.html:858
+#: packages/router/src/buncha_ai/templates/servers.html:941
 msgid ""
 "Why it failed, in the router's terms: `upstream_5xx` the engine answered "
 "5xx, `upstream_4xx` the engine rejected the request, `transport_error` the "
@@ -7051,30 +7068,30 @@ msgstr ""
 "engine never answered, `warm_probe_failed` the warm-up probe was aborted "
 "because the model load was failing, `other` an abort before dispatch."
 
-#: packages/router/src/buncha_ai/templates/servers.html:877
+#: packages/router/src/buncha_ai/templates/servers.html:960
 msgid "No servers match these filters."
 msgstr "No servers match these filters."
 
-#: packages/router/src/buncha_ai/templates/servers.html:877
+#: packages/router/src/buncha_ai/templates/servers.html:960
 msgid "No live servers."
 msgstr "No live servers."
 
-#: packages/router/src/buncha_ai/templates/servers.html:883
+#: packages/router/src/buncha_ai/templates/servers.html:966
 #, python-format
 msgid "Deleted servers (%(count)s)"
 msgstr "Deleted servers (%(count)s)"
 
-#: packages/router/src/buncha_ai/templates/servers.html:890
+#: packages/router/src/buncha_ai/templates/servers.html:973
 #: packages/router/src/buncha_ai/templates/users.html:229
 #: packages/router/src/buncha_ai/templates/virtual.html:288
 msgid "deleted"
 msgstr "deleted"
 
-#: packages/router/src/buncha_ai/templates/servers.html:893
+#: packages/router/src/buncha_ai/templates/servers.html:976
 msgid "anonymized"
 msgstr "anonymized"
 
-#: packages/router/src/buncha_ai/templates/servers.html:895
+#: packages/router/src/buncha_ai/templates/servers.html:978
 msgid "Deleted server — its metrics and request history are retained for analytics."
 msgstr "Deleted server — its metrics and request history are retained for analytics."
 

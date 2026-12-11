@@ -596,6 +596,27 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
   letter-spacing: 0.04em; text-transform: uppercase;
 }
 .settings-group .span-all { grid-column: 1 / -1; }
+/* #671: a control an admin may read but not move renders disabled rather than absent, so a foreign
+   card shows the whole configuration instead of a sentence about parts of it. Browsers grey a
+   disabled input by default, which is not enough here: the default varies, and a value has to stay
+   *readable* — that is the entire point of showing it. So the text keeps full contrast, the dashed
+   border and the muted label say the field is not yours, and a checkbox (which has no border to
+   dash) gets a tinted well and a slightly reduced opacity instead. */
+.server-form input:disabled, .server-form select:disabled, .server-form textarea:disabled {
+  color: var(--fg); opacity: 1; cursor: default;
+  border-style: dashed; background: var(--well);
+}
+.server-form label:has(> input:disabled), .server-form label:has(> select:disabled) { color: var(--muted); }
+/* A disabled checkbox has no border to dash, so it reads as "not yet ticked" rather than "ticked
+   but not yours" unless something marks it: a filled well behind the box and the whole row eased
+   back. The row also gets room to breathe — in a 150 px grid cell the label wrapped to three lines
+   beside the state prose (#671's first screenshot measured 155x287 for one row). */
+.server-form input[type="checkbox"]:disabled {
+  accent-color: var(--muted); opacity: 0.7;
+  background: var(--well); border-radius: 3px;
+}
+.server-form .subcheck-row:has(input:disabled) { opacity: 0.8; align-items: flex-start; }
+.server-form .subcheck-row:has(input:disabled) label.checkbox { gap: 0.5rem; }
 /* #220: the Regenerate dice beside a name box and the public-id warning it reveals. Both arrive
    `hidden` from the template — the dice because only ui.js can answer its click, the warning
    because it describes a change that has not been made yet — so `hidden` wins over the grid. */

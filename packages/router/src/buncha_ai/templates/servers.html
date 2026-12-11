@@ -394,23 +394,55 @@
                   <legend>{% trans %}Connection{% endtrans %}</legend>
                   {% if not mine %}
                     {# #243: an admin's authority over someone else's machine is only to reduce it.
-                       The fields below that re-point or re-credential the engine are not rendered at
-                       all, and anything that would ask *more* of the hardware is refused on submit. #}
+                       Anything that would ask *more* of the hardware is refused on submit, and the fields
+                       that would re-point or re-credential the engine render disabled (#671: they used to
+                       be absent, which left an admin reading the fleet unable to see how those machines
+                       are wired). #}
                     <small class="muted picker-more">
                       {% trans trimmed %}This server belongs to another user. You may reduce what the cluster asks of it — lower its concurrency, make it a less preferred node, hide its models, disable it — and rename it. Its engine URL, engine key, protocol pin and tunnel token stay theirs: to stop the server without taking it over, disable it or revoke its token. Every change you do make is recorded on this card and notified to its owner.{% endtrans %}
+                      {# #671: the greyed fields say what an admin may not do, but not *why they are on
+                         the page at all* — without this line a dashed border reads as a broken form. The
+                         settings are shown so the fleet can be read, not edited. Its own sentence, not a
+                         run-on: `{% trans trimmed %}` strips the leading whitespace of the next tag, so the
+                         two paragraphs would print as one and read "…notified to its owner.The greyed…". #}
+                      <br>
+                      {% trans %}The greyed fields below are shown so you can read how this server is configured; only its owner can change them.{% endtrans %}
                     </small>
                   {% endif %}
+                  {# #671: the owner-only fields below now render on **every** card an admin may read,
+                     carrying their stored value with `disabled`. #243 stripped them out of a foreign
+                     card, which left an administrator reading the fleet without being able to see how
+                     the machines they are administering are wired — the value was reachable through
+                     `GET /admin/api/v1/servers/{id}` and through nothing on the page.
+
+                     This is a *presentation* change and nothing else. `full_settings` stays out of a
+                     foreign form — a disabled control does not submit, and the marker is what tells
+                     `servers_update` those fields are live, so it must not be rendered here at all;
+                     `foreign_edit_refusal` still refuses a hand-crafted POST naming one (#243's
+                     enforcement is untouched).
+
+                     The split is `mine` (whose machine it is) and no longer `owned`. A **grantee**
+                     never reaches this form at all — #206 withholds the configuration from an account
+                     a server is merely shared with, and a disabled input still prints its value, so
+                     this branch is for admins only (#671's scope ruling). #}
                   {% if mine %}
                     <input type="hidden" name="full_settings" value="1">
-                    <label>{% trans %}Engine URL{% endtrans %} <input name="engine_url" value="{{ s.engine_url }}"></label>
-                    {# #284: the same sentence as the card's badge, where the URL is actually editable —
-                       an operator who decides to move to https:// can do it from here. Amber, not an
-                       error flash: plain HTTP to a public engine is a legitimate choice, so the panel
-                       informs rather than refuses. Only `mine` renders this field at all (#243). #}
-                    {% if s.insecure_transport %}
-                      <small class="hint"><span class="tag tag-warn">{% trans %}insecure transport{% endtrans %}</span>
-                        {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% endif %}</small>
-                    {% endif %}
+                  {% endif %}
+                  {# The engine URL reads on a foreign card and writes on the owner's. #243 A: an admin
+                     may not re-point someone else's engine, so the field is greyed rather than absent —
+                     and it is never submitted, because `full_settings` above is what makes the handler
+                     read this value at all. #}
+                  <label>{% trans %}Engine URL{% endtrans %}
+                    <input name="engine_url" value="{{ s.engine_url }}"{% if not mine %} disabled{% endif %}>
+                  </label>
+                  {# #284: the same sentence as the card's badge, where the URL is actually editable —
+                     an operator who decides to move to https:// can do it from here. Amber, not an
+                     error flash: plain HTTP to a public engine is a legitimate choice, so the panel
+                     informs rather than refuses. #671: this now reads on a foreign card too — an
+                     admin who cannot re-point the engine still needs to know it is plain HTTP. #}
+                  {% if s.insecure_transport %}
+                    <small class="hint"><span class="tag tag-warn">{% trans %}insecure transport{% endtrans %}</span>
+                      {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% endif %}</small>
                   {% endif %}
                   <label>{% trans %}Max concurrent{% endtrans %}
                     <input type="number" name="max_concurrent" min="1"
@@ -460,6 +492,22 @@
                       </p>
                     {% endif %}
                   {% else %}
+                     {# #671: the box renders, greyed, so an admin reads the setting as a setting
+                        rather than as a sentence about one. #243 C3: switching it *off* admits more
+                        concurrent models, which spends the owner's hardware, so an admin may not move
+                        it either way — the greyness is the refusal, and the line below says whose it
+                        is. `disabled` also means the box does not submit, so the handler's replace
+                        semantics cannot read an unchecked foreign box as "off". #}
+                     <div class="subcheck-row">
+                       <label class="checkbox">
+                         <input type="checkbox" name="single_model_mode" value="true"
+                                {% if s.single_model_mode %}checked{% endif %} disabled>
+                         {% trans %}Single-model mode{% endtrans %}
+                       </label>
+                       <button type="button" class="tip"
+                               data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority. Saving with the box moved makes the value yours for good: the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed.{% endtrans %}"
+                               title="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains. Moving this box retires the router's inference for good.{% endtrans %}">?</button>
+                     </div>
                     <p class="hint">{% if s.single_model_mode %}{% trans %}Single-model mode: <strong>on</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Single-model mode: <strong>off</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
                     {% if s.single_model_evidence and not s.single_model_human_set_at %}
                       {# #255: the inference is the router's act, not the owner's, so a viewer who
@@ -487,6 +535,20 @@
                     </div>
                     <p class="hint">{% trans %}Also needs <strong>Settings → Conversation residency → Residency enforcement</strong> on; this box alone holds nothing.{% endtrans %}</p>
                   {% else %}
+                     {# #671: same shape as the single-model box above — the setting reads on a
+                        foreign card, greyed, and the prose under it says it is the owner's. #141:
+                        an admin may switch residency off but never on, so neither direction is
+                        offered. #}
+                     <div class="subcheck-row">
+                       <label class="checkbox">
+                         <input type="checkbox" name="residency_enabled" value="true"
+                                {% if s.residency_enabled %}checked{% endif %} disabled>
+                         {% trans %}Hold conversations here{% endtrans %}
+                       </label>
+                       <button type="button" class="tip"
+                               data-tip="{% trans trimmed %}Let a long conversation keep this machine's model pair while its reply is in flight, for a short grace while it thinks between calls, and up to the residency window in one unbroken run. A request from another conversation waits for that before it may take a slot — never while holding one, and never past the residency hold cap. Applies only while Residency enforcement is on in Settings, so this box alone changes nothing. Worth having on an engine that keeps a warm prefix and loses it under contention; on one that retains no prefix it only adds waiting.{% endtrans %}"
+                               title="{% trans trimmed %}A long conversation keeps this machine's model pair while it is answering and briefly after; other conversations wait for that, up to a ceiling. Needs Residency enforcement on in Settings too.{% endtrans %}">?</button>
+                     </div>
                     <p class="hint">{% if s.residency_enabled %}{% trans %}Conversation residency: <strong>on</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Conversation residency: <strong>off</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
                   {% endif %}
                   {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
@@ -503,6 +565,20 @@
                               title="{% trans trimmed %}Route this server even if its engine is another Buncha.AI; by default that nesting is refused.{% endtrans %}">?</button>
                     </div>
                   {% else %}
+                     {# #671: the nesting gate reads on a foreign card, greyed. #139/#141: opening
+                        it routes ids from another Buncha.AI through this row, which is the owner's
+                        decision, so an admin may close it but never open it — the box shows the
+                        verdict without offering the flip. #}
+                     <div class="subcheck-row">
+                       <label class="checkbox">
+                         <input type="checkbox" name="allow_nested_router" value="true"
+                                {% if s.allow_nested_router %}checked{% endif %} disabled>
+                         {% trans %}Allow nested router{% endtrans %}
+                       </label>
+                       <button type="button" class="tip"
+                               data-tip="{% trans trimmed %}Let this server route even when discovery detects its engine URL is another Buncha.AI. Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine.{% endtrans %}"
+                               title="{% trans trimmed %}Route this server even if its engine is another Buncha.AI; by default that nesting is refused.{% endtrans %}">?</button>
+                     </div>
                     <p class="hint">{% if s.allow_nested_router %}{% trans %}Nested-router gate: <strong>open</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Nested-router gate: <strong>closed</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
                   {% endif %}
                   {# #192/#239: the wire protocols are reported here, never set. The boxes used to be
@@ -524,7 +600,14 @@
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
                      this section as plain fields — the standalone Engine API key group is gone.
                      #243 A: the key is a credential, so on someone else's server it is reported
-                     as stored or not, never typed or cleared. #}
+                     as stored or not, never typed or cleared.
+                     #671: this is the one owner-only field that stays prose rather than becoming a
+                     greyed control, and deliberately so. The other four are settings — values an
+                     admin may read and states the card can show. This is a credential: a disabled
+                     password box renders empty whatever the stored key is, so it would teach
+                     nothing, and its *Clear stored key* box would be a control implying an act
+                     that is refused permanently rather than deferred. The line below says stored
+                     or none set, which is the whole of what an admin may know about it. #}
                   {% if mine %}
                   <div class="engine-key-fields span-all">
                     <label>{% trans %}Engine API key{% endtrans %}

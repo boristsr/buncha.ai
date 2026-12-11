@@ -31,6 +31,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import uuid
 
 from fastapi.testclient import TestClient
@@ -134,7 +135,10 @@ def _seed_server(
                 model_selection_json=json.dumps(list(selection)), single_model_mode=single_model,
                 allow_nested_router=nested, protocols_json=json.dumps(list(protocols)),
                 engine_api_key_enc="stored-ciphertext-placeholder" if engine_key else None,
-                tunnel_token_hash="old-hash" if connect_mode == ConnectMode.tunnel else None,
+                # Unique per call: `tunnel_token_hash` is a unique column, so a fixed literal let only
+                # one tunnel server exist across a whole run, and a second test seeding one died on an
+                # IntegrityError rather than on anything it was asserting (#671 hit this).
+                tunnel_token_hash=f"old-hash-{name}" if connect_mode == ConnectMode.tunnel else None,
             )
             session.add(server)
             await session.commit()
@@ -223,10 +227,12 @@ _FORM_KEYS = (
 def _form(server: Server, client: TestClient, *, reduced: bool = False, **overrides: object) -> dict:
     """The settings form as the card posts it: replace semantics on every field it renders.
 
-    ``reduced`` drops the fields an admin's card for someone else's server does not render — engine
+    ``reduced`` drops the fields an admin's card for someone else's server does not *submit* — engine
     URL, single-model/nesting boxes, the engine key and the `full_settings` marker — so the same POST
     shape a foreign card produces can be compared with a hand-crafted one that adds those fields
-    back. Wire protocols are not a form field at all (#239).
+    back. #671 renders four of those five on a foreign card as `disabled` controls, and a browser
+    does not submit a disabled control, so "does not render" and "does not submit" are still the same
+    set and this helper is unchanged by it. Wire protocols are not a form field at all (#239).
     """
     data: dict = {
         "csrf_token": _csrf(client),
@@ -320,7 +326,7 @@ def test_an_admin_cannot_re_point_or_re_credential_someone_elses_engine():
 
         assert _row(sid).engine_url == DEAD_ENGINE
         assert _row(sid).engine_api_key_enc == before.engine_api_key_enc
-        assert _row(sid).tunnel_token_hash == "old-hash"
+        assert _row(sid).tunnel_token_hash == before.tunnel_token_hash  # untouched
         assert _edit_rows(sid) == []  # a refused edit leaves no record for anyone to read
 
         # Stopping the server without taking it over stays an admin lever, and it is recorded.
@@ -336,15 +342,24 @@ def test_an_admin_cannot_re_point_or_re_credential_someone_elses_engine():
         ).status_code == 200
         assert o.post(f"/admin/api/v1/servers/{sid}/regenerate-token").status_code == 200
         assert _row(sid).engine_url == OTHER_ENGINE
-        assert _row(sid).tunnel_token_hash != "old-hash"
+        assert _row(sid).tunnel_token_hash != before.tunnel_token_hash
         assert len(_edit_rows(sid)) == 1  # the owner's own edit adds nothing to the trail
 
 
 def test_the_web_card_gives_an_admin_neither_the_connection_fields_nor_the_token_button():
-    """The reduced card omits engine URL, the engine key and Regenerate token, and says why; a
-    hand-crafted POST naming those fields — even with the owner's form marker — is refused before
-    anything is written. Wire protocols appear on every card as read-only text (#239), so no card
-    has a protocol control to name at all."""
+    """#671: the reduced card now *shows* the owner-only fields, disabled, and still refuses every
+    write through them — so the assertion moves from "absent" to "present and inert".
+
+    The engine URL and the four flags render with the stored value and `disabled`, because an admin
+    reading the fleet needs to see how those machines are wired; #243 stripped them out and left the
+    configuration unreadable. What #243 actually enforces is unchanged and still checked here: the
+    marker that makes those fields live (`full_settings`) is not rendered, a hand-crafted POST naming
+    them — even with the owner's marker — is refused before anything is written, and the credential
+    and the token mint stay withheld outright (a disabled password box would render empty whatever the
+    stored key is, and Regenerate token destroys the owner's live agent rather than deferring).
+
+    Wire protocols appear on every card as read-only text (#239), so no card has a protocol control
+    to name at all."""
     _ensure_tables()
     owner = f"own-web-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
@@ -354,13 +369,18 @@ def test_the_web_card_gives_an_admin_neither_the_connection_fields_nor_the_token
         server = _row(sid)
 
         card = _card(c.get("/servers").text, sid)
-        assert 'name="engine_url"' not in card
+        # #671: shown, and shown inert — the stored URL is readable, the field is not writable.
+        assert f'name="engine_url" value="{DEAD_ENGINE}" disabled' in card
+        # The marker that would make those fields live is still absent, so a disabled field's value
+        # cannot reach the handler.
         assert 'name="full_settings"' not in card
+        # The credential is reported as state, never as a control — and never as a disabled one
+        # either, because an empty password box would teach nothing about the stored key.
         assert 'name="upstream_api_key"' not in card
         assert 'name="protocols"' not in card
         assert "Regenerate token" not in card
         assert "belongs to another user" in card
-        # The credential is reported as state, never as a control.
+        assert "shown so you can read how this server is configured" in card
         assert "Engine API key: <strong>stored</strong>" in card
 
         # The reduced form may lower the cap, and it lands.
@@ -397,13 +417,62 @@ def test_the_web_card_gives_an_admin_neither_the_connection_fields_nor_the_token
         # Regenerate is not offered to the admin and refuses them anyway.
         c.post(f"/servers/{sid}/regenerate", data={"csrf_token": _csrf(c)}, follow_redirects=False)
         assert "may mint a fresh tunnel token" in c.get("/servers").text
-        assert _row(sid).tunnel_token_hash == "old-hash"
+        assert _row(sid).tunnel_token_hash == server.tunnel_token_hash  # untouched
 
     with TestClient(app) as o:
         _login_as(o, owner)
         card = _card(o.get("/servers").text, sid)
         assert 'name="engine_url"' in card and 'name="full_settings"' in card
         assert "Regenerate token" in card
+
+
+def test_a_foreign_card_shows_the_owner_only_settings_disabled_and_saves_no_wrong_value():
+    """#671: the fields #243 stripped out of a foreign card now render, disabled, carrying their
+    stored value — so an administrator reading the fleet can see how those machines are wired.
+
+    Two things are being pinned, and the second is the one that matters. First the presentation: each
+    owner-only control is present, `disabled`, and showing the state its owner set. Then the
+    consequence of showing them: a browser does not submit a disabled control, so a save made from
+    this card must leave every one of those values exactly where it was. A greying that let a foreign
+    card write `single_model_mode=false` or re-point the engine URL would be worse than the field
+    being absent, because it would look permitted while doing something #243 refuses."""
+    _ensure_tables()
+    owner = f"own-ro-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        # single_model and nested both start True, so a foreign card that wrongly submitted them
+        # unchecked would flip both — the failure this test exists to catch.
+        sid = _seed_server(uid, connect_mode=ConnectMode.tunnel, single_model=True, nested=True)
+        server = _row(sid)
+        assert server.single_model_mode and server.allow_nested_router
+
+        card = _card(c.get("/servers").text, sid)
+        # The markup is normalised first: the template breaks an attribute onto its own line, and a
+        # test that pinned the raw newline would be testing the template's indentation.
+        flat = re.sub(r"\s+", " ", card)
+        # The engine URL reads, with its stored value, and cannot be typed into.
+        assert f'name="engine_url" value="{DEAD_ENGINE}" disabled' in flat
+        # The three flags render as the boxes they are, checked as the owner left them, greyed.
+        assert 'name="single_model_mode" value="true" checked disabled' in flat
+        assert 'name="allow_nested_router" value="true" checked disabled' in flat
+        # And the page says why they are grey, rather than leaving a dashed border unexplained.
+        assert "shown so you can read how this server is configured" in card
+
+        # The marker that makes those fields live is not on the card, so none of them can be written.
+        assert 'name="full_settings"' not in card
+
+        # A save from this card's own fields — what an admin may actually change — lands, and leaves
+        # every disabled value untouched.
+        form = _form(server, c, reduced=True, max_concurrent="2")
+        form.pop("csrf_token")
+        c.post(f"/servers/{sid}", data={**form, "csrf_token": _csrf(c)}, follow_redirects=False)
+        after = _row(sid)
+        assert after.max_concurrent == 2                       # the one thing the card may change
+        assert after.engine_url == DEAD_ENGINE                 # disabled: unread by the handler
+        assert after.single_model_mode is True                 # a disabled box submits nothing
+        assert after.allow_nested_router is True
+        assert after.name == server.name
 
 
 # --------------------------------------------------------------------------- B2: names
