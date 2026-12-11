@@ -2762,6 +2762,20 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (`warm_wait_shadow_enabled`, on by default) off, no candidate that held the model and was merely busy, or
   a build before #475.
 
+**Precision: what an endpoint returns, and what a page prints (#682).** The two are different numbers
+on purpose. An endpoint returns what was measured — the analytics means are `round(x, 1)` and the
+ratios `round(x, 3)`, and everything else is a stored value untouched. A **page** prints those figures
+through the `nsep` filter, which caps a float at **four decimals** with thousands separators and
+trailing zeros trimmed. Four is deeper than anything the router measures and shallower than the noise
+a binary float carries, which is the point: `1434779.6` is not exactly representable, and the filter
+this used to run printed ten decimals, so a prefill-rate card read `1,434,779.6000000001` beside five
+neighbours reading one decimal each. The ceiling came down rather than the measurement changing, and
+two cases sit beside it — a value smaller than four decimals can express (a stored price is bounded
+only by `ge=0.0`) prints enough decimals to show it is **not zero**, because a zero in a price column
+reads as free; and `-0.0` prints `0`. Nothing here reaches the API: the rounding is a rendering rule
+in one filter, and the edit fields keep the stored value verbatim (#203, #661), so no figure a page
+shows can change what a save writes.
+
 ### Routing digest (`GET /digest`, web page) — one window read as text (#408)
 
 The Analytics and Requests pages answer one question per table, and every one of them needs a browser.

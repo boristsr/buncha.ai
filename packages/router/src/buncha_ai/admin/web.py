@@ -414,22 +414,54 @@ templates.env.globals["disable_label"] = disable_label
 templates.env.globals["disable_note"] = disable_note
 
 
+# #682: the one rounding rule for a displayed number. Four decimals is deeper than anything this
+# router *measures* — the analytics means are `round(x, 1)` and the ratios `round(x, 3)` — and
+# shallower than the noise a binary float carries, which is what makes it the right cap: a value
+# that was rounded to one decimal prints as one decimal, and `0.1 + 0.2` prints as `0.3` rather
+# than as the seventeen digits it is actually stored as. It is a *display* ceiling only. The edit
+# fields keep the stored value verbatim through `nfield` (#203), and `money` keeps its own rule
+# for prices, so no rounding here can change what a save writes.
+_NSEP_DECIMALS = 4
+
+
 def _nsep(v) -> str:
-    """Thousands-separated number (#112).
+    """Thousands-separated, rounded number (#112, #682).
 
     Token totals and latency sums on the analytics/dashboard/requests tables run past four
     digits and become unreadable in dense aligned columns. Ints get separators on every group;
-    floats keep up to ten fixed decimals (long enough to preserve the analytics-rounded values,
-    short enough to hide binary representation noise) with trailing zeros trimmed; ``None``
+    floats are capped at `_NSEP_DECIMALS` decimals with trailing zeros trimmed, and ``None``
     renders an em dash, so templates can write ``{{ x | nsep }}`` instead of repeating the
     ``if x is not none else '—'`` dance. Percentages keep their own formatting.
+
+    #682 tightened the float branch. It used to print **ten** fixed decimals, on the theory that
+    ten is long enough to preserve an analytics-rounded value and short enough to hide binary
+    noise. Both halves were wrong. Ten decimals preserve nothing — the values are rounded to one
+    or three places upstream — and they do not hide noise, they *reveal* it: a prefill rate of
+    1,434,779.6 tokens/sec is stored as a binary fraction that `.10f` renders as
+    ``1,434,779.6000000001``, on a card whose five neighbours all read one decimal. The maintainer
+    spotted it in a screenshot, which is the kind of thing a reader notices and then stops
+    trusting the rest of the page for.
+
+    So the ceiling came down to four decimals, which is deeper than any measurement here and
+    shallower than any artifact. Two cases the ceiling alone would get wrong are handled beside
+    it: a value smaller than the ceiling can express (a sub-micro stored price is legal, `ge=0.0`
+    is the only bound) prints enough decimals to show it is **not zero**, rather than collapsing
+    to `0` and reading as free; and `-0.0` prints `0`, because a negative zero in a column of
+    counts is a reader's problem to decode for no reason.
     """
     if v is None:
         return "—"
     if isinstance(v, int):  # bool is an int subclass and formats fine as 0/1
         return f"{v:,}"
-    s = f"{float(v):,.10f}"
-    return s.rstrip("0").rstrip(".")
+    value = float(v)
+    if value == 0.0:  # also catches -0.0, which would otherwise render as "-0"
+        return "0"
+    if abs(value) < 10.0 ** -_NSEP_DECIMALS:
+        # Below the ceiling's resolution. Showing the full precision beats showing `0` for a
+        # value that is demonstrably not zero — a price of $0.000012/Mtok is not a free model.
+        return f"{value:,.10f}".rstrip("0").rstrip(".") or "0"
+    s = f"{value:,.{_NSEP_DECIMALS}f}"
+    return s.rstrip("0").rstrip(".") if "." in s else s
 
 
 templates.env.filters["nsep"] = _nsep

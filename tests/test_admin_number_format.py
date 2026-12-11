@@ -99,6 +99,63 @@ def test_nsep_filter_semantics():
     assert _nsep(1e12) == "1,000,000,000,000"
 
 
+def test_nsep_never_prints_more_than_its_rounding_rule():
+    """#682: no displayed number carries more precision than the rule allows.
+
+    The maintainer's report was a screenshot: a prefill-rate card reading ``1,434,779.6000000001``
+    beside five neighbours reading one decimal each. The value was already rounded to one decimal
+    upstream — `monitor/analytics._mean` has done `round(x, 1)` since the day it was written — and
+    `nsep`'s ten-decimal format then *padded the binary artifact back out*, because 1,434,779.6 is
+    not exactly representable and `.10f` prints what is actually stored rather than what was meant.
+
+    So the rule is a ceiling, and this test is the ceiling: **no float may render more than
+    `NSEP_DECIMALS` decimals**, at any magnitude, and a value that was rounded upstream must print
+    at the precision it was rounded to. Written as a sweep over magnitudes rather than as one
+    assertion on the reported number, because the defect was magnitude-dependent — 0.30000000000000004
+    prints as `0.3` under the old code too, and only a large value exposed the padding.
+    """
+    from buncha_ai.admin.web import _NSEP_DECIMALS
+
+    # The reported value, and the shape of every figure the analytics rounds to one decimal.
+    assert _nsep(1434779.6) == "1,434,779.6"
+    assert _nsep(23973.1) == "23,973.1"
+    assert _nsep(16957.5) == "16,957.5"
+    # The ratios the analytics rounds to three decimals keep all three.
+    assert _nsep(0.9047619047) == "0.9048"  # four decimals: deeper than any ratio, by design
+    # Binary noise is gone at every magnitude, not only the one that was reported.
+    assert _nsep(0.1 + 0.2) == "0.3"
+
+    for exponent in range(-1, 13):
+        magnitude = 10.0 ** exponent
+        for frac in (0.1, 0.3, 0.6, 0.6000000000000001, 1.0 / 3.0):
+            value = magnitude * frac
+            rendered = _nsep(value)
+            if "." not in rendered:
+                continue  # a whole number carries no decimals to violate
+            decimals = len(rendered.partition(".")[2].replace(",", ""))
+            assert decimals <= _NSEP_DECIMALS, (
+                f"{value!r} rendered as {rendered!r} — {decimals} decimals, past the "
+                f"{_NSEP_DECIMALS}-decimal rule"
+            )
+
+
+def test_nsep_does_not_call_a_sub_ceiling_value_zero():
+    """A value too small for the ceiling prints at its own precision instead of collapsing (#682).
+
+    The ceiling is four decimals, and a stored price is only bounded by `ge=0.0`
+    (`schemas/admin.py`), so $0.000012/Mtok is legal. Rounding that to the ceiling gives `0.0000`,
+    which renders as `0` — and a zero in a price column reads as *free*, which is the exact
+    misreading #217's `money` filter was written to prevent. So below the ceiling the filter spends
+    its decimals on showing the value is not zero.
+    """
+    assert _nsep(0.000012) == "0.000012"
+    assert _nsep(1e-7) == "0.0000001"
+    assert _nsep(-0.00004) == "-0.00004"
+    # And a genuine zero is still a zero, in either sign: "-0" in a column of counts is noise.
+    assert _nsep(0.0) == "0"
+    assert _nsep(-0.0) == "0"
+
+
 def test_request_log_rows_and_analytics_key_row_show_separators():
     seed = _seed_big_number()
     with TestClient(app) as c:
