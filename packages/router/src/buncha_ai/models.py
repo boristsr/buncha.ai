@@ -901,9 +901,18 @@ class RequestLog(SQLModel, table=True):
     # `residency_holder_same_account`: was the pair held by this caller's own account — an account
     # interrupting itself, which is the ordinary case the mechanism was built for.
     # `residency_holder_owns_asked`: was it held by the owner of the machine the question was asked of
-    # (the box named by `residency_asked_server_id`)? Its False is #570's capped population: one
-    # account's claim against somebody else's box.
-    # Both are NULL where the relation could not be known — nothing resident, a resident first recorded
+    # (the box named by `residency_asked_server_id`)? Its False is **half** of #570's capped population:
+    # one account's claim against somebody else's box — and only half, because the same False is also
+    # what a stranger waiting behind another stranger on that box reads (#765).
+    # `residency_caller_owns_asked` (#765): was the **caller** the owner of that same box? This is the
+    # relation the ruled 20 s cap (#632) tests first and the one no column carried, so the capped
+    # population could not be counted: `caller_is_owner` (#471) relates the row to the machine that
+    # *served*, and since #531 a request can pay a hold against one box and be served from another. The
+    # population is therefore three relations, and this is the third: caller owns the asked box, holder
+    # is not the caller's account, holder is not that box's owner. It is computed from the caller and the
+    # box rather than from the holder, so a row residency declined for want of a resident can still name
+    # whose machine it was.
+    # All three are NULL where the relation could not be known — nothing resident, a resident first recorded
     # by a router that did not note accounts, or a keyless request whose account does not exist (#66).
     # Unknown is kept apart from False throughout: collapsing them is how a share computed from these
     # columns would stop being a measurement. Written where the answer was given, so they are NULL on
@@ -911,6 +920,7 @@ class RequestLog(SQLModel, table=True):
     # row's wait — the same rule `residency_wait_bound` and `residency_pair_waiters` follow.
     residency_holder_same_account: bool | None = None
     residency_holder_owns_asked: bool | None = None
+    residency_caller_owns_asked: bool | None = None
     # Pin displacement shadow (#352), recorded at the dispatch boundary and never acted on: whether
     # holding this request on its pinned server is worth its cache, in the vocabulary
     # `routing/displacement` defines (`displaced` / `cooldown` / `load` / `no_alt` / `chain`).

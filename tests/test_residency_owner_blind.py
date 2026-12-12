@@ -197,6 +197,15 @@ async def test_the_machines_own_account_is_held_by_another_accounts_warm_claim()
             f"({row.residency_holder_owns_asked!r}), but `stranger` holds the pair and `boss` owns "
             "`resid`: this is the exact case the cap was ruled for, and a wrong reading here sizes it "
             "wrong")
+        # #765: the third relation, and the one that made this population countable. The two holder
+        # relations above are both False here — but they are also both False for a stranger waiting
+        # behind *another stranger* on a third account's box, which #570 leaves alone. Only this column
+        # separates the capped row from its look-alike, which is why #765 found eight hours of live holds
+        # with no readable candidate rather than no candidate at all.
+        assert row.residency_caller_owns_asked is True, (
+            f"the row reports the caller's relation to the box it queued at as "
+            f"{row.residency_caller_owns_asked!r}, but `boss` owns `resid`: without this the capped "
+            "population is a guess and the cap's effect is unmeasurable")
 
 
 async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -> None:
@@ -244,6 +253,12 @@ async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -
             f"the machine's own conversation holding its own box reports the ownership relation as "
             f"{owner_row.residency_holder_owns_asked!r}, not True: this is the case #570's cap must "
             "leave alone, and a row that cannot name it cannot show the cap leaving it alone")
+        # #765: the owner's own account, on its own box. The cap needs the holder to be a *different*
+        # account, so this row has one True relation and two that exclude it — the witness that the
+        # caller's ownership alone is not the population either, which is the mistake #765 corrects.
+        assert owner_row.residency_caller_owns_asked is True, (
+            f"{owner_row.residency_caller_owns_asked!r}: the box's own account asking about its own box "
+            "must read True here, or the three-relation read of the cap's population is missing an axis")
 
         assert (await guest).status_code == 200
         guest_row = await _row_for(fleet, fleet.users[STRANGER])
@@ -264,6 +279,13 @@ async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -
             f"a hold paid behind the box's own owner's conversation reports "
             f"{guest_row.residency_holder_owns_asked!r}, not True — this is the case the ruled cap "
             "must NOT apply to, and a row that reads it wrong would cap the owner's own traffic")
+        # #765: the other exclusion, stated independently of the holder relation. Here both say "not
+        # capped"; the population the cap *does* reach reads False/False/True across these three, and
+        # its look-alike — a stranger behind a stranger on somebody else's box — reads False/False/False.
+        # Before this column those two rows were indistinguishable from the ledger.
+        assert guest_row.residency_caller_owns_asked is False, (
+            f"a stranger's row reports its caller as owning the asked box "
+            f"({guest_row.residency_caller_owns_asked!r})")
         await asyncio.gather(turn)
 
 
@@ -314,3 +336,6 @@ async def test_the_ruled_cap_ends_the_owner_s_wait_and_the_row_names_it() -> Non
             "#446 could not be answered from the wait figure")
         assert row.residency_holder_same_account is False
         assert row.residency_holder_owns_asked is False
+        # #765: all three relations on the one row the cap actually ended — the record that lets a
+        # window count how often the cap was in play, not only how often it fired.
+        assert row.residency_caller_owns_asked is True

@@ -1275,9 +1275,12 @@ def test_the_box_owner_behind_a_borrower_is_bounded_by_the_ruled_total():
         assert h.wait_ms == 2_000, (
             f"the owner's wait is {h.wait_ms} ms, not the ruled 2,000 — the bound is not being applied")
         assert h.bound_by == HOLD_BOUND_BORROWER
-        # The two relations that identify the population ride the answer that was bounded by them, so a
+        # The three relations that identify the population ride the answer that was bounded by them, so a
         # reader of the row can see the cap fired on the right people and not merely on the right clock.
         assert h.holder_same_account is False and h.holder_owns_asked is False
+        assert h.caller_owns_asked is True, (
+            "the caller's own relation to the asked box is not on the answer, which is the relation "
+            "#632's predicate tests first and the ledger could not read (#765)")
         assert h.borrower_left_ms == 2_000
 
 
@@ -1307,6 +1310,8 @@ def test_the_borrower_cap_is_the_caller_s_total_and_not_one_slice():
         assert spent.declined_by == HOLD_DECLINED_BORROWER
         assert spent.borrower_left_ms is None, "a wait-free answer does not carry a bound"
         assert spent.holder_same_account is False and spent.holder_owns_asked is False
+        assert spent.caller_owns_asked is True, (
+            "the ending that says the cap fired must also say it fired on the population")
 
 
 def test_every_other_pair_of_accounts_keeps_today_s_bounds():
@@ -1342,6 +1347,12 @@ def test_every_other_pair_of_accounts_keeps_today_s_bounds():
             assert h is not None and h.declined_by is None, (
                 f"{why}: the population predicate let the cap fire here")
             assert h.borrower_left_ms is None, f"{why}: a bound was derived for a population out of scope"
+            # #765: the column that makes the population countable has to be right on the rows that are
+            # *not* the population too — each case below differs from the capped one on exactly this
+            # relation or on the holder side, and a wrong value here is what let #570's cap be described
+            # as though `holder_owns_asked is False` were enough to select it.
+            assert h.caller_owns_asked is (caller == owner), (
+                f"{why}: the caller's relation to the asked box reads {h.caller_owns_asked!r}")
             assert h.bound_by == HOLD_BOUND_WINDOW, (
                 f"{why}: the wait was bounded by {h.bound_by!r} instead of the window it always was")
 
@@ -1357,6 +1368,8 @@ def test_every_other_pair_of_accounts_keeps_today_s_bounds():
         assert h.holder_owns_asked is True, (
             "the holder-side ownership relation stopped being recorded, which is the column #570's cap "
             "is sized from")
+        assert h.caller_owns_asked is False, (
+            "a stranger waiting behind the box's own owner must not read as the capped population")
 
     # And the three unknowns. #66 rules that an unknown is never a no: a resident first recorded by a
     # router that did not note accounts, a caller with no account of its own under #208, and an ask that
@@ -1374,16 +1387,42 @@ def test_every_other_pair_of_accounts_keeps_today_s_bounds():
             assert h is not None and h.borrower_left_ms is None, (
                 f"{why}: a bound was derived from an unknown, which #66 forbids")
             assert h.bound_by == HOLD_BOUND_WINDOW
+            # The third relation is None exactly where its own inputs are missing, which on these two
+            # cases is the same reason the holder relations are None: no caller account, or a machine
+            # whose owner cannot be named. A reader must not be able to take one relation for a fact
+            # when the other is the reason the cap could not speak at all.
+            assert h.caller_owns_asked is None, (
+                f"{why}: the caller relation invents an owner that was never given")
 
+
+
+def test_the_caller_relation_survives_an_unattributable_holder():
+    """#765: the one place the three relations deliberately disagree, and why that is not a defect.
+
+    A resident first recorded by a router that did not note accounts leaves both holder relations unknown,
+    and #66 keeps them unknown: `is False` is what stops "nobody could say" reading as "a stranger", which
+    is the difference between a share and a fabrication. The caller's relation does **not** go blank with
+    them, because it is a fact about the caller and the box rather than about the holder — the router knows
+    whose request this is and which machine it queued at, whatever it failed to record about the pair.
+
+    So a window can still ask "how many held arrivals were the box's own owner?" on rows #569 left
+    unclassifiable, and cannot ask the three-relation question. That asymmetry is the design: the narrower
+    population excludes these rows rather than inventing its way into them, and the wider one keeps a
+    measurement it is entitled to. The cap itself stays out — `borrower_left_ms` is None, so an unknown
+    holder cannot end anybody's wait.
+    """
     with _planner(**_borrower(conv_residency_window_s=60)):
-        # A resident nobody could attribute: #569 leaves both relations NULL, and `is False` is what
-        # keeps that NULL from reading as "a stranger".
         residency_planner.note_dispatch(1, "m", _conv("holder", 40_000), now=1_000.0)
         h = residency_planner.hold_before_dispatch(
             1, "m", _conv("caller", 40_000), context_length=_CTX_WINDOW, now=1_001.0,
             caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER)
-        assert h is not None and h.holder_same_account is None and h.holder_owns_asked is None
-        assert h.borrower_left_ms is None and h.bound_by == HOLD_BOUND_WINDOW
+        assert h is not None and h.holder_same_account is None and h.holder_owns_asked is None, (
+            "an unattributable holder must stay unknown, #66")
+        assert h.borrower_left_ms is None and h.bound_by == HOLD_BOUND_WINDOW, (
+            "an unknown holder must not end a wait it cannot be classified against")
+        assert h.caller_owns_asked is True, (
+            "the caller's relation was blanked along with the holder's, which throws away a fact the "
+            "evaluation did have — and it is the column a pre-#569 window still needs to be countable")
 
 
 def test_the_borrower_cap_switched_off_restores_every_answer():

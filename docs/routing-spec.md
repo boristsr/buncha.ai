@@ -473,8 +473,9 @@ than the machine, and it is a cap, not the exemption #570 refused: residency sta
 owner out of it, counted over that caller's cumulative holds — `held_ms` carries what an earlier ask already
 made it wait, because a bound applied to each slice would change nothing. It fires only where the caller owns
 the machine asked about and the holder is a different known account (`_borrower_left_ms`, reading #569's two
-relations as `is False` so an unknown is never a no); every other pair of accounts keeps the three bounds
-above unchanged. `borrower-cap-spent` on a row names the ending, and 0 turns the bound off.
+holder relations and #765's caller relation as `is False`/`is True` so an unknown is never a no); every other
+pair of accounts keeps the three bounds above unchanged. `borrower-cap-spent` on a row names the ending, and
+0 turns the bound off.
 `routing/residency.py`; #446's ruling is comment 15333, #570's is comment 16107, and #664 carries the
 maintainer's reversal verbatim.
 **Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
@@ -505,8 +506,11 @@ non-populations, none of them capped — and
 wait-bearing answer rather than one of them; the acting path's own deadline is
 `tests/test_residency_enforcement.py::test_a_hold_cut_by_the_borrower_deadline_says_so`. End to end,
 `tests/test_residency_owner_blind.py::test_the_ruled_cap_ends_the_owner_s_wait_and_the_row_names_it` shows the
-cut wait and both columns on one ledger row, beside the two witnesses above that pin the relations the cap
-selects on. Request level, `tests/test_residency_window_not_the_queue_row.py` is #664's witness on the ledger:
+cut wait and the three relations on one ledger row, beside the two witnesses above that pin the relations the
+cap selects on. Which relations those are is #765's correction: #569 shipped two, and the cap's predicate
+reads three — `tests/test_residency_enforcement.py::test_the_caller_relation_survives_an_unattributable_holder`
+holds the third one, including the case where the holder is unattributable and only the caller's side is still
+knowable. Request level, `tests/test_residency_window_not_the_queue_row.py` is #664's witness on the ledger:
 one box, one resident, two arrivals, and the same rig run twice against `conv_residency_window_s` 15 and 5 —
 inside the window both arrivals are held and pay, past it the arrival is waved through with `window-elapsed`
 and the queue it stood in changes nothing. The ledger half is

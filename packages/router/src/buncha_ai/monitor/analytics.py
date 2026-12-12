@@ -3281,8 +3281,15 @@ def _request_row(
         # 20 s cap applies to. Neither names a machine or an account, so a grantee reading their own row
         # on a shared box learns nothing about who else is on it. NULL means the holder was not known —
         # a resident older than this build, or a keyless caller — which stays distinct from False (#66).
+        # #765 adds the caller's own relation to the asked machine, because the two above cannot identify
+        # the capped population on their own: `residency_holder_owns_asked` is False for a stranger
+        # waiting behind another stranger too, and #570's ruling leaves that pair alone. With this column
+        # the population is the three relations read together, and a window can say how often the cap was
+        # in play as well as how often it fired. Same shape, same ruling: a relation, no identity,
+        # unmasked for the same reason, NULL where either side has no account.
         "residency_holder_same_account": log.residency_holder_same_account,
         "residency_holder_owns_asked": log.residency_holder_owns_asked,
+        "residency_caller_owns_asked": log.residency_caller_owns_asked,
         "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
         # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
         # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

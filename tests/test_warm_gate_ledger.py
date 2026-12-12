@@ -33,7 +33,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi.testclient import TestClient
-from sqlalchemy import Column, Integer, MetaData, String, Table, inspect
+from sqlalchemy import Boolean, Column, Integer, MetaData, String, Table, inspect
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateTable
 from sqlmodel import select
@@ -236,10 +236,18 @@ HOLDER_RELATION_REVISION_FILE = "d3a8c6f2b9e4_residency_holder_relation_columns.
 # return a short list whose head it had already decided was visible.
 LEADERBOARD_OPT_OUT_REVISION = "b7d4e2a9c158"
 LEADERBOARD_OPT_OUT_REVISION_FILE = "b7d4e2a9c158_user_leaderboard_opt_out.py"
+# #765's `requestlog.residency_caller_owns_asked`: the **caller's** relation to the machine a residency
+# question was asked about. #569's two holder relations cannot identify #632's capped population on
+# their own — `holder_owns_asked is False` is equally a stranger waiting behind another stranger, which
+# #570's ruling leaves alone — and `caller_is_owner` relates the row to the *serving* box, which since
+# #531 need not be the box the seconds were paid against. The population is three relations, and this is
+# the third one.
+CALLER_OWNED_ASKED_REVISION = "c4e7a1b9d5f2"
+CALLER_OWNED_ASKED_REVISION_FILE = "c4e7a1b9d5f2_residency_caller_ownership_relation.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last.
-HEAD_REVISION = LEADERBOARD_OPT_OUT_REVISION
+HEAD_REVISION = CALLER_OWNED_ASKED_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -412,6 +420,10 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#532's residency attribution columns did not extend #523's revision"
     assert revisions[QUEUE_FULL_HOP_REVISION] == RESIDENCY_ASKED_REVISION, \
         "#609's hop column did not extend #532's revision"
+    # Named even though nothing between #609 and here is checked: this is the assertion that catches a
+    # new revision written off a head that was already superseded, which is the fork this test exists for.
+    assert revisions[CALLER_OWNED_ASKED_REVISION] == LEADERBOARD_OPT_OUT_REVISION, \
+        "#765's caller-ownership column did not extend #645's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
@@ -707,6 +719,124 @@ def test_a_database_written_before_the_holder_relation_columns_upgrades_to_rows_
             f"the holder relations did not round trip: {rows}")
     engine.dispose()
 
+
+def test_the_caller_ownership_column_round_trips_on_a_database_that_predates_it(tmp_path):
+    """#765's column on a `requestlog` that already has #569's two holder relations.
+
+    Three readings matter and all three are about NULL, not about True/False. A row written before this
+    revision must come back as "not recorded" — the population is then unclassifiable for that row, which
+    is a different statement from "the caller was not the owner", and collapsing the two is what would
+    make a historical window report every hold as a stranger's (#66). The column must be able to say each
+    of the three states on a new row, including the pair that used to be indistinguishable: the same two
+    holder relations, one row where the caller owns the box (the capped population) and one where it does
+    not (a stranger behind a stranger, which #570 leaves alone).
+
+    No foreign key is checked because none is wanted: the relation is to a machine id that is itself a
+    bare `residency_asked_server_id`, and #206 keeps both out of the way of a server removal.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "caller_ownership_migration", os.path.join(VERSIONS_DIR, CALLER_OWNED_ASKED_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'caller-ownership-ledger.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("server_id", Integer, nullable=True),
+        Column("residency_wait_ms", Integer, nullable=True),
+        Column("residency_asked_server_id", Integer, nullable=True),
+        Column("residency_holder_same_account", Boolean, nullable=True),
+        Column("residency_holder_owns_asked", Boolean, nullable=True),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(
+            id=1, model_requested="old/row", status=200, server_id=4, residency_wait_ms=4_100,
+            residency_asked_server_id=4, residency_holder_same_account=False,
+            residency_holder_owns_asked=False))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("requestlog")}
+        assert "residency_caller_owns_asked" in columns, "the column is missing after the migration"
+        assert columns["residency_caller_owns_asked"]["nullable"] is True
+        declared = models.RequestLog.__table__.columns["residency_caller_owns_asked"]
+        assert declared.default is None and declared.server_default is None, (
+            "the model defaults, which invents a caller relation on every row residency never answered")
+        linked = {fk["constrained_columns"][0] for fk in inspect(engine).get_foreign_keys("requestlog")}
+        assert "residency_caller_owns_asked" not in linked, \
+            "a relation column gained a foreign key to maintain"
+        # A pre-revision row: NULL, which is "this build did not record whose box it was", never False.
+        assert conn.execute(sa.text(
+            "SELECT residency_caller_owns_asked FROM requestlog WHERE id = 1"
+        )).one() == (None,), "an older row reads as a caller relation it never recorded"
+        # The two rows that used to be identical: same wait, same box, same two holder relations, and
+        # only the caller's own relation tells the capped population from the one #570 leaves alone.
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, server_id, residency_wait_ms,"
+            " residency_asked_server_id, residency_holder_same_account,"
+            " residency_holder_owns_asked, residency_caller_owns_asked)"
+            " VALUES (2, 'capped/population', 200, 4, 20_000, 4, 0, 0, 1),"
+            " (3, 'look/alike', 200, 4, 20_000, 4, 0, 0, 0)"
+        ))
+        conn.commit()
+        rows = conn.execute(sa.text(
+            "SELECT residency_holder_same_account, residency_holder_owns_asked,"
+            " residency_caller_owns_asked FROM requestlog WHERE id IN (2, 3) ORDER BY id"
+        )).all()
+        assert [tuple(int(v) for v in r) for r in rows] == [(0, 0, 1), (0, 0, 0)], (
+            f"the three relations did not round trip: {rows}")
+    engine.dispose()
+
+
+def test_the_migration_downgrade_leaves_the_other_two_relations_alone(tmp_path):
+    """Rolling #765 back removes one column and keeps #569's pair, with their values.
+
+    A downgrade is run on a live database, and the thing an operator notices afterwards is whether the
+    residency read still works at all. Dropping the cap's third relation has to leave the two holder
+    relations exactly as they were, rather than rebuilding the table and quietly nulling them.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "caller_ownership_migration_down", os.path.join(VERSIONS_DIR, CALLER_OWNED_ASKED_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'caller-ownership-down.db'}"))
+    with engine.begin() as conn:
+        conn.execute(sa.text(
+            "CREATE TABLE requestlog (id INTEGER PRIMARY KEY, model_requested TEXT NOT NULL,"
+            " status INTEGER NOT NULL, residency_holder_same_account BOOLEAN,"
+            " residency_holder_owns_asked BOOLEAN, residency_caller_owns_asked BOOLEAN)"
+        ))
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, residency_holder_same_account,"
+            " residency_holder_owns_asked, residency_caller_owns_asked)"
+            " VALUES (1, 'kept', 200, 0, 1, 1)"
+        ))
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"] for c in inspect(conn).get_columns("requestlog")}
+        assert "residency_caller_owns_asked" not in columns
+        assert {"residency_holder_same_account", "residency_holder_owns_asked"} <= columns
+        assert conn.execute(sa.text(
+            "SELECT residency_holder_same_account, residency_holder_owns_asked FROM requestlog"
+            " WHERE id = 1"
+        )).one() == (0, 1), "the downgrade disturbed #569's relations"
+    engine.dispose()
 
 def test_the_opt_out_column_round_trips_on_a_database_that_predates_it(tmp_path):
     """#645's column on a `user` table that has never heard of it.
