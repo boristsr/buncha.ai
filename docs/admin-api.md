@@ -1494,6 +1494,7 @@ answers `restore_skipped` — see §6a)
 `GET /admin/api/v1/analytics/history` (admin-only, #716),
 `GET /admin/api/v1/analytics/speed`, `GET /admin/api/v1/analytics/thrash`,
 `GET /admin/api/v1/analytics/flips`, `GET /admin/api/v1/analytics/evictions`,
+`GET /admin/api/v1/analytics/cooldowns`,
 `GET /admin/api/v1/analytics/routing`, `GET /admin/api/v1/analytics/routing/servers`,
 `GET /admin/api/v1/analytics/routing/models`
 
@@ -2276,6 +2277,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `GET /admin/api/v1/analytics/live`, `GET /admin/api/v1/analytics/routing`,
   `GET /admin/api/v1/analytics/routing/servers`, `GET /admin/api/v1/analytics/routing/models`,
   `GET /admin/api/v1/analytics/flips`, `GET /admin/api/v1/analytics/evictions`,
+  `GET /admin/api/v1/analytics/cooldowns`,
   `GET /admin/api/v1/analytics/requests`, `GET /admin/api/v1/analytics/history`.
   Non-admins see only their own scope; admins see everything, and `/history` is **admin-only**
   because the table it reads carries no account to scope by (#716). `summary` reports `refusals` separately from `errors` (#133), and
@@ -2764,6 +2766,30 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   no card was a shadow nobody read: #368's route was answered correctly and read only by `curl`, while
   the figure #344's acting commit re-chooses its threshold from sat one query away from the operator
   who has to choose it.
+- `GET /analytics/cooldowns?window=24h` — what the router's six cooldown windows are worth in the period
+  (#718), so their values are chosen from evidence rather than from defaults. `pin_flip` re-prints the
+  displacement shadow's arithmetic (`displaced`, `held_back`, `suppressed_rate` — that rate is
+  `pin_flip_cooldown_s`'s own utilisation). `swap` counts the `model_swap_cooldown` refusals and, for
+  each, the **ask-back**: the gap from the refusal until *that machine served that model again*
+  (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`), with the window's own values beside it
+  (`ping_pong_value_s`, `rate_window_s`, `max_swaps`) and `live_holds_now` for what is being held at
+  this instant. A gap that ends just past the window says the window was the whole wait; a gap far past
+  it says something else was the binding limit and the window only added a floor. A refusal whose
+  machine never served that model again is reported as unmeasured rather than as an infinite gap, and
+  a 200 on another machine is not this hold's answer. `warm` counts `model_load_failed` and
+  `model_warming` refusals and the outcome of the first later attempt on the same machine and model
+  (`retry_served` / `retry_failed` / `retry_success_rate`): `warm_cooldown_s` earns its keep when those
+  follow-ups are served and costs the fleet when they fail again. `gaps` names the two windows this
+  report **cannot** measure — `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of its
+  own, and `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a
+  restart — each with its value and the reason, so a quiet report cannot be read as evidence that those
+  two are right (#66). `knobs` lists all six with the effective value and what each one's evidence is;
+  `verdict` is one sentence naming which case this window is, including "nothing was held back", which
+  means *not measured*. `machines` gives the swap figures per machine, masked exactly like
+  `/evictions`: the viewer's own machines named even on another account's rows, a machine they do not
+  own as `another server` with its figures kept (#206), and out-of-queue refusals (#133) as a
+  `no machine named` row so buckets and totals reconcile. Nothing acts on any of it: this is the
+  measurement half, and the values remain the operator's to set.
 - Shared backlog (#315) is recorded the same way and **dispatches nothing**. Today every queue is
   per-server, so a waiter can only ever be served by the machine it happened to ask first. At each
   freed slot the router therefore also works out what **one fleet-wide queue** would have handed that

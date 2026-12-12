@@ -29,7 +29,7 @@ from ..config import get_settings
 from ..db import session_scope
 from ..i18n import current_locale, locale_source
 from ..models import User, utcnow
-from ..monitor import analytics, thrash
+from ..monitor import analytics, cooldowns, thrash
 
 router = APIRouter(prefix="/admin/api/v1/analytics", tags=["admin-analytics"])
 
@@ -603,6 +603,48 @@ async def get_evictions(
     since, until = _range(window, frm, to)
     return await analytics.evict_report(db, since=since, until=until,
                                         user_id=_scope(user), limit=limit)
+
+
+@router.get("/cooldowns")
+async def get_cooldowns(
+    window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """What each cooldown window is worth in this period (#718), so a value can be chosen from evidence.
+
+    Six settings hold something back for a while — `pin_flip_cooldown_s` (#352),
+    `model_swap_cooldown_s` and its rate axis `model_swap_cooldown_window_s` with
+    `model_swap_cooldown_max_swaps` (#333), `warm_cooldown_s` (#312), `warm_busy_cooldown_s` (#181),
+    `notify_spike_cooldown_s` (#110) — and until now the honest answer to "what should this be" was
+    the default. This reports what each one actually did over the period.
+
+    `pin_flip` is the displacement shadow's own arithmetic: `displaced` plus `held_back` rows, and
+    `suppressed_rate` between them — that rate is the window's utilisation, near 0 meaning it never
+    limited anything and near 1 meaning this fleet's clients are displaced repeatedly.
+    `swap` counts the `model_swap_cooldown` refusals and, for each, the gap until **that machine served
+    that model again** (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`): a gap ending just past
+    the window means the window was the whole wait, while a gap far past it means something else was
+    the limit and the window only added a floor. `live_holds_now` is how many models the guard is
+    holding this instant. `warm` counts `model_load_failed` and `model_warming` refusals and the
+    outcome of the first later attempt on the same machine and model (`retry_success_rate`): the
+    window is earning its keep when those follow-ups are served and costing it when they fail again.
+
+    `gaps` names the two windows this report **cannot** measure — `warm_busy_cooldown_s`, whose
+    mid-swap skip leaves no ledger row of its own, and `notify_spike_cooldown_s`, whose suppression
+    state is in-process only and is erased by a restart. They are listed rather than scored zero so a
+    quiet report cannot be read as evidence that those values are right (#66). `knobs` lists all six
+    with their effective values and what each one's evidence is; `verdict` is one sentence naming
+    which case this window is, including "nothing was held back", which is *not measured*.
+
+    `machines` gives the swap figures per machine, masked like `/evictions`: a machine the viewer owns
+    is named, a machine they do not becomes "another server" with its figures kept (#206). Refusals
+    with no machine (#133) stay in the totals and are reported as `no machine named`.
+    """
+    since, until = _range(window, frm, to)
+    return await cooldowns.cooldown_report(db, since=since, until=until, user_id=_scope(user))
 
 
 @router.get("/requests")

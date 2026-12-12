@@ -724,6 +724,16 @@ time, no probe, no engine round trip and no attempt row:
      No waiter is consulted there, and when the cap does refuse, the hint it gives is the moment the
      oldest swap leaves the window rather than the floor of 1 that #362 measured the cost of.
    A swap that both #333 axes allow is then put to #400's quiet period, which has the last word (§below).
+
+**These windows report their own value (#718).** `GET /admin/api/v1/analytics/cooldowns` reads a period
+and prints, for each of them, what it held back and what that was followed by: the swap window's
+**ask-back** — the gap from a refusal until that same machine served that same model again — is the
+interval a `model_swap_cooldown_s` has to beat, the load-failure window reports the outcome of the first
+attempt after each refusal it caused, and the pin-flip window re-prints the displacement shadow's
+`suppressed_rate`. Two windows have no durable record at all and are named in the payload's `gaps` with
+their reason rather than scored zero: `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of
+its own, and `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a
+restart. The report measures; it decides nothing, and every value stays the operator's to set.
    **What counts as resident** is the union of three facts, and all three have to be current for the cap
    to mean anything (#366): this process's warm flags, the engine's own load-state answer, and the models
    in flight on the scheduler. A guard that reads only expired memory decides there is no swap to bound
