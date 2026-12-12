@@ -164,16 +164,29 @@ def _badge(html: str, sid: int) -> dict | None:
 
     Bounded to one card on purpose, the same way `_card_badge` does in
     `test_disabled_server_badge.py`: a slice that ran to the end of the page would let a badge on
-    a later card pass this card's assertion. The card is located by its `#<id>` marker (the slug
-    beside the label, #207), which is the one per-card anchor the markup guarantees.
+    a later card pass this card's assertion.
+
+    The card is located by walking its own `class="card server-card server-row"` opening tag
+    rather than by searching for the `#<id>` marker. That first draft found the marker's *first*
+    occurrence on the page, which is no longer the card: `_server_stats.html` renders the same
+    `name <span class="muted">#id</span>` pair in the stats table, and that table sits above the
+    cards, so the slice was taken around a `<tr>` that has no badge and the locator returned None
+    for a badge that was rendering correctly. The card's own opening tag is unique per server and
+    is not repeated anywhere else on the page, so slicing from it cannot land on the table.
     """
-    try:
-        head = html.index(f'</strong> <span class="muted">#{sid}</span>')
-    except ValueError:
-        return None  # no card for this server at all
-    start = html.rindex('class="card server-card server-row"', 0, head)
-    nxt = html.find('class="card server-card server-row"', head)
-    card = html[start:nxt if nxt != -1 else len(html)]
+    marker = 'class="card server-card server-row"'
+    start = -1
+    while True:
+        nxt = html.find(marker, start + 1)
+        if nxt == -1:
+            return None  # no card for this server at all
+        # The end of this card is the next card's opening tag, or the page's end.
+        end = html.find(marker, nxt + 1)
+        card = html[nxt:end if end != -1 else len(html)]
+        # Only this server's card: the `#<id>` marker is inside it, and no other card's is.
+        if f'<span class="muted">#{sid}</span>' in card:
+            break
+        start = nxt
     j = card.find(LABEL)
     if j < 0:
         return None
