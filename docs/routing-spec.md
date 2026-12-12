@@ -166,7 +166,7 @@ owner's Low beat a stranger's High) and #393's rank-first tie-break (a stranger'
 Medium). `fleet_wide_queue_enabled`, the switch between them, is retired with them — a stored row is read
 at boot, logged as `setting_retired` and dropped, and writing the name is refused. #386 comment 14113
 records the ruling and both reversals; #309 carries the log entry.
-**Proves it.** Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further` — **green**, six waiters parked least favourably on a one-slot owned machine and awarded in the ruled order; `tests/test_routing_units.py::test_scheduler_awards_by_the_ruled_ladder` and `test_ladder_cannot_reach_a_model_this_machine_cannot_start` hold the two invariants (the key decides, and capability gates stay ahead of it). Live: `scripts/queue_guard.py` SPEC-P1, two halves: #315's `owner_pass` verdict — now read as the rung being visible, not as a violation — and median wait for owners against strangers per tier.
+**Proves it.** Simulated: `tests/test_design_priority.py::test_ownership_lifts_a_request_one_tier_and_no_further` — **green**, six waiters parked least favourably on a one-slot owned machine and awarded in the ruled order; `tests/test_routing_units.py::test_scheduler_awards_by_the_ruled_ladder` and `test_ladder_cannot_reach_a_model_this_machine_cannot_start` hold the two invariants (the key decides, and capability gates stay ahead of it). Live: `scripts/queue_guard.py` SPEC-P1 reads the pair #315 books on every award it evaluated — `owner_pass` beside `backlog_alt_rank` — and reports a gap only where an owner award names a rival in a **better band**, which is the one thing the ruling forbids (#801: the check used to decide `gap` from the median `waited_ms` of a low-tier owner cohort against a high-tier stranger cohort, two groups of traffic that arrive at different machines at different moments; the wait figures stay as context, on the queue wait and under #622's minimum-queued floor, and `owner_pass` still names the winner's account rather than the decisive branch — #405).
 **Witness** for the same ruling where the ladder does not reach — the residency gate, which decides *when* a
 caller may take a pair rather than which pair it may take: `tests/test_residency_owner_blind.py::test_the_machines_own_account_is_held_by_another_accounts_warm_claim`
 holds the box's own owner, carrying a `high` key, behind **another account's** warm claim on the machine they
@@ -176,8 +176,14 @@ stays: ownership buys a rung in the queue and no reach into a hold, and the chan
 cap on a *stranger's* claim against the owner, not an exemption for the owner. These two rows are the
 population that cap has to be measured against, and until it is built a green run here is what keeps
 "owner-blind" from drifting back into "owner first".
-**Measured:** no `owner_pass` verdicts at all across the 1,286 awards the shadow evaluated — the instrument
-ran and the rule never had a chance to bite. The tier-and-owner half runs on both data paths since **#471**
+**Measured:** 120,178 rows to 2026-12-13: the shadow evaluated 25,229 awards and the owner rung decided
+**453** of them. Comparing each winner's band with the rival's, **450 lifted inside their own band** — the
+ruling as written — and **3** (rows 105884, 105912, 106970, all one model on `box-anon`) name a
+rival in the upper band. Those three are the instrument's first output rather than proof of a lift across a
+rung: `_pick_reason` reports that the winner *is* the owner (#405), and the screens the pop applies and the
+counterfactual does not (#98's in-flight order, #103's probe window, #473's stand) are the other candidates.
+An earlier read put it as no `owner_pass` verdicts at all across the 1,286 awards the shadow evaluated — the
+instrument ran and the rule never had a chance to bite. The tier-and-owner half runs on both data paths since **#471**
 put `key_priority`/`request_priority` and `caller_is_owner` on the requests read: before it, the admin API
 carried `username` but no tier and `/servers` carried `share_scope` but no owner, so a remote run reported
 `nodata` for exactly the half the reversal was about — a ruled reversal with no remote instrument cannot be

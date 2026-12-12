@@ -26,7 +26,8 @@ Fifteen checks, one per ruled behaviour, sharing their ids with the corpus and w
 
   SPEC-Q1  one global queue feeding the machines as slots free up
   SPEC-Q2  what the start-now order gives up on a machine that already holds the model (#475)
-  SPEC-P1  the ladder: owner lifts a request one tier and no further
+  SPEC-P1  the ladder: owner lifts a request one tier and no further, decided award by award
+           from the rival #315 recorded beside it (#801)
   SPEC-M1  model lease: a machine keeps its model for a lease, not for one request (SPEC-M4's
            ping-pong prevention is measured in the same check, from the service side)
   SPEC-C1  prefill thrash: a conversation keeps its prefix, and a chain survives its box
@@ -206,6 +207,12 @@ class Row:
     # Defaulted with the other optional reads: a router that has not written it answers None, which
     # means "this build recorded nothing", not "no model was preferred".
     backlog_alt_model: str | None = None
+    # #315's rival rank: the rank of the waiter the shared backlog preferred over this row, recorded on
+    # the award the shadow evaluated. SPEC-P1 (#801) needs it — it is the only column that says what the
+    # ladder passed over, so the ruling can be checked award by award rather than inferred from two
+    # cohorts' median waits. Defaulted like the optional reads around it: a router that wrote no verdict
+    # answers None, and the reading is "this award cannot be classified", never "no rival existed".
+    backlog_alt_rank: int | None = None
     key_priority: str | None = None
     request_priority: str | None = None
     caller_is_owner: bool | None = None
@@ -393,6 +400,7 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 backlog_verdict=log.backlog_verdict,
                 backlog_alt_startable=log.backlog_alt_startable,
                 backlog_alt_model=log.backlog_alt_model,
+                backlog_alt_rank=log.backlog_alt_rank,
                 admission_note=log.admission_note, pin_state=log.pin_state,
                 conversation_id=log.conversation_id,
                 key_priority=log.key_priority.value if log.key_priority else None,
@@ -506,6 +514,7 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     backlog_verdict=item.get("backlog_verdict"),
                     backlog_alt_startable=item.get("backlog_alt_startable"),
                     backlog_alt_model=item.get("backlog_alt_model"),
+                    backlog_alt_rank=item.get("backlog_alt_rank"),
                     admission_note=item.get("admission_note"), pin_state=item.get("pin_state"),
                     conversation_id=item.get("conversation_id"),
                     # #471 landed these three on the row, so both readers measure the ladder. They are
@@ -1506,19 +1515,30 @@ def check_queue_full_hops(rows: list[Row]) -> Check:
 
 # --------------------------------------------------------------------------- SPEC-P1
 def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
-    """SPEC-P1: ownership should lift a request one tier and no further.
+    """SPEC-P1: ownership should lift a request one rung and no further.
 
-    The ledger's own instrument is #315's `owner_pass` verdict. Since #494 shipped the ladder it means
-    "the winner holds this machine's account, and a queue that ranked on plain rank would have put
-    somebody else first" — which is the ruling being *visible*, not a violation of it, so the count is
-    reported and never read as a gap on its own. What a gap looks like is the wait comparison below: an
-    owner's low-tier request waiting *longer* than a stranger's high-tier one is the ladder not holding.
+    The ruling has an instrument of its own, and it is the pair #315 books on every award it
+    evaluated: the row that took the slot, and the rival a plain-rank queue would have preferred
+    (`backlog_alt_rank`). Read together they answer the ruling award by award — an owner awarded ahead
+    of a rival **inside its own band** is exactly what #386 ruling 2 asked for, and an owner awarded
+    ahead of a rival in a **better** band is the one thing it forbids. That comparison is the verdict
+    now (#801).
 
-    That comparison needs the caller's tier and the machine's owner, and both ride the requests read
-    since #471 — `key_priority`/`request_priority`, and `caller_is_owner`, the relation the ladder
-    actually reads, derived from the row's account and the resolved server's owner. So this half runs
-    against a remote router, and a run that finds no tiers is reading a build older than #471 or a
-    window of keyless traffic (#208), which is what the `nodata` branch below now says.
+    Before it, the check decided `gap` or `match` from the median wait of two cohorts. Owners on the
+    bottom tier and strangers on the top one arrive at different machines at different moments, so a
+    cohort that is mostly admitted straight away has a median of 0 ms and the comparison becomes a
+    reading of traffic shape. On `router.example`'s 48 h read the medians were 0 ms against 2,694 ms and the
+    guard reported the ladder not holding, while the same fleet's verdict column showed the owner rung
+    deciding 453 awards with only three of them naming a rival in a better band. #622 had already made
+    this argument for SPEC-F2 and given that check a `MIN_QUEUED_PER_TIER` floor; the wait figures stay
+    here as the context they really are, measured on the **queue** wait rather than `waited_ms` — a
+    residency hold is not the ladder's decision (#570) — and only where both cohorts actually queued.
+
+    One caveat the summary carries rather than hides: `owner_pass` comes from `_pick_reason`, which
+    reports that the winner **is** the machine's owner, not that the owner rung was decisive (#405). A
+    crossing award is therefore a question about that one dispatch, and the capability screens the pop
+    applies and the counterfactual does not (#98's in-flight order, #103's probe window, #473's stand)
+    are the other candidates for how it won.
     """
     owner_pass = [r for r in rows if r.backlog_verdict == "owner_pass"]
     known_owner = [r for r in rows if r.caller_is_owner is not None]
@@ -1531,66 +1551,109 @@ def check_priority(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check:
             spec="SPEC-P1", title="ownership lifts one tier, no further",
             ruling="Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low "
                    "(#386 ruling 2, superseding §11 and #393).",
-            how="#315's `owner_pass` verdicts, plus wait by tier and ownership where the ledger is "
-                "read directly",
+            how="the award's own pair — `backlog_verdict=owner_pass` beside `backlog_alt_rank` — read "
+                "band against band, with queued waits by tier and ownership as context",
             verdict=NODATA, summary="no owner-pass verdicts and no row resolving an owner",
             hints=["a router older than #471 answers the requests read without `caller_is_owner`",
                    "turn on `backlog_shadow_enabled` to see the owner-pass verdicts",
                    "a window of keyless traffic (#208) resolves no owner either way"],
         )
-    waits_owner = _pct([r for r in known_owner if r.caller_is_owner], lambda r: r.waited_ms)
-    waits_other = _pct([r for r in known_owner if r.caller_is_owner is False], lambda r: r.waited_ms)
-    # The ladder's test in one comparison: a stranger's High must not wait behind an owner's Low.
-    # Tier columns exist only on the ledger path, so this is computed when it can be.
-    tiered = [r for r in rows if r.key_priority]
-    inversion: dict[str, Any] | None = None
-    if tiered:
-        def med(pred):
-            return [r.waited_ms for r in tiered if pred(r)] or [0]
-        owner_low = statistics.median(med(lambda r: r.caller_is_owner and r.key_priority == "low"))
-        other_high = statistics.median(med(lambda r: r.caller_is_owner is False
-                                           and r.key_priority == "high"))
-        inversion = {"owner_low_median_wait_ms": round(owner_low, 1),
-                     "other_high_median_wait_ms": round(other_high, 1),
-                     "stranger_high_waits_longer": other_high > owner_low}
+
+    # The award-level read: an owner award whose row says what the counterfactual preferred. A row
+    # without the rival's rank is not a clean award — it is one this check cannot classify, and
+    # counting it as "no crossing" would turn a missing column into a finding of compliance (#66).
+    classifiable = [r for r in owner_pass if r.backlog_alt_rank is not None and r.key_priority]
+    crossings = [r for r in classifiable
+                 if ladder_band(r.backlog_alt_rank) < ladder_band(_row_rank(r))]
+
+    # The wait half, kept as context on the population that was ranked at all: attempts that met a
+    # queue, measured on the queue wait, and compared only when each cohort is thick enough (#622).
+    queued = [r for r in rows if r.key_priority and (r.queue_wait_ms or 0) > 0]
+    owner_low = [r for r in queued if r.caller_is_owner and r.key_priority == "low"]
+    other_high = [r for r in queued if r.caller_is_owner is False and r.key_priority == "high"]
+    cohort: dict[str, Any] | None = None
+    if len(owner_low) >= MIN_QUEUED_PER_TIER and len(other_high) >= MIN_QUEUED_PER_TIER:
+        cohort = {
+            "owner_low_queued": _pct(owner_low, lambda r: r.queue_wait_ms),
+            "other_high_queued": _pct(other_high, lambda r: r.queue_wait_ms),
+            "stranger_high_waits_longer": (
+                statistics.median([r.queue_wait_ms for r in other_high])
+                > statistics.median([r.queue_wait_ms for r in owner_low])),
+        }
+    else:
+        cohort = {"owner_low_queued_n": len(owner_low), "other_high_queued_n": len(other_high),
+                  "comparable": False,
+                  "why": f"each cohort needs {MIN_QUEUED_PER_TIER} attempts that actually queued (#622)"}
+
     metrics = {
         "owner_pass_verdicts": len(owner_pass),
         "owner_pass_share_of_evaluated": _share(
             len(owner_pass), sum(1 for r in rows if r.backlog_verdict)) or 0,
-        "waited_ms_owner": waits_owner, "waited_ms_other": waits_other,
-        "ladder_inversion": inversion,
+        "owner_awards_with_rival_rank": len(classifiable),
+        "owner_awards_ahead_of_a_better_band": len(crossings),
+        "crossing_rows": [{"id": r.id, "server_id": r.server_id, "model": r.model_resolved,
+                           "rank": _row_rank(r), "alt_rank": r.backlog_alt_rank,
+                           "alt_model": r.backlog_alt_model,
+                           "alt_startable": r.backlog_alt_startable} for r in crossings[:10]],
+        "queued_cohort_comparison": cohort,
+        "waited_ms_owner": _pct([r for r in known_owner if r.caller_is_owner], lambda r: r.waited_ms)
+        if known_owner else None,
+        "waited_ms_other": _pct([r for r in known_owner if r.caller_is_owner is False],
+                                lambda r: r.waited_ms) if known_owner else None,
     }
+
     hints = []
-    if inversion and inversion["stranger_high_waits_longer"]:
-        hints.append("a stranger's high-tier traffic waits longer than an owner's low-tier traffic "
-                     "on this fleet — the ladder says the opposite")
-    if not tiered:
-        hints.append("tier columns are not on the API surface, so only the rung-count half ran (#471)")
-    # The rung count is never a gap on its own: since #494 shipped the ladder it is what the ruling
-    # looks like in the ledger. Only an inversion — an owner's low-tier traffic waiting longer than a
-    # stranger's high-tier — says the ladder is not holding, and that comparison needs #471's columns.
-    verdict = GAP if (inversion and inversion["stranger_high_waits_longer"]) else MATCH
+    if crossings:
+        hints.append(
+            f"{len(crossings)} award(s) handed the slot to the machine's owner while a rival in a "
+            f"better band was waiting: rows {', '.join(str(r.id) for r in crossings[:10])}. "
+            "`owner_pass` names the winner's account, not the decisive branch (#405), so read the "
+            "capability screens the pop applies (#98's in-flight order, #103's probe window, #473's "
+            "stand) before reading it as a lift across a rung")
+    elif classifiable:
+        hints.append("no owner award in this window was handed a slot ahead of a rival in a better "
+                     "band; the queued-wait figures beside it are traffic shape, not the ruling (#801)")
+    elif owner_pass:
+        hints.append("the owner awards in this window carry no `backlog_alt_rank`, so the award-level "
+                     "read could not run — a router older than #315, or a build that stopped writing "
+                     "the rival's rank")
+    elif evaluated:
+        hints.append(f"the shared-backlog shadow evaluated {len(evaluated)} award(s) and none was "
+                     "decided by the owner rung: the instrument ran and the rule never had a chance to "
+                     "bite, which is neither a violation nor a finding of health")
+    else:
+        hints.append("turn on `backlog_shadow_enabled` to see the awards the owner rung decided")
+    if not rows or not any(r.key_priority for r in rows):
+        hints.append("tier columns are not on the requests read, so the queued-wait context has no "
+                     "tiers to group by (#471)")
+
+    verdict = GAP if crossings else NODATA if (owner_pass and not classifiable) else MATCH
     return Check(
         spec="SPEC-P1", title="ownership lifts one tier, no further",
         ruling="Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low "
                "(#386 ruling 2, shipped as `ServerScheduler._ladder_order` by #494).",
-        how="#315's `owner_pass` verdicts (awards the ladder's owner rung decided), and median wait "
-            "for owners against strangers, and across tiers, on the ledger path",
+        how="the pair #315 books on each award it evaluated — `owner_pass` beside `backlog_alt_rank` — "
+            "compared band against band, with queued waits by tier and ownership as context (#801)",
         verdict=verdict,
-        # The wait comparison is stated only where it was measured. Printing "owners waited None ms
-        # against strangers' None ms" reads like a finding of equality, which is the opposite of what
-        # a missing owner column means.
+        # Each shape says what was measured and what was not. Printing a wait figure where the award
+        # pair could not run reads like a finding about the ladder, and reporting "no crossings" where
+        # the column is missing reports an absent column as compliance.
         summary=(
-            f"{len(owner_pass)} award(s) were decided by the ladder's owner rung, as the ruling expects"
+            f"{len(crossings)} of {len(classifiable)} owner-rung award(s) took the slot ahead of a "
+            f"rival in a better band ({_row_rank(crossings[0])} vs alt {crossings[0].backlog_alt_rank} "
+            f"on row {crossings[0].id})"
+            if crossings else
+            f"all {len(classifiable)} owner-rung award(s) lifted inside their own band, as the ruling "
+            f"bounds it ({len(owner_pass)} owner verdicts among {len(evaluated)} awards evaluated)"
+            if classifiable else
+            f"{len(owner_pass)} owner-rung award(s) recorded and none carries the rival's rank, so the "
+            f"award-level read could not run"
             if owner_pass else
             f"no award in the window was decided by the owner rung ({len(evaluated)} awards were "
             f"evaluated by the shared-backlog shadow, so the instrument was running)"
-        ) + ("; " + (
-            f"owners waited {waits_owner['p50']} ms median against strangers' {waits_other['p50']} ms"
-            if known_owner else
-            "the owner/stranger wait comparison could not run here: this reader cannot see which "
-            "account owns each machine"
-        )),
+            if evaluated else
+            "the shared-backlog shadow evaluated no award in this window, so there is no award-level "
+            "read of the ladder here"),
         metrics=metrics, hints=hints,
     )
 
