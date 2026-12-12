@@ -2770,25 +2770,38 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (#718), so their values are chosen from evidence rather than from defaults. `pin_flip` re-prints the
   displacement shadow's arithmetic (`displaced`, `held_back`, `suppressed_rate` — that rate is
   `pin_flip_cooldown_s`'s own utilisation). `swap` counts the `model_swap_cooldown` refusals and, for
-  each, the **ask-back**: the gap from the refusal until *that machine served that model again*
-  (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`), with the window's own values beside it
-  (`ping_pong_value_s`, `rate_window_s`, `max_swaps`) and `live_holds_now` for what is being held at
-  this instant. A gap that ends just past the window says the window was the whole wait; a gap far past
-  it says something else was the binding limit and the window only added a floor. A refusal whose
-  machine never served that model again is reported as unmeasured rather than as an infinite gap, and
-  a 200 on another machine is not this hold's answer. `warm` counts `model_load_failed` and
-  `model_warming` refusals and the outcome of the first later attempt on the same machine and model
-  (`retry_served` / `retry_failed` / `retry_success_rate`): `warm_cooldown_s` earns its keep when those
-  follow-ups are served and costs the fleet when they fail again. `gaps` names the two windows this
-  report **cannot** measure — `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of its
-  own, and `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a
-  restart — each with its value and the reason, so a quiet report cannot be read as evidence that those
-  two are right (#66). `knobs` lists all six with the effective value and what each one's evidence is;
+  each machine held back, the **ask-back**: the gap from the refusal until *that machine served that
+  model again* (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`), with the window's own values
+  beside it (`ping_pong_value_s`, `rate_window_s`, `max_swaps`) and `live_holds_now` for what is being
+  held at this instant. A gap that ends just past the window says the window was the whole wait; a gap
+  far past it says something else was the binding limit and the window only added a floor; a gap
+  **shorter** than the window (`ask_back_under_window`) says the hold released on its own test or the
+  model was resident after all. A refusal whose machine never served that model again is reported as
+  unmeasured rather than as an infinite gap, and a 200 on another machine is not this hold's answer.
+  `warm` counts `model_load_failed` and `model_warming` refusals and the outcome of the first later
+  attempt on the same machine and model (`retry_served` / `retry_failed` / `retry_success_rate`):
+  `warm_cooldown_s` earns its keep when those follow-ups are served and costs the fleet when they fail
+  again. **Which machine is blamed** is read out of `admission_note` (#341), because a cooldown refusal
+  is an out-of-queue refusal whose row has no `server_id` at all (#133): the note's `server_id:reason`
+  pairs name the hosts this window kept out — `swap_cooldown`, or `load_failed` and `warming`. One
+  refusal can hold out a whole candidate list, so per-machine counts are **exclusions** and can sum
+  above the refusal total; `machine_exclusions`, `refusals_attributed`, `refusals_unattributed` and
+  `notes_truncated` (a note the 240-char bound cut short, which is not a complete list) are all
+  reported rather than one of them. The rate axis is read from shape, not volume:
+  `peak_exclusions_in_window` is the most one machine was held back inside a single
+  `model_swap_cooldown_window_s` anywhere in the period — the only figure comparable with `max_swaps` —
+  `within_rate_window_share` the proportion of a machine's holds that came back within one window of
+  the last, and `machines_at_cap` the machines whose peak reached the cap: zero there means that axis
+  was inert however busy the period looks. `gaps` names the two windows this report **cannot** measure
+  — `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of its own, and
+  `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a restart —
+  each with its value and the reason, so a quiet report cannot be read as evidence that those two are
+  right (#66). `knobs` lists all six with the effective value and what each one's evidence is;
   `verdict` is one sentence naming which case this window is, including "nothing was held back", which
-  means *not measured*. `machines` gives the swap figures per machine, masked exactly like
+  means *not measured*. `machines` gives both windows' figures per machine, masked exactly like
   `/evictions`: the viewer's own machines named even on another account's rows, a machine they do not
-  own as `another server` with its figures kept (#206), and out-of-queue refusals (#133) as a
-  `no machine named` row so buckets and totals reconcile. Nothing acts on any of it: this is the
+  own as `another server` with its figures kept (#206). A refusal whose note named no machine is not a
+  machine and gets no bucket row; it stays in the totals. Nothing acts on any of it: this is the
   measurement half, and the values remain the operator's to set.
 - Shared backlog (#315) is recorded the same way and **dispatches nothing**. Today every queue is
   per-server, so a waiter can only ever be served by the machine it happened to ask first. At each

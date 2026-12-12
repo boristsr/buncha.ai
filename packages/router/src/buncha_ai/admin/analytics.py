@@ -624,13 +624,29 @@ async def get_cooldowns(
     `pin_flip` is the displacement shadow's own arithmetic: `displaced` plus `held_back` rows, and
     `suppressed_rate` between them — that rate is the window's utilisation, near 0 meaning it never
     limited anything and near 1 meaning this fleet's clients are displaced repeatedly.
-    `swap` counts the `model_swap_cooldown` refusals and, for each, the gap until **that machine served
-    that model again** (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`): a gap ending just past
-    the window means the window was the whole wait, while a gap far past it means something else was
-    the limit and the window only added a floor. `live_holds_now` is how many models the guard is
-    holding this instant. `warm` counts `model_load_failed` and `model_warming` refusals and the
-    outcome of the first later attempt on the same machine and model (`retry_success_rate`): the
-    window is earning its keep when those follow-ups are served and costing it when they fail again.
+    `swap` counts the `model_swap_cooldown` refusals and, for each machine held back, the gap until
+    **that machine served that model again** (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`):
+    a gap ending just past the window means the window was the whole wait, while a gap far past it
+    means something else was the limit and the window only added a floor. A gap *shorter* than the
+    window (`ask_back_under_window`) means the hold released on its own test, or the model was
+    resident after all. `live_holds_now` is how many models the guard is holding this instant.
+    `warm` counts `model_load_failed` and `model_warming` refusals and the outcome of the first later
+    attempt on the same machine and model (`retry_success_rate`): the window is earning its keep when
+    those follow-ups are served and costing it when they fail again.
+
+    **Which machine is blamed.** A cooldown refusal is an out-of-queue refusal (#133): its row carries
+    no `server_id`, because nothing waited and nothing was tried. The machines are read out of
+    `admission_note` (#341), whose `server_id:reason` pairs name the hosts this window kept out —
+    `swap_cooldown`, or `load_failed` and `warming`. One refusal can hold out a whole candidate list,
+    so per-machine counts are **exclusions**, not refusals, and they can sum above the refusal total;
+    `machine_exclusions`, `refusals_attributed` and `refusals_unattributed` are all reported, and a
+    note the 240-char bound cut short is counted in `notes_truncated` rather than read as complete.
+
+    The rate axis is read from shape rather than volume: `peak_exclusions_in_window` is the most one
+    machine was held back inside a single `model_swap_cooldown_window_s` anywhere in the period, which
+    is the only figure comparable with `max_swaps`, and `within_rate_window_share` is the proportion of
+    one machine's holds that came back within one window of the last. `machines_at_cap` counts the
+    machines whose peak reached the cap — zero means the axis was inert however busy the period looks.
 
     `gaps` names the two windows this report **cannot** measure — `warm_busy_cooldown_s`, whose
     mid-swap skip leaves no ledger row of its own, and `notify_spike_cooldown_s`, whose suppression
@@ -639,9 +655,11 @@ async def get_cooldowns(
     with their effective values and what each one's evidence is; `verdict` is one sentence naming
     which case this window is, including "nothing was held back", which is *not measured*.
 
-    `machines` gives the swap figures per machine, masked like `/evictions`: a machine the viewer owns
-    is named, a machine they do not becomes "another server" with its figures kept (#206). Refusals
-    with no machine (#133) stay in the totals and are reported as `no machine named`.
+    `machines` gives both windows' figures per machine, masked like `/evictions`: a machine the viewer
+    owns is named, a machine they do not becomes "another server" with its figures kept (#206). A
+    refusal that named no machine is not a machine and gets no row — it is counted in the totals.
+    Nothing acts on any of it: this is the measurement half, and the values remain the operator's to
+    set.
     """
     since, until = _range(window, frm, to)
     return await cooldowns.cooldown_report(db, since=since, until=until, user_id=_scope(user))

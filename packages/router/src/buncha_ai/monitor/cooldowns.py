@@ -1,17 +1,25 @@
-"""What the router's cooldown windows are actually worth in a window (#718).
+"""What the router's cooldown windows are actually worth in a period (#718).
 
-Six settings hold something back for a while: the pin-flip window (#352), the model-swap
-ping-pong window and its rate axis (#333), the load-failure window (#312), the mid-swap re-check
-window (#181), and the notification spike window (#110). Each is a number an operator picks, and
-until now the only honest answer to "what should it be" was the default. This module reads the
-ledger and says what each window cost and what it bought over a period, in the same shape as
-`flip_report` and `evict_report`: measured figures, a rate that is the window's own utilisation,
-and — where the evidence exists — the interval a value would have to beat.
+Six settings hold something back for a while: the pin-flip window (#352), the model-swap ping-pong
+window and its rate axis (#333), the load-failure window (#312), the mid-swap re-check window (#181),
+and the notification spike window (#110). Each is a number an operator picks, and until now the only
+honest answer to "what should it be" was the default. This module reads the ledger and says what each
+window cost and what it bought over a period, in the same shape as `flip_report` and `evict_report`:
+measured figures, a rate that is the window's own utilisation, and — where the evidence exists — the
+interval a value would have to beat.
 
-Two of the six have no durable record at all, and this module says so as a `gap` rather than
-inventing a number (#66: an unmeasured thing reads as unmeasured). Those two are the ticket's
-instrumentation debt, listed in `docs/routing.md` §11 so the next read of this report cannot
-mistake silence for health.
+**Which machine a refusal belongs to.** A cooldown refusal is an out-of-queue refusal (#133): nothing
+was waited on and nothing was tried, so its row carries no `server_id`. That is why the blame is read
+from `admission_note` (#341), whose `server_id:reason` pairs name exactly the hosts this window kept
+out — `swap_cooldown` for #333, `load_failed` and `warming` for #312. A row that does carry a
+`server_id` (an in-queue refusal, or a shadow row) is attributed to it instead. A note that the 240-char
+bound cut short is counted separately: a truncated note names the first few hosts only, and a report
+that read it as the whole list would blame machines it happened to see (#66).
+
+Two of the six have no durable record at all, and this module says so as a `gap` rather than inventing
+a number (#66: an unmeasured thing reads as unmeasured). Those two are the ticket's instrumentation
+debt, listed in `docs/routing.md` §11 so the next read of this report cannot mistake silence for
+health.
 """
 from __future__ import annotations
 
@@ -23,6 +31,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..config import get_settings
 from ..models import RequestLog, Server, utcnow
+from ..proxy.admission import LOAD_FAILED, SWAP_COOLDOWN, WARMING, parse_note
 from ..routing.metrics import metrics_registry
 from ..routing.warmth import swap_counters
 from .analytics import OTHER_SERVER, _owned_server_ids, _window
@@ -32,6 +41,10 @@ from .analytics import OTHER_SERVER, _owned_server_ids, _window
 SWAP_CLASSES = ("model_swap_cooldown",)
 LOAD_CLASSES = ("model_load_failed", "model_warming")
 FLIP_COOLDOWN = "cooldown"
+# The `admission_note` reason codes that mean *this* window did the excluding. A refusal whose note
+# blames other rules (`offline`, `not_shared`) says nothing about a cooldown and must not count.
+SWAP_REASONS = (SWAP_COOLDOWN,)
+LOAD_REASONS = (LOAD_FAILED, WARMING)
 
 KNOBS: tuple[dict[str, str], ...] = (
     {
@@ -48,31 +61,35 @@ KNOBS: tuple[dict[str, str], ...] = (
     {
         "id": "model_swap_cooldown_s",
         "label": "Model-swap ping-pong window (#333)",
-        "evidence": "503 `model_swap_cooldown` refusal rows, and what each machine served next",
+        "evidence": "503 `model_swap_cooldown` rows, per machine from `admission_note`, and what "
+                    "each machine served next",
         "note": (
             "The window refuses a machine that is being asked back for the model its last swap "
             "dropped. What chooses its length is the ask-back: the gap from a refusal to the moment "
             "that same machine served that same model. A gap that ends just past the window says the "
             "window was the whole wait; a gap far past it says something else was the limit and the "
-            "window is only adding a floor."
+            "window is only adding a floor. A gap shorter than the window means the hold released "
+            "early on its own test, or the model was resident after all."
         ),
     },
     {
         "id": "model_swap_cooldown_window_s",
         "label": "Model-swap rate window (#333's rate axis)",
-        "evidence": "refusal rows per machine, bucketed across the period",
+        "evidence": "per-machine exclusions, and how many fit inside one window",
         "note": (
             "The rate axis refuses once a machine has made `max_swaps` router-caused swaps inside "
-            "this window. Refusals spread evenly across the window mean the cap is binding "
-            "continuously; refusals clustered right after a burst mean it only bites while the burst "
-            "is inside the window, which is the case a shorter window would remove."
+            "this window. `peak_exclusions_in_window` is the most a single machine was held back "
+            "within one window anywhere in the period: at or above `max_swaps` the cap was reachable, "
+            "well below it the ping-pong hold is doing the work and this axis is inert. "
+            "`within_rate_window_share` says how much of the exclusion traffic is back-to-back rather "
+            "than isolated."
         ),
     },
     {
         "id": "warm_cooldown_s",
         "label": "Load-failure window (#312)",
-        "evidence": "503 `model_load_failed` and `model_warming` rows, and the next attempt on the "
-                    "same machine and model",
+        "evidence": "503 `model_load_failed` and `model_warming` rows, per machine from "
+                    "`admission_note`, and the next attempt on that machine and model",
         "note": (
             "The window skips a machine whose load attempt just failed, so a queue of waiters does "
             "not each pay for a doomed load. It is right when the retry that comes back after it "
@@ -118,6 +135,61 @@ def _pct(values: list[float], fraction: float) -> float | None:
     return round(ordered[rank], 1)
 
 
+def _blamed_machines(row: Any, reasons: tuple[str, ...]) -> tuple[list[int], bool]:
+    """Which machines this refusal holds against this window, and whether its note was cut short.
+
+    The note is the primary source because a cooldown refusal has no machine of its own (#133): the
+    exclusions admission recorded are the only statement of who was kept out. A row that carries a
+    `server_id` and no matching note pair is an in-queue refusal, and the machine it waited on is the
+    answer. Returns `dropped` so a caller can count truncated notes rather than treating a cut list
+    as a complete one.
+    """
+    pairs, dropped = parse_note(row.admission_note)
+    named = sorted({sid for sid, code in pairs if code in reasons})
+    if named:
+        return named, dropped > 0
+    if row.server_id is not None:
+        return [row.server_id], dropped > 0
+    return [], dropped > 0
+
+
+def _peak_within(ts: list[datetime], window_s: float) -> int:
+    """Most events inside any one sliding window — the read that says whether a cap was reachable.
+
+    A count over the whole period says a machine was busy; the rate axis only ever counts within its
+    own window, so the maximum over sliding windows is the figure comparable with `max_swaps`.
+    """
+    if not ts:
+        return 0
+    ordered = sorted(ts)
+    best = 1
+    start = 0
+    for end in range(len(ordered)):
+        while (ordered[end] - ordered[start]).total_seconds() > window_s:
+            start += 1
+        best = max(best, end - start + 1)
+    return best
+
+
+def _back_to_back(ts: list[datetime], window_s: float) -> tuple[int, int]:
+    """Successive pairs, and how many of them fall inside one window.
+
+    Two numbers rather than a ratio, so a caller can tell "2 of 2" from "2 of 200": a machine that was
+    held back twice an hour apart is not the same case as one held back twenty times in a minute. A
+    machine with one exclusion has no pair at all — `0, 0`, not `0, -1`, which would subtract from the
+    fleet's pair count every time a quiet machine is in the window.
+    """
+    ordered = sorted(ts)
+    if len(ordered) < 2:
+        return 0, 0
+    total = len(ordered) - 1
+    inside = sum(
+        1 for i in range(1, len(ordered))
+        if (ordered[i] - ordered[i - 1]).total_seconds() <= window_s
+    )
+    return inside, total
+
+
 async def cooldown_report(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
 ) -> dict[str, Any]:
@@ -128,6 +200,10 @@ async def cooldown_report(
     keeps the figures. The refusals themselves are the viewer's scope either way — a refusal is
     about a caller — so what masking protects is the *machine* a stranger was refused on, not the
     fact that they were refused.
+
+    One refusal can blame several machines, because one admission can hold out a whole candidate list.
+    Per-machine counts are therefore **exclusions**, not refusals, and they can sum above the refusal
+    total; both figures are reported so a reader is not left to guess which one they are looking at.
     """
     settings = get_settings()
     conds = _window([], since, user_id, until)
@@ -155,63 +231,148 @@ async def cooldown_report(
         if displaced + held_back else None,
     }
 
-    # --- the two swap axes (#333): refusal rows, per machine, and where they land in the period
+    # --- the swap and load-failure windows: rows first, then who each row blames
     swap_rows = (await db.exec(
-        select(RequestLog.id, RequestLog.ts, RequestLog.server_id, RequestLog.model_resolved)
+        select(RequestLog.id, RequestLog.ts, RequestLog.server_id, RequestLog.model_resolved,
+               RequestLog.admission_note)
         .where(*conds, RequestLog.error_class.in_(SWAP_CLASSES))
         .order_by(RequestLog.ts)
     )).all()
     warm_rows = (await db.exec(
         select(RequestLog.id, RequestLog.ts, RequestLog.server_id, RequestLog.model_resolved,
-               RequestLog.status)
+               RequestLog.admission_note)
         .where(*conds, RequestLog.error_class.in_(LOAD_CLASSES))
         .order_by(RequestLog.ts)
     )).all()
 
-    # The machine each refusal needs to be read against: the first row that *served* that model on
-    # that machine afterwards. Loaded as one query per model that was refused, because a window with
-    # no swap refusals costs nothing here and a window with thousands still only asks for the models
-    # named in them.
-    served_by_pair: dict[tuple[int | None, str], list[datetime]] = {}
-    wanted = {(r.server_id, r.model_resolved) for r in swap_rows if r.model_resolved}
-    for server_id, model in wanted:
-        rows = (await db.exec(
-            select(RequestLog.ts).where(
+    # One entry per machine, holding both windows' evidence for it. `machines` below prints these,
+    # masked by the machine's owner the way `evict_report` masks (#206).
+    per_machine: dict[int, dict[str, Any]] = {}
+
+    def machine(server_id: int) -> dict[str, Any]:
+        return per_machine.setdefault(server_id, {
+            "swap_ts": [], "ask_back_s": [], "warm_ts": [], "retry_served": 0, "retry_failed": 0,
+            "retry_measured": 0,
+        })
+
+    # The ask-back needs, per (machine, model), the rows that *served* that model on that machine.
+    # Loaded per pair rather than as one join: a quiet window asks nothing, and a busy one asks only
+    # about the models its refusals actually named. Unbounded on purpose — the answer to "when did it
+    # serve it again" can fall outside the report period, and cutting it off would report an ask-back
+    # that never happened as no ask-back at all.
+    served_cache: dict[tuple[int, str], list[datetime]] = {}
+
+    async def served(server_id: int, model: str) -> list[datetime]:
+        cached = served_cache.get((server_id, model))
+        if cached is None:
+            cached = list((await db.exec(
+                select(RequestLog.ts).where(
+                    RequestLog.server_id == server_id, RequestLog.model_resolved == model,
+                    RequestLog.status == 200,
+                ).order_by(RequestLog.ts)
+            )).all())
+            served_cache[(server_id, model)] = cached
+        return cached
+
+    async def next_attempt(server_id: int, model: str, after: datetime) -> int | None:
+        """The status of the first later attempt on this machine and model — #312's follow-up."""
+        return (await db.exec(
+            select(RequestLog.status).where(
                 RequestLog.server_id == server_id, RequestLog.model_resolved == model,
-                RequestLog.status == 200,
-            ).order_by(RequestLog.ts)
-        )).all()
-        served_by_pair[(server_id, model)] = list(rows)
+                RequestLog.ts > after,
+            ).order_by(RequestLog.ts).limit(1)
+        )).first()
 
     ask_back: list[float] = []
-    per_server: dict[int | None, dict[str, Any]] = {}
+    swap_unattributed = 0
+    swap_truncated = 0
+    swap_exclusions = 0
     for row in swap_rows:
-        entry = per_server.setdefault(row.server_id, {"refusals": 0, "ask_back_s": []})
-        entry["refusals"] += 1
-        served = served_by_pair.get((row.server_id, row.model_resolved), [])
-        later = [ts for ts in served if ts > row.ts]
-        if later:
-            gap_s = (later[0] - row.ts).total_seconds()
-            entry["ask_back_s"].append(round(gap_s, 1))
-            ask_back.append(gap_s)
+        named, truncated = _blamed_machines(row, SWAP_REASONS)
+        swap_truncated += 1 if truncated else 0
+        if not named:
+            swap_unattributed += 1
+            continue
+        swap_exclusions += len(named)
+        for server_id in named:
+            entry = machine(server_id)
+            entry["swap_ts"].append(row.ts)
+            if row.model_resolved is None:
+                continue
+            later = [ts for ts in await served(server_id, row.model_resolved) if ts > row.ts]
+            if later:
+                gap_s = (later[0] - row.ts).total_seconds()
+                entry["ask_back_s"].append(round(gap_s, 1))
+                ask_back.append(gap_s)
 
-    # The rate axis reads the shape of the refusals over the period, not their count alone: how far
-    # apart successive refusals on one machine are tells an operator whether the cap is holding
-    # continuously or only while a burst is inside the window. An open-ended period is measured from
-    # its first refusal to now, because "per hour" over a period with no end is the same question
-    # asked of a period nobody named.
+    warm_unattributed = 0
+    warm_truncated = 0
+    warm_exclusions = 0
+    for row in warm_rows:
+        named, truncated = _blamed_machines(row, LOAD_REASONS)
+        warm_truncated += 1 if truncated else 0
+        if not named:
+            warm_unattributed += 1
+            continue
+        warm_exclusions += len(named)
+        for server_id in named:
+            entry = machine(server_id)
+            entry["warm_ts"].append(row.ts)
+            if row.model_resolved is None:
+                continue
+            status = await next_attempt(server_id, row.model_resolved, row.ts)
+            if status is not None:
+                entry["retry_measured"] += 1
+                if status == 200:
+                    entry["retry_served"] += 1
+                else:
+                    entry["retry_failed"] += 1
+
+    retry_measured = sum(e["retry_measured"] for e in per_machine.values())
+    retry_served = sum(e["retry_served"] for e in per_machine.values())
+
+    # The rate axis is read from the *shape* of one machine's exclusions, not their count: how many
+    # fitted inside a single window (is the cap reachable at all), and how much of the traffic is
+    # back-to-back (does the window bite continuously, or only around a burst).
+    rate_window = settings.model_swap_cooldown_window_s
+    peaks = [_peak_within(e["swap_ts"], rate_window) for e in per_machine.values()]
+    inside_total = 0
+    pairs_total = 0
+    for entry in per_machine.values():
+        inside, total = _back_to_back(entry["swap_ts"], rate_window)
+        inside_total += inside
+        pairs_total += total
+
+    # An open-ended period is measured from its first refusal to now, because "per hour" over a
+    # period with no end is the same question asked of a period nobody named.
+    first_ts = min(
+        (e["swap_ts"][0] for e in per_machine.values() if e["swap_ts"]), default=None)
     span_s = (until - since).total_seconds() if until is not None else (
-        max(1.0, (utcnow() - swap_rows[0].ts).total_seconds()) if swap_rows else 1.0)
+        max(1.0, (utcnow() - first_ts).total_seconds()) if first_ts is not None else 1.0)
     out["swap"] = {
         "ping_pong_value_s": settings.model_swap_cooldown_s,
-        "rate_window_s": settings.model_swap_cooldown_window_s,
+        "rate_window_s": rate_window,
         "max_swaps": settings.model_swap_cooldown_max_swaps,
         "refusals": len(swap_rows),
+        # A refusal can hold out several machines; these are the machine-level counts (#341's note).
+        "machine_exclusions": swap_exclusions,
+        "refusals_attributed": len(swap_rows) - swap_unattributed,
+        "refusals_unattributed": swap_unattributed,
+        "notes_truncated": swap_truncated,
         "ask_back_measured": len(ask_back),
         "ask_back_p50_s": _pct(ask_back, 0.5),
         "ask_back_p90_s": _pct(ask_back, 0.9),
         "ask_back_max_s": round(max(ask_back), 1) if ask_back else None,
+        # Gaps shorter than the hold: the guard released on its own test, or the model was resident
+        # after all. Non-zero means the window is not always the binding wait.
+        "ask_back_under_window": sum(1 for g in ask_back if g < settings.model_swap_cooldown_s),
         "refusals_per_hour": round(len(swap_rows) * 3600 / span_s, 1) if swap_rows else 0.0,
+        "peak_exclusions_in_window": max(peaks, default=0),
+        "machines_at_cap": sum(
+            1 for peak in peaks if peak >= settings.model_swap_cooldown_max_swaps),
+        "successive_pairs": pairs_total,
+        "successive_within_window": inside_total,
+        "within_rate_window_share": round(inside_total / pairs_total, 3) if pairs_total else None,
         # How many models the guard is holding this instant. In-process on purpose: the rows carry
         # the history, and "is anything held right now" is a question a query cannot answer.
         # `swap_counters` is cheap and returns zeroes for a machine it has never seen.
@@ -220,28 +381,17 @@ async def cooldown_report(
         ),
     }
 
-    # --- the load-failure window (#312): what a refusal was followed by on the same machine
-    retry_outcomes: list[str] = []
-    for row in warm_rows:
-        if row.server_id is None or row.model_resolved is None:
-            continue
-        nxt = (await db.exec(
-            select(RequestLog.status).where(
-                RequestLog.server_id == row.server_id,
-                RequestLog.model_resolved == row.model_resolved,
-                RequestLog.ts > row.ts,
-            ).order_by(RequestLog.ts).limit(1)
-        )).first()
-        if nxt is not None:
-            retry_outcomes.append("served" if nxt == 200 else "failed")
     out["warm"] = {
         "value_s": settings.warm_cooldown_s,
         "refusals": len(warm_rows),
-        "retry_measured": len(retry_outcomes),
-        "retry_served": retry_outcomes.count("served"),
-        "retry_failed": retry_outcomes.count("failed"),
-        "retry_success_rate": round(retry_outcomes.count("served") / len(retry_outcomes), 3)
-        if retry_outcomes else None,
+        "machine_exclusions": warm_exclusions,
+        "refusals_attributed": len(warm_rows) - warm_unattributed,
+        "refusals_unattributed": warm_unattributed,
+        "notes_truncated": warm_truncated,
+        "retry_measured": retry_measured,
+        "retry_served": retry_served,
+        "retry_failed": retry_measured - retry_served,
+        "retry_success_rate": round(retry_served / retry_measured, 3) if retry_measured else None,
     }
 
     # --- the two windows with no evidence, stated as gaps so the report cannot be read as "fine"
@@ -258,7 +408,7 @@ async def cooldown_report(
         out["knobs"].append(entry)
 
     out["verdict"] = _verdict(out, span_s)
-    out["machines"] = await _machines(db, per_server, user_id)
+    out["machines"] = await _machines(db, per_machine, user_id)
     return out
 
 
@@ -282,13 +432,16 @@ def _verdict(report: dict[str, Any], span_s: float) -> str:
     if swap["refusals"]:
         parts.append(
             f"the swap window refused {swap['refusals']} time(s) over {round(span_s / 3600, 1)} h "
-            f"({swap['refusals_per_hour']}/h)"
+            f"({swap['refusals_per_hour']}/h), holding {swap['machine_exclusions']} machine(s) out"
         )
         if swap["ask_back_p50_s"] is not None:
             parts.append(
                 f"ask-back p50 {swap['ask_back_p50_s']} s against a "
                 f"{swap['ping_pong_value_s']} s window"
             )
+        parts.append(
+            f"the most one machine was held back inside one {swap['rate_window_s']} s window was "
+            f"{swap['peak_exclusions_in_window']} against a cap of {swap['max_swaps']}")
     if warm["refusals"]:
         parts.append(
             f"the load-failure window refused {warm['refusals']} time(s), and "
@@ -299,54 +452,58 @@ def _verdict(report: dict[str, Any], span_s: float) -> str:
             f"the flip window held back {flip['held_back']} of "
             f"{flip['displaced'] + flip['held_back']} displacement-shaped rows"
         )
-    return "; ".join(parts) + ". Two windows have no ledger evidence at all — see `gaps`."
+    tail = ""
+    if swap["refusals_unattributed"] or warm["refusals_unattributed"]:
+        tail = (f" {swap['refusals_unattributed'] + warm['refusals_unattributed']} refusal(s) named "
+                "no machine, so they are in the totals and in no bucket. ")
+    return "; ".join(parts) + ". " + tail + "Two windows have no ledger evidence at all — see `gaps`."
 
 
 async def _machines(
-    db: AsyncSession, per_server: dict[int | None, dict[str, Any]], user_id: int | None,
+    db: AsyncSession, per_machine: dict[int, dict[str, Any]], user_id: int | None,
 ) -> list[dict[str, Any]]:
-    """Per-machine swap figures, masked the way `evict_report` masks (#206).
+    """Per-machine figures, masked the way `evict_report` masks (#206).
 
     A machine the viewer owns is named; a machine they do not becomes the shared masked bucket with
-    its figures kept. Refusals with no machine (the out-of-queue rows, #133) stay in the totals and
-    are reported as `unattributed`.
+    its figures kept. A refusal whose note named no machine is not a machine and gets no row: it is
+    counted in `swap.refusals_unattributed` / `warm.refusals_unattributed`, so the gap is stated in
+    the totals rather than dressed up as a bucket.
     """
-    if not per_server:
+    if not per_machine:
         return []
     names = dict((await db.exec(
-            select(Server.id, Server.name).where(Server.id.in_(
-                [sid for sid in per_server if sid is not None]
-            ))
-        )).all())
+        select(Server.id, Server.name).where(Server.id.in_(list(per_machine)))
+    )).all())
     mine: set[int] = set()
     if user_id is not None:
         mine = set((await db.exec(_owned_server_ids(user_id))).all())
     buckets: dict[int, dict[str, Any]] = {}
-    unattributed = 0
-    for server_id, figures in per_server.items():
-        if server_id is None:
-            unattributed += figures["refusals"]
-            continue
+    for server_id, figures in per_machine.items():
         key = _MASKED_BUCKET if user_id is not None and server_id not in mine else server_id
         bucket = buckets.setdefault(key, {
             "server_id": None if key == _MASKED_BUCKET else key,
-            "server_name": OTHER_SERVER if key == _MASKED_BUCKET else names.get(key, f"#{key}"),
-            "machines": 0, "refusals": 0, "ask_back_s": [],
+            "server_name": OTHER_SERVER if key == _MASKED_BUCKET else names.get(server_id, f"#{server_id}"),
+            "machines": 0, "swap_exclusions": 0, "warm_exclusions": 0,
+            "ask_back_s": [], "retry_measured": 0, "retry_served": 0, "swap_ts": [],
         })
         bucket["machines"] += 1
-        bucket["refusals"] += figures["refusals"]
+        bucket["swap_exclusions"] += len(figures["swap_ts"])
+        bucket["warm_exclusions"] += len(figures["warm_ts"])
         bucket["ask_back_s"].extend(figures["ask_back_s"])
+        bucket["retry_measured"] += figures["retry_measured"]
+        bucket["retry_served"] += figures["retry_served"]
+        bucket["swap_ts"].extend(figures["swap_ts"])
     rows = []
+    rate_window = get_settings().model_swap_cooldown_window_s
     for bucket in buckets.values():
         gaps = bucket.pop("ask_back_s")
+        ts = bucket.pop("swap_ts")
         bucket["ask_back_p50_s"] = _pct(gaps, 0.5)
         bucket["ask_back_max_s"] = round(max(gaps), 1) if gaps else None
+        bucket["peak_exclusions_in_window"] = _peak_within(ts, rate_window)
+        bucket["retry_failed"] = bucket["retry_measured"] - bucket["retry_served"]
         rows.append(bucket)
-    rows.sort(key=lambda r: -r["refusals"])
-    if unattributed:
-        rows.append({"server_id": None, "server_name": "no machine named",
-                     "machines": 0, "refusals": unattributed,
-                     "ask_back_p50_s": None, "ask_back_max_s": None})
+    rows.sort(key=lambda r: -(r["swap_exclusions"] + r["warm_exclusions"]))
     return rows
 
 

@@ -724,16 +724,6 @@ time, no probe, no engine round trip and no attempt row:
      No waiter is consulted there, and when the cap does refuse, the hint it gives is the moment the
      oldest swap leaves the window rather than the floor of 1 that #362 measured the cost of.
    A swap that both #333 axes allow is then put to #400's quiet period, which has the last word (§below).
-
-**These windows report their own value (#718).** `GET /admin/api/v1/analytics/cooldowns` reads a period
-and prints, for each of them, what it held back and what that was followed by: the swap window's
-**ask-back** — the gap from a refusal until that same machine served that same model again — is the
-interval a `model_swap_cooldown_s` has to beat, the load-failure window reports the outcome of the first
-attempt after each refusal it caused, and the pin-flip window re-prints the displacement shadow's
-`suppressed_rate`. Two windows have no durable record at all and are named in the payload's `gaps` with
-their reason rather than scored zero: `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of
-its own, and `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a
-restart. The report measures; it decides nothing, and every value stays the operator's to set.
    **What counts as resident** is the union of three facts, and all three have to be current for the cap
    to mean anything (#366): this process's warm flags, the engine's own load-state answer, and the models
    in flight on the scheduler. A guard that reads only expired memory decides there is no swap to bound
@@ -743,6 +733,29 @@ restart. The report measures; it decides nothing, and every value stays the oper
    but this process had never proved warm: the rival set has to be the engine's current one in both
    directions, or the guard refuses a load over a model that is already gone.
 4. **A proven-absent route** (#327/#330) — excluded at eligibility (§4), so it never reaches the walk.
+
+**These windows report their own value (#718).** `GET /admin/api/v1/analytics/cooldowns` reads a period
+and prints, for each of them, what it held back and what that was followed by. The swap window's
+**ask-back** — the gap from a refusal until that same machine served that same model again — is the
+interval a `model_swap_cooldown_s` has to beat; a gap *shorter* than the window says the hold released on
+its own test or the model was resident after all. The rate axis is read from shape rather than from the
+period total, because the cap only ever counts inside its own window: `peak_exclusions_in_window` is the
+most one machine was held back within a single `model_swap_cooldown_window_s` anywhere in the period,
+which is the figure comparable with `model_swap_cooldown_max_swaps`, and a peak nowhere near the cap says
+that axis was inert however busy the fleet looked. The load-failure window reports the outcome of the
+first attempt after each refusal it caused, and the pin-flip window re-prints the displacement shadow's
+`suppressed_rate`.
+
+Which machine a refusal belongs to is read out of `admission_note` (#341), not out of the row's
+`server_id`: a cooldown refusal is an out-of-queue refusal (#133), so its row has no machine at all —
+nothing waited and nothing was tried — and the note's `server_id:reason` pairs are the router's only
+record of which hosts this window kept out. One refusal can hold out a whole candidate list, so the
+report counts **exclusions** per machine beside the refusal total, and says how many refusals named no
+machine and how many notes the 240-char bound cut short, rather than letting a partial list stand for a
+complete one. Two windows have no durable record at all and are named in the payload's `gaps` with their
+reason rather than scored zero: `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of its
+own, and `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a
+restart. The report measures; it decides nothing, and every value stays the operator's to set.
 
 **The fifth rule about a swap defers it instead of declining it (#400), and now also bounds it
 (#478).** A model this machine has served is not pushed out for another model until it has served

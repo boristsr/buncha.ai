@@ -33,6 +33,7 @@ strings.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 # The reason codes, one per admission rule that can take a host out of the candidate list. Each is
@@ -192,3 +193,42 @@ class AdmissionTrace:
             suffix = f" (+{dropped} more)"
             text = text[: max(0, MAX_NOTE_CHARS - len(suffix))] + suffix
         return text[:MAX_NOTE_CHARS]
+
+
+# The note's grammar, read back. One pair per piece (`7:load_failed`), and a trailing `(+N more)`
+# when the bound cut the list short. That marker contains a space, so it is searched for across the
+# string rather than matched piece by piece. A reason may carry its evidence in parentheses, so the
+# code is what sits before the first `(` — the same folding `_rank` and `reason_codes` apply.
+_PAIR = re.compile(r"^(\d+):(\S+)$")
+_TRUNCATED = re.compile(r"\(\+(\d+) more\)")
+
+
+def parse_note(note: str | None) -> tuple[list[tuple[int, str]], int]:
+    """Read a rendered note back into `(server_id, code)` pairs, plus how many the bound dropped.
+
+    `render` above writes this string; this is the other half of the same grammar, and it lives
+    beside it so a report cannot invent its own split and drift from what the router actually wrote.
+    Two rules keep the read honest:
+
+    * the **dropped count is returned, not swallowed**. A truncated note names the first few hosts
+      only, so a caller that treated it as the whole list would blame machines it happens to have
+      seen, and a caller that ignored the marker could not say whether the rest was attributed.
+      Everything before the marker is the pair list; nothing after it is a pair.
+    * a piece that is not a pair is **skipped rather than an error**. The note is a record written on
+      a refusal path; reading it back must never be the thing that breaks a report over it.
+
+    Reasons come back folded to their code, so `capability(tools,vision)` reads as `capability` —
+    which code fired is the question a reader asks, and the evidence stays in the string.
+    """
+    if not note:
+        return [], 0
+    cut = _TRUNCATED.search(note)
+    dropped = int(cut.group(1)) if cut is not None else 0
+    body = note[:cut.start()] if cut is not None else note
+    pairs: list[tuple[int, str]] = []
+    for piece in body.split():
+        pair = _PAIR.match(piece)
+        if pair is None:
+            continue
+        pairs.append((int(pair.group(1)), pair.group(2).split("(", 1)[0]))
+    return pairs, dropped

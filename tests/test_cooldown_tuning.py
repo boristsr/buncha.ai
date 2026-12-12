@@ -3,18 +3,22 @@
 Six settings hold something back for a while — the pin-flip window (#352), the swap ping-pong window
 and its rate axis (#333), the load-failure window (#312), the mid-swap re-check window (#181), and the
 notification spike window (#110). The ticket asks for instrumentation that says what the *best values*
-are. What lands here is the measurement half: what each window refused, what it was followed by, and
-which windows have no durable record at all.
+are. What lands here is the measurement half: what each window refused, on which machines, what it was
+followed by, and which windows have no durable record at all.
 
 The parts this suite pins, because they are the places a reader could be misled:
 
-* the **ask-back** gap is measured against the machine that was refused and the model it was refused
-  for — a later 200 on another machine, or of another model, is not evidence about this hold;
-* a refusal with no machine (#133) stays in the totals and gets its own `no machine named` row, so
-  buckets and totals reconcile;
-* masking follows the **machine's owner** like `/evictions` (#206): a stranger's traffic on the
-  viewer's machine is attributed to the named machine, while a machine the viewer does not own
-  becomes `another server` with its figures kept;
+* **a cooldown refusal has no machine of its own** (#133), so the blame is read out of
+  `admission_note` (#341) — a live refusal is a null-server row naming several hosts, and a report that
+  only looked at `server_id` would attribute none of it (#718's first live read would have been empty);
+* one refusal can hold out several machines, so per-machine counts are **exclusions** and can sum above
+  the refusal total; both figures are reported rather than one of them;
+* the **ask-back** gap is measured against the machine that was held back and the model it was held
+  back for — a later 200 on another machine, or of another model, is not evidence about this hold;
+* masking follows the **machine's owner** like `/evictions` (#206): a machine the viewer owns is named,
+  a machine inside their own refusal that they do not own becomes `another server` with its figures
+  kept, because which machine was held back is that machine's operator's fact;
+* a refusal whose note named no machine is counted as unattributed, never guessed onto a machine;
 * the two unmeasurable knobs are reported in `gaps`, not scored zero — an operator must not read a
   quiet report as evidence that `warm_busy_cooldown_s` or `notify_spike_cooldown_s` is right (#66);
 * an empty window says "nothing was held back", which is *not measured*, never "these values are fine".
@@ -37,6 +41,14 @@ from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ConnectMode, RequestLog, Server, User, utcnow
 from buncha_ai.monitor.cooldowns import KNOBS, cooldown_report
+from buncha_ai.proxy.admission import (
+    LOAD_FAILED,
+    MAX_NOTE_CHARS,
+    SWAP_COOLDOWN,
+    WARMING,
+    AdmissionTrace,
+    parse_note,
+)
 from buncha_ai.security import hash_password
 
 # Long set (#354): each test pays real argon2 hashes for its own accounts.
@@ -56,16 +68,14 @@ async def _ensure() -> None:
 
 
 async def _seed() -> dict:
-    """Every evidence shape a cooldown window leaves in the ledger, on both sides of the scope line.
+    """Every evidence shape a cooldown window leaves in the ledger, in the shape traffic writes it.
 
-    The model name carries this call's tag, so the report read over it counts the rows written here
-    rather than the whole shared ledger. Times are back from `utcnow()` and the window starts well
-    before them, so what is under test is the pairings and the masking, not the period's bound.
+    The model name carries this call's tag, so the read over it counts the rows written here rather
+    than the whole shared ledger. Times are back from `utcnow()` and the window starts well before
+    them, so what is under test is the attribution and the masking, not the period's bound.
 
-    `owned`   — the viewer's machine: their own refusal **and** a stranger's refusal on it, both
-                attributed to the same named bucket, because the swap economics are the machine's.
-    `theirs`  — a stranger's machine carrying a stranger's refusal: outside the owner's scope.
-    refusal   — an out-of-queue refusal (#133): in the totals, in no bucket.
+    The refusals are **null-server** rows, because that is what #133 answers with: nothing waited and
+    nothing was tried, so the row's only statement of who was kept out is its `admission_note`.
     """
     await _ensure()
     tag = uuid.uuid4().hex[:8]
@@ -94,58 +104,60 @@ async def _seed() -> dict:
 
         now = utcnow()
 
-        def add(user: User, server_id: int | None, *, status: int = 200,
-                error_class: str | None = None, flip: str | None = None,
+        def add(user: User, *, status: int = 200, error_class: str | None = None,
+                note: str | None = None, server_id: int | None = None, flip: str | None = None,
                 minutes_ago: float = 5, seconds_ago: float = 0.0,
                 of_model: str | None = None) -> None:
-            """One ledger row: a refusal, a served turn, or a shadow verdict, at a stated instant.
-
-            `of_model` lets the load-failure family run on a model of its own. Both families are
-            paired by (machine, model), so a served turn written for the warm model must not read as
-            the swap window's ask-back — that conflation is exactly what the report has to avoid.
-            """
+            """One ledger row: a refusal, a served turn, or a shadow verdict, at a stated instant."""
             chosen = of_model or model
             s.add(RequestLog(
                 user_id=user.id, key_id=None, server_id=server_id, model_requested=chosen,
                 model_resolved=chosen, status=status, error_class=error_class,
-                admission_note="3:swap_cooldown" if error_class == SWAP else None,
-                flip_verdict=flip, ts=now - timedelta(minutes=minutes_ago, seconds=seconds_ago),
+                admission_note=note, flip_verdict=flip,
+                ts=now - timedelta(minutes=minutes_ago, seconds=seconds_ago),
             ))
 
-        # Swap refusals: the owner's own, a stranger's on the owner's machine, and a stranger's on
-        # the stranger's machine (out of the owner's scope).
-        add(owner, owned.id, status=503, error_class=SWAP, minutes_ago=20)
-        add(stranger, owned.id, status=503, error_class=SWAP, minutes_ago=15)
-        add(stranger, theirs.id, status=503, error_class=SWAP, minutes_ago=10)
-        # The ask-back: `owned` serves the refused model 70 s after the owner's refusal. The 200 on
-        # `theirs` is another machine's answer, and a non-200 never ends a hold.
-        add(owner, owned.id, minutes_ago=18, seconds_ago=50)
-        add(stranger, theirs.id, minutes_ago=8)
-        add(owner, owned.id, status=503, error_class="queue_full", minutes_ago=19)
-        # Out-of-queue refusal (#133): in the totals, in no bucket.
-        add(owner, None, status=503, error_class=SWAP, minutes_ago=5)
+        # Swap refusals (#333), null-server as #133 writes them: the owner's two refusals name their
+        # machine, the stranger's two name the owner's machine and their own, which are each other
+        # account's to see.
+        add(owner, status=503, error_class=SWAP, minutes_ago=20, note=f"{owned.id}:{SWAP_COOLDOWN}")
+        add(owner, status=503, error_class=SWAP, minutes_ago=19, note=f"{owned.id}:{SWAP_COOLDOWN}")
+        add(stranger, status=503, error_class=SWAP, minutes_ago=10, note=f"{owned.id}:{SWAP_COOLDOWN}")
+        add(stranger, status=503, error_class=SWAP, minutes_ago=6, note=f"{theirs.id}:{SWAP_COOLDOWN}")
+        # The ask-back: `owned` serves the refused model 70 s after the owner's first refusal and 60 s
+        # after the second. The 200 on `theirs` 30 s after the first is another machine's answer and
+        # must not be read as ending the hold on `owned`; a non-200 on `owned` never ends one either.
+        add(owner, server_id=owned.id, minutes_ago=18, seconds_ago=50)
+        add(stranger, server_id=theirs.id, minutes_ago=19, seconds_ago=30)
+        add(owner, server_id=owned.id, status=503, error_class="queue_full", minutes_ago=19,
+            seconds_ago=30)
 
-        # Load-failure refusals on the owner's machine and the first attempt that followed each:
-        # one served, one failed — the two answers that say whether the window earned its keep. They
-        # run on `warm_model` so none of these turns can be read as the swap window's ask-back.
-        add(owner, owned.id, status=503, error_class="model_load_failed", minutes_ago=12,
-            of_model=warm_model)
-        add(owner, owned.id, minutes_ago=11, of_model=warm_model)
-        add(owner, owned.id, status=503, error_class="model_warming", minutes_ago=9,
-            of_model=warm_model)
-        add(stranger, owned.id, status=502, error_class="upstream_5xx", minutes_ago=7,
+        # A refusal whose note names nothing this window did (#341's other reasons): it stays in the
+        # refusal total and is blamed on no machine, because the router never said one was held back.
+        add(owner, status=503, error_class=SWAP, minutes_ago=3,
+            note=f"{owned.id}:offline")
+        # And a refusal with neither a note nor a server: unattributed by definition.
+        add(owner, status=503, error_class=SWAP, minutes_ago=2)
+
+        # Load-failure refusals (#312) and the first attempt that followed each on the named machine:
+        # one came back served, one came back failed. They run on `warm_model` so none of these turns
+        # can be read as the swap window's ask-back.
+        add(owner, status=503, error_class="model_load_failed", minutes_ago=12,
+            of_model=warm_model, note=f"{owned.id}:{LOAD_FAILED}")
+        add(owner, server_id=owned.id, minutes_ago=11, of_model=warm_model)
+        add(owner, status=503, error_class="model_warming", minutes_ago=9,
+            of_model=warm_model, note=f"{theirs.id}:{WARMING}")
+        add(stranger, server_id=theirs.id, status=502, error_class="upstream_5xx", minutes_ago=7,
             of_model=warm_model)
 
         # The displacement shadow's verdicts, which choose `pin_flip_cooldown_s`. `no_alt` is a
-        # displacement-shaped row that says nothing about the window and must not enter the rate. They
-        # ride the warm model on purpose: a verdict row is a served turn, and a served turn of the
-        # *refused* model is precisely what ends a swap hold — the ask-back must not be able to read
-        # these as one.
+        # displacement-shaped row that says nothing about the window and must not enter the rate.
         for flip in ("displaced", "displaced", "cooldown", "no_alt"):
-            add(owner, owned.id, flip=flip, minutes_ago=4, of_model=warm_model)
+            add(owner, server_id=owned.id, flip=flip, minutes_ago=4, of_model=warm_model)
         await s.commit()
 
     return {"owner_id": owner.id, "stranger_id": stranger.id, "model": model,
+            "owned_id": owned.id, "theirs_id": theirs.id,
             "owned_name": owned.name, "theirs_name": theirs.name,
             "since": now - timedelta(hours=1)}
 
@@ -158,27 +170,65 @@ def _report(data: dict, user_id: int | None) -> dict:
     return asyncio.run(_go())
 
 
-def test_the_swap_window_reports_its_refusals_and_its_ask_back() -> None:
+def test_a_null_server_refusal_is_attributed_to_the_machines_its_note_names() -> None:
+    """#718's whole point on live traffic: the refusal row has no `server_id` to group by.
+
+    A live cooldown refusal is an out-of-queue row (#133). Reading only `server_id` would say no
+    machine was ever held back on a fleet that refused hundreds of times, so the blame comes out of
+    `admission_note` (#341) and one refusal contributes one exclusion per machine it names.
+    """
     data = asyncio.run(_seed())
     swap = _report(data, data["owner_id"])["swap"]
-    assert swap["refusals"] == 3, "the owner's refusal, a stranger's on the owner's machine, and #133's"
-    assert swap["ask_back_measured"] == 1, (
-        "only a refusal whose own machine served that model again is measurable: another machine "
-        "answering, or a non-200, does not end this hold")
-    assert swap["ask_back_p50_s"] == 70.0, swap
+    assert swap["refusals"] == 4, "two refusals naming machines, plus two naming nothing"
+    assert swap["machine_exclusions"] == 2
+    assert swap["refusals_unattributed"] == 2, "an `offline` note and a noteless row blame no window"
+    assert swap["refusals_attributed"] == 2
+    machine = next(m for m in _report(data, data["owner_id"])["machines"]
+                   if m["server_name"] == data["owned_name"])
+    assert machine["swap_exclusions"] == 2
+
+
+def test_the_swap_window_reports_its_ask_back_per_machine() -> None:
+    data = asyncio.run(_seed())
+    swap = _report(data, data["owner_id"])["swap"]
+    assert swap["ask_back_measured"] == 2, (
+        "both of the owner's refusals, measured against `owned` only: the 200 on `theirs` 30 s after "
+        "the first is another machine's answer, and a 503 on `owned` does not end this hold")
+    # Nearest-rank percentiles, the same read `queue_guard` uses: a percentile names a sample that
+    # happened, never an interpolated number nobody waited for.
+    assert swap["ask_back_p50_s"] == 10.0, swap
     assert swap["ask_back_p90_s"] == 70.0
     assert swap["ask_back_max_s"] == 70.0
+    assert swap["ask_back_under_window"] == 1, (
+        "the second refusal's machine served that model 10 s later, inside the 60 s hold — the shape "
+        "that says the guard released on its own test rather than the window being the wait")
     assert swap["ping_pong_value_s"] == 60.0, (
         "the effective value travels with the figure it is read against")
     assert swap["rate_window_s"] == 300.0 and swap["max_swaps"] == 12
     assert swap["live_holds_now"] == 0
 
 
+def test_the_rate_axis_reports_peak_and_spacing() -> None:
+    """The rate axis is comparable with `max_swaps` only as a per-window peak, not a period total.
+
+    Four exclusions spread over an hour say nothing about a cap of 12 per 300 s; four inside one
+    window say the cap was nearly reached. Both fleets have the same period count.
+    """
+    data = asyncio.run(_seed())
+    swap = _report(data, data["owner_id"])["swap"]
+    assert swap["peak_exclusions_in_window"] == 2, (
+        "the owner's machine was held back twice inside one rate window")
+    assert swap["successive_pairs"] == 1 and swap["successive_within_window"] == 1
+    assert swap["within_rate_window_share"] == 1.0
+    assert swap["machines_at_cap"] == 0
+
+
 def test_the_load_failure_window_reports_what_a_retry_did() -> None:
     data = asyncio.run(_seed())
     warm = _report(data, data["owner_id"])["warm"]
-    assert warm["refusals"] == 2, "one failed load and one exhausted warming wait, both on this test's model"
-    assert warm["retry_measured"] == 2, "each refusal had a later attempt on the same machine and model"
+    assert warm["refusals"] == 2, "one failed load and one exhausted warming wait"
+    assert warm["machine_exclusions"] == 2
+    assert warm["retry_measured"] == 2, "each named machine had a later attempt on that model"
     assert warm["retry_served"] == 1 and warm["retry_failed"] == 1
     assert warm["retry_success_rate"] == 0.5, (
         "half of what the window held back came back served: the reading an operator weighs the "
@@ -193,38 +243,37 @@ def test_the_flip_window_reports_its_own_utilisation() -> None:
     assert flip["suppressed_rate"] == 0.333, "cooldown over displaced-plus-cooldown; `no_alt` is not evidence"
 
 
-def test_machines_are_named_by_owner_and_masked_like_evictions() -> None:
-    """Read as the owner and as the stranger: each names its own machine and masks the other's.
+def test_machines_are_named_for_the_viewer_and_masked_for_every_other() -> None:
+    """Both sides of #206, from the same rows.
 
-    The owner's machine carries a stranger's refusal too — the residency and swap economics belong to
-    the engine, not the caller — while the stranger's own machine, which the owner's scope can reach
-    only through the stranger's traffic on it, becomes `another server` with its figures kept (#206).
+    A refusal the viewer made can name a machine they do not own, and that machine is theirs to hide:
+    which of someone else's engines was held back is that operator's fact, while the figures stay
+    readable. Each account names its own machine and masks the other's.
     """
     data = asyncio.run(_seed())
     as_owner = {m["server_name"]: m for m in _report(data, data["owner_id"])["machines"]}
-    assert as_owner[data["owned_name"]]["refusals"] == 2, (
-        "the viewer's machine carries a stranger's refusal too")
-    assert as_owner[data["owned_name"]]["ask_back_p50_s"] == 70.0
-    assert as_owner["no machine named"]["refusals"] == 1
-    totals = sum(m["refusals"] for m in _report(data, data["owner_id"])["machines"])
-    assert totals == _report(data, data["owner_id"])["swap"]["refusals"], (
-        "buckets and totals must reconcile, #133's row included")
+    assert data["owned_name"] in as_owner
+    assert as_owner["another server"]["server_id"] is None, (
+        "a machine inside the viewer's own refusal that they do not own is masked, figures kept")
+    assert as_owner["another server"]["machines"] == 1
+    assert as_owner["another server"]["warm_exclusions"] == 1
+    assert data["theirs_name"] not in as_owner
 
     as_stranger = {m["server_name"]: m for m in _report(data, data["stranger_id"])["machines"]}
-    assert data["theirs_name"] in as_stranger, "the stranger names their own machine"
-    assert as_stranger["another server"]["refusals"] == 1, (
-        "the owner's machine becomes the masked bucket for the stranger, figures kept")
+    assert data["theirs_name"] in as_stranger, "the stranger names the machine their own refusal named"
+    assert as_stranger[data["theirs_name"]]["swap_exclusions"] == 1
+    assert as_stranger["another server"]["swap_exclusions"] == 1, (
+        "the owner's machine is the masked bucket on the stranger's read, figures kept")
     assert data["owned_name"] not in as_stranger
 
 
-def test_a_scope_read_only_sees_its_own_traffic_and_its_own_machines() -> None:
+def test_an_admin_read_names_every_machine_and_keeps_the_stranger_row() -> None:
     data = asyncio.run(_seed())
-    report = _report(data, data["owner_id"])
-    assert report["swap"]["refusals"] == 3, (
-        "the stranger's refusal on the stranger's machine is out of scope")
+    report = _report(data, None)
     names = [m["server_name"] for m in report["machines"]]
-    assert data["owned_name"] in names and "no machine named" in names
-    assert data["theirs_name"] not in names
+    assert data["owned_name"] in names and data["theirs_name"] in names
+    assert "another server" not in names
+    assert report["swap"]["refusals"] >= 5, "the stranger's refusal is in an admin's window too"
 
 
 def test_the_unmeasurable_windows_are_stated_as_gaps_not_zeros() -> None:
@@ -257,11 +306,43 @@ def test_an_empty_window_says_it_measured_nothing() -> None:
             return await cooldown_report(s, since=utcnow() + timedelta(hours=1), user_id=None)
     report = asyncio.run(_go())
     assert report["swap"]["refusals"] == 0
-    assert report["pin_flip"]["suppressed_rate"] is None, "a quiet window is not a 0 % window"
+    assert report["swap"]["machine_exclusions"] == 0
+    assert report["swap"]["peak_exclusions_in_window"] == 0
+    assert report["swap"]["within_rate_window_share"] is None, "a quiet window is not a 0 % window"
+    assert report["pin_flip"]["suppressed_rate"] is None
     assert report["warm"]["retry_success_rate"] is None
-    assert report["swap"]["ask_back_p50_s"] is None
     assert report["machines"] == []
     assert "not measured" in report["verdict"]
+
+
+def test_parse_note_reads_back_what_render_writes() -> None:
+    """The report's machine attribution depends on this grammar, so it is tested against `render`."""
+    trace = AdmissionTrace()
+    trace.exclude(7, "load_failed")
+    trace.exclude(3, "swap_cooldown")
+    trace.exclude(9, "capability(tools,vision)")  # evidence in parentheses folds to the code
+    trace.exclude(None, "route")                  # a synthesized candidate has no id to name
+    trace.exclude(3, "swap_cooldown")             # a reason stated twice is not a stronger reason
+    pairs, dropped = parse_note(trace.render())
+    assert pairs == [(9, "capability"), (7, "load_failed"), (3, "swap_cooldown")], (
+        "the note's render order is by reason, then by id: `capability` sorts before "
+        "`load_failed`, which sorts before `swap_cooldown`")
+    assert dropped == 0
+
+    assert parse_note(None) == ([], 0)
+    assert parse_note("") == ([], 0)
+    assert parse_note("nonsense and prose only") == ([], 0)
+
+    crowded = AdmissionTrace()
+    for i in range(1, 60):
+        crowded.exclude(i, "capability(tools,vision)")
+    text = crowded.render()
+    assert len(text) <= MAX_NOTE_CHARS, "the bound is what truncation is measured against"
+    pairs, dropped = parse_note(text)
+    assert dropped > 0 and f"(+{dropped} more)" in text, (
+        "the cut count in the string is the count this reads back — a report that dropped it would "
+        "read a partial list as the whole one")
+    assert len(pairs) + dropped == 59
 
 
 def test_the_endpoint_answers_for_the_bootstrap_admin() -> None:
