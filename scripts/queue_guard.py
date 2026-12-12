@@ -68,11 +68,17 @@ Each check states the ruling, the measurement, and a verdict:
 Two data paths, because the two ways to reach a router see different amounts. The **ledger** path
 (`--data-dir`) reads SQLite directly, as `scripts/thrash_report.py` does, and gets every column. The
 **API** path reads `GET /admin/api/v1/analytics/requests`, which works against a remote router and
-needs only an admin token — and does not carry the priority tier, the account that owns a machine, or
-the second machine #475's start-vs-wait shadow left warm, so the two checks that need the first two
-report `nodata` with that reason rather than guessing, and SPEC-Q2 states on its own line that its
-machine count is a ledger-path number. The gap is named in `SPEC-P1`'s output so a reader is never
-misled into thinking the ladder was checked.
+needs only an admin token. Since #471 the two agree about **who asked** — the key's tier, the asked
+priority, and whether the caller owns the machine — and #315's rival rank (`backlog_alt_rank`) rides both,
+so the ladder's two checks (`SPEC-P1`, `SPEC-F2`) are measured against a remote router as well. A `nodata`
+there names a build older than those columns, never a path that cannot see them (#801 replaced SPEC-P1's
+reasoning; it reads the award, and the award is on both paths).
+Three facts stay ledger-only, and each is a ruling about what may be published rather than a missing
+column: the machine #475's start-vs-wait shadow left warm (`warm_wait_spared_server_id` — the
+counterfactual machine is one the router chose not to use, and naming it is #206's line to decide), the
+machine a displacement left (`monitor/analytics.py` withholds it on another account's row), and #314's hop
+walk (the `server_id`s it passed, masked the same way). That is why `SPEC-Q2` states on its own line that
+its machine count is a ledger-path number, and why the hop count says the same.
 
 Nothing here writes anything: ledger reads, and four admin GETs on the API path — the request window,
 the server list (for `single_model_mode`), `/analytics/live` (for #470's startability projection, which
