@@ -3047,8 +3047,31 @@ msgstr ""
 "<em>自定义字段</em>。定义请求本身的字段（<code>model</code>、<code>messages</code>、<code>input</code>、<code>prompt</code>、<code>stream</code>、<code>previous_response_id</code>）不能携带默认值。"
 
 #: packages/router/src/buncha_ai/templates/model_params.html
+msgid ""
+"A model's defaults belong to the server that hosts it. You see and edit the"
+" models on the servers you own; a server merely <em>shared with</em> you "
+"contributes nothing here, and its defaults stay its owner's. An "
+"administrator sees every server and may write any of them — a stored "
+"default changes how well a model answers, not what someone else's machine "
+"is allowed to do — and each server here that is not theirs says who owns "
+"it. An edit that is not the owner's is recorded on that server's history "
+"and sent to its owner, naming the model and each value that moved. The "
+"three ways to write — <em>Save</em>, <em>Copy from</em>, and <em>Apply to "
+"all on server</em> — follow that one rule."
+msgstr ""
+"模型的默认值属于承载它的服务器。你可以查看和编辑你所拥有的服务器上的模型；仅仅<em>共享给</em>你的服务器不会出现在这里，它的默认值仍属于它的所有者。管理员可以看到所有服务器，也可以写入其中的任何一个"
+" —— 存储的默认值改变的是模型回答得好不好，而不是别人的机器被允许做什么 —— "
+"这里每一台不属于他们的服务器都会写明它的所有者。不是所有者所做的修改会记录在那台服务器的历史中，并发送给其所有者，写明模型以及每一个发生变化的数值。三种写入方式"
+" —— <em>保存</em>、<em>复制自</em>和<em>应用至该服务器上的所有模型</em> —— 遵循同一条规则。"
+
+#: packages/router/src/buncha_ai/templates/model_params.html
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
 msgstr "已过滤至单台服务器 —— <a href=\"/model-params\">显示所有服务器</a>。"
+
+#: packages/router/src/buncha_ai/templates/model_params.html
+#, python-format
+msgid "owned by %(name)s"
+msgstr "归 %(name)s 所有"
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
@@ -7571,4 +7594,27 @@ msgstr "· 所有者已删除的用户"
 
 #~ msgid "Prefix"
 #~ msgstr "前缀"
+
+#~ msgid ""
+#~ "A model's defaults belong to the "
+#~ "server that hosts it. You see and"
+#~ " edit the models on the servers "
+#~ "you own. An administrator sees every "
+#~ "server and may write any of them "
+#~ "— a stored default changes how well"
+#~ " a model answers, not what someone "
+#~ "else's machine is allowed to do —"
+#~ " and each server here that is not"
+#~ " theirs says who owns it. An edit"
+#~ " that is not the owner's is "
+#~ "recorded on that server's history and "
+#~ "sent to its owner, naming the model"
+#~ " and each value that moved. A "
+#~ "server merely <em>shared with</em> you is"
+#~ " not listed here at all: its "
+#~ "defaults stay its owner's. The three "
+#~ "ways to write — <em>Save</em>, <em>Copy"
+#~ " from</em>, and <em>Apply to server</em> "
+#~ "— follow that one rule."
+#~ msgstr ""
 

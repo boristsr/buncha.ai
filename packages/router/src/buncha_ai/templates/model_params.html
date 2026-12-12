@@ -8,6 +8,9 @@
   <p class="muted">
     {% trans trimmed %}A health check never rewrites stored defaults, so they survive re-discovery. Extras with no field of their own, such as <code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields that define the request itself (<code>model</code>, <code>messages</code>, <code>input</code>, <code>prompt</code>, <code>stream</code>, <code>previous_response_id</code>) cannot carry a default.{% endtrans %}
   </p>
+  <p class="muted">
+    {% trans trimmed %}A model's defaults belong to the server that hosts it. You see and edit the models on the servers you own; a server merely <em>shared with</em> you contributes nothing here, and its defaults stay its owner's. An administrator sees every server and may write any of them — a stored default changes how well a model answers, not what someone else's machine is allowed to do — and each server here that is not theirs says who owns it. An edit that is not the owner's is recorded on that server's history and sent to its owner, naming the model and each value that moved. The three ways to write — <em>Save</em>, <em>Copy from</em>, and <em>Apply to all on server</em> — follow that one rule.{% endtrans %}
+  </p>
 
   {% if note %}
     {# #771: a filter value the URL carried that this page could not use, so it fell back and says
@@ -25,7 +28,13 @@
 
   {% if groups %}
     {% for group in groups %}
-      <h3>{{ group.server.name }} <span class="muted">#{{ group.server.id }}</span></h3>
+      <h3>{{ group.server.name }} <span class="muted">#{{ group.server.id }}</span>
+        {# #678: whose machine this group is. An administrator lists foreign servers among their own,
+           and a group whose defaults they are about to change has to say who will be told. Rendered
+           only for a server the viewer does not own — printing the viewer's own name on their groups
+           would be noise. #}
+        {% if group.owner_name %}<span class="muted substate">({% trans name=group.owner_name %}owned by {{ name }}{% endtrans %})</span>{% endif %}
+      </h3>
       {% for m in group.models %}
         {# One expandable card per model: models with stored defaults carry a chip summary of
            what they inject, so a collapsed list is still a scannable defaults table; models

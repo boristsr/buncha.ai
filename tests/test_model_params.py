@@ -821,6 +821,86 @@ def test_params_page_and_rest_are_owner_or_admin_scoped():
         assert asyncio.run(_read_params(gamma)) == "{}"
 
 
+# --------------------------------------------------------------------------- who may edit (#678)
+_GROUP_HEAD = re.compile(r'<h3>([A-Za-z0-9_.-]+) <span class="muted">#\d+</span>(.*?)</h3>', re.S)
+_FORM_ROW = re.compile(r'action="/model-params/(\d+)')
+
+
+def _group_heads(page: str) -> dict[str, str]:
+    """Each server group's head, as `{server name: whatever follows the name}`."""
+    return dict(_GROUP_HEAD.findall(page))
+
+
+def _editable_rows(page: str) -> set[int]:
+    """Row ids the page offers a write form for. Model names repeat across servers by design
+    (`_seed_params_server` gives both the same three), so the row id is the only thing that says
+    whose model a card is."""
+    return {int(m) for m in _FORM_ROW.findall(page)}
+
+
+def test_the_params_page_says_who_may_change_a_models_defaults():
+    """#678: the ownership rule is stated where the editing happens, not only in the API reference.
+
+    The maintainer asked "Who can change model params?" The rule was already enforced on every door
+    — page and REST, save, copy and apply — and already written down in `docs/admin-api.md`; what
+    carried it to the person doing the editing was nothing. That is the failure this pins: a rule an
+    operator can only learn by being refused, or by reading an API doc while standing on a form.
+
+    Two halves, both about the page rather than the rights:
+
+    * **The rule is on the page for every viewer.** The owner needs the same sentence as the admin:
+      the defaults belong to the server, and a server merely *shared with* them is not listed here at
+      all — that is the case a sharer reaches for and does not find.
+    * **A group the viewer does not own names its owner.** An administrator lists foreign servers
+      among their own, and the card they are about to write on has to say whose machine it is and, by
+      implication, whose notification is coming. On their own groups the name would be their own, so
+      it does not render — the label is a fact about the viewer's relation to the server, not a
+      column of data.
+    """
+    uid, alice, alice_pass = asyncio.run(_seed_owner())
+    _sid, a_name, a_rows = asyncio.run(_seed_params_server(uid))
+    buid, bob, bob_pass = asyncio.run(_seed_owner())
+    _bsid, b_name, b_rows = asyncio.run(_seed_params_server(buid))
+
+    rule = ("A model's defaults belong to the server that hosts it",
+            # who may write, and what happens when it is not the owner
+            "An administrator sees every server", "recorded on that server's history",
+            "sent to its owner",
+            # the case a sharer looks for, and the three doors the rule covers
+            "shared with", "Apply to all on server")
+
+    with TestClient(app) as c:
+        _login_as(c, alice, alice_pass)
+        page = c.get("/model-params").text
+        for phrase in rule:
+            assert phrase in page, f"the page does not state {phrase!r}"
+        heads = _group_heads(page)
+        assert set(heads) == {a_name}, "a normal user sees only their own server's group"
+        assert _editable_rows(page) == set(a_rows.values())
+        assert "owned by" not in heads[a_name], "their own name printed back at them"
+
+    with TestClient(app) as c:
+        _login_as(c, ADMIN_USER, ADMIN_PASS)
+        page = c.get("/model-params").text
+        heads = _group_heads(page)
+        assert {a_name, b_name} <= set(heads), "an administrator lists every server's defaults"
+        assert f"owned by {alice}" in heads[a_name]
+        assert f"owned by {bob}" in heads[b_name]
+        # The name is the only difference in the markup: the same six model editors are offered, so
+        # this is an attribution, not a second and weaker form for foreign rows.
+        assert _editable_rows(page) == set(a_rows.values()) | set(b_rows.values())
+
+    with TestClient(app) as c:
+        # The stranger gets neither: no group, no name, no row of someone else's to write on
+        # (#141's read side) — and the page still explains the rule they are being refused by.
+        _login_as(c, bob, bob_pass)
+        page = c.get("/model-params").text
+        assert set(_group_heads(page)) == {b_name}
+        assert _editable_rows(page) == set(b_rows.values()), "a foreign model row offered a form"
+        assert "owned by" not in page, "nothing to attribute: no foreign group is listed at all"
+        assert "A model's defaults belong to the server that hosts it" in page
+
+
 # --------------------------------------------------------------------------- non-finite numbers (#754)
 def test_a_non_finite_default_is_refused_at_both_param_doors():
     """NaN and infinity are refused, because the text they would store is unreadable (#754).

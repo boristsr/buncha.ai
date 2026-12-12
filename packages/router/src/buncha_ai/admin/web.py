@@ -5053,13 +5053,21 @@ def _price_field(value: str, label: str) -> tuple[float | None, str | None]:
 
 
 # --------------------------------------------------------------------------- model params (#150)
-async def _visible_model_rows(db: AsyncSession, user: User) -> list[tuple[ServerModel, Server]]:
+async def _visible_model_rows(db: AsyncSession, user: User) -> list[tuple[ServerModel, Server, str]]:
     """Live model rows the viewer may edit: their own servers' for a normal user, every
     server's for an admin — the same scope the REST mirror applies. Tombstoned models and
-    soft-deleted servers are excluded."""
+    soft-deleted servers are excluded.
+
+    The owner's username travels with each row (#678). The page groups by server, so an
+    administrator sees foreign groups among their own, and a group that is not theirs has to say
+    whose machine it is: the same reason a foreign server card prints its owner. Joined rather than
+    looked up per group because this listing is already a join, and the row's owner is a name the
+    page needs for every group, not for some.
+    """
     stmt = (
-        select(ServerModel, Server)
+        select(ServerModel, Server, User.username)
         .join(Server, Server.id == ServerModel.server_id)
+        .join(User, User.id == Server.owner_id)
         .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
     )
     if not user.is_admin:
@@ -5097,6 +5105,9 @@ async def model_params_page(
     custom-fields section; a knob written in both places fails the save rather than guessing.
     ``?server=`` narrows the page to one server — the link from that server's card; a value that
     is not an id lists every server and names the filter it dropped (#771).
+    The page also answers "who may change a model's params" in its own copy (#678): the rule is
+    stated above the list, and each group that is not the viewer's machine names its owner, because
+    an administrator sees foreign servers among their own and is about to write on one.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
@@ -5107,10 +5118,13 @@ async def model_params_page(
         pairs = [p for p in pairs if p[1].id == server]
     groups: list[dict] = []
     by_id: dict[int, dict] = {}
-    for model_row, srv in pairs:
+    for model_row, srv, owner_name in pairs:
         group = by_id.get(srv.id)
         if group is None:
-            group = {"server": srv, "models": []}
+            # Named for the viewer only when the machine is not theirs (#678). On their own server the
+            # name would be their own, printed back at them.
+            group = {"server": srv, "models": [],
+                     "owner_name": None if srv.owner_id == user.id else owner_name}
             by_id[srv.id] = group
             groups.append(group)
         group["models"].append(_param_model_view(model_row))

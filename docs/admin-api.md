@@ -1665,6 +1665,13 @@ answers `restore_skipped` — see §6a)
   The browser surface is the **Params** page, reached from the sidebar or each server card's
   "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =
   inject nothing), with engine extras behind a collapsed *Custom fields* JSON section.
+  **The page states its own rights (#678)** — that a model's defaults belong to the server hosting
+  it, that the models listed are the ones on servers you own while an administrator sees every
+  server, that an edit which is not the owner's is recorded and sent to that owner, that a server
+  merely shared with you contributes nothing here, and that *Save*, *Copy from* and
+  *Apply to all on server* follow that one rule. Each server group the viewer does not own also prints
+  who owns it, because an administrator's list mixes foreign machines with their own and the card
+  about to be written on has to say whose notification is coming.
 
 ### Model capability tags (`/model-capabilities`) (#64)
 
