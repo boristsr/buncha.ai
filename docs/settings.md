@@ -40,6 +40,12 @@ Two things the tables mark rather than explain at length:
   returned by the settings API in any of its three maps, never written into a config export, and
   decrypted only inside the notification send that posts it. Its row in the table says where it is
   changed; the meaning line says what the router does with it.
+* **a switch's value** — the boolean fields accept a JSON boolean, or the words
+  `1/true/yes/on/0/false/no/off` in any case, which is what the page's checkboxes post and what a
+  hand-written config document says. Anything else is refused with `Invalid value for <key>` rather
+  than resolved by truthiness (#779): on `cookie_secure`, `allow_private_engine_urls`,
+  `trust_forwarded_for` and the rest the two possible readings are a protection on and a protection
+  off, so a typo must not choose between them.
 
 The tables are generated, and only the meaning column is prose: the field name, its variable
 spelling, its default and its tier come from `config.Settings` and the runtime registry, so a

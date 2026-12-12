@@ -716,12 +716,53 @@ BOUND_HELP: dict[str, str] = {
 }
 
 
+# What a switch's value may say (#779). Three doors write these fields in three shapes — a JSON
+# boolean from `PUT /settings`, the strings "true"/"false" from the Settings page's checkbox and its
+# hidden twin, and a YAML scalar from a config document — so the vocabulary has to cover all three.
+# The truthy half is the list that door has always accepted; the falsy half is written out now rather
+# than left as "anything else", because "anything else" is what made a typo a decision.
+BOOL_TRUE_WORDS = ("1", "true", "yes", "on")
+BOOL_FALSE_WORDS = ("0", "false", "no", "off")
+
+
+def _coerce_bool(key: str, value: Any) -> bool:
+    """Read a switch from a value that can name one, and refuse one that cannot (#779).
+
+    Until now this was `value.strip().lower() in (…truthy words)` for a string and `bool(value)` for
+    everything else, which resolved a caller's mistake into a permission. Measured on the shipped
+    build, all of these answered `200` with the switch moved: `cookie_secure: "banana"` and
+    `cookie_secure: ""` took the secure-cookie flag **off**, `allow_private_engine_urls: 2` and
+    `1e25` put loopback engines **back in rotation**, `allow_anonymous_access: [1]` opened the keyless
+    tier, `trust_forwarded_for: -1` let a client name its own address. `PUT /settings`'s own docstring
+    promises `Invalid value for <key>` for a value of the wrong type, so the door said one thing and
+    did another on the settings that decide what a stranger may reach.
+
+    Truthiness is not a safe fallback here because these values are not merely typed wrong, they are
+    *unintended*: nothing in the UI, the exporter or a document writes `[1]` or `1e25` for a switch,
+    so a value the vocabulary does not cover is a caller error, and refusing it is what says so.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in BOOL_TRUE_WORDS:
+            return True
+        if word in BOOL_FALSE_WORDS:
+            return False
+    elif isinstance(value, int) and value in (0, 1):
+        # A JSON caller sends `1` for a switch it means on. Named explicitly rather than reached by
+        # `bool()`, so the rest of Python's truthiness — `2`, `-1`, `1e25` — is refused instead.
+        return bool(value)
+    raise ValueError(
+        f"{key} must be a boolean, or one of "
+        f"{'/'.join(BOOL_TRUE_WORDS + BOOL_FALSE_WORDS)}; got {value!r}"
+    )
+
+
 def _coerce(key: str, value: Any) -> Any:
     typ, lo, hi = RUNTIME_SETTINGS[key]
     if typ is bool:
-        if isinstance(value, str):
-            return value.strip().lower() in ("1", "true", "yes", "on")
-        return bool(value)
+        return _coerce_bool(key, value)
     if typ is list:
         if key == "ip_allowlist":  # IP allow list: normalize/validate entries to CIDR strings (§11)
             return parse_allowlist(value)

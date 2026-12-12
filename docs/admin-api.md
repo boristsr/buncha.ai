@@ -226,6 +226,20 @@ it — so `openapi.json` says `9223372036854775808` where the door refuses anyth
 (#168's rule for any unknown id) and the params page's copy form answers with the REST door's own
 sentence in a flash, which is what the rest of its forms have done since #745.
 
+**A switch takes a boolean or one of eight words** (#779). Twenty-seven of the runtime settings are
+booleans, and this door used to read them with Python's truthiness: a string that was not
+`1`/`true`/`yes`/`on` meant **off**, and any truthy non-string meant **on**, each answering `200`. So
+`{"cookie_secure": "banana"}` took the secure-cookie flag off, `{"allow_private_engine_urls": 2}` put
+loopback engines back in rotation, and `{"allow_anonymous_access": [1]}` opened the keyless tier — on
+the settings that decide what a stranger may reach. The vocabulary is written out now: a JSON boolean,
+or `1/true/yes/on/0/false/no/off` in any case and with surrounding space, plus the integers `1` and `0`
+because a JSON caller sends them for a switch it means on. Anything else is the same
+`422 Invalid value for <key>: …` the numeric keys have always used, naming the words it accepts;
+`null` still means "clear the override" (#121). The Settings page posts `true`/`false` from its checkbox
+controls, so nothing in the UI is affected, and a `POST /config` row this router cannot read is skipped
+with `config_setting_skipped` rather than guessed at — which is also what keeps an unreadable row in the
+first-boot seed from deciding a protection (#658's shape).
+
 **A page refuses in the page's own words.** The SSR routes (`/servers`, `/users`, `/virtual`, `/tokens`)
 answer a malformed form field with a flash, not with the JSON envelope above — a browser shows that
 envelope as a page of JSON, the card disappears, and nothing names the box the operator just typed into.
