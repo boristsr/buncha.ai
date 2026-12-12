@@ -194,7 +194,7 @@ SETTING_LABELS: dict[str, str] = {
 DEPLOYMENT_HELP: dict[str, str] = {
     "agent_container_name": "Base container name in the generated agent command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes.",
     "agent_image": "Docker image the tunnel agent runs (docker run … <image>).",
-    "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
+    "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. It has to name a scheme and a host, like https://router.example with an optional port and path, because both of those things are built from it; a password inside the address is refused. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
 }
 
 # Security posture (#279): three keys whose value decides what this router accepts from a client or

@@ -533,6 +533,45 @@ def validate_secret_value(key: str, value: Any) -> str:
     return secret
 
 
+def validate_public_url(value: Any) -> str:
+    """This router's public address, validated as an address because two artifacts are built from it.
+
+    `_coerce` used to strip this field and store whatever was left, so `banana`, `5` and `http://` all
+    answered `200`, and `urlparse` on them yields no scheme and no netloc rather than raising. Nothing
+    complained until an agent was handed `ws:///tunnel` as its dial-back address and the Keys page
+    printed snippets calling a host that does not exist (#780, measured on the shipped build).
+
+    The rule is the narrow one: refuse a value that cannot name an address, accept one that can —
+    with a path, a port, a trailing slash, an IP literal. Those consumers use only the scheme and the
+    netloc, so refusing the rest would break a deployment that works today (a TLS-terminating proxy
+    with a base path is the common case). Blank is accepted and means "derive it from the request I
+    browsed as" (#10.3), the same writable-back-to-empty rule `validate_notify_url` applies to its
+    field; that is what the Settings page's empty box posts.
+
+    Userinfo is refused for #325's reason: this value is exported in the config document and printed
+    in every client snippet, so a password inside it would leak through both doors. `notify_url` got
+    the same rule, and `logging_config.redact_url` (#274) exists to keep the same shape out of the log.
+    """
+    url = str(value or "").strip()
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(
+            "must be an absolute http or https URL, not "
+            f"{parts.scheme or 'a bare host'} — e.g. https://router.example[:port][/path]; "
+            "blank means use the address this page was browsed as"
+        )
+    if not parts.hostname:
+        raise ValueError("must name a host, e.g. https://router.example[:port][/path]")
+    if parts.username or parts.password or "@" in (parts.netloc or ""):
+        raise ValueError(
+            "must not carry userinfo (`user@host`): this address is exported in the config document "
+            "and printed in the client snippets, so a credential inside it would leak through both"
+        )
+    return url
+
+
 
 # --------------------------------------------------------------------------- security posture (#279)
 # Three of these keys are not tuning: their value decides what the router accepts from a client or
@@ -783,7 +822,10 @@ def _coerce(key: str, value: Any) -> Any:
         val = float(value)
     else:  # str
         if key == "public_url":
-            s = str(value).strip()
+            # Validated at the write (#780), like the notify URL above: two generated artifacts — the
+            # tunnel agent's dial-back address and the Keys-page snippets — are built from this value,
+            # and until now any string stored, producing `ws:///tunnel` far from the typo.
+            s = validate_public_url(value)
             return s or None  # blank means "derive the tunnel URL from the request"
         if key in ("agent_image", "agent_container_name"):
             s = str(value).strip()

@@ -240,6 +240,18 @@ controls, so nothing in the UI is affected, and a `POST /config` row this router
 with `config_setting_skipped` rather than guessed at — which is also what keeps an unreadable row in the
 first-boot seed from deciding a protection (#658's shape).
 
+**`public_url` is validated as an address** (#780). It used to store any string: `banana`, `5`,
+`{"a": 1}` and `http://` all answered `200`, and the failure surfaced far from the typo because two
+generated artifacts are built from that value — the `wss://…/tunnel` address a tunnel agent dials back
+to, and the base URL the Keys-page snippets tell a client to call. Both read only the scheme and the
+host, and a stored non-address gives neither, so an operator was handed `ws:///tunnel` to run and
+sample code pointing at no machine at all. A value must now be an absolute `http` or `https` URL that
+names a host, with no `user@host` inside it (this value is exported in the config document and printed
+in every snippet, so a credential in it would leak through both — the same rule #325 applies to the
+Gotify URL). A path, a port, an IP literal and a trailing slash are all still accepted, because they
+work today; blank still means "use the address this page was browsed as", and is how the setting gets
+turned back off without a restart.
+
 **A page refuses in the page's own words.** The SSR routes (`/servers`, `/users`, `/virtual`, `/tokens`)
 answer a malformed form field with a flash, not with the JSON envelope above — a browser shows that
 envelope as a page of JSON, the card disappears, and nothing names the box the operator just typed into.

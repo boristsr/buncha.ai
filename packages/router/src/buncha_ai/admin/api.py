@@ -388,7 +388,9 @@ async def update_settings(
     parameter the caller sent and never a value the router holds (#195). A boolean key takes a JSON
     boolean or the words ``1/true/yes/on/0/false/no/off`` in any case, and refuses anything else rather
     than resolving it by truthiness (#779): on ``cookie_secure`` and the other posture keys the two
-    readings are a protection on and a protection off. A value refused because of
+    readings are a protection on and a protection off. ``public_url`` takes an absolute
+    ``http``/``https`` address, because the tunnel agent's dial-back URL and the client snippets are
+    built from it (#780). A value refused because of
     **another** key's value is 422 with the pair rule's own message (#208: keyless access cannot be
     turned on while ``rate_limit_per_ip_unauth_per_min`` is 0, nor that cap set to 0 while keyless
     access is on). Secrets and boot-only
