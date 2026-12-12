@@ -1464,3 +1464,46 @@ def test_a_template_that_does_not_parse_is_reported_not_dropped_silently():
     from buncha_ai.admin.web import templates
 
     templates.env.parse("{% trans trimmed c=x %}a {{ c }} b{% endtrans %}")
+
+
+@pytest.mark.slow
+def test_a_sync_of_an_already_synced_tree_changes_no_bytes(tmp_path, monkeypatch):
+    """#773: a catalog keeps the date it was created with, so a re-sync is byte-identical.
+
+    `Catalog.update` copies the template's header wholesale, `creation_date` included, and the template
+    is extracted fresh on every run — so every sync restamped all three catalogs even when no message
+    changed. One moving line in three generated files made every rebase of a branch that touches them
+    conflict on nothing, and a merge that rebases for you refuses such a branch with the same sentence
+    it gives a genuine overlap: measured across one day's queue, three otherwise-green pull requests
+    were kicked back for this line alone, and the message could not say which kind of conflict it was.
+
+    Pinned at the property the queue needs: the date a catalog already carries survives a sync, and a
+    second sync writes the same bytes as the first.
+    """
+    from scripts.locale import sync as sync_mod
+
+    dated = {}
+    for locale in i18n.SUPPORTED_LOCALES:
+        blob = i18n.catalog_path(locale).read_bytes()
+        line = re.search(rb'"POT-Creation-Date: [^"]*"', blob)
+        assert line is not None, f"{locale}: the shipped catalog has no creation date to preserve"
+        dated[locale] = line.group(0)
+        target = tmp_path / locale / i18n.CATALOG_FILENAME
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(blob)
+    monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
+    i18n.reset_catalog_cache()
+
+    sync_mod.sync(write=True, quiet=True)
+    first = {locale: (tmp_path / locale / i18n.CATALOG_FILENAME).read_bytes()
+             for locale in i18n.SUPPORTED_LOCALES}
+    restamped = sorted(locale for locale, blob in first.items() if dated[locale] not in blob)
+    assert restamped == [], (
+        f"{restamped} came back with a new POT-Creation-Date, so every rebase still conflicts on it"
+    )
+
+    sync_mod.sync(write=True, quiet=True)
+    second = {locale: (tmp_path / locale / i18n.CATALOG_FILENAME).read_bytes()
+              for locale in i18n.SUPPORTED_LOCALES}
+    changed = sorted(locale for locale in second if second[locale] != first[locale])
+    assert changed == [], f"two syncs of one tree wrote different bytes in {changed}"

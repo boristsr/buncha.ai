@@ -99,7 +99,20 @@ def _load_or_create(locale: str, pot: Catalog) -> Catalog:
     if path.exists():
         with path.open("rb") as handle:
             catalog = read_po(handle, locale=i18n.babel_tag(locale))
+        # #773: `Catalog.update` copies the template's header wholesale, `creation_date` included —
+        # and the template is extracted fresh on every run, so the stamp moved on every sync even
+        # when no message changed. Three catalogs carrying one moving line made every rebase of a
+        # branch that touches them conflict on nothing, and Gitea's rebase-on-merge refuses such a
+        # branch with the same sentence it gives a real overlap — so a kick-back could not say
+        # whether the author had a one-line re-sync to do or two changes genuinely in each other's
+        # way. Keeping the date the file already carries makes the field mean when the catalog was
+        # created rather than when it was last regenerated, and a sync of an already-synced tree
+        # becomes byte-identical (`test_a_sync_of_an_already_synced_tree_changes_no_bytes`). A
+        # catalog that does not exist yet still takes one stamp, at birth, which no other branch can
+        # conflict with.
+        created = catalog.creation_date
         catalog.update(template)
+        catalog.creation_date = created
     else:
         catalog = Catalog(locale=i18n.babel_tag(locale), project=pot.project, version=pot.version,
                           msgid_bugs_address=pot.msgid_bugs_address)
