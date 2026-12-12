@@ -179,7 +179,7 @@ from .login_guard import (
     sign_in_guard_rows,
     sign_in_penalty,
 )
-from .name_checks import email_taken, free_server_name, server_name_taken, username_taken
+from .name_checks import email_taken, free_server_name, profile_name_taken, server_name_taken, username_taken
 from .row_id import RowId
 from .server_authority import (
     NODE_PREFERENCE,
@@ -4695,11 +4695,8 @@ async def virtual_create(
         return await _redirect(request, "/virtual", category="error", message=too_long)
     if not is_slug(name):
         return await _redirect(request, "/virtual", category="error", message=f"Profile name: {SLUG_HINT}")
-    if (await db.exec(select(VirtualProfile).where(
-        VirtualProfile.owner_id == user.id, VirtualProfile.name == name,
-        # #168 gap 2: the name slot is active-scoped — a tombstone releases it.
-        VirtualProfile.deleted_at.is_(None),
-    ))).first():
+    # #168 gap 2: the slot is active-scoped, so a tombstone frees it. #677: the match folds case.
+    if await profile_name_taken(db, user.id, name):
         return await _redirect(request, "/virtual", category="error", message="You already have a profile with that name.")
     models = [m.strip() for m in entries.splitlines() if m.strip()]
     # Both enum fields are refused here, before the row is built (#660). `VirtualStrategy(strategy)` used

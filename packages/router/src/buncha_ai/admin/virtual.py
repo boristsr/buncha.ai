@@ -23,6 +23,7 @@ from ..names import public_id
 from ..proxy.eligibility import accessible_profiles, profile_is_accessible
 from ..schemas.admin import VirtualProfileCreate, VirtualProfileOut, VirtualProfileUpdate
 from .cascade import tombstone_profile
+from .name_checks import profile_name_taken
 from .row_id import RowId
 from .sharing import validate_share_targets
 
@@ -102,8 +103,8 @@ async def create_profile(
     A profile is an ordered pool of concrete model ids — bare engine ids or `<server>/<model>` — plus a
     strategy, and routing reads these rows on every request, so an edit is live on the next call rather
     than after a restart. Clients address it as `<your-username>/<name>`: the name is unique only inside
-    your own active profiles, never across accounts, and tombstoning frees the slot, so a deleted pool's
-    name can be used again (#168). `entries` is not checked against the catalogue — an id nothing hosts
+    your own active profiles, never across accounts, and it is one name whatever the case you typed it
+    in (#677), so tombstoning frees the slot and a deleted pool's name can be used again (#168). `entries` is not checked against the catalogue — an id nothing hosts
     simply never wins a request instead of failing the create. `share_scope` mirrors servers (`owner`,
     `all`, or `specific` with `share_user_ids`), and a grant list naming an unknown, deactivated or
     tombstoned account is 422 before the row is written, so a rejected create leaves nothing behind and no
@@ -112,16 +113,9 @@ async def create_profile(
     name = payload.name.strip()
     # #168 gap 2: the name slot is active-scoped — a tombstoned profile releases it, so the
     # same name is reusable after deletion (DB backstop: ix_virtual_profile_owner_name_active).
-    existing = (
-        await db.exec(
-            select(VirtualProfile).where(
-                VirtualProfile.owner_id == user.id,
-                VirtualProfile.name == name,
-                VirtualProfile.deleted_at.is_(None),
-            )
-        )
-    ).first()
-    if existing:
+    # #677: the match folds case, so `Fast` cannot sit beside `fast` as a second pool the
+    # operator reads as one.
+    if await profile_name_taken(db, user.id, name):
         raise HTTPException(status_code=409, detail="You already have a profile with that name")
     # #168 gap 3: grant lists must name existing, active accounts on every REST surface;
     # validation runs before any write so a rejected create leaves nothing behind.

@@ -190,7 +190,10 @@ Pick the mode by the question being asked, not by how hard you want to push:
   least privilege. An admin mints that operator's token with `user_id` + `expires_in_days`
   so it is scoped and time-boxed (expired tokens are rejected at auth).
 - **Names** (server/username/profile) are slugs `[A-Za-z0-9_.-]`, unique among active
-  entries.
+  entries **case-insensitively** (#677): `GPU1` and `gpu1` are one name, so a second account
+  cannot shadow an existing one by spelling it differently. The stored spelling is what the
+  operator typed — it is the prefix of every public model id on that server — and only
+  matching folds.
 - **Bulk setup:** `POST /admin/api/v1/config` is additive/idempotent (never deletes);
   prefer it over many single calls for declarative configuration. Both config routes are
   **admin-only** (an operator token gets 403), and a tunnel server they create returns counters

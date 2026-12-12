@@ -360,7 +360,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `name` | string \| null | `null` → generated | slug charset, unique among active servers **and live usernames** (#207); omitted or blank gets a generated `<Verb>-<Creature>` name, e.g. `Galloping-Goliath` |
+| `name` | string \| null | `null` → generated | slug charset, unique among active servers **and live usernames**, in any case (#207, #677: `GPU1` and `gpu1` are one name, so neither can be taken while the other is live; the stored spelling stays as typed because it is the id prefix); omitted or blank gets a generated `<Verb>-<Creature>` name, e.g. `Galloping-Goliath` |
 | `display_name` | string \| null | `null` | free-text label shown in the UI and analytics (#207, see 4.1a). Not a slug, not unique, never an id |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
 | `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275). Plain `http://` to a **public** address is accepted and badged — see `insecure_transport` below and `docs/security.md` §6 (#284) |

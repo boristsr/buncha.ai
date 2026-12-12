@@ -1,13 +1,27 @@
-"""Active-scoped name uniqueness (§6.5).
+"""Active-scoped, case-insensitive name uniqueness (§6.5, #677).
 
 Server names and usernames must be unique among *active* entries: a new or renamed entry
 cannot reuse the name of one that is still live. Tombstoned rows keep their friendly name
 for analytics but are excluded here, so a name becomes reusable once every copy of it has
 been deleted. Disabled-but-not-deleted accounts still reserve their username.
 
+**Case is not a difference** (#677): ``GPU1`` and ``gpu1`` are the same name. The maintainer's
+reason is shadowing rather than convenience — a second account that registers ``Alice`` sits
+beside ``alice`` in the shared prefix namespace, and every list that shows both reads as one
+account until someone clicks the wrong row. The rule therefore covers the three names an
+operator types: a server's, a username, and a virtual pool's (unique inside its owner).
+
+The *stored* spelling is whatever the operator typed: names appear in public model ids
+(``box-anon/llama-3``), and rewriting them would break every client that has them in a config.
+Only matching folds. The slug rule (`names.py`) keeps every name in ``[A-Za-z0-9_.-]``, so SQL
+``lower()`` and Python ``str.lower()`` agree exactly — there is no non-ASCII case mapping to
+disagree about.
+
 Enforced at the application layer (web forms + REST API) rather than a hard DB index, so
 existing tombstoned duplicates (which legitimately share a name with an active row) do not
-violate it.
+violate it. The partial unique indexes behind these checks still compare bytes, so they backstop
+exact duplicates; the case-insensitive invariant is this module's, and a concurrent create of two
+case variants is why it stays a check rather than an index.
 
 The two tables share ONE prefix namespace, because a public model id is split on its first
 slash: ``<server-name>/<model>`` and ``<username>/<profile>``. So a server name is unavailable
@@ -20,25 +34,50 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator
 
+from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Server, User
+from ..models import Server, User, VirtualProfile
 from ..names import countered, suggested_server_name
+
+
+def fold_name(name: str) -> str:
+    """The spelling two names are compared at (#677): lower-case, ASCII-safe by the slug rule.
+
+    Every name reaching here has been through `names.is_slug()`, so `.lower()` is the whole
+    mapping. It is a function rather than an inline call because four modules compare names and
+    all four must fold the same way.
+    """
+    return name.lower()
+
+
+async def active_server_by_name(db: AsyncSession, name: str) -> Server | None:
+    """The active server called ``name`` in any case, or ``None`` (#677).
+
+    A name an operator typed — in a config document, on a form — resolves the same row however
+    they spelled it. The stored name is untouched, because it is the prefix of every public model
+    id on that server.
+    """
+    return (
+        await db.exec(
+            select(Server).where(
+                func.lower(Server.name) == fold_name(name), Server.deleted_at.is_(None)
+            )
+        )
+    ).first()
 
 
 async def active_server_name_taken(
     db: AsyncSession, name: str, *, exclude_id: int | None = None
 ) -> bool:
-    """True when an active (non-tombstoned) server already uses ``name``.
+    """True when an active (non-tombstoned) server already uses ``name`` in any case (#677).
 
     Global across all owners: the ``server/model`` namespace prefix must be unambiguous for
     any key's authorized server set. ``exclude_id`` lets a rename ignore the row itself.
     """
-    stmt = select(Server.id).where(Server.name == name, Server.deleted_at.is_(None))
-    if exclude_id is not None:
-        stmt = stmt.where(Server.id != exclude_id)
-    return (await db.exec(stmt)).first() is not None
+    found = await active_server_by_name(db, name)
+    return found is not None and (exclude_id is None or found.id != exclude_id)
 
 
 async def server_name_taken(
@@ -103,13 +142,44 @@ async def username_taken(
 ) -> bool:
     """True when a live account (active or disabled, not tombstoned) already uses ``username``.
 
-    Tombstoned users are renamed on delete, so they never match; the ``deleted_at`` filter
-    makes the active-scope explicit and future-proof.
+    Case-insensitive (#677): ``Alice`` and ``alice`` are one name, so neither can be taken while
+    the other is live. Tombstoned users are renamed on delete, so they never match; the
+    ``deleted_at`` filter makes the active-scope explicit and future-proof.
     """
-    stmt = select(User.id).where(User.username == username, User.deleted_at.is_(None))
+    stmt = select(User.id).where(
+        func.lower(User.username) == fold_name(username), User.deleted_at.is_(None)
+    )
     if exclude_id is not None:
         stmt = stmt.where(User.id != exclude_id)
     return (await db.exec(stmt)).first() is not None
+
+
+async def active_profile_by_name(
+    db: AsyncSession, owner_id: int, name: str
+) -> VirtualProfile | None:
+    """The live pool of ``owner_id`` called ``name`` in any case, or ``None`` (#677, #168 gap 2).
+
+    Unique inside the owner only — two accounts may each run a pool called ``fast`` because their
+    ids are ``alice/fast`` and ``bob/fast``. A tombstone releases the slot, which is why the
+    ``deleted_at`` filter is part of the rule and not an optimisation.
+    """
+    return (
+        await db.exec(
+            select(VirtualProfile).where(
+                VirtualProfile.owner_id == owner_id,
+                func.lower(VirtualProfile.name) == fold_name(name),
+                VirtualProfile.deleted_at.is_(None),
+            )
+        )
+    ).first()
+
+
+async def profile_name_taken(
+    db: AsyncSession, owner_id: int, name: str, *, exclude_id: int | None = None
+) -> bool:
+    """True when ``owner_id`` already has a live pool called ``name``, in any case (#677)."""
+    found = await active_profile_by_name(db, owner_id, name)
+    return found is not None and (exclude_id is None or found.id != exclude_id)
 
 
 async def email_taken(

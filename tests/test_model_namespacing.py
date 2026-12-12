@@ -13,6 +13,7 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
@@ -35,6 +36,7 @@ from buncha_ai.models import (
 )
 from buncha_ai.proxy.eligibility import resolve_candidates_full
 from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -699,3 +701,156 @@ def test_db_index_blocks_active_username_dupe():
             await s.commit()
 
     asyncio.run(_clean())
+
+
+# --------------------------------------------------------------------------- #677: case is not a difference
+def test_a_server_name_taken_in_another_case_is_still_taken():
+    """#677: `GPU1` and `gpu1` are one name, so a second row cannot be created beside the first.
+
+    The maintainer's reason is shadowing rather than tidiness: two rows whose names differ only by
+    case sit side by side in every list an operator reads, and they are the same `<server>/` prefix
+    read two ways. Only the match folds — the stored spelling is the prefix of every public model id
+    on that machine, so rewriting it would break clients that already have it in a config.
+    """
+    _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    lower = f"case-{tag}"
+    upper = f"CASE-{tag}"
+    ids: list[int] = []
+    with TestClient(app) as c:
+        _login_admin(c)
+        first = c.post("/admin/api/v1/servers",
+                       json={"name": lower, "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert first.status_code == 201
+        ids.append(first.json()["id"])
+
+        dup = c.post("/admin/api/v1/servers",
+                     json={"name": upper, "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert dup.status_code == 409, "a case variant of a live server name was accepted"
+
+        # A rename onto the other spelling is the same act as a create onto it.
+        other = c.post("/admin/api/v1/servers",
+                       json={"name": f"sib-{tag}", "connect_mode": "direct",
+                             "engine_url": DEAD_ENGINE})
+        ids.append(other.json()["id"])
+        assert c.patch(f"/admin/api/v1/servers/{other.json()['id']}",
+                       json={"name": upper}).status_code == 409
+
+        # Renaming a row to its own name in a new case is not a collision with itself: `exclude_id`
+        # still means "this row is not the one being checked".
+        assert c.patch(f"/admin/api/v1/servers/{first.json()['id']}",
+                       json={"name": upper}).status_code == 200
+
+    _cleanup(ids, [])
+
+
+def test_a_username_taken_in_another_case_is_still_taken():
+    """#677 on the account half of the shared prefix namespace (#207)."""
+    _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    lower = f"cuser-{tag}"
+    upper = f"CUser-{tag}"
+    uids: list[int] = []
+    with TestClient(app) as c:
+        _login_admin(c)
+        created = c.post("/admin/api/v1/users", json={"username": lower, "password": "password123"})
+        assert created.status_code == 201
+        uids.append(created.json()["id"])
+
+        assert c.post("/admin/api/v1/users",
+                      json={"username": upper, "password": "password123"}).status_code == 409, \
+            "a case variant of a live username was accepted"
+
+        # The namespace rule cuts both ways: a server cannot take an account's name either, and
+        # folding means it cannot dodge that rule by changing case.
+        srv = c.post("/admin/api/v1/servers",
+                     json={"name": upper, "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert srv.status_code == 409 and "username" in srv.json()["detail"]
+
+    _cleanup_users(uids)
+
+
+def test_a_profile_name_taken_in_another_case_is_taken_for_that_owner_only():
+    """#677 inside the per-owner namespace: folding is per account, not global.
+
+    `alice/fast` and `bob/fast` are two pools with two ids, so folding them would take something
+    away; `alice/Fast` beside `alice/fast` is one id twice, which is what the rule removes.
+    """
+    _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    password = "password123"
+
+    async def _make_pair() -> list[int]:
+        async with get_session_factory()() as s:
+            ids = []
+            for who in (f"pool-a-{tag}", f"pool-b-{tag}"):
+                u = User(username=who, password_hash=hash_password(password),
+                         is_admin=False, is_active=True)
+                s.add(u)
+                await s.commit()
+                await s.refresh(u)
+                ids.append(u.id)
+            return ids
+
+    owner_a, owner_b = asyncio.run(_make_pair())
+    profile_ids: list[int] = []
+    with TestClient(app) as c:
+        c.get("/login")
+        c.post("/login", data={"username": f"pool-a-{tag}", "password": password,
+                               "csrf_token": c.cookies.get("lr_csrf")}, follow_redirects=False)
+        mine = c.post("/admin/api/v1/virtual", json={
+            "name": f"pool-{tag}", "strategy": "any", "entries": ["m1"]})
+        assert mine.status_code == 201
+        profile_ids.append(mine.json()["id"])
+
+        variant = c.post("/admin/api/v1/virtual", json={
+            "name": f"POOL-{tag}", "strategy": "any", "entries": ["m2"]})
+        assert variant.status_code == 409, "a case variant of the owner's own pool name was created"
+
+        c.get("/login")
+        c.post("/login", data={"username": f"pool-b-{tag}", "password": password,
+                               "csrf_token": c.cookies.get("lr_csrf")}, follow_redirects=False)
+        theirs = c.post("/admin/api/v1/virtual", json={
+            "name": f"pool-{tag}", "strategy": "any", "entries": ["m1"]})
+        assert theirs.status_code == 201, "another account's identical pool name was refused"
+        profile_ids.append(theirs.json()["id"])
+
+    _cleanup([], profile_ids)
+    assert owner_a != owner_b
+
+
+def test_a_config_document_naming_a_server_in_another_case_edits_it_and_creates_no_twin():
+    """#677 on the import path, which is a create path as much as a lookup.
+
+    `POST /admin/api/v1/config` is idempotent by name, so an entry spelled `CASE-x` used to miss
+    the live `case-x` row and register a second server — the exact twin the uniqueness rule now
+    refuses everywhere else. Folding the lookup also folds the ownership map behind it, or a
+    variant spelling would slip past #336's "only your own rows" filter and edit someone else's.
+    """
+    _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    lower = f"cfg-{tag}"
+    with TestClient(app) as c:
+        _login_admin(c)
+        created = c.post("/admin/api/v1/servers",
+                         json={"name": lower, "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert created.status_code == 201
+        server_id = created.json()["id"]
+
+        r = c.post("/admin/api/v1/config", json={"servers": [{
+            "name": f"CFG-{tag}", "connect_mode": "direct", "engine_url": DEAD_ENGINE,
+            "display_name": "Renamed by import",
+        }]})
+        assert r.status_code == 200
+
+    async def _read() -> tuple[int, str]:
+        async with get_session_factory()() as s:
+            rows = (await s.exec(select(Server).where(
+                func.lower(Server.name) == lower, Server.deleted_at.is_(None)
+            ))).all()
+            return len(rows), rows[0].display_name or ""
+
+    count, display = asyncio.run(_read())
+    assert count == 1, f"the import created a case twin: {count} active servers share the name"
+    assert display == "Renamed by import", "the entry did not reach the row it names"
+    _cleanup([server_id], [])

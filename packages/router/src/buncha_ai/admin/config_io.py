@@ -90,7 +90,12 @@ from ..settings_runtime import (
     posture_refusal,
     set_runtime_setting,
 )
-from .name_checks import server_name_taken
+from .name_checks import (
+    active_profile_by_name,
+    active_server_by_name,
+    fold_name,
+    server_name_taken,
+)
 from .server_authority import (
     PRICE_FIELDS,
     PRICE_RULE,
@@ -1213,11 +1218,9 @@ async def _apply_servers(
         # returned the null/"" whenever the key was present, and the constructor's `ValueError` was
         # the 500 (and the first-boot brick) that door now refuses before any row moves.
         connect_mode = ConnectMode(entry.get("connect_mode") or ConnectMode.tunnel.value)
-        existing = (
-            await db.exec(
-                select(Server).where(Server.name == name, Server.deleted_at.is_(None))
-            )
-        ).first()
+        # #677: the name a config document types resolves in any case, so an entry spelling an
+        # existing server `box-anon` edits that server instead of trying to create a second one.
+        existing = await active_server_by_name(db, name)
         if existing is None:
             # #207: bulk setup used to accept any non-empty name, so an import could create a
             # server whose name contains the `/` separator — which corrupts `split_prefixed`'s
@@ -1482,14 +1485,10 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
         # writing a default it never named.
         has_strategy = bool(entry.get("strategy"))
         has_entries = "entries" in entry and entries_json is not None
-        existing = (
-            await db.exec(select(VirtualProfile).where(
-                VirtualProfile.owner_id == admin_id, VirtualProfile.name == name,
-                # #168 gap 2: match live rows only — a tombstone releases its name slot, so
-                # the import creates a fresh profile instead of resurrecting the dead one.
-                VirtualProfile.deleted_at.is_(None),
-            ))
-        ).first()
+        # #168 gap 2: match live rows only — a tombstone releases its name slot, so
+        # the import creates a fresh profile instead of resurrecting the dead one.
+        # #677: the match folds case, so an entry called `Fast` edits the owner's `fast`.
+        existing = await active_profile_by_name(db, admin_id, name)
         if existing is None:
             db.add(VirtualProfile(
                 owner_id=admin_id, name=name, strategy=strategy,
@@ -1582,9 +1581,7 @@ async def _apply_costs(
         cout = entry.get("cost_out_per_mtok")
         server_name = str(entry.get("server") or "").strip()
         if server_name:
-            server = (await db.exec(select(Server).where(
-                Server.name == server_name, Server.deleted_at.is_(None)
-            ))).first()
+            server = await active_server_by_name(db, server_name)
             if server is None:
                 log.warning("config_model_costs_skipped", server=server_name, model=model,
                             reason="unknown server")
@@ -1717,9 +1714,7 @@ async def _apply_capabilities(
         model = str(entry.get("model") or "").strip()
         if not server_name or not model:
             continue
-        server = (await db.exec(select(Server).where(
-            Server.name == server_name, Server.deleted_at.is_(None)
-        ))).first()
+        server = await active_server_by_name(db, server_name)
         if server is None:
             log.warning("config_model_capabilities_skipped", server=server_name, model=model,
                         reason="unknown server")
@@ -1957,7 +1952,7 @@ def _keep_owned(entries: Any, *, section: str, key: str, user_id: int,
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
-        owner = owners.get(str(entry.get(key) or "").strip())
+        owner = owners.get(fold_name(str(entry.get(key) or "").strip()))
         if owner is not None and owner != user_id:
             foreign.append(_foreign_row(section, entry))
             continue
@@ -1966,9 +1961,15 @@ def _keep_owned(entries: Any, *, section: str, key: str, user_id: int,
 
 
 async def _server_owners(db: AsyncSession) -> dict[str, int]:
-    """Live server name → owner. Server names are global, so one map answers both halves."""
+    """Live server name → owner, keyed by the folded name (#677).
+
+    Server names are global, so one map answers both halves, and `box-anon` and `box-anon` are the same
+    row — one key. A pair that differs only by case can only predate #677; if one exists, it
+    collapses to whichever row the map reads last, and the section's own lookup edits the first
+    match it finds. Nothing here invents a tie-break.
+    """
     return {
-        s.name: s.owner_id
+        fold_name(s.name): s.owner_id
         for s in (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     }
 
@@ -1979,13 +1980,14 @@ async def _profile_owners(db: AsyncSession) -> dict[str, set[int]]:
     Profile names are namespaced per owner, so "does this name belong to somebody else?" is a
     question about the pair, not the name: the caller may own a pool of that name while a third
     account owns one with it too, and its own row is the one to apply. A name only someone else owns
-    is a foreign row and must not be answered by creating the caller's own pool of that name.
+    is a foreign row and must not be answered by creating the caller's own pool of that name. The key
+    is folded (#677), so one pool answers an entry whatever case it was typed in.
     """
     owners: dict[str, set[int]] = {}
     for p in (await db.exec(
         select(VirtualProfile).where(VirtualProfile.deleted_at.is_(None))
     )).all():
-        owners.setdefault(p.name, set()).add(p.owner_id)
+        owners.setdefault(fold_name(p.name), set()).add(p.owner_id)
     return owners
 
 
