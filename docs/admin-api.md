@@ -205,7 +205,7 @@ in their path — every method — returned `Internal Server Error`. A value out
 `-9223372036854775808 … 9223372036854775807` cannot name a row, so it is now the validation refusal this
 door already gives for `banana`, and the ceiling is stated in `openapi.json` as `minimum`/`maximum` on
 every id parameter rather than being something a caller discovers by crashing. What a database *could*
-hold is untouched: `0`, `-1` and `9223372036854775807` all remain `404` misses (#776). The 24 SSR routes
+hold is untouched: `0`, `-1` and `9223372036854775807` all remain `404` misses (#776). The 25 SSR routes
 with an id in their path (`/servers/{id}/edits`, `/keys/{id}/config`, `/requests/{id}` and the form posts)
 carry the same bound; a browser asking for one it cannot read gets its list page with a sentence instead
 of either framework refusal, which is #771's rule carried to path ids (#777, and the bullet below).
@@ -1443,7 +1443,11 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 
 **Client keys** — `POST /admin/api/v1/keys`, `GET /admin/api/v1/keys`,
 `PATCH /admin/api/v1/keys/{key_id}` (#342: the one writable field is `waiting_bound`, this key's exception
-to `queue_per_key_depth`; admin-only, `null` clears it back to inheriting the router-wide number),
+to `queue_per_key_depth`; admin-only, `null` clears it back to inheriting the router-wide number). The
+**Keys** page prints that field as `inherits` / `unbounded` / a number, and an administrator can set or
+clear it there (`POST /keys/{key_id}/bound`, #710) — the same three readings and the same bounds as this
+route, refused with the route's own sentence, and the key's cached principal is dropped so the change
+answers on the key's next call rather than after the lookup cache ages out.
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
 `GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list)
 

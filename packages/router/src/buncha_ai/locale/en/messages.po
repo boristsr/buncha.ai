@@ -2851,6 +2851,28 @@ msgstr ""
 "record prompt or completion text, private or not."
 
 #: packages/router/src/buncha_ai/templates/keys.html
+msgid "Not private — another account's machine may answer."
+msgstr "Not private — another account's machine may answer."
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid ""
+"With <em>Private — own servers only</em> unticked this key can be routed to"
+" any server its owner can reach, including machines other people run. The "
+"engine that answers receives the request as the caller sent it; the router "
+"itself records no prompt or completion text on any key. Tick "
+"<em>Private</em> to keep this key on its owner's own hardware. That choice "
+"is made once: a key minted shared stays shared, so changing it means "
+"revoking this key and minting a new one."
+msgstr ""
+"With <em>Private — own servers only</em> unticked this key can be routed to"
+" any server its owner can reach, including machines other people run. The "
+"engine that answers receives the request as the caller sent it; the router "
+"itself records no prompt or completion text on any key. Tick "
+"<em>Private</em> to keep this key on its owner's own hardware. That choice "
+"is made once: a key minted shared stays shared, so changing it means "
+"revoking this key and minting a new one."
+
+#: packages/router/src/buncha_ai/templates/keys.html
 msgid "Create key"
 msgstr "Create key"
 
@@ -2888,6 +2910,10 @@ msgid "Private"
 msgstr "Private"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+msgid "Waiting"
+msgstr "Waiting"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 msgid "Created"
 msgstr "Created"
@@ -2904,6 +2930,26 @@ msgstr "own only"
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "shared ok"
 msgstr "shared ok"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "inherits"
+msgstr "inherits"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "unbounded"
+msgstr "unbounded"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid "Waiting bound for %(name)s"
+msgstr "Waiting bound for %(name)s"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/model_costs.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Save"
+msgstr "Save"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html
@@ -3606,12 +3652,6 @@ msgstr "Edit prices"
 #: packages/router/src/buncha_ai/templates/model_costs.html
 msgid "unset"
 msgstr "unset"
-
-#: packages/router/src/buncha_ai/templates/model_costs.html
-#: packages/router/src/buncha_ai/templates/model_params.html
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Save"
-msgstr "Save"
 
 #: packages/router/src/buncha_ai/templates/model_costs.html
 #: packages/router/src/buncha_ai/templates/requests.html

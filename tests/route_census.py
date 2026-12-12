@@ -174,6 +174,7 @@ ADMIN_ONLY_SSR_PAGES: tuple[tuple[str, str], ...] = (
     ("POST", "/users/pending/{pending_id}/approve"),
     ("POST", "/users/pending/{pending_id}/deny"),
     ("POST", "/users/invites/{code}/expire"),
+    ("POST", "/keys/{key_id}/bound"),  # #710: the waiting-bound exception, admin-only in the handler
 )
 
 

@@ -117,7 +117,10 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`names.SLUG_HINT` again, on the profile form (#543)"),
     ),
     "keys.html": (
-        Gap("key table header tooltips", ("th",), 250,
+        # 2026-12-12, #710: measured 278 on the fixture world after the Waiting column's header tooltip
+        # was added — it explains the three readings of `waiting_bound` (`inherits`, `unbounded`, a
+        # number), which is the sentence an operator needs before changing someone's line depth.
+        Gap("key table header tooltips", ("th",), 290,
             "bare `title=\"…\"` attributes on the key table (#543)"),
     ),
     # The per-tool instructions are `admin/snippets.py`'s own strings, and the headings name the tool each

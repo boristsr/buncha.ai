@@ -284,6 +284,19 @@
     }
   });
 
+  // #710: the mint-a-key warning describes the choice the privacy box is making, so the box owns its
+  // visibility. The markup renders it **visible** on purpose — the box starts unticked, which is the
+  // state a key is minted in, so a browser running no JavaScript reads the sentence before it submits
+  // rather than after. This only hides it once the box is ticked, and shows it again if the box is
+  // unticked; it adds no copy of its own, so nothing here needs a catalog entry.
+  document.querySelectorAll("input[data-privacy-warning]").forEach(function (box) {
+    var warn = document.getElementById(box.getAttribute("data-privacy-warning"));
+    if (!warn) return;
+    function sync() { warn.hidden = box.checked; }
+    box.addEventListener("change", sync);
+    sync();
+  });
+
   // #281: the confirmation that used to be `onsubmit="return confirm('…')"`. Delegated from the
   // document so a form rendered later, or a form on a page no script of its own loads, is covered;
   // cancelling prevents the submit, which is what `return false` did.

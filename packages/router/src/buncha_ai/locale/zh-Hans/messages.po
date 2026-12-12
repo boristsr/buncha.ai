@@ -2416,6 +2416,25 @@ msgstr ""
 "绝不会路由至与其共享的服务器，也绝不会路由至其他用户的服务器。无论是否为私有，任何密钥的请求都不会记录提示词或输出文本。"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+msgid "Not private — another account's machine may answer."
+msgstr "非私有 —— 其他账户的机器可能应答。"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid ""
+"With <em>Private — own servers only</em> unticked this key can be routed to"
+" any server its owner can reach, including machines other people run. The "
+"engine that answers receives the request as the caller sent it; the router "
+"itself records no prompt or completion text on any key. Tick "
+"<em>Private</em> to keep this key on its owner's own hardware. That choice "
+"is made once: a key minted shared stays shared, so changing it means "
+"revoking this key and minting a new one."
+msgstr ""
+"未勾选 <em>私有 —— 仅限自己的服务器</em> "
+"时，此密钥可被路由到其所有者能够访问的任何服务器，包括其他人运行的机器。应答的引擎会收到调用方原样发出的请求；路由器本身不会在任何密钥上记录提示词或输出文本。勾选"
+" <em>私有</em> "
+"可让此密钥只使用其所有者自己的硬件。这一选择只在创建时作出一次：以共享方式创建的密钥会一直保持共享，因此要改变它，只能撤销此密钥并创建一个新的。"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 msgid "Create key"
 msgstr "创建密钥"
 
@@ -2453,6 +2472,10 @@ msgid "Private"
 msgstr "私有"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+msgid "Waiting"
+msgstr "等待上限"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 msgid "Created"
 msgstr "创建时间"
@@ -2469,6 +2492,26 @@ msgstr "仅本人"
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "shared ok"
 msgstr "可共享"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "inherits"
+msgstr "沿用全局值"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "unbounded"
+msgstr "不设上限"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid "Waiting bound for %(name)s"
+msgstr "%(name)s 的等待请求上限"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/model_costs.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Save"
+msgstr "保存"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html
@@ -3071,12 +3114,6 @@ msgstr "编辑单价"
 #: packages/router/src/buncha_ai/templates/model_costs.html
 msgid "unset"
 msgstr "未设置"
-
-#: packages/router/src/buncha_ai/templates/model_costs.html
-#: packages/router/src/buncha_ai/templates/model_params.html
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Save"
-msgstr "保存"
 
 #: packages/router/src/buncha_ai/templates/model_costs.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -5402,8 +5439,7 @@ msgid ""
 "request-order priority. Saving with the box moved makes the value yours for"
 " good: the router inferred it once, when it first fingerprinted this "
 "engine, and it never touches a flag you have changed."
-msgstr ""
-"每次仅针对单个模型运行并发请求；其余模型进入排队，直到当前模型跑完，随后根据路由的请求顺序优先级进行准入。勾选并保存后，该值将永久生效：路由在首次识别此引擎时已对其进行了推理，且永远不会触碰你修改过的标志。"
+msgstr "每次仅针对单个模型运行并发请求；其余模型进入排队，直到当前模型跑完，随后根据路由的请求顺序优先级进行准入。勾选并保存后，该值将永久生效：路由在首次识别此引擎时已对其进行了推理，且永远不会触碰你修改过的标志。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -5447,8 +5483,7 @@ msgid ""
 "Run concurrent requests only for one model at a time; other models queue "
 "until the served model fully drains, then admission follows the router's "
 "request-order priority."
-msgstr ""
-"一次仅能为单个模型运行并发请求；其余模型进入排队，直到当前模型跑完，随后按照路由器的请求顺序优先级进行准入。"
+msgstr "一次仅能为单个模型运行并发请求；其余模型进入排队，直到当前模型跑完，随后按照路由器的请求顺序优先级进行准入。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""

@@ -123,6 +123,7 @@ from ..routing.conversation import conversation_registry
 from ..schemas.admin import (
     InviteCreate,
     KeyCreate,
+    KeyUpdate,
     ModelParamsCopy,
     ServerCreate,
     ServerUpdate,
@@ -3734,7 +3735,10 @@ async def keys_page(
     keys = await _list_keys(user, db, deleted=deleted)
     last_used = await last_used_by_key(db, [k.id for k in keys])
     return render(request, "keys.html", user=user, keys=keys, new_key=None, deleted=deleted,
-                  last_used=last_used)
+                  last_used=last_used,
+                  # #710: the Waiting box's placeholder is the number an empty box means, so the
+                  # operator reads the inherited value instead of guessing it.
+                  waiting_inherit=get_settings().queue_per_key_depth)
 
 
 @router.post("/keys")
@@ -3818,6 +3822,67 @@ async def keys_revoke(
     # whole-cache flush there makes every other caller pay a database read for the rest of the TTL (#449).
     evict_client_key(record.key_hash)
     return await _redirect(request, "/keys", category="success", message="Key revoked.")
+
+
+@router.post("/keys/{key_id}/bound")
+async def keys_bound(
+    request: Request,
+    key_id: RowId,
+    # #710: the box always renders on an admin's view of the row, so an empty one is the admin
+    # *clearing* the exception rather than a field that never arrived — the same reading as
+    # `waiting_bound: null` on `PATCH /admin/api/v1/keys/{id}`.
+    waiting_bound: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Set or clear one key's exception to the waiting bound, from the page (#710).
+
+    `PATCH /admin/api/v1/keys/{id}` has written this field since #342 and the page never had a control
+    for it: an operator could mint a key with an exception and then neither see it nor change it, so the
+    only way back to inheriting the router-wide number was a JSON call. The row's other fields stay off
+    this route for the reason #342 gave — tier and privacy confinement decide who else is exposed to this
+    key's traffic and have no update path (#748 holds the open question about privacy mode).
+
+    Three readings, the same ones the door gives: a number is that key's bound, `0` is the named lift
+    (unbounded whatever the router says), and a blank box puts the key back under
+    `queue_per_key_depth`. The value is checked against `KeyUpdate`'s own bounds so the two doors refuse
+    `1e2` or `-1` with the same words (#745's rule), and the auth cache entry for **this key only** is
+    dropped after the write: the bound is read from the cached principal, so a save that waited out the
+    60 s lookup TTL would look like it had not worked (#342, and #449's scope rule on the cache).
+
+    **Admin-only**, for the reason the door gives: a bound an account can lift for its own keys protects
+    nobody. `_require_admin_page` is the page's own gate — the same role sentence as every other
+    administrative page, and the same suspended-admin rule as `require_admin` on the REST door — and a
+    refusal is answered with that sentence rather than by quietly ignoring the post: #660's rule that a
+    silent no-op reads to the operator as a save that happened.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    record = await db.get(ClientKey, key_id)
+    if record is None:
+        return await _redirect(request, "/keys", category="error", message="Key not found.")
+    if record.revoked_at is not None:
+        # A revoked key authenticates nothing, so there is no waiting line for a bound to describe, and
+        # flashing "updated" over a row that can never use one is the quiet success #660 refused.
+        return await _redirect(request, "/keys", category="error",
+                               message="That key is revoked, so it has no waiting line to bound.")
+    value, error = _form_number(KeyUpdate, "waiting_bound", waiting_bound)
+    if error is not None:
+        return await _redirect(request, "/keys", category="error", message=error)
+    record.waiting_bound = value
+    db.add(record)
+    await db.commit()
+    evict_client_key(record.key_hash)
+    if value is None:
+        message = (f"{record.name} inherits the router-wide waiting bound again "
+                   f"({get_settings().queue_per_key_depth} waiting at once).")
+    elif value == 0:
+        message = f"{record.name} is unbounded: its requests may queue without a per-key cap."
+    else:
+        message = f"{record.name} may hold {value} requests waiting."
+    return await _redirect(request, "/keys", category="success", message=message)
 
 
 @router.get("/keys/{key_id}/config")

@@ -522,6 +522,209 @@ def test_a_lift_takes_effect_on_the_keys_next_call_not_after_the_cache_ages():
         "60 seconds after the save")
 
 
+# --------------------------------------------------------------------------- the exception on the page (#710)
+def _read_bound(key_id: int) -> int | None:
+    """The column as it stands in the database, which is what a refused save must not have moved."""
+    async def _go() -> int | None:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(ClientKey, key_id)
+            assert row is not None, "the key row vanished"
+            return row.waiting_bound
+
+    return asyncio.run(_go())
+
+
+def _landed_page(client: TestClient, response) -> str:
+    """The page a `303` bounced to — where the flash actually renders (#229's rule)."""
+    assert response.status_code == 303, (response.status_code, response.text)
+    return client.get(response.headers["location"]).text
+
+
+def test_the_keys_page_prints_the_bound_and_only_an_admin_is_offered_the_box():
+    """#710: the field existed on the page as nothing at all until this.
+
+    Three spellings of one column, the same readings the REST door gives — `inherits`, `unbounded`, or
+    the number — and the edit box appears only on an administrator's view. A plain account sees the
+    value of its own key and no control: a bound an account lifts for itself protects nobody, so the
+    page must not offer it, and offering it would only produce a refusal on submit.
+    """
+    uid = _uid()
+    named = _mint_key_as_admin(f"page-show-{uid}", waiting_bound=7)
+    _mint_key_as_admin(f"page-lift-{uid}", waiting_bound=0)
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        page = admin.get("/keys").text
+        assert f'action="/keys/{named["id"]}/bound"' in page, (
+            "the admin's view of a keyed row offers no way to change its exception")
+        assert 'value="7"' in page, (
+            "the exception an admin named at minting is not printed in the row")
+        assert 'value="0"' in page, "`waiting_bound: 0` is not printed back into the box as itself"
+        assert "unbounded" in page, "`waiting_bound: 0` is not spelled as the lift it means"
+        assert 'placeholder="8"' in page, (
+            "an empty box prints nothing about the number it means, so the operator has to guess it")
+
+    owner = f"page-owner-{uid}"
+    _create_user(owner)
+    with _as_user(owner) as user:
+        mine = user.post("/admin/api/v1/keys", json={"name": f"plain-{uid}"}).json()
+        page = user.get("/keys").text
+        assert f'action="/keys/{mine["id"]}/bound"' not in page, (
+            "a plain account was offered the admin's box on its own key")
+        assert "inherits" in page, "the row does not say that its key inherits the router-wide bound"
+
+
+def test_the_page_set_clears_and_un_bounds_with_the_door_s_own_three_readings():
+    """The page writes the same three values `PATCH` writes, and flushes the same cache entry.
+
+    A number is the bound, `0` is the named lift, and a blank box is the exception removed — the last
+    one is the reading a form has to invent, because an HTML form cannot send `null`. The cached
+    principal is dropped for **this key** on every save: the bound is read from it, so a page save that
+    waited out the 60 s lookup TTL would look like a save that did not work (#342, #449's scope rule).
+    """
+    uid = _uid()
+    minted = _mint_key_as_admin(f"page-write-{uid}", waiting_bound=5)
+    key_id, raw = minted["id"], minted["key"]
+
+    async def _principal_bound() -> int | None:
+        factory = get_session_factory()
+        async with factory() as session:
+            principal = await authenticate_client_key(raw, session)
+            assert principal is not None, "the minted key does not authenticate"
+            return principal.waiting_bound
+
+    assert asyncio.run(_principal_bound()) == 5
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        admin.get("/keys")  # renders the page that issues the CSRF cookie
+        csrf = admin.cookies.get("lr_csrf")
+
+        def save(value: str) -> str:
+            return _landed_page(admin, admin.post(f"/keys/{key_id}/bound",
+                                                 data={"waiting_bound": value,
+                                                       "csrf_token": csrf},
+                                                 follow_redirects=False))
+
+        saved = save("12")
+        assert "flash-error" not in saved, "a legal bound was refused by the page"
+        assert "may hold 12 requests waiting" in saved, (
+            "the success flash does not say what the row now means")
+        assert _read_bound(key_id) == 12
+        assert asyncio.run(_principal_bound()) == 12, (
+            "the page save left the cached principal on the old bound, so the key keeps queueing under "
+            "the number it had before for up to a minute after the operator saved 12")
+
+        assert "unbounded" in save("0")
+        assert _read_bound(key_id) == 0, "`0` from the page was read as no exception"
+
+        assert "inherits the router-wide waiting bound again" in save("")
+        assert _read_bound(key_id) is None, (
+            "an empty box did not put the key back under the router-wide number")
+
+
+def test_the_page_refuses_a_bound_the_door_refuses_with_the_door_s_words():
+    """#745's rule on the new form: one validation source, so the two doors cannot tell two stories.
+
+    The flash is pydantic's sentence read off `KeyUpdate`, the same message the REST door answers 422
+    with, and nothing is written by a refused post. `1e2` is included because a `<input type=number>`
+    really does submit it, and it was the value that used to render a page of raw JSON.
+    """
+    uid = _uid()
+    minted = _mint_key_as_admin(f"page-refuse-{uid}", waiting_bound=5)
+    key_id = minted["id"]
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        admin.get("/keys")
+        csrf = admin.cookies.get("lr_csrf")
+
+        for raw_value, fragment in (("-1", "greater than or equal to 0"),
+                                    ("1e2", "valid integer"),
+                                    ("abc", "valid integer"),
+                                    ("99999999999999999999", "less than or equal to 9223372036854775807")):
+            page = _landed_page(admin, admin.post(f"/keys/{key_id}/bound",
+                                                 data={"waiting_bound": raw_value,
+                                                       "csrf_token": csrf},
+                                                 follow_redirects=False))
+            assert "flash-error" in page, f"{raw_value!r} was accepted by the page"
+            assert fragment in page, f"{raw_value!r} was refused with words that do not name the bound"
+            assert "waiting_bound:" in page, "the refusal does not name the box it is about"
+            assert _read_bound(key_id) == 5, f"{raw_value!r} was refused after writing"
+
+        # The same value on the REST door says the same thing.
+        rest = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"waiting_bound": -1})
+        assert rest.status_code == 422
+        assert "greater than or equal to 0" in rest.text, (
+            "the page and the door refuse `-1` in different words")
+
+
+def test_a_revoked_key_is_refused_because_it_has_no_line_to_bound():
+    """Flashing "updated" over a row that can never use the value is the quiet success #660 refused."""
+    uid = _uid()
+    minted = _mint_key_as_admin(f"page-revoked-{uid}", waiting_bound=4)
+    key_id = minted["id"]
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        admin.get("/keys")
+        csrf = admin.cookies.get("lr_csrf")
+        revoked = admin.post(f"/keys/{key_id}/revoke", data={"csrf_token": csrf},
+                             follow_redirects=False)
+        assert revoked.status_code == 303
+        page = _landed_page(admin, admin.post(f"/keys/{key_id}/bound",
+                                             data={"waiting_bound": "9", "csrf_token": csrf},
+                                             follow_redirects=False))
+        assert "flash-error" in page, "a bound was written to a revoked key with a success flash"
+        assert "revoked" in page.lower()
+        assert _read_bound(key_id) == 4, "the refused post moved the revoked row's bound"
+
+
+def test_a_plain_account_cannot_lift_its_own_key_from_the_page():
+    """The page does not widen what the door refuses: the role sentence, not a silent no-op."""
+    uid = _uid()
+    owner = f"page-deny-{uid}"
+    _create_user(owner)
+    with _as_user(owner) as user:
+        mine = user.post("/admin/api/v1/keys", json={"name": f"own-{uid}"}).json()
+        user.get("/keys")
+        page = _landed_page(user, user.post(f"/keys/{mine['id']}/bound",
+                                           data={"waiting_bound": "64",
+                                                 "csrf_token": user.cookies.get("lr_csrf")},
+                                           follow_redirects=False))
+        assert "flash-error" in page
+        assert "admin access" in page.lower(), (
+            "the page refused its own account with something other than the role sentence")
+        assert _read_bound(mine["id"]) is None, "a non-admin lifted the bound on its own key"
+
+
+def test_the_mint_form_warns_while_the_key_is_being_minted_shared():
+    """#710: the privacy box starts unticked, so the warning is markup the reader sees before submit.
+
+    It is not a dialog and not something JavaScript conjures: a browser with no script must read it in
+    the state the key is actually being minted in. The copy names what widens (an account the caller
+    does not own may answer) and what does not (no key records prompt or completion text), and it states
+    today's rule that the choice is made once at minting — #748 holds the open question about changing
+    it, and this copy moves when that answer arrives.
+    """
+    uid = _uid()
+    owner = f"page-warn-{uid}"
+    _create_user(owner)
+    with _as_user(owner) as user:
+        page = user.get("/keys").text
+        assert 'data-privacy-warning="key-privacy-warning"' in page, (
+            "the checkbox does not name the warning it controls, so JavaScript cannot tie them")
+        assert 'id="key-privacy-warning"' in page
+        assert 'class="warn-box" id="key-privacy-warning"' in page, (
+            "the warning is rendered hidden, which is the failure this warning exists to prevent")
+        assert "another account" in page.lower() and "revoking" in page.lower(), (
+            "the warning does not say whose machine may answer, and does not say the choice is fixed "
+            "at minting")
+        assert "records no prompt or completion text" in page, (
+            "the warning implies privacy is about what gets logged; it is not")
+
+
 def test_the_column_is_nullable_so_an_existing_key_keeps_inheriting():
     """No default and no backfill: a key minted before #342 has the answer it already had."""
     column = ClientKey.__table__.columns["waiting_bound"]

@@ -350,6 +350,23 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
    reactivation brings it back on its own. A `data-` attribute rather than a class, because the
    card's class list is what the tests slice on to find one card's markup. */
 .flash-warn { background: rgba(255, 179, 71, 0.14); color: var(--warn); }
+
+/* #710: the warning on the mint-a-key form. It is markup, not a dialog, and it renders **visible**:
+   the privacy box starts unticked, so the sentence about what that means has to be on the page before
+   anyone clicks, and to a browser running no script at all it is the state the key is being minted in.
+   `ui.js` hides it only once the box is ticked — then the choice the prose describes is no longer the
+   one being made — which is why `hidden` needs the explicit rule rather than the attribute alone. */
+.warn-box {
+  border: 1px solid var(--warn); background: rgba(255, 179, 71, 0.12); color: var(--warn);
+  border-radius: 10px; padding: 0.6rem 0.85rem; margin: 0.6rem 0 0.8rem; font-size: 0.85rem;
+}
+.warn-box strong { display: block; margin-bottom: 0.3rem; font-size: 0.95rem; }
+.warn-box[hidden] { display: none; }
+/* #710: a key's waiting bound, edited inside its own table cell — a narrow box and one link button,
+   so the row still reads as a row. An empty box means the router-wide number, which the placeholder
+   prints. */
+.key-bound { display: inline-flex; gap: 0.35rem; align-items: center; margin-left: 0.45rem; }
+.key-bound input { width: 4.5rem; padding: 0.2rem 0.35rem; }
 .server-row[data-owner-parked] { opacity: 0.6; }
 ul.flash { list-style: none; padding-left: 0; }
 pre.cmd {

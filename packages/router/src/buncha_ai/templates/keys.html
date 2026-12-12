@@ -63,10 +63,28 @@
           <option value="low">low</option>
         </select>
       </label>
-      <label class="checkbox"><input type="checkbox" name="privacy_mode"> {% trans %}Private — own servers only{% endtrans %}</label>
+      <label class="checkbox"><input type="checkbox" name="privacy_mode"
+                                     data-privacy-warning="key-privacy-warning"> {% trans %}Private — own servers only{% endtrans %}</label>
       <small class="hint">{% trans trimmed %}A private key routes only to servers its owner owns — never
         to a server shared with it, and never to another user's server. No key's requests ever record
         prompt or completion text, private or not.{% endtrans %}</small>
+      {# #710: this box starts **unticked** — a minted key is shared — so the warning the maintainer
+         asked for is rendered visible in the markup rather than conjured by a click. `ui.js` hides it
+         once the box is ticked, and shows it again if the box is unticked; a browser with no
+         JavaScript reads it before it submits, which is the state it is actually minting in. The prose
+         says what widens (the machine that answers is somebody else's) and what does not (the router's
+         own ledger keeps no prompt text on any key), and it states today's rule that confinement is
+         chosen once — #748 is the open question about changing it, and this copy moves when that is
+         answered. #}
+      <div class="warn-box" id="key-privacy-warning" role="note">
+        <strong>{% trans %}Not private — another account's machine may answer.{% endtrans %}</strong>
+        {% trans trimmed %}With <em>Private — own servers only</em> unticked this key can be routed to any
+        server its owner can reach, including machines other people run. The engine that answers receives
+        the request as the caller sent it; the router itself records no prompt or completion text on any
+        key. Tick <em>Private</em> to keep this key on its owner's own hardware. That choice is made once:
+        a key minted shared stays shared, so changing it means revoking this key and minting a new
+        one.{% endtrans %}
+      </div>
       <button type="submit">{% trans %}Create key{% endtrans %}</button>
     </form>
   </details>
@@ -97,7 +115,12 @@
              REST surface still exposes `key_prefix` for a caller that needs it — this is a page rule,
              not a schema change. #}
           <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6).">{% trans %}Priority{% endtrans %}</th>
-          <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not.">{% trans %}Private{% endtrans %}</th>
+          <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not. Set when the key is minted, and not changeable afterwards: minting it shared again means revoking it (#342's entitlements rule, and #748 has the open question).">{% trans %}Private{% endtrans %}</th>
+          {# #710: `waiting_bound` has been writable through `PATCH /admin/api/v1/keys/{id}` since #342
+             and this table never showed it, so an exception an admin named at minting could not be seen,
+             tightened, or removed without a JSON call. The box is the admin's; a plain account sees the
+             value and no control, because a bound an account lifts for itself protects nobody. #}
+          <th title="How many requests this key may hold waiting at once. `inherits` is the router-wide `queue_per_key_depth` (#342); `unbounded` means this key's line is never bounded, and a number is the exception named for it. An administrator can set it here: blank inherits, `0` un-bounds. It takes effect on the key's next request, not after the sign-in cache ages out.">{% trans %}Waiting{% endtrans %}</th>
           <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">{% trans %}Created{% endtrans %}</th>
           <th title="The last request that authenticated with this key. `never` means the key has not been used since it was minted — a key nobody is using is still live and still able to route.">{% trans %}Last used{% endtrans %}</th>
           <th title="Whether the key still authenticates. A revoked key stays listed so request history keeps its attribution (#80), and its sections are never mixed with active ones. A key whose account is deactivated also refuses, even while this row reads active (#292) — the account's state is on the Users page, and revoking here is still yours to do.">{% trans %}Status{% endtrans %}</th>
@@ -110,6 +133,22 @@
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
             <td>{{ k.priority.value }}</td>
             <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
+            <td>
+              {% if k.waiting_bound is none %}<span class="muted">{% trans %}inherits{% endtrans %}</span>
+              {% elif k.waiting_bound == 0 %}<span class="muted">{% trans %}unbounded{% endtrans %}</span>
+              {% else %}{{ k.waiting_bound }}{% endif %}
+              {% if user.is_admin %}
+                <form method="post" action="/keys/{{ k.id }}/bound" class="inline key-bound">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label class="sr-only" for="key-bound-{{ k.id }}">
+                    {% trans name=k.name %}Waiting bound for {{ name }}{% endtrans %}</label>
+                  <input id="key-bound-{{ k.id }}" type="number" name="waiting_bound" min="0" step="1"
+                         value="{{ '' if k.waiting_bound is none else k.waiting_bound }}"
+                         placeholder="{{ waiting_inherit }}">
+                  <button type="submit" class="link">{% trans %}Save{% endtrans %}</button>
+                </form>
+              {% endif %}
+            </td>
             <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
               {% if lu.get(k.id) %}<time class="ts" datetime="{{ lu[k.id] | iso_utc }}">{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}</time>

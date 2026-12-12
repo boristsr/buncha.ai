@@ -2852,6 +2852,28 @@ msgstr ""
 "the prompt or the parley, private or not."
 
 #: packages/router/src/buncha_ai/templates/keys.html
+msgid "Not private — another account's machine may answer."
+msgstr "Not private — another crew's machine may answer ye."
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid ""
+"With <em>Private — own servers only</em> unticked this key can be routed to"
+" any server its owner can reach, including machines other people run. The "
+"engine that answers receives the request as the caller sent it; the router "
+"itself records no prompt or completion text on any key. Tick "
+"<em>Private</em> to keep this key on its owner's own hardware. That choice "
+"is made once: a key minted shared stays shared, so changing it means "
+"revoking this key and minting a new one."
+msgstr ""
+"With <em>Private — yer own hulls only</em> left unticked, this key can be "
+"routed to any vessel its owner can reach, includin' machines other crews "
+"run. The engine that answers takes the request as the caller sent it; the "
+"router itself writes no prompt or completion text on any key. Tick "
+"<em>Private</em> to keep this key on its owner's own hardware. That choice "
+"be made once: a key minted shared stays shared, so changin' it means "
+"scuttlin' this key and mintin' a new one."
+
+#: packages/router/src/buncha_ai/templates/keys.html
 msgid "Create key"
 msgstr "Forge key"
 
@@ -2889,6 +2911,10 @@ msgid "Private"
 msgstr "Secret booty"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+msgid "Waiting"
+msgstr "Waitin' in line"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 msgid "Created"
 msgstr "Built"
@@ -2905,6 +2931,26 @@ msgstr "fer yer eyes only"
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "shared ok"
 msgstr "shared fine"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "inherits"
+msgstr "the router's own number"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "unbounded"
+msgstr "no bound at all"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid "Waiting bound for %(name)s"
+msgstr "How many requests %(name)s may hold waitin'"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/model_costs.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Save"
+msgstr "Hoist it"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html
@@ -3606,12 +3652,6 @@ msgstr "Change the booty"
 #: packages/router/src/buncha_ai/templates/model_costs.html
 msgid "unset"
 msgstr "none set"
-
-#: packages/router/src/buncha_ai/templates/model_costs.html
-#: packages/router/src/buncha_ai/templates/model_params.html
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Save"
-msgstr "Hoist it"
 
 #: packages/router/src/buncha_ai/templates/model_costs.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -6441,8 +6481,8 @@ msgid ""
 " engine only when a fingerprint runs again."
 msgstr ""
 "The proof be from the fingerprint at %(when)s UTC — the router only "
-"measured yer engine that once, and won't lay eyes on her again till "
-"another fingerprint runs."
+"measured yer engine that once, and won't lay eyes on her again till another"
+" fingerprint runs."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""

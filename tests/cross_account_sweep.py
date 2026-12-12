@@ -99,6 +99,13 @@ SWEEP: list[dict] = [
     {"method": "POST", "path": "/keys/{key_id}/revoke", "kind": "page",
      "owner": 303, "stranger": (303, "redirect"), "body": {},
      "overrides": {"{key_id}": "page_key"}},
+    # #710: the waiting-bound box. Its handler refuses a plain account by **role**, like the Users
+    # pages, because a bound an account lifts for itself protects nobody — so the owner here is refused
+    # too, and `owner_role_refusal` says the reason is the role rather than the row's ownership. The
+    # body is the value that would really move the row if it were accepted.
+    {"method": "POST", "path": "/keys/{key_id}/bound", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"waiting_bound": "16"},
+     "overrides": {"{key_id}": "page_key"}, "owner_role_refusal": True},
     {"method": "GET", "path": "/requests/{log_id}", "kind": "page",
      "owner": 200, "stranger": (303, "redirect"), "body": None},
     {"method": "GET", "path": "/servers/{server_id}/edits", "kind": "page",
