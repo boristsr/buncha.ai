@@ -122,10 +122,16 @@ def extract() -> Catalog:
     with BABEL_CFG.open("r", encoding="utf-8") as handle:
         method_map, options_map = parse_mapping_cfg(handle, filename=str(BABEL_CFG))
     catalog = Catalog(project=PROJECT, version=VERSION)
-    for filename, lineno, message, comments, _context in extract_from_dir(
+    for filename, _lineno, message, comments, _context in extract_from_dir(
         str(REPO), method_map, options_map, directory_filter=directory_filter,
     ):
         # A plural `ngettext` site extracts as a `(singular, plural)` tuple; `Catalog.add` keeps both
         # forms and writes the `msgid_plural` a real language's plural rule needs.
-        catalog.add(message, auto_comments=comments, locations=[(filename, lineno)])
+        #
+        # #789: the reference records **which file** asked for the message, never which line. The line
+        # number is generated metadata that moves whenever anything above it in the source moves, so
+        # every pair of UI branches disagreed about `:398` vs `:399` for entries neither had touched,
+        # and a rebase had to stop and ask. The file is what a reader opens to find a string; the line
+        # was never worth a conflict, and Babel writes `#: path` when the line is absent.
+        catalog.add(message, auto_comments=comments, locations=[(filename, None)])
     return catalog

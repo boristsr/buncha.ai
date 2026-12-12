@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from babel.messages.catalog import Catalog
@@ -37,6 +38,20 @@ from buncha_ai import i18n
 
 from . import briefs
 from . import extract as extract_mod
+
+# #789: the header's creation date is a **constant**, not a clock.
+#
+# Babel writes `POT-Creation-Date` from `catalog.creation_date`, and `catalog.update(template)` copies
+# the freshly extracted template's header, so every run used to restamp all three catalogs — and a
+# merge copies whichever branch's value it sees, so the field still bounced between branches even after
+# #773 stopped the sync from moving it. A value two branches cannot agree on is a conflict with no
+# content in it, in three files, on every rebase, and a rebase-on-merge that refuses on it cannot say
+# whether the author has a re-sync to do or two changes genuinely in each other's way.
+#
+# The epoch is the conventional "no timestamp": it does not claim a date, cannot go stale, and is the
+# same bytes in every branch, every merge and every clone. A catalog's real age is in git, which is
+# the only place it was ever trustworthy anyway.
+CATALOG_CREATION_DATE = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _fill_identity(catalog: Catalog, *, reauthor: bool = False) -> int:
@@ -99,24 +114,16 @@ def _load_or_create(locale: str, pot: Catalog) -> Catalog:
     if path.exists():
         with path.open("rb") as handle:
             catalog = read_po(handle, locale=i18n.babel_tag(locale))
-        # #773: `Catalog.update` copies the template's header wholesale, `creation_date` included —
-        # and the template is extracted fresh on every run, so the stamp moved on every sync even
-        # when no message changed. Three catalogs carrying one moving line made every rebase of a
-        # branch that touches them conflict on nothing, and Gitea's rebase-on-merge refuses such a
-        # branch with the same sentence it gives a real overlap — so a kick-back could not say
-        # whether the author had a one-line re-sync to do or two changes genuinely in each other's
-        # way. Keeping the date the file already carries makes the field mean when the catalog was
-        # created rather than when it was last regenerated, and a sync of an already-synced tree
-        # becomes byte-identical (`test_a_sync_of_an_already_synced_tree_changes_no_bytes`). A
-        # catalog that does not exist yet still takes one stamp, at birth, which no other branch can
-        # conflict with.
-        created = catalog.creation_date
         catalog.update(template)
-        catalog.creation_date = created
     else:
         catalog = Catalog(locale=i18n.babel_tag(locale), project=pot.project, version=pot.version,
                           msgid_bugs_address=pot.msgid_bugs_address)
         catalog.update(template)
+    # #773 kept the date the file already carried, which stopped the sync restamping it but not a
+    # merge carrying a different branch's value. #789 writes a constant instead — set for a new
+    # catalog as well, so the very first file is already the shape every later one agrees on — and
+    # the header cannot conflict or claim a date nobody measured.
+    catalog.creation_date = CATALOG_CREATION_DATE
     brief = briefs.brief_for(locale)
     if brief is not None:
         # Owned by the brief, on every run whether the file existed or not: the header is where the file

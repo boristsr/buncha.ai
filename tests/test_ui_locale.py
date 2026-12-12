@@ -972,8 +972,8 @@ def test_no_reader_facing_string_quotes_the_issue_tracker():
             continue
         text = msgid[0] if isinstance(msgid, tuple) else msgid
         if _TRACKER_REF.search(text):
-            where = sorted(message.locations)[0] if message.locations else ("?", 0)
-            offenders.append(f"{where[0].split('/')[-1]}:{where[1]}  {text[:110]}")
+            where = sorted(message.locations)[0][0] if message.locations else "?"
+            offenders.append(f"{where.split('/')[-1]}  {text[:110]}")
     assert offenders == [], (
         "reader-facing copy quotes the issue tracker (#488): \n  " + "\n  ".join(offenders)
     )
@@ -1468,42 +1468,70 @@ def test_a_template_that_does_not_parse_is_reported_not_dropped_silently():
 
 @pytest.mark.slow
 def test_a_sync_of_an_already_synced_tree_changes_no_bytes(tmp_path, monkeypatch):
-    """#773: a catalog keeps the date it was created with, so a re-sync is byte-identical.
+    """#773/#789: nothing in a catalog moves unless a message does.
 
-    `Catalog.update` copies the template's header wholesale, `creation_date` included, and the template
-    is extracted fresh on every run — so every sync restamped all three catalogs even when no message
-    changed. One moving line in three generated files made every rebase of a branch that touches them
-    conflict on nothing, and a merge that rebases for you refuses such a branch with the same sentence
-    it gives a genuine overlap: measured across one day's queue, three otherwise-green pull requests
-    were kicked back for this line alone, and the message could not say which kind of conflict it was.
+    Three generated things used to change on their own, and each one made conflicts with no content
+    in them: the `POT-Creation-Date` header was restamped on every run (`Catalog.update` copies the
+    template's header, and the template is extracted fresh), a merge then copied whichever branch's
+    stamp it saw, and every `#:` reference carried a source **line number** — so two branches that
+    each added a line to `admin/web.py` disagreed about `:398` vs `:399` for entries neither had
+    touched. Measured across one day's queue, several otherwise-green pull requests were kicked back
+    for those lines alone, and a merge server that rebases for you gives the same sentence it gives a
+    genuine overlap, so the kick-back could not say which kind of conflict it was.
 
-    Pinned at the property the queue needs: the date a catalog already carries survives a sync, and a
-    second sync writes the same bytes as the first.
+    Pinned at what the merge queue needs: two syncs of one tree are byte-identical, the stamp is the
+    constant every branch agrees on, and neither the shipped catalogs nor a fresh extraction carries a
+    line number in a reference.
     """
     from scripts.locale import sync as sync_mod
 
-    dated = {}
     for locale in i18n.SUPPORTED_LOCALES:
-        blob = i18n.catalog_path(locale).read_bytes()
-        line = re.search(rb'"POT-Creation-Date: [^"]*"', blob)
-        assert line is not None, f"{locale}: the shipped catalog has no creation date to preserve"
-        dated[locale] = line.group(0)
         target = tmp_path / locale / i18n.CATALOG_FILENAME
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(blob)
+        target.write_bytes(i18n.catalog_path(locale).read_bytes())
     monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
     i18n.reset_catalog_cache()
 
     sync_mod.sync(write=True, quiet=True)
     first = {locale: (tmp_path / locale / i18n.CATALOG_FILENAME).read_bytes()
              for locale in i18n.SUPPORTED_LOCALES}
-    restamped = sorted(locale for locale, blob in first.items() if dated[locale] not in blob)
-    assert restamped == [], (
-        f"{restamped} came back with a new POT-Creation-Date, so every rebase still conflicts on it"
-    )
+    stamp = b'"POT-Creation-Date: 1970-01-01 00:00+0000\\n"'
+    undated = sorted(locale for locale, blob in first.items() if stamp not in blob)
+    assert undated == [], f"{undated} came back without the constant stamp, so a merge can still move it"
 
     sync_mod.sync(write=True, quiet=True)
     second = {locale: (tmp_path / locale / i18n.CATALOG_FILENAME).read_bytes()
               for locale in i18n.SUPPORTED_LOCALES}
     changed = sorted(locale for locale in second if second[locale] != first[locale])
     assert changed == [], f"two syncs of one tree wrote different bytes in {changed}"
+
+    numbered = [
+        (message.id, location)
+        for message in extract_mod.extract() for location in message.locations
+        if location[1] is not None
+    ]
+    assert numbered == [], (
+        "extraction attached a source line number, so a line moving would change the catalogs: "
+        f"{numbered[:3]}"
+    )
+
+
+def test_no_catalog_reference_carries_a_source_line_number():
+    """#789: a reference says which file, never which line.
+
+    Every `#:` comment is generated, and a line number in it changes whenever anything above the
+    string moves — which every UI pull request does, to `admin/web.py` and the templates alike. Two
+    branches then disagree about `:398` vs `:399` for entries neither touched, and the rebase stops
+    for nothing. The file is what a reader opens; the line was never worth a conflict.
+    """
+    numbered = []
+    for locale in i18n.SUPPORTED_LOCALES:
+        with i18n.catalog_path(locale).open("rb") as handle:
+            catalog = read_po(handle, locale=i18n.babel_tag(locale))
+        numbered += [
+            (locale, message.id, location)
+            for message in catalog for location in message.locations if location[1] is not None
+        ]
+    assert numbered == [], (
+        f"{len(numbered)} references still carry a line number, e.g. {numbered[:3]}"
+    )
