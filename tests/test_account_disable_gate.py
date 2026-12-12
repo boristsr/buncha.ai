@@ -1087,8 +1087,13 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # bound `conv_residency_slice_replies` no longer ends anything — a run that fits 20 replies inside its
     # window keeps the window. It leaves the way #494's switch and SPEC-R1's cap did: no field, no card,
     # no write, and a stored row read at boot and logged as `setting_retired`.
+    # #716's `db_vacuum_interval_s` takes it back to (140, 116): one runtime field on the retention card,
+    # the cadence the database file is rewritten on so deleted rows return their space. It adds no
+    # behaviour an operator has to ask for — deleting has always been the job, and this is the half of it
+    # that was missing — but it does move something an operator can watch, so it is a field and not a
+    # shadow. `0` means the router never rewrites the file itself.
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (139, 115)
+    assert (fields, runtime) == (140, 116)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

@@ -725,8 +725,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # now an AND of the window and `conv_residency_slice_floor_replies`, so #480's upper reply bound has
     # nothing left to bound. A stored row on `conv_residency_slice_replies` is still read at boot and
     # logged as `setting_retired`, the way #494 treats the award switch, but it is not a setting.
+    # #716's `db_vacuum_interval_s` takes it back to (140, 116): one runtime field, the cadence the
+    # database file is rewritten on so that pruned rows return their space to the filesystem.
     # #294 still adds nothing here.
-    assert (fields, runtime) == (139, 115)
+    assert (fields, runtime) == (140, 116)
     assert "account_deleted" not in _EVENT_FLAGS
 
 
