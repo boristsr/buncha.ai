@@ -919,6 +919,24 @@ model asked for. What the router cannot scrub is the URL outside itself: a query
 in the browser's history and in any proxy or CDN log in front of the router, so send the
 `Authorization` header wherever the client can.
 
+**Message contents reach no durable surface, at any level (#704).** The rule the router is built on,
+stated once: the text a caller sends and the text an engine answers with are never written to any
+table, and never written to a structured log line — not at `INFO`, not at `DEBUG`. What survives a
+request is metadata: the ledger's ids, model names, statuses, timings, token *counts* (not text),
+and the router's own admission and queue verdicts; the Responses sticky row's ids and turn number
+(§6.8 of the routing guide); the pin table's hash of a conversation fingerprint, not the messages it
+was computed from; the deletion vault's identity and counts, which states the same rule in its own
+docstring (§2 above). A failing engine's error body may quote the prompt back, and the relay may hand
+that answer to its caller — the caller already had the text — but the router files the failure under
+its own classification and keeps nothing. `tests/test_no_message_content_logging.py` is the witness:
+a unique canary goes in every place a client can put text, the engine echoes it so both halves of a
+conversation pass through, and then every text column of every table, the raw database file's bytes,
+and every captured log line are read back — including one run deliberately made at `DEBUG`, because
+that is where "temporary" content logging goes to survive. The reason the rule is worth its tests:
+a stored conversation would need a retention rule, an access rule, and an erasure path this schema
+has never needed, and account erasure (#292) is affordable precisely because it has to remove
+identity and address, not traffic.
+
 ---
 
 ## 6. SSRF guard for direct-mode engine URLs

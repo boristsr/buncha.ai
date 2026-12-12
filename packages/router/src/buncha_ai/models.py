@@ -684,6 +684,16 @@ ENGINE_PATIENCE_CLASSES = frozenset({UPSTREAM_TIMEOUT})
 
 
 class RequestLog(SQLModel, table=True):
+    """One row per admitted or refused attempt: metadata about a request, never its text (#704).
+
+    Every column here is an id, a count, a duration, a status, an enum, or a short router-authored
+    code — the ledger says *what happened* to a request, not *what was said*. The rule is wider than
+    this table and stated once in `docs/security.md` §5: no table (not `requestlog`, not the
+    Responses sticky `response_state`, not the deletion vault) and no structured log line, at any
+    level, records prompt or completion text. `tests/test_no_message_content_logging.py` keeps that
+    true with a canary on every content path, because a content column anywhere would need a
+    retention rule, an access rule, and an erasure path none of these tables has ever needed.
+    """
     __table_args__ = (
         Index("ix_requestlog_ts", "ts"),
         Index("ix_requestlog_key_ts", "key_id", "ts"),
