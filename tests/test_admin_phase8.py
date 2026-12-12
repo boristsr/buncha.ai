@@ -9,6 +9,7 @@ import os
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from html import unescape as html_unescape
 
 import yaml
 from fastapi.testclient import TestClient
@@ -58,6 +59,21 @@ def _login(client: TestClient) -> None:
 
 def _csrf(client: TestClient) -> str:
     return client.cookies.get("lr_csrf")
+
+
+def _flashes(client: TestClient, path: str) -> list[tuple[str, str]]:
+    """The flashes a page is showing, as `(category, text)` — the panel answers with these, not JSON."""
+    out = []
+    for match in re.finditer(r'class="flash flash-(\w+)"[^>]*>(.*?)</div>', client.get(path).text, re.S):
+        text = html_unescape(re.sub(r"<[^>]+>", " ", match.group(2)))
+        out.append((match.group(1), re.sub(r"\s+", " ", text).strip()))
+    return out
+
+
+def _error_flash(client: TestClient, path: str) -> str:
+    errors = [text for category, text in _flashes(client, path) if category == "error"]
+    assert errors, f"expected an error flash on {path}, got {_flashes(client, path)}"
+    return " | ".join(errors)
 
 
 def _seed_model(server_id: int, model_id: str) -> int:
@@ -182,6 +198,39 @@ def test_users_api_crud_and_last_admin_guard():
         # The last remaining admin cannot be demoted or self-deleted.
         assert c.patch(f"/admin/api/v1/users/{admin_id}", json={"is_admin": False}).status_code == 409
         assert c.delete(f"/admin/api/v1/users/{admin_id}").status_code == 400
+
+
+def test_the_users_page_toggle_is_the_other_half_of_the_last_admin_rule():
+    """#684: the question was "I can't delete the last admin, but can I demote it?" — on the panel.
+
+    `PATCH /users/{id}` refuses it (the test above), and the Users page has always refused it too,
+    but nothing tested that route: it is the control an operator actually clicks, and it is a second
+    implementation of the same rule. Two admins make the flip provable in both directions; the
+    one-admin state is what makes the refusal the answer rather than a lockout.
+    """
+    _ensure_admin()
+    username = f"p8demote-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        admin_id = c.get("/admin/api/v1/me").json()["id"]
+        uid = c.post("/admin/api/v1/users",
+                     json={"username": username, "password": "passw0rd123"}).json()["id"]
+        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_admin": True}).json()["is_admin"] is True
+
+        # A second admin exists, so demoting one is allowed and the page says so plainly.
+        r = c.post(f"/users/{uid}/toggle-admin", data={"csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 303
+        assert [t for cat, t in _flashes(c, r.headers["location"]) if cat == "success"], \
+            "demoting a redundant admin reported nothing"
+        assert c.get(f"/admin/api/v1/users/{uid}").json()["is_admin"] is False
+
+        # One admin left: the same button refuses, names why, and changes nothing.
+        r = c.post(f"/users/{admin_id}/toggle-admin", data={"csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 303
+        assert "last admin" in _error_flash(c, r.headers["location"]).lower()
+        assert c.get(f"/admin/api/v1/users/{admin_id}").json()["is_admin"] is True
+
+        c.delete(f"/admin/api/v1/users/{uid}")
 
 
 def test_pending_signup_approve_flow():

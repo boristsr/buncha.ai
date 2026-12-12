@@ -231,7 +231,9 @@ Two guards keep this from becoming a lockout: first-boot bootstrap always create
 (`bootstrap.py`, printing a generated password once to the console when none is configured — and
 since #246 it **refuses** a seed that breaks the username or password rule, naming the key and the
 minimum, so a typo in `data/config.yaml` cannot produce an admin nobody can sign in as), and the
-**last active admin** cannot be demoted, disabled, or deleted (`admin/users.py:37-45`, `409`).
+**last active admin** cannot be demoted, disabled, or deleted (`admin/users.py:_ensure_not_last_admin`,
+`409` on the REST half; the Users page's **Admin** toggle enforces the same rule and says "Cannot remove
+the last admin." — #684 asked whether demotion was the loophole, and it is not).
 
 ## 7. What is not decided yet
 
