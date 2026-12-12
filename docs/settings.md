@@ -46,6 +46,12 @@ Two things the tables mark rather than explain at length:
   than resolved by truthiness (#779): on `cookie_secure`, `allow_private_engine_urls`,
   `trust_forwarded_for` and the rest the two possible readings are a protection on and a protection
   off, so a typo must not choose between them.
+* **a level word** — `log_level` accepts Python's five names in any case and stores the upper-case
+  form, and the save moves the running process to it: the root logger and the logger the router's own
+  code writes through are both set, and a stored level is applied at boot as well (#781). Until that
+  ticket the field stored any word and nothing read it — the setting was applied with
+  `logging.basicConfig`, which does nothing once a handler exists, and structlog's own filter was
+  fixed at startup, so `DEBUG` from the page printed no more than `INFO` did.
 
 The tables are generated, and only the meaning column is prose: the field name, its variable
 spelling, its default and its tier come from `config.Settings` and the runtime registry, so a
@@ -59,7 +65,7 @@ to keep in step (#303).
 
 | Setting | Environment variable | Default | Where you change it | Notes | What it does |
 | --- | --- | --- | --- | --- | --- |
-| `log_level` | `BUNCHA_AI_LOG_LEVEL` | `INFO` | Settings page — Logging | — | Python logging level for the router process (DEBUG, INFO, WARNING, ERROR, CRITICAL). Applies to newly written log lines. |
+| `log_level` | `BUNCHA_AI_LOG_LEVEL` | `INFO` | Settings page — Logging | — | How much the router process logs (DEBUG, INFO, WARNING, ERROR or CRITICAL, in any case). Saving it changes the running process straight away; a restart is not needed. DEBUG prints the internal detail on top of the usual lines; WARNING and above drop the router's own events, and ERROR also stops the per-request access line. A word that is not one of the five is refused rather than read as the default. |
 | `public_url` | `BUNCHA_AI_PUBLIC_URL` | `unset` | Settings page — Tunnel command & deployment | — | This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. It has to name a scheme and a host, like https://router.example with an optional port and path, because both of those things are built from it; a password inside the address is refused. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from. |
 | `agent_image` | `BUNCHA_AI_AGENT_IMAGE` | `ghcr.io/boristsr/buncha-ai-agent:latest` | Settings page — Tunnel command & deployment | — | Docker image the tunnel agent runs (docker run … <image>). |
 | `agent_container_name` | `BUNCHA_AI_AGENT_CONTAINER_NAME` | `buncha-ai-agent` | Settings page — Tunnel command & deployment | — | Base container name in the generated agent command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes. |

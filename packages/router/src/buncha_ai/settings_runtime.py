@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
 import re
 from typing import Any
@@ -49,7 +50,7 @@ from .engine_keys import (
     stored_key_id,
 )
 from .i18n import validate_locale
-from .logging_config import get_logger
+from .logging_config import LEVEL_NAMES, apply_log_level, get_logger
 from .models import Setting
 from .net import parse_allowlist
 from .security import KEY_ID_CHARS, KEY_PREFIX, unwrap_key
@@ -821,6 +822,12 @@ def _coerce(key: str, value: Any) -> Any:
     elif typ is float:
         val = float(value)
     else:  # str
+        if key == "log_level":
+            # Refused at the write (#781): the old cast stored any string and `configure_logging`'s
+            # `getattr(..., INFO)` silently read it as INFO, so `banana` looked saved in the settings
+            # API while the process logged at INFO, and `debug` only worked because one call
+            # upper-cased. The vocabulary is Python's own five names.
+            return validate_log_level(value)
         if key == "public_url":
             # Validated at the write (#780), like the notify URL above: two generated artifacts — the
             # tunnel agent's dial-back address and the Keys-page snippets — are built from this value,
@@ -1044,6 +1051,52 @@ RETIRED_SETTING_NAMES = frozenset(
     {RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR, RETIRED_SLICE_REPLIES})
 
 
+def validate_log_level(value: Any) -> str:
+    """The process's logging level, validated as a level name (#781).
+
+    Python accepts five, and `logging_config.apply_log_level` used to be the only reader of this
+    value with `getattr(logging, name.upper(), logging.INFO)` — a fallback that turned a typo into a
+    silent INFO. Measured on the shipped build, `PUT {"log_level": "banana"}` answered `200` and the
+    settings API reported `banana` as the effective level while the router logged at INFO; `debug`
+    stored lowercase and still worked, only because the one place that read it happened to upper-case
+    it. Stored as the canonical upper-case name so the settings read, the log line, and what the
+    logger does are one spelling.
+    """
+    name = str(value or "").strip().upper()
+    if name not in LEVEL_NAMES:
+        raise ValueError(
+            f"must be one of {'/'.join(LEVEL_NAMES)} (any case); got {value!r}"
+        )
+    return name
+
+
+def _sync_log_level(actor_name: str = "the router") -> str:
+    """Put the logging stack where the live `log_level` field says it is (#781).
+
+    Called from every path that can move that field — a write, a per-key Reset, a whole-document
+    Reset, and the boot load — because setting the field was never the whole job: the root logger and
+    structlog's bound logger each hold their own level and neither used to be told. A no-op when the
+    level is unchanged, so a save that restates the field does not write a log line about it.
+    """
+    wanted = str(getattr(get_settings(), "log_level", "") or "").strip().upper()
+    current = logging.getLevelName(logging.getLogger().level)
+    if wanted == current and wanted in LEVEL_NAMES:
+        return current
+    # Said before the move, not after: `apply_log_level` replaces structlog's configuration, and a
+    # notice written afterwards would go out through the *new* one — invisible to a capture installed
+    # at the level the caller was using, and confusingly attributed to the level that is arriving.
+    get_logger("settings").info(
+        # `log_level`, not `level`: structlog's own `add_log_level` processor writes the record's
+        # level into `level` and overwrites anything of the same name here — which the first draft of
+        # this test caught by reading `level: "info"` on a line about moving to DEBUG.
+        "log_level_applied", log_level=wanted or "INFO", requested=wanted, actor=actor_name,
+        previous_level=current if current in LEVEL_NAMES else None,
+        note="the root logger and structlog's filter both move; before #781 neither was reachable "
+             "from a settings write",
+    )
+    return apply_log_level(wanted)
+
+
 async def load_runtime_settings() -> dict[str, Any]:
     """Apply every persisted override to the cached Settings instance; returns them."""
     log = get_logger("settings")
@@ -1124,6 +1177,10 @@ async def load_runtime_settings() -> dict[str, Any]:
     # deployment.md promise is true only until the next restart. All keys are passed so this runs
     # whatever the overrides contain; the hook reads the switch's value, not the document.
     await _reconcile_engine_guard(list(RUNTIME_SETTINGS), "the router at startup", None)
+    # #781: the startup order used to be `configure_logging()` → `load_runtime_settings()`, so a
+    # stored level was read after the logger had already been fixed at the environment value and was
+    # never applied. The boot load now moves the logging stack to whatever the rows say.
+    _sync_log_level()
     return applied
 
 
@@ -1184,6 +1241,8 @@ async def set_runtime_setting(
         await session.commit()
     setattr(get_settings(), key, stored)
     await _reconcile_engine_guard([key], actor_name, guard_reports)
+    if key == "log_level":
+        _sync_log_level(actor_name)
     return stored
 
 
@@ -1210,6 +1269,10 @@ async def clear_runtime_setting(
             await session.commit()
     setattr(get_settings(), key, getattr(Settings(), key))
     await _reconcile_engine_guard([key], actor_name, guard_reports)
+    if key == "log_level":
+        # The per-key Reset: back to the environment's level, which is what the field now holds
+        # again (#781). Same call as the write path; `_sync_log_level` reads the live field.
+        _sync_log_level(actor_name)
 
 
 async def apply_runtime_settings(
@@ -1286,6 +1349,10 @@ async def apply_runtime_settings(
     # a save aimed at the instance name restates the switch on the page, and reconciling the whole
     # fleet for that logged and notified servers nobody touched.
     await _reconcile_engine_guard(moved.keys(), actor_name, guard_reports)
+    if "log_level" in moved:
+        # The Settings page and `PUT /settings` both land here, so this is the write door the docs
+        # always implied: saving the level moves the logger with it (#781).
+        _sync_log_level(actor_name)
 
     # Only the keys that moved are reported, because that is what the caller can honestly say about
     # the write (#372). `persisted` covers the rest of the document: validation and encryption ran for
@@ -1312,3 +1379,4 @@ async def reset_runtime_settings(
     for key in RUNTIME_SETTINGS:
         setattr(settings, key, getattr(fresh, key))
     await _reconcile_engine_guard(RUNTIME_SETTINGS.keys(), actor_name, guard_reports)
+    _sync_log_level(actor_name)  # a Reset restores the environment's level too (#781)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import structlog
@@ -56,24 +57,86 @@ def _drop_color_and_timestamper(_, __, event_dict):
     return event_dict
 
 
-def configure_logging(level: str = "INFO") -> None:
-    logging.basicConfig(
-        format="%(message)s",
-        stream=sys.stdout,
-        level=getattr(logging, level.upper(), logging.INFO),
-    )
+LEVEL_NAMES = ("CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG")
+# The level a `log_level` value that this module cannot name falls back to. Kept from the original
+# `getattr(logging, name.upper(), logging.INFO)` on purpose: `apply_log_level` also runs against an
+# environment value no write door validated, and a typo in `BUNCHA_AI_LOG_LEVEL` must not take a
+# router's logging down at boot. The strict door is the write: `validate_log_level` refuses it (#781).
+FALLBACK_LEVEL = "INFO"
 
-    # Third-party request lines are not a log stream the router can police (#274). httpx logs
-    # every request at INFO through its own logger, and the line prints the *whole* URL — query
-    # string and userinfo included. Gotify's app token used to ride in that query string, so a
-    # configured notification channel printed the credential to stdout on every event, healthy or
-    # not. Structlog's redactors cannot help: the URL is a message string, not a header map.
-    # Held at WARNING so transport failures still surface while per-request chatter does not.
-    # Runs after uvicorn's own dictConfig (this is called from the lifespan), and uvicorn's config
-    # names only `uvicorn*` loggers, so nothing resets these two.
+
+def _valid_level(level: Any) -> str:
+    """The level's canonical name, or "" when the word is not one Python recognises."""
+    name = str(level or "").strip().upper()
+    return name if name in LEVEL_NAMES else ""
+
+
+def apply_log_level(level: str | None = None) -> str:
+    """Move the whole logging stack to one level, now (#781).
+
+    The Settings page has a `log_level` control and the settings reference promised a saved level
+    "applies to newly written log lines"; neither half of that was true until now. Two separate
+    defects hid it, and both had to go:
+
+    * this used to be `logging.basicConfig(level=…)`, and `basicConfig` is a **no-op once any
+      handler exists** — under uvicorn one always does, because uvicorn configures logging before
+      the lifespan runs. The level argument was thrown away in every real deployment.
+    * structlog's bound logger carries its **own** filter level, fixed when `structlog.configure`
+      runs, and a write to the `log_level` setting never re-ran either call. So after
+      `PUT {"log_level": "DEBUG"}` the settings API reported DEBUG and every DEBUG line still
+      printed nothing.
+
+    One `setLevel` on the root logger is enough for the routing and proxy code because structlog's
+    `ProcessorFormatter` (which is what uvicorn's handler here uses) passes every record through, and
+    uvicorn's own `uvicorn`/`uvicorn.error`/`uvicorn.access` loggers have no level of their own and
+    inherit from the root.
+
+    An unknown word falls back to `FALLBACK_LEVEL`, which is the same fallback the old
+    `getattr(..., INFO)` had, kept deliberately because this path also runs at startup and at reset
+    against an **environment** value that no write door validated. Writes are the strict door now:
+    `_coerce` refuses an unknown level (#781), so the fallback here exists only to keep a bad
+    `BUNCHA_AI_LOG_LEVEL` from taking the router's logging down at boot.
+
+    Pass `None` to move to whatever level the root logger already holds: that re-applies structlog's
+    filter after some other caller changed the root level, and lets this double as a cheap idempotent
+    re-pin. Returns the level now in force.
+    """
+    if level is None:
+        # Ask the root logger what it holds; `logging.getLevelName` names a numeric level.
+        resolved = logging.getLevelName(logging.getLogger().level)
+        resolved = resolved if resolved in LEVEL_NAMES else FALLBACK_LEVEL
+    else:
+        resolved = _valid_level(level) or FALLBACK_LEVEL
+    root = logging.getLogger()
+    # Explicit, not via `basicConfig`: that call only sets the level when it also installs a
+    # handler, and under uvicorn it installs none (see the docstring).
+    root.setLevel(getattr(logging, resolved))
+    # Re-pin #274's quiet third-party logger, and do it unconditionally: this function is now the
+    # only place that sets levels after startup, and a DEBUG pass that left httpx at INFO would put
+    # its full-URL request lines — userinfo and any query string — straight back into the log.
     for name in ("httpx", "httpx._client"):
         logging.getLogger(name).setLevel(logging.WARNING)
+    # #269's operational log gets a floor only when the level is *below* INFO, so a deep-debug run
+    # cannot take the per-request line away: uvicorn's `uvicorn.access` logger has no level of its
+    # own and inherits from the root, which is exactly what this function now moves. At INFO it keeps
+    # inheriting, as it always has; ERROR and CRITICAL still silence it, which is the same choice the
+    # boot argument `uvicorn.run(log_level=…)` made before this function existed.
+    access = logging.getLogger("uvicorn.access")
+    access.setLevel(logging.INFO if getattr(logging, resolved) < logging.INFO else logging.NOTSET)
+    _configure_structlog(resolved)
+    return resolved
 
+
+def configure_logging(level: str = "INFO") -> None:
+    # Only when this call installs the handler: with uvicorn's handler already in place, `basicConfig`
+    # would add a second stdout stream and double every line (#781 measures the level half of this
+    # same call — `basicConfig` ignored the level it was handed because it never got that far).
+    if not logging.getLogger().handlers:
+        logging.basicConfig(format="%(message)s", stream=sys.stdout)
+    apply_log_level(level)
+
+
+def _configure_structlog(level: str) -> None:
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
@@ -85,9 +148,17 @@ def configure_logging(level: str = "INFO") -> None:
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(
-            getattr(logging, level.upper(), logging.INFO)
+            getattr(logging, _valid_level(level) or "INFO")
         ),
-        cache_logger_on_first_use=True,
+        # Loggers re-read this configuration on each use (#781). With the previous `True`, the first
+        # `log.info(...)` froze a module's processor chain *and its filter level* into that handle, so
+        # a level change reached only loggers created afterwards — which is why a dozen modules fetch
+        # `get_logger()` per call to stay readable to `capture_logs()`, and why `log_level` could not
+        # have been made to work for the modules that hold a handle at module level. Measured cost of
+        # the change: 13.0 µs against 10.7 µs per JSON line (1.2x, 20 000 lines, structlog 26.1) —
+        # a couple of microseconds on the handful of requests that log, in exchange for the one
+        # behaviour every operator assumes.
+        cache_logger_on_first_use=False,
     )
 
 

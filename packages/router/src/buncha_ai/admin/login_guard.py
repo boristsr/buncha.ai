@@ -60,12 +60,14 @@ from ..notify.manager import emit as notify_emit
 def _log():
     """The guard's logger, fetched per call rather than held at module level.
 
-    `configure_logging()` sets `cache_logger_on_first_use=True`, and the app's lifespan calls it on
-    every start (`main.py:105`); a module-level handle therefore binds to whichever processor chain
-    existed at its first use and keeps it after the next reconfiguration. That is harmless in
-    production — one process configures logging before it serves — but it makes
-    `structlog.testing.capture_logs()` blind to the guard's lines once another module has started an
+    `configure_logging()` ran with `cache_logger_on_first_use=True` until #781, and the app's lifespan
+    calls it on every start; a module-level handle therefore bound to whichever processor chain
+    existed at its first use and kept it after the next reconfiguration. That was harmless in
+    production — one process configures logging before it serves — but it made
+    `structlog.testing.capture_logs()` blind to the guard's lines once another module had started an
     app, which is how #290's tests would have made #244's log assertions fail on file order.
+    #781 turned the caching off, so a module-level handle follows a reconfiguration now; the per-call
+    fetch stays, because it is what makes this module's lines capturable whatever the flag says.
     """
     return get_logger("auth")
 

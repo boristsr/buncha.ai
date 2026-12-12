@@ -252,6 +252,17 @@ Gotify URL). A path, a port, an IP literal and a trailing slash are all still ac
 work today; blank still means "use the address this page was browsed as", and is how the setting gets
 turned back off without a restart.
 
+**`log_level` names a level, and saving it changes the running process** (#781). Python has five —
+`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, accepted in any case and stored upper-case — and
+anything else is refused instead of being read as the default: `{"log_level": "banana"}` used to answer
+`200` and report `banana` as the effective level while the router logged at INFO. The write also now
+moves the two things that actually filter, the root logger and the logger the router's own code writes
+through, so a level saved from the page takes effect on the next line rather than at the next restart;
+a level stored by an earlier session is applied at boot, which the old startup order never did. Two
+streams keep their own rules through it: `httpx` stays at WARNING because its request line prints a
+whole URL (#274), and uvicorn's per-request access line keeps its floor when the level is DEBUG so a
+deep-debug run cannot take the operational log away (#269).
+
 **A page refuses in the page's own words.** The SSR routes (`/servers`, `/users`, `/virtual`, `/tokens`)
 answer a malformed form field with a flash, not with the JSON envelope above — a browser shows that
 envelope as a page of JSON, the card disappears, and nothing names the box the operator just typed into.

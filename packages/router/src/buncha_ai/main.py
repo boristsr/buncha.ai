@@ -114,6 +114,9 @@ def log_secret_config(settings: Settings, log: Any) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    # Level here is the environment's; a stored override is applied by `load_runtime_settings()`
+    # below, which now moves the logging stack with it (#781 — the old order read the row after the
+    # logger had been fixed at the environment value, so a saved level never took effect at boot).
     configure_logging(settings.log_level)
     log = get_logger("lifespan")
 

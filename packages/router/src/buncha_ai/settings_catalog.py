@@ -247,7 +247,7 @@ DISCLOSURE_HELP: dict[str, str] = {
 # (`ROUTING_GROUPS` below). Surfaced in the settings table as a tooltip behind a small "?" badge,
 # and printed as the meaning line in `docs/settings.md` (#303) — the same string, not a paraphrase.
 ROUTING_HELP: dict[str, str] = {
-    "log_level": "Python logging level for the router process (DEBUG, INFO, WARNING, ERROR, CRITICAL). Applies to newly written log lines.",
+    "log_level": "How much the router process logs (DEBUG, INFO, WARNING, ERROR or CRITICAL, in any case). Saving it changes the running process straight away; a restart is not needed. DEBUG prints the internal detail on top of the usual lines; WARNING and above drop the router's own events, and ERROR also stops the per-request access line. A word that is not one of the five is refused rather than read as the default.",
     # The slow-response guard (#221) sits beside the verbosity knob: both are about what the router
     # says out loud about itself, and neither is about inference.
     "slow_response_log_ms": "Log a warning when a response's first byte takes at least this many milliseconds. Covers the admin pages, the admin REST API, static files and the health endpoints — deliberately not inference, where the request log already records every duration and a slow first byte is the engine working. 0 turns the guard off.",
