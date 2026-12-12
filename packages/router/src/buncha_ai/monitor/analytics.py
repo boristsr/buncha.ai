@@ -13,7 +13,9 @@ from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, case, false, func, literal, or_, select
+# #764: `select` is sqlmodel's, imported below — naming it here as well shadowed it, which ruff
+# and mypy both flagged on the filter surface's first landing.
+from sqlalchemy import ColumnElement, and_, case, false, func, literal, or_
 from sqlalchemy.orm import aliased
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession

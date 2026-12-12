@@ -1917,9 +1917,13 @@ async def _filter_options(
         ).all()
     keys = [{"id": r[0], "name": r[1] or f"key #{r[0]}"} for r in key_rows]
 
-    # Users: a non-admin sees only themselves; an admin sees everyone.
+    # Users: a non-admin sees only themselves; an admin sees everyone. Annotated because the two arms
+    # return different shapes — a `Row` sequence and a plain list — and mypy otherwise infers the type
+    # from whichever arm it reads first (#764).
+    user_rows: list[tuple[int | None, str | None]]
     if user.is_admin:
-        user_rows = (await db.exec(select(User.id, User.username).order_by(User.username))).all()
+        user_rows = [tuple(row) for row in
+                     (await db.exec(select(User.id, User.username).order_by(User.username))).all()]
     else:
         user_rows = [(user.id, user.username)]
     users = [{"id": r[0], "name": r[1]} for r in user_rows]

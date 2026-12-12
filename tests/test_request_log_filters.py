@@ -132,7 +132,7 @@ def _table_models(body: str) -> list[str]:
 
 def test_filter_by_model_narrows_the_list():
     """#764: ?model= narrows the request log to rows with that model_requested."""
-    server_name, key_name, models_list = _seed_requests()
+    _server_name, _key_name, models_list = _seed_requests()
     with TestClient(app) as c:
         _login(c)
         # Filter by the first model.
@@ -148,7 +148,7 @@ def test_filter_by_model_narrows_the_list():
 
 def test_filter_by_server_narrows_the_list():
     """#764: ?server_id= narrows the request log to rows on that server."""
-    server_name, key_name, models_list = _seed_requests()
+    server_name, _key_name, _models_list = _seed_requests()
     with TestClient(app) as c:
         _login(c)
         # Find the server id from the dropdown.
@@ -166,7 +166,7 @@ def test_filter_by_server_narrows_the_list():
 
 def test_text_match_filters_across_columns():
     """#764: ?q= does a case-insensitive substring match across model, server, key, user."""
-    server_name, key_name, models_list = _seed_requests()
+    _server_name, _key_name, models_list = _seed_requests()
     with TestClient(app) as c:
         _login(c)
         # Match on a substring of the model name.
@@ -182,7 +182,7 @@ def test_text_match_filters_across_columns():
 
 def test_clear_link_resets_filters():
     """#764: when filters are active, a Clear link resets them."""
-    server_name, key_name, models_list = _seed_requests()
+    _server_name, _key_name, models_list = _seed_requests()
     with TestClient(app) as c:
         _login(c)
         # With no filters, no Clear link.
@@ -293,8 +293,8 @@ def test_a_server_owner_cannot_filter_by_a_stranger_s_user_id():
     §4 withholds. With `user_id` numeric this was also an enumeration: walk ids, keep the ones that
     return a row.
     """
-    (owner_name, pw, owner_id, stranger_id, stranger_name, stranger_key,
-     own_model, foreign_model, stranger_key_id, _suffix) = _seed_owner_and_stranger()
+    (owner_name, pw, _owner_id, stranger_id, _stranger_name, _stranger_key,
+     own_model, foreign_model, _stranger_key_id, _suffix) = _seed_owner_and_stranger()
 
     with TestClient(app) as c:
         _login_as(c, owner_name, pw)
@@ -315,8 +315,8 @@ def test_a_server_owner_cannot_filter_by_a_stranger_s_user_id():
 
 def test_a_server_owner_cannot_enumerate_by_a_stranger_s_key_id():
     """#764/#206: the same for `?key_id=`, which is the enumerable half — ids are sequential."""
-    (owner_name, pw, owner_id, stranger_id, stranger_name, stranger_key,
-     own_model, foreign_model, stranger_key_id, _suffix) = _seed_owner_and_stranger()
+    (owner_name, pw, _owner_id, _stranger_id, _stranger_name, _stranger_key,
+     _own_model, foreign_model, stranger_key_id, _suffix) = _seed_owner_and_stranger()
 
     with TestClient(app) as c:
         _login_as(c, owner_name, pw)
@@ -326,8 +326,8 @@ def test_a_server_owner_cannot_enumerate_by_a_stranger_s_key_id():
 
 def test_a_server_owner_cannot_search_for_a_stranger_s_username():
     """#764/#206: `?q=<a stranger's username>` must not confirm the account used their engine."""
-    (owner_name, pw, owner_id, stranger_id, stranger_name, stranger_key,
-     own_model, foreign_model, stranger_key_id, _suffix) = _seed_owner_and_stranger()
+    (owner_name, pw, _owner_id, _stranger_id, stranger_name, _stranger_key,
+     _own_model, foreign_model, _stranger_key_id, _suffix) = _seed_owner_and_stranger()
 
     with TestClient(app) as c:
         _login_as(c, owner_name, pw)
@@ -341,8 +341,8 @@ def test_an_admin_still_filters_on_identity():
     Without this the fix could pass by refusing `user_id` for everyone, which would be the wrong
     answer: an admin may see every identity, so the filter must keep working for them.
     """
-    (owner_name, pw, owner_id, stranger_id, stranger_name, stranger_key,
-     own_model, foreign_model, stranger_key_id, _suffix) = _seed_owner_and_stranger()
+    (_owner_name, _pw, owner_id, _stranger_id, _stranger_name, _stranger_key,
+     own_model, foreign_model, _stranger_key_id, _suffix) = _seed_owner_and_stranger()
 
     with TestClient(app) as c:
         _login(c)
@@ -384,8 +384,8 @@ def test_the_key_filter_narrows_between_two_of_the_viewers_own_keys():
     So this fixture gives the owner two keys and one row each. Both assertions matter: filtering to
     one key drops the other's row, and the stranger's row is still absent.
     """
-    (owner_name, pw, owner_id, stranger_id, stranger_name, stranger_key,
-     own_model, foreign_model, stranger_key_id, suffix) = _seed_owner_and_stranger()
+    (owner_name, pw, owner_id, _stranger_id, _stranger_name, _stranger_key,
+     own_model, foreign_model, _stranger_key_id, suffix) = _seed_owner_and_stranger()
     import uuid as _uuid
     second_key = f"f764-owner-key2-{suffix}"
     second_model = f"model-own2-{suffix}"
