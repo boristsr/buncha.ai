@@ -209,7 +209,7 @@ def test_the_cost_is_printed_by_the_money_filter_and_not_by_nsep():
         assert value.startswith("$"), f"cost value is not money-shaped: {value!r}"
         assert not value.startswith("$$"), f"the template and the filter both printed a currency: {value!r}"
         # Four decimals are kept below a dollar, so a sub-cent window is not rounded away.
-        assert "$0.0114" == value, f"expected the window's four decimals, got {value!r}"
+        assert value == "$0.0114", f"expected the window's four decimals, got {value!r}"
 
 
 def test_the_sql_aggregate_agrees_with_a_row_by_row_reference():
@@ -227,10 +227,11 @@ def test_the_sql_aggregate_agrees_with_a_row_by_row_reference():
     async def _go():
         factory = get_session_factory()
         async with factory() as s:
-            priced = dict(
-                (row.model_id, (row.cost_in_per_mtok, row.cost_cached_in_per_mtok, row.cost_out_per_mtok))
+            priced = {
+                row.model_id: (row.cost_in_per_mtok, row.cost_cached_in_per_mtok,
+                               row.cost_out_per_mtok)
                 for row in (await s.exec(select(ServerModel))).all()
-            )
+            }
             rows = (await s.exec(
                 select(
                     RequestLog.model_resolved, RequestLog.prompt_tokens,
