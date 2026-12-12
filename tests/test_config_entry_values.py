@@ -605,7 +605,8 @@ def test_every_cast_an_applier_performs_is_tracked():
     """
     casts, _plain_bools = _entry_casts_in(config_io, {"_apply_servers", "_apply_virtual", "_apply_costs"})
     tracked = {(kind.__name__, field)
-               for fields in CONFIG_ENTRY_VALUE_KINDS.values() for field, kind in fields.items()}
+               for fields in CONFIG_ENTRY_VALUE_KINDS.values()
+               for field, kind in fields.items() if hasattr(kind, "__name__")}
     untracked = sorted(casts - tracked)
     assert not untracked, f"applier casts the door does not know about: {untracked}"
 

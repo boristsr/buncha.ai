@@ -2897,6 +2897,20 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     and `1`, and the empties `null`/`""`, and refuses a word with `not true or false`; a name list must
     be a list of names, where a `{model: …}` item is read as that name because it is the shape the
     export writes and the reader accepts. An empty list stays a statement, not an omission (#301).
+  - **a text field longer than the typed door's bound is refused too** (#788): `servers[].name`,
+    `servers[].display_name` and `virtual_profiles[].name`. `POST /servers` refuses either server
+    field over 120 characters (`Field(max_length=120)` on `ServerCreate`) and
+    `POST /admin/api/v1/virtual` refuses a pool name over 80; the importer ran the slug rule (#207)
+    and the SSRF rule (§11) by hand and read the length with `str()`, so `{"name": "x…300"}` answered
+    `200` and stored a 300-character slug — and `name` is the first half of every public model id,
+    which rides the model listing, the request log and every card on the Servers page. Each bound is
+    read off the schema the other door validates against rather than repeated in the importer, so the
+    two doors cannot drift and the two different numbers stay two facts; the refusal reads
+    `` `name` in `servers` entry 'gpu1' is "xxx…", not at most 120 characters``, and the seed skips
+    that entry. #298 closed the same divergence for the capability overlay's size cap, #756 for the
+    web forms. One deliberate difference remains: the importer trims a name (`"  box  "` and `"box"`
+    land on the same row, which is what an idempotent-by-name import wants) where the typed door
+    refuses it.
   - **the document is capped at 2 MiB** (#258), refused with 413 `Config document exceeds the 2 MB
     import limit` before it is read, so an oversized or crafted document never reaches `yaml.safe_load`.
     A fleet export is a few hundred KB, so a real import is nowhere near the bound.

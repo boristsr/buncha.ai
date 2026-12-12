@@ -76,6 +76,7 @@ from ..reasoning import (
     levels_phrase,
     parse_levels,
 )
+from ..schemas.admin import ServerCreate, VirtualProfileCreate
 from ..settings_runtime import (
     POSTURE_SETTINGS,
     SECRET_RUNTIME_SETTINGS,
@@ -251,6 +252,24 @@ def _is_name_list(value: Any) -> bool:
     return True
 
 
+class _TextLength:
+    """A kind marker for a text field the typed REST door bounds by length (#788).
+
+    Not a cast: `str(entry.get("name"))` accepts anything, so the door has nothing to catch and the
+    importer used to store a 300-character server slug while `POST /servers` refused the same entry
+    with `String should have at most 120 characters`. The maximum is read off the schema the other
+    door validates against rather than repeated here, because the importer's job is to honour the
+    bound that door already has and two copies of a number are two numbers that can drift. Note the
+    two name bounds are *not* the same number — a server slug allows 120, a pool name 80 — which is
+    exactly why neither is written as a literal here.
+    """
+
+    def __init__(self, schema: Any, schema_field: str) -> None:
+        info = schema.model_fields[schema_field]
+        limits = [getattr(m, "max_length", None) for m in info.metadata]
+        self.max_length = next((m for m in limits if m), 120)
+
+
 
 # The entry-level counterpart of `CONFIG_SECTION_SHAPES` (#658): the fields whose value each applier
 # hands straight to an enum constructor, `int()` or `float()`. A document can hold the right shapes
@@ -277,11 +296,19 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         "residency_enabled": _bool_flag,
         "allow_nested_router": _bool_flag,
         "model_selection": _name_list,
+        # #788: text the typed door bounds and this door read unbounded. `name` is the first half of
+        # every public model id, so an over-long one is not a cosmetic problem: `<server>/<model>`
+        # rides the model listing, the ledger, and every card on the Servers page.
+        "name": _TextLength(ServerCreate, "name"),
+        "display_name": _TextLength(ServerCreate, "display_name"),
     },
     "virtual_profiles": {
         "strategy": VirtualStrategy,
         "share_scope": ShareScope,
         "entries": _name_list,  # #787: the pool's membership, same cast as `model_selection`
+        # #788: the same divergence on the pool's own name — a 300-character one answered `200` with
+        # `profiles_created: 1`, while `POST /admin/api/v1/virtual` refuses it at 80.
+        "name": _TextLength(VirtualProfileCreate, "name"),
     },
     "model_costs": {
         "cost_in_per_mtok": float,
@@ -302,6 +329,8 @@ def _value_expectation(kind: Any) -> str:
         return "true or false"
     if kind is _name_list:
         return "a list of model names"
+    if isinstance(kind, _TextLength):
+        return f"at most {kind.max_length} characters"
     return "a whole number" if kind is int else "a number"
 
 
@@ -344,8 +373,15 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
         if kind is _name_list:
             # Read by iterating, so a scalar is a `TypeError` and a string is a list of its own
             # characters: the identity "the check is the cast" buys nothing here, and the rule is
-            # written out instead (#_is_name_list).
+            # written out below (`_is_name_list`).
             if not _is_name_list(value):
+                problems.append((field, repr(value), _value_expectation(kind)))
+            continue
+        if isinstance(kind, _TextLength):
+            # #788: `str()` parses anything, so the bound has to be stated. Measured raw, the same way
+            # pydantic measures it, because trimming first would let `"  x…300  "` through a door whose
+            # other half refuses that exact string.
+            if isinstance(value, str) and len(value) > kind.max_length:
                 problems.append((field, repr(value), _value_expectation(kind)))
             continue
         try:
