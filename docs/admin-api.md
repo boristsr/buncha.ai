@@ -226,6 +226,19 @@ have no box an operator can clear: the card's hidden `enabled` — where a blank
 One more, the virtual edit form's `strategy`, keeps it by #660's recorded decision, which #757 asks
 whether #745 superseded.
 
+**The same is true of a text field's length.** `_form_length` runs the submitted value through the door
+model that owns the field — `ServerCreate`, `ServerUpdate`, `KeyCreate`, `UserCreate`, `InviteCreate`,
+`VirtualProfileCreate` — and answers that model's `String should have at most 120 characters`, so the
+bound lives in `schemas/admin.py` alone and a page cannot store what `PATCH` would refuse (#756, which
+closed the gap where a 200-character server name — the public-id prefix, so it fronts every model id on
+that machine — was created by the form and refused by the API on the next rename, and where the invite
+form truncated a 200-character label to 120 and printed the truncated name back as if it had been
+typed). Every value the form submits is checked, including the one a card re-submits unchanged: there is
+no compatibility path for a row written before this, because no row holds a value over the bound. Only
+the `string_too_long` refusal is taken from the door — the shape refusals (`SLUG_HINT`, #246's account
+rules) stay the page's own wording, and #207's rule that an old name containing spaces may stay is a
+charset rule, untouched by the length check.
+
 **Every admin write is bounded, and bounded before it is read** (#258, #600). The inference surface has
 §7's `max_request_body_bytes` (64 MB by default); the admin surfaces have a fixed **2 MiB** that is not a
 setting, because nothing an operator would tune lives there. The ceiling is enforced in the ASGI stack

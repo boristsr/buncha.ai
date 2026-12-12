@@ -118,7 +118,14 @@ from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_eng
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
-from ..schemas.admin import InviteCreate, ServerUpdate
+from ..schemas.admin import (
+    InviteCreate,
+    KeyCreate,
+    ServerCreate,
+    ServerUpdate,
+    UserCreate,
+    VirtualProfileCreate,
+)
 from ..security import (
     MIN_PASSWORD_LEN,
     hash_password_async,
@@ -891,6 +898,13 @@ async def signup_submit(
     # One rule for every account-creating path (#246), and the wording is unchanged (#237) so the
     # inline hints users already read stay word-for-word the same.
     field_errors.update(validate_username_password(username, password))
+    # #756: #246's rule is the minimum and the charset; the maximum is `UserCreate`'s, and this public
+    # door was the widest way past it. Read off the door rather than repeated here, and put in the
+    # inline hint without the field prefix the form already shows — #237 pins the wording of #246's own
+    # hints, and this sentence is not one of those: no page has ever named the maximum before.
+    too_long = _form_length(UserCreate, "username", username)
+    if too_long is not None:
+        field_errors.setdefault("username", too_long.removeprefix("username: "))
 
     # Email: normalize (syntax), then — when enabled — verify the domain can actually
     # receive mail (MX). A DNS outage is indeterminate and accepted (fail open), so a
@@ -2237,6 +2251,32 @@ def _form_word(field: str, raw: str | None) -> tuple[str, str | None]:
     return text, None
 
 
+def _form_length(model: type[BaseModel], field: str, text: str) -> str | None:
+    """Refuse text that this surface's **own REST door** refuses for length, in the door's words (#756).
+
+    #745 read the numeric bounds off `schemas/admin.py` so a page could not clamp what the door
+    refused. Text fields were left with only their shape checks — the slug pattern, uniqueness — so the
+    length lived solely in the door model, and the measured result was a page that created a
+    200-character server slug (the public-id prefix, so it appears in front of every model id on that
+    machine) while `PATCH /admin/api/v1/servers/{id}` answered that same row with
+    `String should have at most 120 characters`. One number, two doors: a page that copies the figure
+    is a page that drifts the first time the figure moves.
+
+    Only a too-long value is borrowed from the door, and only for the field asked about. The shape rules
+    stay this surface's own: `ServerCreate`'s slug validator raises the same `SLUG_HINT` a page already
+    flashes but with the door's prefix, and the grandfathered-name rule — a stored name with spaces may
+    stay — lives in the handler rather than the model, so taking every error here would rewrite
+    refusals this surface has already chosen. `string_too_long` is the one no page has wording for.
+    """
+    try:
+        model(**{field: text})
+    except ValidationError as exc:
+        for error in exc.errors():
+            if error["loc"] == (field,) and error["type"] == "string_too_long":
+                return f"{field}: {error['msg']}"
+    return None
+
+
 async def _owned_server(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server | None:
@@ -2584,6 +2624,16 @@ async def servers_register(
     # the result is still recognisably the name they submitted. A name the operator typed
     # themselves stays an error: silently renaming the server they asked for is worse than the error.
     name = name.strip()
+    label = display_name.strip()
+    # #756: the door owns the length, so this page reads it off the door. A blank is never too long —
+    # blank name means "generate one" (#207) and blank label means "no label" — so only a value the
+    # operator actually typed is offered to the model.
+    for over_long in (
+        _form_length(ServerCreate, "name", name) if name else None,
+        _form_length(ServerCreate, "display_name", label) if label else None,
+    ):
+        if over_long is not None:
+            return await _redirect(request, "/servers", category="error", message=over_long)
     renamed_from = None
     if not name:
         name = await free_server_name(db)
@@ -2615,7 +2665,7 @@ async def servers_register(
         name=name,
         # #207: label if the operator gave one; blank leaves the row without a label so the card
         # keeps rendering the slug.
-        display_name=display_name.strip() or None,
+        display_name=label or None,
         connect_mode=mode,
         engine_url=engine_url,
         # #284: the guard's own verdict, stored so the card's badge costs no DNS lookup. A tunnel row
@@ -2734,6 +2784,18 @@ async def servers_update(
         if blank_error is not None:
             return await _redirect(request, "/servers", category="error", message=blank_error)
 
+    # #756: every value this card submits is checked against `ServerUpdate`, the model behind the door
+    # that owns the row — including the value the card re-submits unchanged. There is no path that
+    # lets an over-bound value stay: the maintainer ruled out a compatibility case on #756 (this fleet
+    # has one server and it holds no value over the bound), and a card that refuses while the name is
+    # illegal is still fixable, because the box that fixes it accepts a legal name. #207's
+    # grandfathering of an old name with *spaces* is a charset rule and is untouched.
+    label_form = display_name.strip()
+    for over_long in (_form_length(ServerUpdate, "name", name_form),
+                      _form_length(ServerUpdate, "display_name", label_form)):
+        if over_long is not None:
+            return await _redirect(request, "/servers", category="error", message=over_long)
+
     # #141: the settings form posts the full sharing state; validate it before anything is
     # mutated — an admin editing someone else's server may narrow sharing, never widen it.
     try:
@@ -2791,7 +2853,7 @@ async def servers_update(
     residency_form = _checked(residency_enabled) if full else server.residency_enabled
     changes = ServerChanges(
         name=name_form,
-        display_name=display_name.strip(),
+        display_name=label_form,
         engine_url=url_form,
         max_concurrent=max_form,
         node_type=node_form,
@@ -2833,7 +2895,7 @@ async def servers_update(
     server.name = new_name
     # #207: replace semantics for the label (the form always renders the field). Nothing else on
     # this form depends on it: the slug above is what addresses the server's models.
-    server.display_name = display_name.strip() or None
+    server.display_name = label_form or None
     server.engine_url = url_form
     server.max_concurrent = max_form
     server.node_type = node_form
@@ -3291,6 +3353,12 @@ async def keys_create(
     name, name_error = _form_word("name", name)
     if name_error is not None:
         return await _redirect(request, "/keys", category="error", message=name_error)
+    # #756: 80 characters is `KeyCreate.name`'s bound, and until now the only door that read it. The
+    # page minted a 201-character label and printed it back in full; the first caller to touch the row
+    # through the REST API was refused on a field it had not sent.
+    too_long = _form_length(KeyCreate, "name", name)
+    if too_long is not None:
+        return await _redirect(request, "/keys", category="error", message=too_long)
     # #292: minting an inference credential is producing something new, so a suspended account is
     # refused. Revoking the keys it already has is not gated — that is the recourse the ticket exists
     # to preserve.
@@ -3713,6 +3781,12 @@ async def users_create(
     if account_errors:
         return await _redirect(
             request, "/users", category="error", message=" ".join(account_errors.values()))
+    # #756: #246's rule is the minimum and the charset; the *maximum* is `UserCreate`'s, and this page
+    # was the way past it. (Only the username: a password is stored as a hash, so an over-long one has
+    # no row the door later refuses to read, and #246's own minimum is what this form exists to enforce.)
+    too_long = _form_length(UserCreate, "username", username)
+    if too_long is not None:
+        return await _redirect(request, "/users", category="error", message=too_long)
     # Admin-created accounts are trusted, so we normalize the email (syntax) but skip the
     # MX deliverability check — internal mailboxes need not be publicly reachable.
     email = email_validation.normalize_email(email_raw) if email_raw else None
@@ -3941,7 +4015,13 @@ async def users_create_invite(
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
-    name = name.strip()[:120]
+    name = name.strip()
+    # #756: the `[:120]` that sat here was #745's quiet clamp wearing a text costume — a 200-character
+    # campaign label became a 120-character one, and the flash printed the truncated name back as
+    # though it had been typed. `InviteCreate.name` owns the bound; the page now refuses at it.
+    over_long = _form_length(InviteCreate, "name", name)
+    if over_long is not None:
+        return await _redirect(request, "/users", category="error", message=over_long)
     # Both bounds are read before the row is built: half a code — one limit accepted, the other
     # refused — is #325's half-applied document again, and here it would also be a secret in the flash.
     # `None` means no number was offered (a cleared box reads to FastAPI exactly like an omitted
@@ -4202,6 +4282,11 @@ async def virtual_create(
     import json
 
     name = (name or "").strip()
+    # #756: `VirtualProfileCreate.name` caps at 80 and this form did not, so the profile was created
+    # with a name the door then refused to rewrite — and a pool name is what every caller types.
+    too_long = _form_length(VirtualProfileCreate, "name", name)
+    if too_long is not None:
+        return await _redirect(request, "/virtual", category="error", message=too_long)
     if not is_slug(name):
         return await _redirect(request, "/virtual", category="error", message=f"Profile name: {SLUG_HINT}")
     if (await db.exec(select(VirtualProfile).where(
