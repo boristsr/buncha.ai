@@ -2733,21 +2733,6 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (`warm_wait_shadow_enabled`, on by default) off, no candidate that held the model and was merely busy, or
   a build before #475.
 
-**What an endpoint returns is not what a page prints (#744).** The analytics endpoints return the
-figure they measured, and the SSR pages render it through one display filter, `nsep`, which separates
-thousands and prints a float at **four decimals** with trailing zeros trimmed. Four is the ceiling
-because nothing this router measures is deeper: `analytics._mean` rounds to one place and the rate
-columns to one or three, so a deeper print preserved no measurement and instead showed what the float
-stores — `1434779.6` is not exactly representable, and the filter's old ten decimals put
-`1,434,779.6000000001` on a prefill-rate card beside five neighbours showing one decimal each (#682).
-Two cases sit beside the ceiling, because the ceiling alone gets them wrong: a value **finer than the
-ceiling deepens until it shows as not zero** — a stored price is bounded only by `ge=0.0`, so
-$0.000012/Mtok is legal and a `0` in a price column reads as *free*, the misreading #217's `money`
-filter exists to prevent — and `-0.0` prints `0` rather than `-0`. `money` keeps its own rule for
-prices, and `nfield` hands an `<input type="number">` the stored value verbatim (#203, #661), so what
-a page displays cannot change what a save writes. A script that needs the exact figure reads the
-endpoint, not the page.
-
 ### Routing digest (`GET /digest`, web page) — one window read as text (#408)
 
 The Analytics and Requests pages answer one question per table, and every one of them needs a browser.
