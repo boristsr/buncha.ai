@@ -113,6 +113,17 @@ def _warn(page: str) -> str:
     return " | ".join(parts)
 
 
+def _listed(page: str) -> str:
+    """The request-log table alone.
+
+    #764 put a Model dropdown on this page, and a dropdown offers every model in the window whether
+    or not the filter returned a row for it — so a model id being *in the page* no longer means a row
+    for it was listed. These tests are about which rows came back, so they read the rows.
+    """
+    start = page.index('class="data request-log"')
+    return page[start:page.index("</table>", start)]
+
+
 def _assert_page_not_framework(client: TestClient, url: str) -> str:
     """200, HTML, and none of the framework's refusal vocabulary anywhere in it."""
     r = client.get(url)
@@ -134,7 +145,8 @@ def test_a_mistyped_window_falls_back_to_the_default_and_says_so():
         assert "showing the last 24 hours" in warn, warn
         # The fallback is the page's usual window, not the whole ledger: the five-day-old row is not
         # listed, so the note and the list agree.
-        assert SERVED in page and REFUSED in page
+        listed = _listed(page)
+        assert SERVED in listed and REFUSED in listed
         assert OLD not in page
 
 
@@ -207,7 +219,7 @@ def test_a_fixed_period_replaces_the_window_so_nothing_fell_back():
         start = (utcnow() - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
         page = _assert_page_not_framework(client, f"/requests?window=abc&from={start}")
         assert _warn(page) == "", f"a period is not a fallback: {_warn(page)}"
-        assert SERVED in page
+        assert SERVED in _listed(page)
 
 
 def test_an_unparseable_flag_falls_back_to_off_and_names_the_list_it_is_showing():
@@ -218,7 +230,8 @@ def test_an_unparseable_flag_falls_back_to_off_and_names_the_list_it_is_showing(
         warn = _warn(page)
         assert 'errors_only="maybe" is not yes or no' in warn, warn
         assert "listing every attempt, not only the failed ones" in warn, warn
-        assert SERVED in page and REFUSED in page  # off means the full list, and says so
+        listed = _listed(page)
+        assert SERVED in listed and REFUSED in listed  # off means the full list, and says so
 
 
 def test_the_words_a_link_and_a_bookmark_both_use_still_work():
@@ -229,11 +242,12 @@ def test_the_words_a_link_and_a_bookmark_both_use_still_work():
         for spelling in ("1", "true", "yes", "on"):
             page = _assert_page_not_framework(client, f"/requests?errors_only={spelling}")
             assert _warn(page) == "", f"{spelling} should be accepted: {_warn(page)}"
-            assert REFUSED in page and SERVED not in page, f"{spelling} did not filter"
+            listed = _listed(page)
+            assert REFUSED in listed and SERVED not in listed, f"{spelling} did not filter"
         for spelling in ("0", "false", "no", "off"):
             page = _assert_page_not_framework(client, f"/requests?errors_only={spelling}")
             assert _warn(page) == "", f"{spelling} should be accepted: {_warn(page)}"
-            assert SERVED in page
+            assert SERVED in _listed(page)
 
 
 def test_two_rejected_filters_are_both_named_in_the_one_warning_line():

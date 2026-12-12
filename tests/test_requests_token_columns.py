@@ -101,10 +101,13 @@ def test_request_log_dashes_unreported_tokens_and_keeps_real_zeros():
         page = c.get("/requests?window=1").text
 
         # Scope to each seeded row: its model id is unique, and its cells follow in markup order.
-        row = page[page.index(seed["unknown"]):][:600]
+        # The search starts at the request-log table, because #764's Model dropdown lists every model
+        # in the window as an `<option>` before the table does.
+        table = page.index('class="data request-log"')
+        row = page[page.index(seed["unknown"], table):][:600]
         assert "— / —" in row  # In/Out: NULL renders as a dash...
         assert "0 / 0" not in row  # ...never as a fabricated zero
         assert "7 /" in row  # the seeded cached value keeps its own rendering
 
-        row = page[page.index(seed["zero"]):][:600]
+        row = page[page.index(seed["zero"], table):][:600]
         assert "0 / 0" in row  # a reported 0 is still a 0

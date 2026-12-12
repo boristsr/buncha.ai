@@ -1939,7 +1939,9 @@ async def _filter_options(
             .order_by(RequestLog.model_requested)
         )
     ).all()
-    models = sorted({r[0] for r in model_rows if r[0]})
+    # A one-column `select()` comes back as bare values, so `row[0]` on one is its first *character*:
+    # the dropdown offered `g` for `gap-model` and filtered on a letter no request ever asked for.
+    models = sorted({one for one in model_rows if one})
 
     return servers, keys, users, models
 
@@ -2137,15 +2139,21 @@ async def profile_leaderboard(
 
 
 # --------------------------------------------------------------------------- request log (§11)
+MAX_TEXT_MATCH_LEN = 128
+"""The `q` box's bound (#764), and why a filter box has one at all.
+
+`q` matches four columns with `ILIKE '%…%'`, which no index serves, so one submit is a scan of the
+window. The cost is already the page's to take — but an *arbitrarily long* string is the worst case
+of it, and #338's 140k-row day made every submit of one noticeably slow. 128 characters is several
+times the longest model id, server name, key label or username this router has seen, so nothing
+honest is refused; what is refused is a wall of text pasted into a search box.
+"""
+
+
 @router.get("/requests")
 async def requests_page(
     request: Request,
     error_class: str | None = None,
-    server_id: int | None = None,
-    key_id: int | None = None,
-    user_id: int | None = None,
-    model: str | None = None,
-    q: str | None = None,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -2161,12 +2169,34 @@ async def requests_page(
         window_note = None  # the period replaced the window, so nothing fell back
     errors_only, errors_note = _q_flag(request, "errors_only", noun=_FLAG_NOUN,
                                        fallback="listing every attempt, not only the failed ones")
-    note = _join_notes(window_note, errors_note, note)
+    # #764: the filter parameters join the same rule. They were bound by FastAPI when this surface
+    # landed, so `?key_id=abc` answered with a 422 JSON page and lost the list, the chips and the
+    # navigation with it — the failure #771 is about, on the one page that grew the most filters.
+    server_id, server_note = _q_id(request, "server_id", noun="a number",
+                                   fallback="listing every server")
+    key_id, key_note = _q_id(request, "key_id", noun="a number",
+                             fallback="listing every key")
+    user_id, user_note = _q_id(request, "user_id", noun="a number",
+                               fallback="listing every account")
+    model = (request.query_params.get("model") or "").strip() or None
+    q = (request.query_params.get("q") or "").strip() or None
+    note = _join_notes(window_note, errors_note, server_note, key_note, user_note, note)
     window = max(1, min(window, 24 * 30))
     since = start or utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
     # #764: filter parameters become URL parameters so a filtered view is bookmarkable.
     server_ids = [server_id] if server_id is not None else None
+    # `q` is a four-way `ILIKE '%…%'` over the ledger, which no index serves, so one submit is a
+    # full scan of the window. A long string is the worst case of a cost the page cannot bound
+    # itself, and #338's 140k-row day made each submit of one noticeably slow, so the box is
+    # capped rather than trusted with the query. The cap is generous — a model id, a server name or
+    # a username is a handful of characters — and over-long input is refused rather than truncated,
+    # because a truncated match would silently narrow to a different set than the one typed.
+    if q is not None and len(q) > MAX_TEXT_MATCH_LEN:
+        q = None
+        q_refused = True
+    else:
+        q_refused = False
     requests = await analytics.recent_requests(
         db, since=since, until=until, user_id=scope, limit=100, errors_only=errors_only,
         error_class=error_class,
@@ -2187,6 +2217,7 @@ async def requests_page(
         filter_servers=filter_servers, filter_keys=filter_keys,
         filter_users=filter_users, filter_models=filter_models,
         server_id=server_id, key_id=key_id, user_id=user_id, model=model, q=q,
+        q_refused=q_refused, q_max_len=MAX_TEXT_MATCH_LEN,
         period_from=_utc_stamp(since) if period else None,
         period_to=_utc_stamp(until) if until else None,
     )

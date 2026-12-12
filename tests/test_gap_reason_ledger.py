@@ -193,8 +193,14 @@ def _seed_rows() -> dict:
 
 
 def _row_segment(html: str, model: str) -> str:
-    """The markup from `model` to the end of its row: enough to scope every assertion to one row."""
-    row = html[html.index(model):]
+    """The markup from `model` to the end of its row: enough to scope every assertion to one row.
+
+    The search starts at the request-log table, because #764's Model dropdown lists every model in
+    the window as an `<option>` *before* the table does — searching the whole page would scope to a
+    dropdown entry and read the next table's cells as this row's.
+    """
+    from_table = html.index('class="data request-log"')
+    row = html[html.index(model, from_table):]
     return row[:row.index("</tr>")]
 
 

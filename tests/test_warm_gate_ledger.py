@@ -317,8 +317,10 @@ def _timing_cells(html: str, model: str, gate_cell: str) -> bool:
 
     Scoping to the row keeps the assertion independent of anything else the shared test log holds, and
     naming the three cells in order is what proves the columns are consecutive rather than overlapping.
+    The search starts at the request-log table: #764's Model dropdown lists every model in the window
+    as an `<option>` before the table does, so scanning the whole page would read a dropdown entry.
     """
-    row = html[html.index(model):]
+    row = html[html.index(model, html.index('class="data request-log"')):]
     return re.search(rf"<td>5</td>\s*<td>{re.escape(gate_cell)}</td>\s*<td>11</td>", row) is not None
 
 

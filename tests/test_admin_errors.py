@@ -183,6 +183,18 @@ def test_recent_requests_errors_only_toggle():
 
 
 # --------------------------------------------------------------------------- SSR surfaces
+def _listed_models(body: str) -> list[str]:
+    """The model ids the request *table* lists.
+
+    #764 added a Model dropdown to this page, and a dropdown offers every model in the window —
+    filtered or not — so a model id is in the page whether or not the filter returned a row for it.
+    Reading the whole body therefore says nothing about which rows came back; the cells do.
+    """
+    import re
+    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.DOTALL)
+    return [cell for row in rows for cell in re.findall(r"<td[^>]*>([^<]*)</td>", row)]
+
+
 def test_requests_page_error_column_and_errors_only_toggle():
     seed = _seed_errors()
     with TestClient(app) as c:
@@ -194,8 +206,11 @@ def test_requests_page_error_column_and_errors_only_toggle():
             assert cls in all_page
 
         only = c.get("/requests?window=1&errors_only=1").text
-        assert seed["fail_model"] in only
-        assert seed["served_model"] not in only  # a served request is not an error row
+        listed = _listed_models(only)
+        assert any(seed["fail_model"] in one for one in listed)
+        # A served request is not an error row. It is still an *option* in the Model dropdown,
+        # which is what the dropdown is for, so only the rows are checked here.
+        assert not any(seed["served_model"] in one for one in listed)
         assert 'href="/requests?window=1"' in only  # toggle back to the full view
         for cls in CLASSES:
             assert cls in only

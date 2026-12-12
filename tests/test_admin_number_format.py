@@ -105,7 +105,10 @@ def test_request_log_rows_and_analytics_key_row_show_separators():
         _login(c)
         page = c.get("/requests?window=1").text
         # Scope to the seeded row: its model id is unique, and its cells follow in markup order.
-        row = page[page.index(seed["model"]):][:600]
+        # #764's Model dropdown lists the same id as an `<option>` before the table does, so the
+        # search starts at the table rather than at the first occurrence in the page.
+        table = page.index('class="data request-log"')
+        row = page[page.index(seed["model"], table):][:600]
         assert "1,234,567 / 9,001" in row  # In / Out tokens
         assert "5,678" in row and "1,234" in row and "123,456" in row  # wait / TTFT / total
 

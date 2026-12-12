@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, and_, case, func, literal, or_
+from sqlalchemy import ColumnElement, and_, case, false, func, literal, or_, select
 from sqlalchemy.orm import aliased
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -126,6 +126,40 @@ def sees_server_detail(owner_id: int | None, user_id: int | None, is_admin: bool
 # identifies a network source, not an account in this router.
 OTHER_USER = "another user"
 OTHER_KEY = "another user's key"
+
+
+def _substring_of(label: str, typed: str) -> bool:
+    """Would a case-insensitive `LIKE '%typed%'` match the constant `label`?
+
+    #764 lets a non-admin search the masked labels, because they are constants and name nobody. The
+    question the filter has to answer is whether the *typed text* is one of those labels' substrings —
+    decided here rather than in SQL, so a label that is not matched at all adds no condition and
+    cannot widen the result.
+    """
+    return typed.strip().lower() in label.lower()
+
+
+def _foreign_row_cond(viewer_id: int) -> ColumnElement:
+    """The predicate for "a row whose identity #206 withholds from this viewer".
+
+    The request log renders another account's row as `another user` / `another user's key`
+    (`_request_row`), and the filter has to be able to find those rows when the typed text is the
+    label they print. The condition is written against `RequestLog.user_id` rather than against the
+    joined `User`, so it never touches the stranger's username — the match is on the fact that the
+    row is not the viewer's, which is exactly what the mask says.
+
+    Router's own rows are excluded because `_request_row` does not mask them (`router_work`), and a
+    filter that counted them as "another user" would be describing rows the page prints with a real
+    name on them. Keyless rows are excluded for #208's reason: they belong to no account, so calling
+    them another user's would invent one.
+    """
+    return and_(
+        RequestLog.user_id.isnot(None),
+        RequestLog.user_id != viewer_id,
+        _NOT_ROUTER_OWNED,
+    )
+
+
 # Request/user/key ids are primary keys starting at 1, so 0 is a safe SQL sentinel for "the bucket
 # of everyone who is not me" — it can never collide with a real id.
 _OTHER_BUCKET = 0
@@ -3219,22 +3253,79 @@ async def recent_requests(
         else:
             conds.append(RequestLog.error_class == error_class)
     # #764: filter controls for the request log page.
+    #
+    # #206: these narrow what the viewer may *see*, not what the ledger holds. A server owner's window
+    # deliberately includes other tenants' rows that landed on their engine — the counts are their load
+    # — but the identity behind those rows is withheld (`_request_row` renders `another user` /
+    # `another user's key` and nulls `key_id`). Filtering on the masked column would answer through the
+    # back door exactly what the mask refuses: `?user_id=<a stranger's id>` returns that stranger's row
+    # alone, so the row still reads "another user" while the *set* it appeared in has already said "yes,
+    # that account used my engine" — and with `key_id` numeric it is an enumeration, walk ids and keep
+    # the ones that return a row. `docs/security.md` §4 is the rule: another tenant's identity is not
+    # shared with a server owner.
+    #
+    # So a non-admin filters on the identity they are allowed to name — their own — and on the masked
+    # labels the rows actually print, which are constants and name nobody. An admin is unscoped and
+    # filters on the columns.
     if key_id is not None:
+        # "Only when they are the viewer's own" — and the guard has to *refuse*, not merely decline
+        # to narrow. Dropping the condition would leave the stranger's row in the result, because the
+        # scope predicate already let it in, so the page would answer with the unfiltered list — the
+        # same leak wearing a different shape. A stranger's key is therefore refused the way an
+        # impossible query is refused: it matches nothing.
+        #
+        # "Own" is a key the viewer holds, which is the same set the Key dropdown offers, so this is
+        # a subquery and not a comparison against the viewer's user id — a key id and a user id are
+        # different sequences and comparing them would refuse the viewer's own key whenever the two
+        # numbers happened not to line up.
+        #
+        # The two conditions are ANDed, not chosen between. The first draft used the subquery *in place
+        # of* the comparison for a non-admin, which asked only "is this one of my keys" and so accepted
+        # every value: `?key_id=<my other key>` returned every row the viewer holds rather than that
+        # key's rows. No leak — a stranger's id still could not surface a stranger's row — but the Key
+        # dropdown did nothing for the one viewer who needs it most, and a single-key fixture cannot
+        # tell a working filter from a broken one, which is why the test here holds two of their own.
         conds.append(RequestLog.key_id == key_id)
+        if user_id is not None:
+            conds.append(
+                RequestLog.key_id.in_(
+                    select(ClientKey.id).where(ClientKey.user_id == user_id)
+                )
+            )
     if user_filter is not None:
-        conds.append(RequestLog.user_id == user_filter)
+        if user_id is None or user_filter == user_id:
+            conds.append(RequestLog.user_id == user_filter)
+        else:
+            conds.append(false())
     if model is not None:
         conds.append(RequestLog.model_requested == model)
     if text_match is not None:
-        # #764: quick text-match across model id, server name, key label, and username.
-        # Case-insensitive substring match. The OR spans four columns; NULL columns never match.
+        # #764: quick text-match. Case-insensitive substring over the columns the viewer may *name*:
+        # model and server for anyone; key label and username only for their own rows.
+        #
+        # A non-admin also matches the two masked labels, because those are what the foreign rows
+        # actually print and a "contains" box that cannot find them is a control that lies. The
+        # labels are module constants — `another user`, `another user's key` — so matching one
+        # narrows to the masked rows and names nobody.
         pattern = f"%{text_match}%"
-        conds.append(or_(
-            RequestLog.model_requested.ilike(pattern),
-            Server.name.ilike(pattern),
-            ClientKey.name.ilike(pattern),
-            User.username.ilike(pattern),
-        ))
+        match = [RequestLog.model_requested.ilike(pattern), Server.name.ilike(pattern)]
+        if user_id is None:
+            match.append(ClientKey.name.ilike(pattern))
+            match.append(User.username.ilike(pattern))
+        else:
+            # Both ANDed to the viewer's own id rather than merely ORed in, so a *stranger's* label
+            # cannot match by way of the join: `q=<stranger's username>` reaches `User` through
+            # `RequestLog.user_id`, and without the AND it would confirm the account ran here.
+            match.append(and_(User.id == user_id, User.username.ilike(pattern)))
+            match.append(and_(ClientKey.user_id == user_id, ClientKey.name.ilike(pattern)))
+            # The masked labels. Each is a constant, so whether the typed text can reach it is
+            # decided in Python; when it cannot, no condition is added at all rather than a
+            # condition that matches nothing, so the OR stays exactly as wide as it should be.
+            if _substring_of(OTHER_USER, text_match):
+                match.append(_foreign_row_cond(user_id))
+            if _substring_of(OTHER_KEY, text_match):
+                match.append(_foreign_row_cond(user_id))
+        conds.append(or_(*match))
     stmt = (
         select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
                PinnedServer.name)

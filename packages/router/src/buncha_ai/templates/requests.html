@@ -62,13 +62,19 @@
      view is bookmarkable. A non-admin sees only their own keys/users (#206 privacy boundary). #}
   <form method="get" action="/requests" class="filterbar">
     <input type="hidden" name="window" value="{{ window }}">
+    {# #764: every control on the page carries the query it is narrowing. `errors_only` was missing
+       here while the Clear link below carried it, so pressing Filter on an errors-only view silently
+       widened the list from failures to everything. The error-class tile links here the same way. #}
+    {% if errors_only %}<input type="hidden" name="errors_only" value="1">{% endif %}
+    {% if error_class %}<input type="hidden" name="error_class" value="{{ error_class }}">{% endif %}
     {% if period %}<input type="hidden" name="from" value="{{ period_from }}"><input type="hidden" name="to" value="{{ period_to }}">{% endif %}
     <label>
       {% trans %}Server{% endtrans %}
       <select name="server_id">
         <option value="">{% trans %}All{% endtrans %}</option>
         {% for s in filter_servers %}
-          <option value="{{ s.id }}" {{ 'selected' if server_id == s.id else '' }}>{{ s.name }}</option>
+          <option value="{{ s.id }}"
+                    {% if server_id == s.id %}selected{% endif %}>{{ s.name }}</option>
         {% endfor %}
       </select>
     </label>
@@ -77,7 +83,8 @@
       <select name="key_id">
         <option value="">{% trans %}All{% endtrans %}</option>
         {% for k in filter_keys %}
-          <option value="{{ k.id }}" {{ 'selected' if key_id == k.id else '' }}>{{ k.name }}</option>
+          <option value="{{ k.id }}"
+                    {% if key_id == k.id %}selected{% endif %}>{{ k.name }}</option>
         {% endfor %}
       </select>
     </label>
@@ -87,7 +94,8 @@
       <select name="user_id">
         <option value="">{% trans %}All{% endtrans %}</option>
         {% for u in filter_users %}
-          <option value="{{ u.id }}" {{ 'selected' if user_id == u.id else '' }}>{{ u.name }}</option>
+          <option value="{{ u.id }}"
+                    {% if user_id == u.id %}selected{% endif %}>{{ u.name }}</option>
         {% endfor %}
       </select>
     </label>
@@ -97,13 +105,17 @@
       <select name="model">
         <option value="">{% trans %}All{% endtrans %}</option>
         {% for m in filter_models %}
-          <option value="{{ m }}" {{ 'selected' if model == m else '' }}>{{ m }}</option>
+          <option value="{{ m }}"
+                    {% if model == m %}selected{% endif %}>{{ m }}</option>
         {% endfor %}
       </select>
     </label>
     <label>
       {% trans %}Contains{% endtrans %}
-      <input type="text" name="q" value="{{ q or '' }}" placeholder="{% trans %}model, server, key, user…{% endtrans %}">
+      <input type="text" name="q" value="{{ q or '' }}" maxlength="{{ q_max_len }}"
+             placeholder="{% trans %}model, server, key, user…{% endtrans %}"
+             title="{% trans %}Matches the model id, the server name, your own key's label and your own username. Searches the whole window, so keep it short.{% endtrans %}">
+      {% if q_refused %}<span class="muted">{% trans %}(too long — not searched){% endtrans %}</span>{% endif %}
     </label>
     <button type="submit">{% trans %}Filter{% endtrans %}</button>
     {% if server_id or key_id or user_id or model or q %}
