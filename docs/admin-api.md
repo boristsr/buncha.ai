@@ -1487,6 +1487,7 @@ answers `restore_skipped` — see §6a)
 `GET /admin/api/v1/analytics/servers`, `GET /admin/api/v1/analytics/models`,
 `GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
 `GET /admin/api/v1/analytics/requests`, `GET /admin/api/v1/analytics/refusals`,
+`GET /admin/api/v1/analytics/history` (admin-only, #716),
 `GET /admin/api/v1/analytics/speed`, `GET /admin/api/v1/analytics/thrash`,
 `GET /admin/api/v1/analytics/flips`, `GET /admin/api/v1/analytics/evictions`,
 `GET /admin/api/v1/analytics/routing`, `GET /admin/api/v1/analytics/routing/servers`,
@@ -2258,8 +2259,9 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `GET /admin/api/v1/analytics/live`, `GET /admin/api/v1/analytics/routing`,
   `GET /admin/api/v1/analytics/routing/servers`, `GET /admin/api/v1/analytics/routing/models`,
   `GET /admin/api/v1/analytics/flips`, `GET /admin/api/v1/analytics/evictions`,
-  `GET /admin/api/v1/analytics/requests`. Non-admins see only their own
-  scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133), and
+  `GET /admin/api/v1/analytics/requests`, `GET /admin/api/v1/analytics/history`.
+  Non-admins see only their own scope; admins see everything, and `/history` is **admin-only**
+  because the table it reads carries no account to scope by (#716). `summary` reports `refusals` separately from `errors` (#133), and
   `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
   request (SSE or realtime), with `refusals - refusals_streamed` the plain-HTTP half.
   `cache_reporting_prompt_tokens` (#786) is the **prompt tokens of the rows whose engine published a cache
@@ -2493,6 +2495,17 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `server_id = NULL` — the
   router refused before selecting a server — so per-server views never show them; this query
   and the analytics page's *Refusals by model* table own them.
+- `GET /analytics/history?days=90` — **the days the retention purge already deleted (#716)**. One row
+  per (day, machine, model) as the retention job summed it in the same transaction that removed the raw
+  rows: `requests`, `succeeded`, `client_error`, `server_error`, `streamed`, the three token sums, and
+  each timing window as `{sum, count, avg}`. The count is the point: a mean is `null` when nothing was
+  measured that day (#66), and a mean over three rows has to be distinguishable from a mean over thirty
+  thousand. `server_id` `0` is the days where no machine was named — a refusal at the door, or a machine
+  deleted after its rows — and `server_named` says so on the row. **Admin-only**: the summary carries no
+  account, key or conversation, so there is nothing to scope a non-admin by, and fleet totals would
+  report other accounts' volumes. What it cannot do is answer a question finer than a day — an operator
+  who needs the individual attempts of a purged day has no source, which is the trade the retention
+  window is there to make deliberately.
 - `GET /analytics/speed?window=24h&min_samples=3&min_text_tokens=8` — tokens-per-second at three
   granularities (#86): `models` (per model), `servers` (per server), and `server_models` (per
   model-on-server, grouped by the concrete model actually served). Each entry carries `prefill_tps`,

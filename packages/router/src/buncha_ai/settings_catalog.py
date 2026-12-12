@@ -355,7 +355,11 @@ ROUTING_HELP: dict[str, str] = {
     "benchmark_output_tokens": "How many tokens a benchmark run asks for. Decode rate is the one benchmark figure that means nothing without a fixed output size: a decode rate mined from the request log is the rate of whatever reply each caller happened to want, while this asks every machine for the same number of tokens and compares the answers. Kept modest so a benchmark on a CPU-only engine still finishes in seconds rather than minutes.",
     "benchmark_max_runs_per_day": "How many benchmark runs one machine may be asked for in a rolling 24 hours. A press is a load, and it is a load taken on a machine whose owner may not be the person pressing: a warm benchmark of a model that is not resident pays the price the resident-model eviction shadow puts on it. The bound exists because one runaway loop with no bound produced 140,742 ledger rows in an hour on this fleet. 0 turns it off. Every run also refuses outright while the machine has anything in flight or anything queued, so a press cannot displace a caller.",
     "failover_backoff_s": "Pause before transparently retrying the next server after an upstream 5xx or connection failure, so failover never hammers an engine that is mid-swap or wedged. 0 disables the pause.",
-    "request_log_retention_days": "How many days of request logs and server metrics to keep before the retention job prunes older rows.",
+    "request_log_retention_days": "How many days of request logs and server metrics to keep before the "
+                                  "retention job prunes older rows. Each pruned day is folded into "
+                                  "per-machine, per-model totals first, so volumes, tokens and waits "
+                                  "stay readable after the individual rows are gone; the totals name "
+                                  "no account and are read from GET /admin/api/v1/analytics/history.",
     # #293. The wording has to carry both halves of the promise in one line: that erasure is immediate
     # on the live rows, and that this window is the only thing that survives it. A reader answering an
     # erasure request reads this row first, so it names the ceiling and the per-subject alternative.

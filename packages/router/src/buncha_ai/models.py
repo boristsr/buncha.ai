@@ -1138,6 +1138,86 @@ class RequestLog(SQLModel, table=True):
     queue_full_skipped_ids: str | None = Field(default=None, max_length=64)
 
 
+# `RequestDayStats.server_id`'s "no machine was named" value (#716). It is a number rather than NULL
+# because SQLite treats NULLs as distinct inside a unique index, so NULL-keyed groups would never
+# collide with their own next roll-up. Ids start at 1, so 0 can never name a machine.
+NO_MACHINE_SERVER_ID = 0
+
+
+class RequestDayStats(SQLModel, table=True):
+    """One UTC day of the request log, folded into sums so the raw rows can be deleted (#716).
+
+    `RequestLog` is the router's only record of what it did, and until this table existed the
+    retention job's pruning was a plain loss: an operator who set `request_log_retention_days` to 30
+    lost every count, token total and wait average older than that, with nothing left to answer "how
+    much did this fleet serve last quarter". The maintainer's ask was the opposite order — keep the
+    aggregate, drop the individual rows — which is what this table is for.
+
+    What it holds is only what a sum can carry honestly. Every figure is a `sum` plus the `count` of
+    rows that contributed to it, never a mean: an average stored twice over two roll-ups would be the
+    average of averages, and a day rolled up in pieces (the cutoff moves continuously, so a day's rows
+    can be folded by several runs before it is gone) must add rather than overwrite. A reader who wants
+    the mean divides `latency_ms_sum` by `latency_ms_count` and can see how thin it is.
+
+    What it deliberately does **not** hold is any account, key, conversation or client identity. The
+    row outlives the raw rows that carried them, so anything identifying would keep a person's traffic
+    attributable to them past the window `request_log_retention_days` promises and past an erasure
+    (#293, §10): the delete cascade and the vault are what make a subject's history end, and a summary
+    keyed by `user_id` would be a record of them the purge cannot reach. A day-and-machine total says
+    how much was served, which is the question the raw rows were being kept for.
+
+    `server_id` is `0` rather than `NULL` when no machine was named — a refusal at the door, a machine
+    deleted after the row — because SQLite treats NULLs as distinct inside a unique index, so a
+    NULL-keyed group would never conflict with itself and each roll-up run would insert a fresh row for
+    the same day. `0` is not a machine id: ids start at 1, and the read side renders it as "no machine".
+
+    `ts` on the raw rows is the instant the row was **written**, which for a served request is its
+    completion, so a request that starts at 23:59 and finishes at 00:02 lands on the later day. That is
+    the same day boundary every window query in `monitor/analytics.py` already uses; the summary does
+    not redefine it.
+    """
+
+    __tablename__ = "requestdaystats"
+    __table_args__ = (
+        Index("ix_requestdaystats_day_server_model", "day", "server_id", "model", unique=True),
+    )
+    id: int | None = Field(default=None, primary_key=True)
+    # "YYYY-MM-DD" in UTC, as `date(ts)` renders it, so the roll-up's grouping key and the read side's
+    # filter are the same string. Fixed-width, so ordering by it is chronological.
+    day: str = Field(max_length=10, index=True)
+    server_id: int = Field(default=0)
+    # The model actually served, falling back to the one asked for (`coalesce(model_resolved,
+    # model_requested)`), which is what `usage_by_model` groups on. A virtual profile's name never
+    # appears here: the resolved model is the thing that cost the engine's time.
+    model: str = Field(default="", max_length=190)
+    requests: int = Field(default=0)
+    # Buckets on the HTTP status, not on `error_class`: a refusal class is a routing decision and a
+    # status is what the caller saw, and the two are not interchangeable (#66).
+    succeeded: int = Field(default=0)
+    client_error: int = Field(default=0)
+    server_error: int = Field(default=0)
+    streamed: int = Field(default=0)
+    prompt_tokens: int = Field(default=0)
+    completion_tokens: int = Field(default=0)
+    cached_tokens: int = Field(default=0)
+    # Each `*_sum` is paired with the count of rows that had a value at all, so a column that was
+    # mostly NULL does not become a mean over the whole day (#66: "not measured" is not zero).
+    latency_ms_sum: int = Field(default=0)
+    latency_ms_count: int = Field(default=0)
+    ttft_ms_sum: int = Field(default=0)
+    ttft_ms_count: int = Field(default=0)
+    queue_wait_ms_sum: int = Field(default=0)
+    queue_wait_ms_count: int = Field(default=0)
+    residency_wait_ms_sum: int = Field(default=0)
+    residency_wait_ms_count: int = Field(default=0)
+    residency_saved_ms_sum: int = Field(default=0)
+    warm_gate_ms_sum: int = Field(default=0)
+    warm_gate_ms_count: int = Field(default=0)
+    # The last roll-up that touched this day. A day whose rows are all gone stops being updated, so this
+    # is what tells a fully-folded day from one still receiving rows near the cutoff.
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ServerMetrics(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     server_id: int = Field(foreign_key="server.id", index=True)

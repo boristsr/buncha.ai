@@ -244,10 +244,15 @@ LEADERBOARD_OPT_OUT_REVISION_FILE = "b7d4e2a9c158_user_leaderboard_opt_out.py"
 # the third one.
 CALLER_OWNED_ASKED_REVISION = "c4e7a1b9d5f2"
 CALLER_OWNED_ASKED_REVISION_FILE = "c4e7a1b9d5f2_residency_caller_ownership_relation.py"
+# #716's `requestdaystats`: the day the retention job prunes is summed before it goes, so an operator
+# who keeps 30 days of rows still has every day the router has served. The first table whose purpose is
+# to outlive `requestlog`, and the reason it carries no account, key or conversation column.
+DAY_SUMMARY_REVISION = "d8f3a1c6b2e9"
+DAY_SUMMARY_REVISION_FILE = "d8f3a1c6b2e9_request_day_stats.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last.
-HEAD_REVISION = CALLER_OWNED_ASKED_REVISION
+HEAD_REVISION = DAY_SUMMARY_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:

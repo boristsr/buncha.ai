@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_user
+from ..auth.deps import require_admin, require_user
 from ..config import get_settings
 from ..db import session_scope
 from ..i18n import current_locale, locale_source
@@ -159,6 +159,37 @@ async def get_models(
 ) -> list[dict]:
     since, until = _range(window, frm, to)
     return await analytics.usage_by_model(db, since=since, until=until, user_id=_scope(user))
+
+
+@router.get("/history")
+async def get_history(
+    days: int = Query(default=90, ge=1, le=3650,
+                      description="How many days of rolled-up summaries to read, newest first."),
+    server_id: int | None = Query(default=None, description="Limit to one machine. ``0`` is the "
+                                                            "days where no machine was named."),
+    model: str | None = Query(default=None, description="Limit to one model, as the roll-up groups "
+                                                        "it: the model served, else the one asked."),
+    limit: int = Query(default=2000, ge=1, le=5000),
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    """Days folded into the summary table, which is what survives the retention purge (#716).
+
+    One row per (day, machine, model) as the retention job aggregated it just before deleting the raw
+    rows: request count, the three status buckets, streamed count, prompt/completion/cached tokens, and
+    each of the four timing windows as a sum with the count of rows behind it plus the mean those two
+    give. A mean is ``null`` when its count is 0 — a day that recorded no queue wait has no mean wait,
+    and ``0`` would say every request of that day was admitted immediately (#66).
+
+    Admin-only, and the reason is the table's shape rather than caution: a summary carries no account,
+    so there is nothing to scope a non-admin's view by, and letting one read fleet totals would report
+    other accounts' volumes. A non-admin's own history is the raw window (``/requests``,
+    ``/summary``), bounded by ``request_log_retention_days`` like everything else.
+
+    Days older than the retention window appear here and nowhere else; days inside it are also in the
+    raw rows, and both readings agree because the roll-up is the same rows summed.
+    """
+    return await analytics.daily_history(db, days=days, server_id=server_id, model=model, limit=limit)
 
 
 @router.get("/refusals")

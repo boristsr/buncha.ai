@@ -1389,6 +1389,13 @@ bug when they are read from the restored dashboard:
 - anything the retention job had pruned — request logs and server metrics older than
   `request_log_retention_days` — **comes back**. That is a consequence of restoring an older file rather
   than a defect in one, and it is why an instance restored from an old backup has to be pruned again;
+- **the daily summaries come back with them** (#716). `requestdaystats` holds each pruned day's totals, so
+  a restored file re-adds days the current instance had already folded and deleted as raw rows, and the
+  next retention run folds the restored rows on top of them. Read `GET /admin/api/v1/analytics/history`
+  before and after a restore and compare one day's `requests`: a day whose count grew has both readings,
+  which is only correct if the restored raw rows really were the missing part. A day double-folded cannot
+  be undone by deleting rows — the sums are all that is left of the duplicates — so restore the file and
+  prune again rather than restoring into a long-running instance.
 - **deleted accounts' vaulted identities come back too** (#293). A row the retention job had already
   purged is in the older file, so restoring it re-creates PII the router had promised to delete — and
   only the `BUNCHA_AI_PII_SECRET` in force at the backup's point can read it. Read

@@ -26,8 +26,10 @@ from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     CALLER_GONE_CLASSES,
     ENGINE_PATIENCE_CLASSES,
+    NO_MACHINE_SERVER_ID,
     ROUTER_OWNED_CLASSES,
     ClientKey,
+    RequestDayStats,
     RequestLog,
     Server,
     ServerModel,
@@ -3828,4 +3830,76 @@ async def leaderboard_models(
     return [
         _leaderboard_row_dict(model, None, cnt, ptok, ctok)
         for model, cnt, ptok, ctok in rows
+    ]
+
+
+async def daily_history(
+    db: AsyncSession, *, days: int = 90, server_id: int | None = None, model: str | None = None,
+    limit: int = 2000,
+) -> list[dict]:
+    """Days folded into `RequestDayStats` — the figures that survive the retention purge (#716).
+
+    Read straight out of the summary table, with no `RequestLog` row involved: a day older than
+    `request_log_retention_days` is exactly the period this exists for, and a query over the raw table
+    would answer "no traffic" for it, which is the opposite of true.
+
+    Averages are derived here rather than stored, and are `None` when the count behind them is 0. That
+    is #66's rule applied to a roll-up: a day whose rows recorded no queue wait has no mean wait, and
+    `0` would claim every request of that day was admitted immediately. The sums and their counts are
+    returned alongside so a reader can see how thin an average is — a mean over three rows and a mean
+    over thirty thousand are otherwise indistinguishable.
+
+    `server_id` 0 is "no machine was named" — a refusal at the door, or a machine deleted after its
+    rows — and `server_named` says so on the row so a caller does not have to know the sentinel.
+
+    There is no per-account view, and that is the table's shape rather than a filter: summaries carry no
+    account, so only an admin reads them (`admin/analytics.py`). A non-admin's own history is the raw
+    window, and it is bounded by the same retention setting.
+    """
+    since = (utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+    conds = [RequestDayStats.day >= since]
+    if server_id is not None:
+        conds.append(RequestDayStats.server_id == server_id)
+    if model:
+        conds.append(RequestDayStats.model == model)
+    rows = (
+        await db.exec(
+            select(RequestDayStats)
+            .where(*conds)
+            .order_by(RequestDayStats.day.desc(), RequestDayStats.requests.desc())
+            .limit(limit)
+        )
+    ).all()
+
+    def _avg(total: int, count: int) -> float | None:
+        return round(total / count, 1) if count else None
+
+    return [
+        {
+            "day": r.day,
+            "server_id": r.server_id,
+            "server_named": r.server_id != NO_MACHINE_SERVER_ID,
+            "model": r.model,
+            "requests": r.requests,
+            "succeeded": r.succeeded,
+            "client_error": r.client_error,
+            "server_error": r.server_error,
+            "streamed": r.streamed,
+            "prompt_tokens": r.prompt_tokens,
+            "completion_tokens": r.completion_tokens,
+            "cached_tokens": r.cached_tokens,
+            "latency_ms": {"sum": r.latency_ms_sum, "count": r.latency_ms_count,
+                           "avg": _avg(r.latency_ms_sum, r.latency_ms_count)},
+            "ttft_ms": {"sum": r.ttft_ms_sum, "count": r.ttft_ms_count,
+                        "avg": _avg(r.ttft_ms_sum, r.ttft_ms_count)},
+            "queue_wait_ms": {"sum": r.queue_wait_ms_sum, "count": r.queue_wait_ms_count,
+                              "avg": _avg(r.queue_wait_ms_sum, r.queue_wait_ms_count)},
+            "residency_wait_ms": {"sum": r.residency_wait_ms_sum, "count": r.residency_wait_ms_count,
+                                  "avg": _avg(r.residency_wait_ms_sum, r.residency_wait_ms_count)},
+            "residency_saved_ms": r.residency_saved_ms_sum,
+            "warm_gate_ms": {"sum": r.warm_gate_ms_sum, "count": r.warm_gate_ms_count,
+                             "avg": _avg(r.warm_gate_ms_sum, r.warm_gate_ms_count)},
+            "updated_at": r.updated_at,
+        }
+        for r in rows
     ]

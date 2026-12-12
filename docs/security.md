@@ -397,6 +397,15 @@ One deviation worth knowing when you answer a support question: `tombstone_serve
 notification and the audit row, not in the inference error — a 404 says "this catalog entry is gone",
 which is true, and does not name an account to a caller who has no need to know one.
 
+One table outlives the rows this cascade anonymizes, and it is the one that was built to:
+`requestdaystats` (#716) holds each day's request, error, token and wait totals per machine and model,
+folded by the retention job in the same transaction that deletes the raw rows. It carries no account, no
+key, no conversation id and no source address, so an erasure has nothing to do there and a subject's
+history really does end at the cascade — the aggregate that survives is a day's volume, which is not a
+record of anybody. That is also why `GET /admin/api/v1/analytics/history` is admin-only: there is no
+account column to scope a non-admin's view by, so any fleet-wide figure would be another account's
+traffic.
+
 No setting was added by #294, so its own commit left the settings-count signposts in
 `docs/deployment.md` alone; they moved afterwards because #293 added the vault's retention window and
 its secret.
@@ -1630,7 +1639,7 @@ setting therefore cannot be added to the code and quietly missed here, or left h
 | `max_request_body_bytes` | `67108864` | live | The largest request body the router reads (64 MiB), refused as 413 before routing rather than buffered. | §11 |
 | `max_response_body_bytes` | `67108864` | boot | The largest upstream answer the router holds in memory (64 MiB). Over it is a `502 response_too_large`, never a truncated answer, and it also bounds a tunneled answer nobody is reading. | §11 |
 | `cors_allow_origins` | `[]` | boot | Origins a browser may call the router from. Empty mounts no CORS middleware at all, which is right for a router no browser calls directly. | `docs/api.md` §9 |
-| `request_log_retention_days` | `30` | live | How long request rows are kept. A row carries ids, counts, statuses and timings and no prompt or answer text (`docs/routing.md` §10), so this is a debugging window rather than a record of what was said. | `docs/settings.md` |
+| `request_log_retention_days` | `30` | live | How long request rows are kept. A row carries ids, counts, statuses and timings and no prompt or answer text (`docs/routing.md` §10), so this is a debugging window rather than a record of what was said. The day being pruned is folded into per-machine, per-model totals first (#716), and those totals name no account, so the window bounds individual attempts and not the fleet's history. | `docs/settings.md` |
 | `deleted_account_pii_retention_days` | `30` | live | How long an erased account's encrypted identity stays in the vault. Code bounds it at 90; a hold on one subject beats raising the window for everybody. | §2 |
 | `security_contact` | `unset` | live | Whether `/.well-known/security.txt` is published. Blank answers 404 like an unknown path; `http://` is refused on the write. | §13 |
 
