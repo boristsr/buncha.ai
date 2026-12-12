@@ -898,6 +898,7 @@ msgid ""
 msgstr "这些请求背后的账号。&#8220;匿名&#8221;行表示完全没有提供凭证，或旧版路由器从未将其归属于某个账号；脱敏行则表示其他账号在你拥有的服务器上运行的所有数据，仅进行计数而不显示名称。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -999,6 +1000,7 @@ msgid ""
 msgstr "未提供凭据的请求，或旧版代理未分配归属的请求：由于没有账号运行它们，因此没有名称可显示。这些负载仍会分配到你可以看到的服务器上。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "anonymous"
@@ -1605,6 +1607,7 @@ msgid ""
 msgstr "本行所属请求的 API 密钥。另一个账户的密钥会显示「另一个用户的密钥」 —— 你保留其费用，而非其身份。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Key"
@@ -2211,6 +2214,19 @@ msgid "Time"
 msgstr "时间"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The account whose key submitted this request. This table is your own "
+"activity unless you are an administrator, in which case it names every "
+"account."
+msgstr "提交此请求的密钥所属的账户。此表显示你自己的活动；如果你是管理员，它会列出每一个账户。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The key that submitted it, as its label and its id. A label survives a "
+"revoke or a delete, so an old row still names the key it was."
+msgstr "提交它的密钥，显示为其标签和编号。即使密钥被撤销或删除，标签仍然保留，因此较早的记录行仍会写明它当时是哪个密钥。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Latency"
 msgstr "延迟"
 
@@ -2218,6 +2234,42 @@ msgstr "延迟"
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Streamed"
 msgstr "流式输出"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"The router ran this on its own initiative: a pre-warm has no account behind"
+" it, because no account asked for it. It is not another user's traffic, and"
+" masking it would name a stranger who never connected."
+msgstr "路由器主动运行此操作：预热背后没有账户，因为没有账户请求它。这不属于其他用户的流量，对其进行掩码处理反而会指向一个从未连接过的陌生人。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/request_detail.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid "router work"
+msgstr "路由工作"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"Nobody's account ran this: the request carried no credential, so there is "
+"no identity to withhold and none to show."
+msgstr "没有账户运行此操作：请求未携带令牌，因此没有身份需要隐藏，也无身份可显示。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"The router asked this of its own engine: an idle-time pre-warm loads the "
+"model the fleet uses most while nothing is waiting. No key submitted it, no"
+" rate cap governed it, and no client was on the other end of it."
+msgstr "路由器向其自身的引擎发出的请求：在没有请求等待时，通过空闲时间进行预热，加载集群最常用的模型。没有密钥提交此请求，没有上限对其进行管理，且另一端没有客户端。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"No credential was presented, or an older router left this row unattributed:"
+" there is no key to name, and no key's rate cap governed this traffic."
+msgstr "未提供令牌，或者旧版路由器未归属此行：没有密钥可命名，也没有密钥的上限管理此流量。"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
@@ -3894,11 +3946,6 @@ msgid "Client IP"
 msgstr "客户端 IP"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid "router work"
-msgstr "路由工作"
-
-#: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Model asked for"
 msgstr "请求的模型"
 
@@ -4618,35 +4665,9 @@ msgstr "路由器关于此尝试的所有记录，尽在一页。"
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"The router asked this of its own engine: an idle-time pre-warm loads the "
-"model the fleet uses most while nothing is waiting. No key submitted it, no"
-" rate cap governed it, and no client was on the other end of it."
-msgstr "路由器向其自身的引擎发出的请求：在没有请求等待时，通过空闲时间进行预热，加载集群最常用的模型。没有密钥提交此请求，没有上限对其进行管理，且另一端没有客户端。"
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"No credential was presented, or an older router left this row unattributed:"
-" there is no key to name, and no key's rate cap governed this traffic."
-msgstr "未提供令牌，或者旧版路由器未归属此行：没有密钥可命名，也没有密钥的上限管理此流量。"
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "Another account's request that ran on your server: its timings and tokens "
 "are your load, its key label and username are not yours to read."
 msgstr "在你的服务器上运行的其他账户的请求：其计时和令牌属于你的加载，但其密钥标签和用户名不属于你可以查看的内容。"
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"The router ran this on its own initiative: a pre-warm has no account behind"
-" it, because no account asked for it. It is not another user's traffic, and"
-" masking it would name a stranger who never connected."
-msgstr "路由器主动运行此操作：预热背后没有账户，因为没有账户请求它。这不属于其他用户的流量，对其进行掩码处理反而会指向一个从未连接过的陌生人。"
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"Nobody's account ran this: the request carried no credential, so there is "
-"no identity to withhold and none to show."
-msgstr "没有账户运行此操作：请求未携带令牌，因此没有身份需要隐藏，也无身份可显示。"
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
@@ -7649,4 +7670,29 @@ msgstr "· 所有者已删除的用户"
 #~ " from</em>, and <em>Apply to server</em> "
 #~ "— follow that one rule."
 #~ msgstr ""
+
+#~ msgid ""
+#~ "The key that submitted it, as its"
+#~ " label and its id. A label "
+#~ "survives a revoke or a delete, so"
+#~ " an old row still names the key"
+#~ " it was. &#8220;anonymous&#8221; means no "
+#~ "credential was presented; &#8220;router "
+#~ "work&#8221; means no client made this "
+#~ "request at all."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "The router ran this on its own "
+#~ "initiative: a pre-warm has no "
+#~ "account behind it, because no account "
+#~ "asked for it. It is not another "
+#~ "user's traffic."
+#~ msgstr "路由器主动运行此操作：预热背后没有账户，因为没有账户请求它。这不属于其他用户的流量，对其进行掩码处理反而会指向一个从未连接过的陌生人。"
+
+#~ msgid ""
+#~ "Nobody's account ran this: the request "
+#~ "carried no credential, so there is "
+#~ "no identity to show."
+#~ msgstr "没有账户运行此操作：请求未携带令牌，因此没有身份需要隐藏，也无身份可显示。"
 

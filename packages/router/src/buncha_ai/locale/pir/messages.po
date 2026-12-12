@@ -1064,6 +1064,7 @@ msgstr ""
 "than named."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -1186,6 +1187,7 @@ msgstr ""
 "still landed on a hull ye can see."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "anonymous"
@@ -1925,6 +1927,7 @@ msgstr ""
 " user's key' — ye keep the booty, not their name."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Key"
@@ -2617,6 +2620,24 @@ msgid "Time"
 msgstr "The Hour"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The account whose key submitted this request. This table is your own "
+"activity unless you are an administrator, in which case it names every "
+"account."
+msgstr ""
+"The account whose key sent this request. This table be yer own activity, "
+"less ye be an administrator — then it names every account on the fleet."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The key that submitted it, as its label and its id. A label survives a "
+"revoke or a delete, so an old row still names the key it was."
+msgstr ""
+"The key that sent it, as its label an' its id. The label bide even if ye "
+"scuttle or delete the key — names be plucked from history, so an old row "
+"still tells ye which key it were."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Latency"
 msgstr "Lag"
 
@@ -2624,6 +2645,52 @@ msgstr "Lag"
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Streamed"
 msgstr "Driftin'"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"The router ran this on its own initiative: a pre-warm has no account behind"
+" it, because no account asked for it. It is not another user's traffic, and"
+" masking it would name a stranger who never connected."
+msgstr ""
+"The router ran this on its own initiative: a pre-warm has no account behind"
+" it, because no account asked for it. It be not another user's traffic, and"
+" masking it would name a stranger who never connected, matey."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/request_detail.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid "router work"
+msgstr "router labors"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"Nobody's account ran this: the request carried no credential, so there is "
+"no identity to withhold and none to show."
+msgstr ""
+"Naught's account ran this: the request carried no credential, so there be "
+"no identity to withhold and none to show."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"The router asked this of its own engine: an idle-time pre-warm loads the "
+"model the fleet uses most while nothing is waiting. No key submitted it, no"
+" rate cap governed it, and no client was on the other end of it."
+msgstr ""
+"The router asked this of its own engine: an idle-time pre-warm loads the "
+"model the fleet uses most while naught be waitin'. No key submitted it, no "
+"rate cap governed it, and no client be on the other end of it."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"No credential was presented, or an older router left this row unattributed:"
+" there is no key to name, and no key's rate cap governed this traffic."
+msgstr ""
+"No credential be presented, or an older router left this row unattributed: "
+"there be no key to name, and no key's rate cap governed this traffic, arrr."
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
@@ -4578,11 +4645,6 @@ msgid "Client IP"
 msgstr "Client's mark"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid "router work"
-msgstr "router labors"
-
-#: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Model asked for"
 msgstr "The hull requested"
 
@@ -5428,47 +5490,11 @@ msgstr "All the router recorded about this attempt, on one scroll."
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"The router asked this of its own engine: an idle-time pre-warm loads the "
-"model the fleet uses most while nothing is waiting. No key submitted it, no"
-" rate cap governed it, and no client was on the other end of it."
-msgstr ""
-"The router asked this of its own engine: an idle-time pre-warm loads the "
-"model the fleet uses most while naught be waitin'. No key submitted it, no "
-"rate cap governed it, and no client be on the other end of it."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"No credential was presented, or an older router left this row unattributed:"
-" there is no key to name, and no key's rate cap governed this traffic."
-msgstr ""
-"No credential be presented, or an older router left this row unattributed: "
-"there be no key to name, and no key's rate cap governed this traffic, arrr."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "Another account's request that ran on your server: its timings and tokens "
 "are your load, its key label and username are not yours to read."
 msgstr ""
 "Another account's request that ran on yer fleet: its timings and tokens be "
 "yer load, its key label and username be not yours to read."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"The router ran this on its own initiative: a pre-warm has no account behind"
-" it, because no account asked for it. It is not another user's traffic, and"
-" masking it would name a stranger who never connected."
-msgstr ""
-"The router ran this on its own initiative: a pre-warm has no account behind"
-" it, because no account asked for it. It be not another user's traffic, and"
-" masking it would name a stranger who never connected, matey."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"Nobody's account ran this: the request carried no credential, so there is "
-"no identity to withhold and none to show."
-msgstr ""
-"Naught's account ran this: the request carried no credential, so there be "
-"no identity to withhold and none to show."
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
@@ -9157,4 +9183,29 @@ msgstr "· the owner be a ghost user"
 #~ " from</em>, and <em>Apply to server</em> "
 #~ "— follow that one rule."
 #~ msgstr ""
+
+#~ msgid ""
+#~ "The router ran this on its own "
+#~ "initiative: a pre-warm has no "
+#~ "account behind it, because no account "
+#~ "asked for it. It is not another "
+#~ "user's traffic."
+#~ msgstr ""
+#~ "The router ran this on its own "
+#~ "initiative: a pre-warm has no "
+#~ "account behind it, because no account "
+#~ "asked for it. It be not another "
+#~ "user's traffic, and masking it would "
+#~ "name a stranger who never connected, "
+#~ "matey."
+
+#~ msgid ""
+#~ "Nobody's account ran this: the request "
+#~ "carried no credential, so there is "
+#~ "no identity to show."
+#~ msgstr ""
+#~ "Naught's account ran this: the request "
+#~ "carried no credential, so there be "
+#~ "no identity to withhold and none to"
+#~ " show."
 

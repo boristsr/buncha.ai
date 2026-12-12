@@ -536,6 +536,102 @@ def test_dashboard_ssr_renders_the_token_group():
     assert "12,000 / 3,400" in body and "8,000 / 600" in body
 
 
+def _recent_table(body: str) -> str:
+    """The Recent activity table on its own. An assertion about whose name a row prints has to be
+    about that row: the page header also prints the viewer's own username (#120)."""
+    start = body.index("Recent activity")
+    return body[start:body.index("</table>", start)]
+
+
+# --------------------------------------------------------------------------- identities (#679)
+def test_the_dashboard_names_the_account_and_the_key_behind_a_row():
+    """#679: "recent requests should say user/key" — on the page an operator actually lives on.
+
+    The request log has named the account and the key for a while. The dashboard's twelve rows named
+    the model and the machine and nothing else, so the same attempt read as two different questions
+    depending on which page was open, and "which of my keys is this" needed a click per row.
+
+    The second half is what could go wrong quietly. A row with no account is not a row with a blank
+    identity: keyless traffic (#208) and the router's own pre-warm (#334) have nobody to name, and an
+    em dash there reads as "the router did not record who" rather than as the fact that no credential
+    was ever presented. Both are labelled with the same words the request log uses, which is why this
+    page renders through `_request_row` instead of composing its own cells.
+    """
+    uname = f"dashid-{uuid.uuid4().hex[:8]}"
+    uid = _ensure_user(uname, "pw-dashid-123")
+    key = f"dashkey-{uuid.uuid4().hex[:8]}"
+    kid = _seed_key(uid, key)
+    sid = _seed_server(uid, "dashid-srv")
+    floor = _anchor()
+    _seed_logs([
+        {"user_id": uid, "key_id": kid, "server_id": sid, "model_requested": "dash-a",
+         "ts": floor, "status": 200, "latency_ms": 40.0},
+        {"user_id": None, "server_id": sid, "model_requested": "dash-b",
+         "auth_source": "anonymous", "ts": floor + timedelta(seconds=1),
+         "status": 200, "latency_ms": 30.0},
+    ])
+    with TestClient(app) as c:
+        _login_as(c, uname, "pw-dashid-123")
+        body = c.get("/").text
+    table = _recent_table(body)
+    assert ">User</th>" in table and ">Key</th>" in table
+    assert "dash-a" in table and uname in table
+    # The key cell is the label and the id, the same pairing the request log prints, because two
+    # keys can share a label and an operator quoting one needs to know which.
+    assert f"{key} <span class=\"muted\">#{kid}</span>" in table
+    # The keyless row is not this account's — a non-admin's list is their own traffic, so a row with
+    # no account can only be read where the whole ledger is visible. That is also why the labelling
+    # matters there rather than nowhere.
+    with TestClient(app) as c:
+        _login(c)
+        admin_table = _recent_table(c.get("/").text)
+    assert "dash-b" in admin_table and "anonymous" in admin_table
+
+
+def test_a_strangers_request_is_not_named_on_the_dashboard():
+    """The dashboard answers "who" for the viewer's own rows, and never for anyone else's (#206).
+
+    The columns #679 adds are the first identity this page has ever printed, so the privacy question
+    is asked here rather than assumed. It is answered by the page's scope, not by a mask: a stranger's
+    request that landed on the viewer's engine is *load* and belongs on the request log with its
+    identity withheld, while this page lists the viewer's own account only — so there is no stranger
+    row to mask and no name to withhold. An administrator, who reads every account (#194), sees both.
+    """
+    uname = f"dashpriv-{uuid.uuid4().hex[:8]}"
+    uid = _ensure_user(uname, "pw-dashpriv-123")
+    own = f"dashpriv-own-{uuid.uuid4().hex[:8]}"
+    stranger = f"dashpriv-other-{uuid.uuid4().hex[:8]}"
+    stranger_name = f"dashpriv-acct-{uuid.uuid4().hex[:8]}"
+    own_id = _seed_key(uid, own)
+    s_uid = _ensure_user(stranger_name, "pw-dashpriv-other")
+    s_id = _seed_key(s_uid, stranger)
+    # The server belongs to the viewer, so the stranger's row is their load: it is on the ledger,
+    # on the request log, and deliberately nowhere on this page.
+    sid = _seed_server(uid, "dashpriv-srv")
+    floor = _anchor()
+    _seed_logs([
+        {"user_id": uid, "key_id": own_id, "server_id": sid, "model_requested": "priv-a",
+         "ts": floor, "status": 200, "latency_ms": 20.0},
+        {"user_id": s_uid, "key_id": s_id, "server_id": sid, "model_requested": "priv-b",
+         "ts": floor + timedelta(seconds=1), "status": 200, "latency_ms": 20.0},
+    ])
+    with TestClient(app) as c:
+        _login_as(c, uname, "pw-dashpriv-123")
+        body = c.get("/").text
+    table = _recent_table(body)
+    assert "priv-a" in table and own in table and uname in table
+    assert "priv-b" not in table, "a stranger's attempt appeared as the viewer's"
+    assert stranger not in table and stranger_name not in table
+    assert "another user" not in table, "the page masked a row its scope should not have listed"
+
+    with TestClient(app) as c:
+        _login(c)
+        admin_table = _recent_table(c.get("/").text)
+    assert f"{own} <span class=\"muted\">#{own_id}</span>" in admin_table
+    assert f"{stranger} <span class=\"muted\">#{s_id}</span>" in admin_table
+    assert uname in admin_table and stranger_name in admin_table
+
+
 # --------------------------------------------------------------------------- realtime sessions (#270)
 def test_the_dashboard_shows_live_realtime_sessions_per_key():
     """A realtime session is not scheduler state: an idle socket holds no slot and queues nothing,

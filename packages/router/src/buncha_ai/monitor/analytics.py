@@ -965,11 +965,44 @@ async def usage_by_key(
     ]
 
 
-async def recent_activity(db: AsyncSession, *, user_id: int | None = None, limit: int = 25) -> list[RequestLog]:
-    stmt = select(RequestLog).order_by(RequestLog.id.desc()).limit(limit)
+async def recent_activity(
+    db: AsyncSession, *, user_id: int | None = None, limit: int = 25
+) -> list[dict[str, Any]]:
+    """The dashboard's newest-first attempt table, in the row shape every per-request surface uses.
+
+    #679: this table named the model and the machine and nothing else, so the same twelve attempts
+    read as a different question on the dashboard than on the request log — the log could say *who*,
+    via which key, and the dashboard could not. It now joins the account and the key label through
+    the row's own `user_id`/`key_id`, the same two outer joins `recent_requests` and `request_detail`
+    make, which is why a key deleted last week still reads under the name its owner gave it.
+
+    Rows come out of `_request_row`, the one function that decides what a viewer may see about a
+    request. That is not decoration: a dashboard that built its own identity cells would be a second
+    answer to #206, and #717 is the record of what those cost. Today the answer is that nothing here
+    is masked, because the scope below is the viewer's own account — a non-admin sees their own rows,
+    and an admin passes `user_id=None` and reads names (#194). Passing the scope through anyway is
+    what keeps that true by construction: if this page's scope ever widens to servers the viewer
+    owns, the shape the request log already has, the mask arrives with it instead of having to be
+    remembered here.
+    """
+    stmt = (
+        select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id)
+        .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
+        .outerjoin(User, RequestLog.user_id == User.id)
+        .outerjoin(Server, RequestLog.server_id == Server.id)
+        .order_by(RequestLog.id.desc())
+        .limit(limit)
+    )
     if user_id is not None:
         stmt = stmt.where(RequestLog.user_id == user_id)
-    return list((await db.exec(stmt)).all())
+    return [
+        _request_row(
+            log, key_name=key_name, username=username, server_name=server_name,
+            pinned_name=None, server_owner_id=server_owner_id, user_id=user_id,
+        )
+        for log, key_name, username, server_name, server_owner_id
+        in (await db.exec(stmt)).all()
+    ]
 
 
 async def errors_by_class(

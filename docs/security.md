@@ -580,6 +580,14 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   load — but those rows read **another user** / **another user's key** with no `user_id`/`key_id`,
   and the aggregate tables report only how many distinct accounts or keys they cover. `client_ip`
   is deliberately kept: it identifies a network source to diagnose, not an account (#25).
+* **The Dashboard names identities because it lists only the viewer's own rows** (#679). Its Recent
+  activity table now prints the account and the key behind each attempt, which is the same
+  information the request log carries. It is safe here for a reason of its own: the page's scope is
+  the viewer's account (`user_id == viewer`), not the servers they own, so no stranger's row can be
+  in the list and there is nothing to mask. That is why the table renders through the one row shape
+  the log and the detail page use — if that scope ever widens to the request log's, the mask arrives
+  with it rather than having to be remembered on this page. An administrator passes no scope and
+  reads every name (#194).
 * **The Leaderboard is the one page carved out of that withholding** (#645, ruled 2026-12-10).
   `GET /leaderboard` ranks the fleet **by name** for every signed-in account: usernames on the users
   board, other accounts' server labels and key labels on the servers and keys boards — the very

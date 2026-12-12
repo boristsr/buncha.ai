@@ -1591,16 +1591,12 @@ async def dashboard(
     # are scoped to servers the viewer can see, so for a non-admin they exclude the shared engines
     # their keys are actually running on; this one is scoped to their account instead.
     live_mine = analytics.your_in_flight(user.id)
-    # id → name for every server (including tombstoned ones) so recent activity can label
-    # a server by name even after it is deleted; friendly names are not unique, so the id
-    # is always shown alongside.
-    server_names = dict((await db.exec(select(Server.id, Server.name))).all())
     # #216: per-model averages on the Dashboard itself. Until now the page's only speed table was
     # per-server, so "what is this model doing" meant loading the Models page.
     model_speeds = await _model_speed_rows(db, user)
     return render(
         request, "dashboard.html", user=user,
-        servers=servers, recent=recent, stats=stats, server_names=server_names,
+        servers=servers, recent=recent, stats=stats,
         model_speeds=model_speeds,
         speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=_SPEED_MIN_SAMPLES,
         speed_min_text_tokens=analytics.SPEED_MIN_TEXT_TOKENS,
