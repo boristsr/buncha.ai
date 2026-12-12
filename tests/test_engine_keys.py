@@ -16,7 +16,7 @@ import pytest
 from cryptography.fernet import Fernet, InvalidToken
 from structlog.testing import capture_logs
 
-from buncha_ai.auth.serializers import csrf_serializer, flash_serializer, session_serializer
+from buncha_ai.auth.serializers import flash_serializer, session_serializer
 from buncha_ai.auth.sessions import create_session_token, read_session_cookie
 from buncha_ai.config import Settings, get_settings
 from buncha_ai.engine_keys import (
@@ -54,9 +54,12 @@ def _settings(**values):
 
 
 def _refresh_serializers() -> None:
-    """Cookie serializers are cached per process, so a secret change needs the caches dropped."""
+    """Cookie serializers are cached per process, so a secret change needs the caches dropped.
+
+    Two, not three (#804): `lr_csrf` is an opaque random token, so there is no serializer for it and no
+    cache to drop. `tests/test_cookie_forgery.py` asserts the module still exposes exactly these two.
+    """
     session_serializer.cache_clear()
-    csrf_serializer.cache_clear()
     flash_serializer.cache_clear()
 
 
