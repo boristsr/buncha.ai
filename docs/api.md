@@ -241,12 +241,21 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   `last_used_model_ttl_s`, default 300s) when that model is still offered by the server — falling back
   to normal pool order when the signal is absent, aged out, or not part of the server's offering. This
   reduces failed/unload surprises without overriding the profile's strategy across servers.
-- Ids the router cannot resolve at all are a 404 with `code: "model_not_found"`.
+- Ids the router cannot resolve at all are a 404 with `code: "model_not_found"`. A **private key**
+  (#141) hears the restriction in the same sentence — "this key is restricted to its owner's servers,
+  and none of them serves it" — because that is the caller's own fact and the only lever they have
+  (#699). Nothing outside the caller's view is asserted: the sentence never says whether anybody
+  else's machine hosts the model, because that fact is #206's to withhold.
 - A model the router *knows* — it is cached on a server the key is authorized to use — but whose
   only hosts are currently offline / degraded / disabled is a **503** with `code: "model_unavailable"`
   and a `Retry-After` header (the shortest wait across those unavailable servers). The router keeps
   the model in the catalog while its server is down and backs off exponentially instead of pretending
-  the model vanished (#32).
+  the model vanished (#32). The sentence then says which of the two shapes the caller's own fleet is
+  in, because "retry later" alone could not tell them apart (#699): *"None of the servers this key can
+  use is online."* when nothing in their view answers, or *"Other servers this key can use are online
+  but do not serve this model."* when live machines exist and simply do not offer it (a private key
+  hears "its owner's servers" in both). A keyless caller (#208) gets #32's sentence unchanged: it has
+  no account, so there is no view to describe.
 - **Capability-aware routing (#64):** a request states what it needs of the model — tool definitions,
   image or audio content, a thinking channel, a JSON-schema constraint, or simply the
   `/v1/embeddings` route — and the router reads that requirement **from the door the request speaks**
@@ -566,8 +575,8 @@ the same conditions in the Anthropic envelope — §10.)
 | `ip_not_allowed` | 403 | The source address is outside `ip_allowlist`. An empty list allows every address; a configured list fails closed, including an address it cannot resolve (`auth/keys.py:104-109`). |
 | `owner_disabled` | 403 | The requested model is hosted only on servers whose **owning account is deactivated** (#292). Deliberately **not** a 503 and deliberately **no** `Retry-After`: an account's state is not load, and retrying cannot change it — only an administrator can reactivate the account. The message does not name the owning account, because a grantee may not read somebody else's username from an inference error (#206); the Servers page says it to that owner and to an admin. A model with at least one genuinely retryable host still answers `model_unavailable` below. |
 | `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. When a stored route verdict (#197, #329) is what ruled the candidates out rather than a live request, the message names those servers and says **which source ruled each one out** — the route probe, or the support matrix shipped with this router (#327, #330) — and that *Refresh models* re-asks the engine. The verdict is stored, so an operator needs the fix rather than a guess. Nothing was paid for: no slot, no warm-up probe, no model load, and no engine round trip at all. |
-| `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
-| `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
+| `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. A private key's version of this sentence names its own restriction, because for that credential the restriction *is* the reason (#699, §4). |
+| `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). The sentence adds which of the two the caller's own fleet is in — nothing in their view is online, or their live machines simply do not offer this model (#699, §4) — and says nothing about a machine the caller may not use. |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
 | `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211) — unless its caller had already hung up during that wait, which is recorded as `499 client_cancelled` on that machine instead (#361). |
 | `model_load_failed` | 503 | A machine spent real time **failing to load** this model — a warm-up probe that ran long and failed, or a load the engine reported as `loading` whose wait (`warm_wait_timeout_s`) ran out — and is skipped while that failure is remembered for `warm_cooldown_s` (#312). A load is the expensive failure in this fleet, so the requests queued behind a doomed attempt are refused rather than each paying for another one; the skip happens before the slot, so this costs no queue time, no warm-up probe and no engine round trip, and leaves no attempt row. `Retry-After` is the rest of that window, which is why this is a different code from `model_warming`: a wait that can end, not a load in progress. Which machines is the operator's log line (`model_load_failed_all_candidates`), not this message — #206 withholds a foreign shared server's load state. The memory ends early when the engine reports the model resident, a request is served, a probe answers, or the server is rediscovered after an outage. |

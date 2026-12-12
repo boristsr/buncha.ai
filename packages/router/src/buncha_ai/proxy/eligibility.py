@@ -659,9 +659,64 @@ async def _profile_candidates(
     return out
 
 
-def _not_found(requested: str) -> OpenAIAPIError:
+def _caller_view_phrase(principal: KeyPrincipal) -> str:
+    """How a refusal names the machines the caller can reach at all (#699).
+
+    A privacy-mode key is confined to its owner's servers (#141), so naming them that way states the
+    restriction in the same words as the fact. Anything about machines *outside* the caller's view is
+    deliberately not said: #206's rule is that an inference error carries no other account's identity,
+    and "another server serves this model but not for you" is the kind of fact a stranger has not been
+    granted. The hint therefore speaks only about the caller's own credential and its own machines.
+    """
+    return "its owner's servers" if principal.privacy_mode else "the servers this key can use"
+
+
+def _view_hint(principal: KeyPrincipal, live_in_view: int) -> str:
+    """The clause that says where the caller's own fleet stands, appended to a capacity refusal.
+
+    #32's sentence — "temporarily unavailable; retry later" — is honest about the host it found and
+    silent about everything else, which is what made #699 read as a routing failure: the caller's
+    machines that *were* online did not serve the model at all, and the ones that did serve it were
+    down. Two facts answer that, and they are different fixes:
+
+    - nothing in the caller's view is online — the outage is on the caller's side;
+    - something in the view is online, and it is not this model — pick another model, or bring the
+      host back.
+
+    A keyless caller (#208) gets no clause: it has no account and therefore no view to describe, and
+    inventing one would be a guess about a machine nobody named.
+    """
+    if principal.is_anonymous:
+        return ""
+    if live_in_view == 0:
+        return f" None of {_caller_view_phrase(principal)} is online."
+    if principal.privacy_mode:
+        return (
+            " Its owner's other server is online but does not serve this model."
+            if live_in_view == 1
+            else " Its owner's other servers are online but do not serve this model."
+        )
+    return (
+        " Another server this key can use is online but does not serve this model."
+        if live_in_view == 1
+        else " Other servers this key can use are online but do not serve this model."
+    )
+
+
+def _not_found(requested: str, principal: KeyPrincipal) -> OpenAIAPIError:
+    """404 for a model this key cannot resolve, naming the caller's restriction when there is one.
+
+    Reached only after :func:`_unavailable_error` found no authorized host of the model — live,
+    degraded or parked — so "none of them serves it" is a fact about the caller's own view rather than
+    a guess. For a privacy-mode key that is the whole answer, and the one #699's reporter needed: the
+    pool pointed at models its owner's machines do not serve, and the bare 404 read like the router
+    had failed to look.
+    """
+    message = f"The model '{requested}' is not available to this key"
+    if principal.privacy_mode:
+        message += f": this key is restricted to {_caller_view_phrase(principal)}, and none of them serves it"
     return OpenAIAPIError(
-        404, f"The model '{requested}' is not available to this key",
+        404, message,
         "invalid_request_error", code="model_not_found", param="model",
     )
 
@@ -699,11 +754,24 @@ async def _unavailable_error(
     400 capability refusal (#64). The server id is deliberately not in the message: a grantee may
     know the server exists, which their share scope already says, but a user id is not something to
     hand to a stranger.
+
+    #699 adds a clause about the caller's own view, because "retry later" alone is what made a healthy
+    router look like a broken one: on the live fleet a pool's models were cached only on the caller's
+    offline machines while their online machines advertised nothing of that pool, and the refusal said
+    nothing of either. The clause states which of those is true — no live machine in the view, or live
+    machines that do not serve this model — and stays inside the caller's own credential and machines
+    for the same reason the server id stays out.
     """
     all_auth = await authorized_servers(db, principal, require_live=False)
     if not all_auth:
         return None
     inactive = await inactive_owner_ids(db)
+    # Counted before the host loop because the hint is about the caller's whole view, not about the
+    # hosts of this model: every live server here is a machine that could have answered and did not
+    # offer the model, which is the fact that separates "bring your fleet back" from "ask for less".
+    live_in_view = sum(
+        1 for s in all_auth if _is_live(s, owner_active=owner_is_active(s, inactive))
+    )
     unavail: list[Server] = []
     parked: list[Server] = []
     for ms in model_strings:
@@ -722,7 +790,8 @@ async def _unavailable_error(
         return None
     seconds = min(retry_after_seconds(s) for s in unavail)
     return OpenAIAPIError(
-        503, "The model's server is temporarily unavailable; retry later",
+        503, "The model's server is temporarily unavailable; retry later"
+             + _view_hint(principal, live_in_view),
         "server_error", code="model_unavailable", param="model",
         headers={"Retry-After": str(seconds)},
     )
@@ -852,7 +921,7 @@ async def resolve_candidates_full(
                     404, absent_route_refusal(named, probed, shipped),
                     "invalid_request_error", code="endpoint_not_supported",
                 )
-        return _not_found(requested)
+        return _not_found(requested, principal)
 
     parts = split_prefixed(requested)
     if parts:

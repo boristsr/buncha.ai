@@ -141,6 +141,9 @@ honest" outranks "retrying is pointless", which outranks "nothing to do with you
 every host is parked → `400 capability_not_supported` → `404 endpoint_not_supported`, naming which
 hosts were ruled out and by which kind of verdict (#330: a probe finding and a shipped table claim
 need the same fix but describe different facts) → `404 model_not_found`.
+The two capacity refusals describe the caller's own view in their sentence — whether anything in it is
+online, and for a private key that the key is the restriction — and never mention a machine the caller
+may not use (#699; wording in [`docs/api.md`](api.md) §4).
 
 Servers taken out of rotation by a policy guard are invisible at step 2 as disabled rows
 (#277's private-address guard at save time, **#289**'s standing address check on the health cadence,
