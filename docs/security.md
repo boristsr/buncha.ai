@@ -612,6 +612,30 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   `null`, never `0`. What the page does not yet do is say that opted-out rows are missing from what
   it presents as the fleet — an accuracy question, not a privacy one, and open on #651.
 
+### Every route is censused, not assumed (#674)
+
+The security review (#105) and the auth review (#107) each read the route table once, and for a month
+afterwards nothing in the suite said the same thing again: a handler added later that takes no
+`Depends(require_user)` and never checks `user is None` is a **public** route, and only a person
+reading the diff would notice. `tests/test_route_authz_census.py` is that read, kept permanent. It
+walks the whole app — including the routers `include_router` wraps, which a walk of `app.routes` alone
+misses — sorts every route into `admin`, `user`, `optional` (the handler decides), or public, and fails
+unless each one is authenticated or named in a public allowlist **with the reason it is public**. The
+allowlist is checked both ways, so an unlisted route fails and an entry for a route that has since gone
+fails too.
+
+What it holds today: the admin REST surface has no route without an account behind it; a table of the
+routes the policy says are admin-only (settings, another account's rows, the secrets, config
+export/import, the global sign-out, the day summaries and the database rewrite) must still carry
+`require_admin`, and the surfaces an owner needs must not; every `/v1` door answers an anonymous
+request `401 authentication_error` rather than routing it; and driving every GET route with no cookie
+produces a `200` only on the ten paths that answer a stranger today — the landing page (#45), sign-in,
+sign-up, the machine-readable contract and its two renderers, the two probes, and `/static` — plus the
+disclosure file once a contact is configured. `/logout` is public too but is a POST, and the assertion
+drives GETs only. A path that is public by configuration rather than by structure is listed separately,
+because asserting a `200` for `/.well-known/security.txt` would be asserting the router publishes a
+disclosure nobody wrote.
+
 ### What suspending an account stops, and what it does not (#292)
 
 An administrator deactivating somebody's account (`PATCH /admin/api/v1/users/{id}` with
