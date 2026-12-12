@@ -1599,7 +1599,12 @@ answers `restore_skipped` — see §6a)
   and the two do the same thing. Same `404`/`410`/`403` refusals as `PATCH`.
 - The browser surface is the **Costs** page: rows grouped under the server that hosts them, live models
   only, each price printed as money (`$1.50`, `$0.0025`) with an em dash for unpriced, and the cached
-  discount stated beside it (#217). `?q=` searches a model id or a server name, `?server=` narrows to one
+  discount stated beside it (#217). A positive price finer than that depth prints deeper rather than
+  `$0.00` (#785): the price fields are bounded `ge=0.0` with no precision floor, so `$0.000012`/Mtok is
+  a row an operator can store, and the cell a free model prints is a wrong number rather than a
+  formatting choice — a value so small that even twelve places rounds it to zero prints `< $0.0001`,
+  the column admitting it cannot show the value. `0` remains the price that means free, and the em
+  dash remains the price that was never set. `?q=` searches a model id or a server name, `?server=` narrows to one
   server, `?priced=priced|unpriced` answers which models carry a price. Editing sits behind a per-row
   *Edit prices* summary whose fields hold the stored value verbatim, so the money formatting can never
   reprice a sub-cent price. A field that names no price is **refused**, naming the field and quoting the

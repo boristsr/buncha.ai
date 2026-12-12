@@ -22,12 +22,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from buncha_ai import models
+from buncha_ai.admin.web import _money
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ConnectMode, Server, ServerModel, ShareScope, User, utcnow
@@ -572,3 +575,59 @@ def test_the_page_refuses_a_dead_row_the_way_the_api_does():
         assert _row_prices(row_id)[0] == 1.5
         assert "no longer advertised by its engine" in c.get("/model-costs").text
         c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+# --------------------------------------------------------------------------- #785: a price finer than the column
+def test_money_deepens_a_price_finer_than_its_own_depth():
+    """`$0.000012`/Mtok is a legal row and must not print the cell a free model prints.
+
+    The price fields are bounded `ge=0.0` with no precision floor (`schemas/admin.py`), so a
+    twelve-millionths price exists; at #217's four decimals it rendered `$0.00`, which is the
+    number free prints — and #217's whole reason for printing an em dash for unpriced is that a
+    zero in this column is a claim about money, not a formatting choice.
+    """
+    assert _money(0.000012) == "$0.000012"
+    assert _money(0.0000004) == "$0.0000004"
+    assert _money(1e-9) == "$0.000000001"
+
+
+def test_a_price_the_column_cannot_show_says_so_instead_of_printing_zero():
+    """Past twelve places the deepening gives up, and the honest answer is a bound, not `$0.00`."""
+    assert _money(1e-13) == "< $0.0001"
+
+
+@pytest.mark.parametrize(("value", "printed"), [
+    (None, "—"),          # unset, and distinct from every price below
+    (0.0, "$0.00"),       # stored zero is a real price: free, not "too small to show"
+    (0.1, "$0.10"),       # #217's cents floor keeps the column aligned
+    (0.0025, "$0.0025"),
+    (0.0009, "$0.0009"),  # the deepest value the old four-decimal rule already showed
+    (1.5, "$1.50"),
+    (1234.5, "$1,234.50"),
+])
+def test_the_depth_and_its_neighbours_print_exactly_as_they_did(value, printed):
+    """#785 widens the deepening for one population; every other value is byte-identical."""
+    assert _money(value) == printed
+
+
+def test_the_costs_page_prints_a_sub_cent_row_as_a_price():
+    """The report is about a page, so the page is the witness."""
+    tag = uuid.uuid4().hex[:8]
+    model = f"micro-{tag}"
+    srv, row_id = _seed_row(model, cost_in=0.000012, cost_cached=0.0000004, cost_out=0.000024)
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            page = c.get("/model-costs").text
+        row = _row(page, model)
+        assert "$0.000012" in row and "$0.0000004" in row and "$0.000024" in row, row[:400]
+        # No cell in the row reads as plain zero — `$0.000012` is allowed, `$0.00` is not.
+        assert not re.search(r">\s*\$0\.00\s*<", row), "a priced row printed the cell a free model prints"
+        # #217's tooltip still carries the exact row, so the deepening is readability only, and
+        # the edit field holds the stored value verbatim (#203), so a save cannot reprice it.
+        assert "Stored value: 0.000012" in row
+        assert 'value="0.000012"' in _editor(page, row_id)
+    finally:
+        with TestClient(app) as c:
+            _login(c)
+            c.delete(f"/admin/api/v1/servers/{srv}")

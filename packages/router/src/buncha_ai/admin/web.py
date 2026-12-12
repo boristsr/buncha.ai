@@ -458,6 +458,20 @@ def _nfield(v) -> str:
 templates.env.filters["nfield"] = _nfield
 
 
+# The depth a price column prints at, and the two bounds that sit beside it (#785).
+# `_MONEY_DECIMALS` is #217's choice: deeper than that read as raw floats, shallower than the
+# values operators actually store. `_MONEY_MIN_DECIMALS` keeps a column of cents aligned.
+# `_MONEY_DEEPEN_LIMIT` is the new one: the price fields are bounded `ge=0.0` and nothing more
+# (`schemas/admin.py`), so $0.000012/Mtok is a legal row, and at four decimals it printed
+# `$0.00` — the number a free model prints, which #217's em dash exists to keep apart from
+# "unpriced". A value finer than the depth therefore deepens until it shows as non-zero, the same
+# way #744's `nsep` handles the same shape; past the limit the column says so in words instead of
+# printing a zero.
+_MONEY_DECIMALS = 4
+_MONEY_MIN_DECIMALS = 2
+_MONEY_DEEPEN_LIMIT = 12
+
+
 def _money(v) -> str:
     """A price per million tokens rendered as money (#217).
 
@@ -465,20 +479,34 @@ def _money(v) -> str:
     currency marker and a decimal depth that suits the values operators actually store here: a cached
     input price of $0.0025 is a real price, not a rounding artifact, and printing it as ``0.0025`` in
     a column of ``2``s is what made the costs page read as raw floats. At or above a dollar the value
-    prints as cents with thousands separators; below a dollar it keeps up to four decimals, trimmed of
-    trailing zeros but never fewer than two, so 0.1 shows as ``$0.10`` and 0.0025 as ``$0.0025``.
-    ``None`` is the unset state and prints an em dash — an unpriced model must not read as free.
+    prints as cents with thousands separators; below a dollar it keeps up to `_MONEY_DECIMALS`
+    decimals, trimmed of trailing zeros but never fewer than two, so 0.1 shows as ``$0.10`` and
+    0.0025 as ``$0.0025``. ``None`` is the unset state and prints an em dash — an unpriced model
+    must not read as free.
+
+    A positive price finer than that depth deepens rather than collapsing to ``$0.00`` (#785): the
+    row is legal, and the cell a free model prints is not a display choice, it is a wrong number.
+    Something so small that even twelve places rounds it to zero prints `< $0.0001` — the column
+    admitting it cannot show the value, instead of reporting it as free.
 
     Display only: the edit field carries the stored value verbatim, so no rounding here can change a
-    price, and a sub-cent price stays exact through a save.
+    price, and a sub-cent price stays exact through a save. The cell's own `title` keeps the stored
+    value too (#217), so the deepening is readability, not the record.
     """
     if v is None:
         return "—"
     value = float(v)
     if value >= 1:
         return f"${value:,.2f}"
-    whole, _, frac = f"${value:,.4f}".rstrip("0").partition(".")
-    return f"{whole}.{frac.ljust(2, '0')}"
+    decimals = _MONEY_DECIMALS
+    if value != 0 and abs(value) < 10 ** -_MONEY_DECIMALS:
+        while decimals < _MONEY_DEEPEN_LIMIT and float(f"{value:.{decimals}f}") == 0:
+            decimals += 1
+        if float(f"{value:.{decimals}f}") == 0:
+            return f"< ${10 ** -_MONEY_DECIMALS:.4f}"
+        decimals = min(decimals + 1, _MONEY_DEEPEN_LIMIT)
+    whole, _, frac = f"${value:,.{decimals}f}".rstrip("0").partition(".")
+    return f"{whole}.{frac.ljust(_MONEY_MIN_DECIMALS, '0')}"
 
 
 templates.env.filters["money"] = _money
