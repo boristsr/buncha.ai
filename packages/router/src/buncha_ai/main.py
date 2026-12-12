@@ -405,8 +405,16 @@ def create_app() -> FastAPI:
     # every existing client and this repo's own tests already read — and only the value that cannot be
     # encoded is replaced, with the spelling the caller used. Dropping `input` would delete the one part
     # of a FastAPI refusal that is actionable: a caller that does not know it sent `NaN` cannot fix it.
+    #
+    # #777 hangs off the same hook: a browser that asks for a page whose **path** names a row by an id
+    # the framework cannot read gets the page's own miss — the redirect and flash the handler writes for
+    # "no such row" — because a page of `int_parsing` is not something a person can act on. Everything
+    # else, including every machine caller, still reads the JSON below unchanged.
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request, exc: RequestValidationError):
+        page = await admin_web.page_id_failure(request, exc)
+        if page is not None:
+            return page
         return JSONResponse(status_code=422,
                             content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
 

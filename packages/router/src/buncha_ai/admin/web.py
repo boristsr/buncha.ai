@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import jinja2
 from fastapi import APIRouter, Depends, Form, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ValidationError
@@ -1700,11 +1701,14 @@ _TRUE_WORDS = frozenset({"1", "true", "yes", "on", "t", "y"})
 _FALSE_WORDS = frozenset({"0", "false", "no", "off", "f", "n"})
 
 
-def _q_rejected(name: str, text: str, noun: str, fallback: str) -> str:
-    """#229's sentence for one rejected filter: the value, what it should have been, what is shown.
+def _rejected(name: str, text: str, noun: str, fallback: str) -> str:
+    """#229's sentence for one rejected value: the value, what it should have been, what is shown.
 
     The value is quoted back because the reader is the one who typed it, and the page's fallback is
     named because a filter that quietly reads something else looks like it answered the question.
+
+    Two doors use it: a query filter the page reads for itself (#771), and a path segment the
+    framework refused (#777, `page_id_failure` below).
     """
     if not text:
         return f"{name} is empty — {fallback}."
@@ -1725,7 +1729,7 @@ def _q_int(request: Request, name: str, default: int, *, noun: str, fallback: st
     try:
         return int(text), None
     except ValueError:
-        return default, _q_rejected(name, text, noun, fallback)
+        return default, _rejected(name, text, noun, fallback)
 
 
 def _q_flag(request: Request, name: str, *, noun: str, fallback: str) -> tuple[bool, str | None]:
@@ -1740,7 +1744,7 @@ def _q_flag(request: Request, name: str, *, noun: str, fallback: str) -> tuple[b
         return True, None
     if not text or text in _FALSE_WORDS:
         return False, None
-    return False, _q_rejected(name, text, noun, fallback)
+    return False, _rejected(name, text, noun, fallback)
 
 
 def _q_id(request: Request, name: str, *, noun: str, fallback: str) -> tuple[int | None, str | None]:
@@ -1752,7 +1756,71 @@ def _q_id(request: Request, name: str, *, noun: str, fallback: str) -> tuple[int
     try:
         return int(text), None
     except ValueError:
-        return None, _q_rejected(name, text, noun, fallback)
+        return None, _rejected(name, text, noun, fallback)
+
+
+# --------------------------------------------------------------------------- path ids (#777)
+# The ids a page URL carries in its **path** — `/servers/{id}/edits`, `/requests/{id}`,
+# `/keys/{id}/config`, and the form posts beside them. Unlike a query filter, the framework binds these
+# before a handler runs, so a segment it cannot read was answered with `422` and a JSON body on a route
+# the router does know. In a browser that is a page of framework vocabulary where the card, the table
+# and the navigation used to be.
+#
+# #771's answer does not transfer unchanged: a query filter has the page's own default to fall back to,
+# and an id has none. So the answer is the route's own miss — the same redirect to the list the handler
+# writes for "no such row" — with #229's sentence naming the segment that could not be used. The
+# out-of-range ids #776 bounded at SQLite's range are the same population and get the same answer.
+#
+# One place rather than the 26 handlers, for two reasons measured before writing it. The app's
+# `RequestValidationError` handler (`main.py`) sees every framework refusal at once, including routes
+# added later, and it runs while the request still holds the raw segment, so the sentence can quote what
+# was typed. Binding the ids as strings in each handler would also work, and is worse: it costs the
+# OpenAPI document its path parameter on every one of those routes and leaves the rule for a future page
+# author to rediscover. (Two mechanisms that do not work at all — a route-level dependency and a
+# parameter-level dependency — are recorded on #777.)
+#
+# A machine caller's answer is untouched: #660 rules that a caller reading JSON gets JSON, with `type`
+# and `loc` intact. `Accept: text/html` is the caller saying it will render this response, and that is
+# the whole test — `curl` (no `Accept`), `fetch` (`*/*`), and every `/v1` and `/admin/api/v1` route keep
+# the `422` exactly as #667 and #776 document it.
+_PAGE_ID_SPACES: dict[str, tuple[str, str]] = {
+    # First path segment of the surface -> (the list page its own miss redirects to, what one of its
+    # id segments names). `/settings/reset/{key}` is deliberately absent: its segment is a setting name
+    # the handler reads as a string and answers with its own flash, so nothing reaches this door.
+    "/keys": ("/keys", "key"),
+    "/model-costs": ("/model-costs", "model cost"),
+    "/model-params": ("/model-params", "model parameter"),
+    "/requests": ("/requests", "request"),
+    "/servers": ("/servers", "server"),
+    "/tokens": ("/tokens", "session"),
+    "/users": ("/users", "account"),
+    "/virtual": ("/virtual", "virtual profile"),
+}
+
+
+async def page_id_failure(request: Request, exc: RequestValidationError) -> Response | None:
+    """What a browser gets when a page URL's id segment names no row (#777), or None to leave the 422.
+
+    Three conditions, all of which have to hold: the caller said it renders HTML, the URL is on a page
+    surface listed above, and the refusal is about a **path** segment. A body or query refusal on the
+    same route is not this ticket's question — a caller that named a row it could find and sent a bad
+    field wants #660's JSON sentence, and on a page route #771 already owns that case in-handler.
+    """
+    if "text/html" not in request.headers.get("accept", ""):
+        return None
+    space = _PAGE_ID_SPACES.get("/" + request.url.path.lstrip("/").split("/", 1)[0])
+    if space is None:
+        return None
+    bad = next((err for err in exc.errors() if (err.get("loc") or ("",))[0] == "path"), None)
+    if bad is None:
+        return None
+    list_url, noun = space
+    name = str(bad["loc"][1])
+    return await _redirect(
+        request, list_url, category="error",
+        message=_rejected(name, str(request.path_params.get(name, "")), f"a {noun} id",
+                          f"showing the {noun} list"),
+    )
 
 
 def _join_notes(*notes: str | None) -> str | None:

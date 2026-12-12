@@ -207,9 +207,8 @@ door already gives for `banana`, and the ceiling is stated in `openapi.json` as 
 every id parameter rather than being something a caller discovers by crashing. What a database *could*
 hold is untouched: `0`, `-1` and `9223372036854775807` all remain `404` misses (#776). The 24 SSR routes
 with an id in their path (`/servers/{id}/edits`, `/keys/{id}/config`, `/requests/{id}` and the form posts)
-carry the same bound and answer the same framework refusal they already gave a path id that was not a
-number at all; #771's fuller rule, that a browser should get the page with its own "not found" flash
-instead, is still open for path ids.
+carry the same bound; a browser asking for one it cannot read gets its list page with a sentence instead
+of either framework refusal, which is #771's rule carried to path ids (#777, and the bullet below).
 
 **Integers in a body carry the same limit** (#778). Seven fields accepted one without bounding it —
 `waiting_bound` on key create and update, `share_user_ids` on a server edit and on a virtual profile
@@ -2304,6 +2303,24 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   a substitution. The doors keep their `422` in JSON (#660): `/admin/api/v1/analytics/requests?window=abc`
   and `/users/search?q=…&exclude=abc` answer a machine, and `/users/search` is a JSON endpoint for the
   share-picker's own fetch rather than a page.
+- **A path id a browser cannot have meant answers its list page too** (#777), which is #771's rule
+  reaching the other half of the URL. A path parameter is bound by the framework before any handler
+  runs, so `GET /servers/0x1/edits` — a route the router does route — answered `422` with a JSON body,
+  and a browser showed a page of `int_parsing` where the card and the navigation used to be. A query
+  filter has the page's own default to fall back to and an id has none, so the answer is the route's own
+  miss: `303` to that surface's list page (`/servers`, `/keys`, `/users`, `/tokens`, `/virtual`,
+  `/model-params`, `/model-costs`, `/requests`) with the flash naming the segment it could not use —
+  `server_id="0x1" is not a server id — showing the server list.` Both doors are covered, the page
+  renders and the form posts, and the out-of-range id #776 bounded takes the same answer, because a
+  person cannot tell a value that is not a number from one that is too wide for the database. Three
+  things this deliberately does **not** change: a machine caller's `422` is byte-for-byte what it was,
+  `Accept: text/html` being the caller saying it will render the response and `*/*` (a `fetch`) and no
+  header at all (a `curl`) not saying it (#660); `/admin/api/v1` keeps its JSON even for a browser
+  header, being a machine surface; and an id that parses but names no row keeps the sentence the route
+  has written since #408 (`Request not found.`), since that miss is a lookup, not a typo. It lives on
+  the app's validation handler rather than in the 24 handlers, so the raw segment is still on the
+  request to quote, routes added later inherit the rule, and the OpenAPI document keeps its path
+  parameters — two alternatives that do not work at all are recorded on #777.
 - `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
   snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",
   "waiting", "oldest_wait_s", "servers": [{"id", "name", "display_name", "waiting",
