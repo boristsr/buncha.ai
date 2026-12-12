@@ -28,6 +28,7 @@ from buncha_ai.admin.snippets import (
     ClientModel,
     base_netloc,
     client_base_url,
+    model_context,
     provider_label,
     render_snippets,
     validated_base_override,
@@ -274,7 +275,7 @@ def test_snippets_use_placeholder_when_no_model_named():
     assert MODEL_PLACEHOLDER in joined
     # Token replacement leaves no unsubstituted template tokens behind (#151's, #350's and #580's included).
     for token in ("{base}", "{model}", "{provider}", "{key_export}", "{models_block}", "{models_v2_block}",
-                  "{codex_params}", "{example_body}"):
+                  "{codex_params}", "{example_body}", "{context_note}"):
         assert token not in joined
 
 
@@ -689,6 +690,82 @@ def test_no_snippet_promises_model_auto_discovery():
     assert "auto-discover" not in "\n".join(t["note"] for t in
                                             render_snippets("http://r.test", "s/m")).lower()
     assert "not discover models" in notes
+
+
+# --------------------------------------------------------------------------- #709: the window in the config
+
+_WINDOW = "# context window: 131072 tokens — the figure GET /v1/models reports for this id"
+
+
+def test_the_window_of_the_baked_model_is_in_the_cards_that_can_hold_it():
+    """#709: a config that names a model says how much that model can hold.
+
+    The number decides what a client may send, and until now the only place to read it was the page
+    the config was copied from — the dropdown beside each id (#391). A pasted `config.toml` or a
+    shell block can carry a comment, so that is where it goes.
+
+    The two OpenCode cards are the exception, and the test pins both halves of it: the figure is
+    absent, and the JSON still parses. Their `limit` wants a context *and* an output ceiling no engine
+    reports, and a half-filled `limit` was measured (#193) to drop the model from the picker entirely
+    — a missing number beats a deleted model.
+    """
+    catalog = [ClientModel(public_id="gpu1/llama-3:8b", name="Llama 3 8B", context=131072,
+                           tool_call=True, reasoning=False, vision=False, audio=None)]
+    by_id = {t["id"]: t["snippet"] for t in
+             render_snippets("http://r.test", "gpu1/llama-3:8b", None, catalog,
+                             context=model_context(catalog, "gpu1/llama-3:8b"))}
+    for tool in ("codex", "claude-code", "openwebui", "openai-compatible"):
+        assert _WINDOW in by_id[tool], f"the {tool} card prints no window"
+        # The line is a comment in each of those formats, not a stray statement the shell or the
+        # TOML parser has to make sense of.
+        assert any(line.startswith("# context window:") for line in by_id[tool].split("\n"))
+    assert _codex_toml(by_id["codex"])["model"] == "gpu1/llama-3:8b"
+    for tool in ("opencode", "opencode-v2"):
+        assert "context" not in by_id[tool]
+        json.loads(by_id[tool])
+
+
+def test_a_window_nobody_reported_prints_no_line():
+    """#64's silence, kept: an engine that published no window is not a model with a zero one.
+
+    The absence is also what preserves the older contract — a card that printed nothing before this
+    line exists prints nothing now, so `include_models` off and a model with no reported figure render
+    exactly what #123 wrote.
+    """
+    catalog = [ClientModel(public_id="gpu1/m", name=None, context=None, tool_call=None,
+                           reasoning=None, vision=None, audio=None)]
+    assert model_context(catalog, "gpu1/m") is None
+    assert model_context(catalog, "gpu1/absent") is None  # an id the catalog does not hold
+    assert model_context([], None) is None                # nothing baked into the snippets
+    rendered = render_snippets("http://r.test", "gpu1/m", None, catalog,
+                               context=model_context(catalog, "gpu1/m"))
+    assert not [t for t in rendered if "context window" in t["snippet"]]
+    assert "{context_note}" not in "".join(t["snippet"] for t in rendered)
+
+
+def test_the_config_page_and_the_rest_route_both_print_the_window():
+    """The figure an operator reads is the same one the page's dropdown and `GET /v1/models` give.
+
+    End to end from the stored row: `ServerModel.context_length` discovery wrote is what reaches the
+    pasted config, so a stale or invented number cannot appear in either surface.
+    """
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    fx = _seed_fixture(tag, context=8192)
+    with TestClient(app) as c:
+        _login(c)
+        # The REST route bakes a model only when asked for one, so the window line follows the same
+        # rule: no `?model=`, no model, nothing to name.
+        tools = {t["id"]: t["snippet"] for t in
+                 c.get(f"/admin/api/v1/keys/{fx['admin_key_id']}/snippets",
+                       params={"model": str(fx["public_model"])}).json()["tools"]}
+        bare = c.get(f"/admin/api/v1/keys/{fx['admin_key_id']}/snippets").json()["tools"]
+        page = c.get(f"/keys/{fx['admin_key_id']}/config").text
+    assert "# context window: 8192 tokens" in tools["codex"]
+    assert not any("context window" in t["snippet"] for t in bare)
+    assert "# context window: 8192 tokens" in _pre_snippet(page, "codex")
+    # The dropdown still carries it beside the id, which is where a reader picks the model from.
+    assert "8192" in _model_select(page)
 
 
 def test_base_url_derivation_and_override_validation():

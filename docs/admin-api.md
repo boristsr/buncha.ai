@@ -1543,12 +1543,20 @@ answers `restore_skipped` — see §6a)
   boolean and an operator on that shape gets the verdict without the menu.
   The context window is deliberately **not** emitted as `limit`:
   OpenCode's `limit` wants both `context` and `output`, no engine reports its maximum output, and
-  measured on OpenCode 2.1.4 a half-filled `limit` drops the model from the picker entirely. That
-  catalog is the key's, not the caller's — `authorized_servers` → `advertised_entries` at the OpenAI
+  measured on OpenCode 2.1.4 a half-filled `limit` drops the model from the picker entirely. The
+  other four cards do name it, in the one place those formats can hold a note: a comment line under
+  the model — `# context window: 131072 tokens — the figure GET /v1/models reports for this id`
+  (#709). It prints whenever the router has a window for the baked id (the engine's own claim for a
+  concrete `server/model`, the smallest window among the hosts for a bare id or a pool), and prints
+  nothing when nobody reported one, so an unknown window stays unknown rather than becoming `0`.
+  The figure is the same one the Config page's model dropdown prints beside each id (#391), and the
+  same one `GET /v1/models` answers with as `context_length` for a client that wants it as data.
+  That catalog is the key's, not the caller's — `authorized_servers` → `advertised_entries` at the OpenAI
   door, the same read `GET /v1/models` makes for the credential (#238) — and it decides
   `include_params` scope too: a model on a server merely *shared* to the key's owner gets its pins,
   and a private key stays inside its owner's servers (§6.5). With neither option the snippets are
-  byte-identical to #123's. Page equivalent: the **Config** link on each active key row (#123), whose
+  #123's, plus the window line above when the model baked into them has one. Page equivalent: the
+  **Config** link on each active key row (#123), whose
   Options card offers a model dropdown over that catalog and names an id printed outside it.
 - **The provider label is derived (#580, ruled on #586):** all four OpenCode/Codex cards name their
   provider `buncha-ai-<instance name>`, built from `server_name` by a transform stricter than the repo slug

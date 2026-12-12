@@ -169,7 +169,7 @@ _TOOLS: list[dict[str, str]] = [
 
 # ~/.codex/config.toml
 model_provider = "{provider}"
-model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $BUNCHA_AI_API_KEY"{codex_params}
+model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $BUNCHA_AI_API_KEY"{codex_params}{context_note}
 
 [model_providers.{provider}]
 name = "Buncha.AI"
@@ -193,7 +193,7 @@ wire_api = "responses"  # router-native /v1/responses; use "chat" for older Code
 export ANTHROPIC_BASE_URL={base}
 export ANTHROPIC_API_KEY="$BUNCHA_AI_API_KEY"
 export ANTHROPIC_MODEL="{model}"
-export ANTHROPIC_SMALL_FAST_MODEL="{model}"  # or a profile-alias name for Claude Code's haiku-tier picks""",
+export ANTHROPIC_SMALL_FAST_MODEL="{model}"  # or a profile-alias name for Claude Code's haiku-tier picks{context_note}""",
     },
     {
         "id": "openwebui",
@@ -207,7 +207,7 @@ export ANTHROPIC_SMALL_FAST_MODEL="{model}"  # or a profile-alias name for Claud
 docker run -d -p 3000:8080 \\
   -e OPENAI_API_BASE_URL="{base}/v1" \\
   -e OPENAI_API_KEY="$BUNCHA_AI_API_KEY" \\
-  ghcr.io/open-webui/open-webui:main""",
+  ghcr.io/open-webui/open-webui:main{context_note}""",
     },
     {
         "id": "openai-compatible",
@@ -224,7 +224,7 @@ curl -s "$OPENAI_BASE_URL/models" -H "Authorization: Bearer $BUNCHA_AI_API_KEY"
 
 curl -s "$OPENAI_BASE_URL/chat/completions" \\
   -H "Authorization: Bearer $BUNCHA_AI_API_KEY" -H "Content-Type: application/json" \\
-  -d '{example_body}'
+  -d '{example_body}'{context_note}
 
 # Python: pip install openai → `from openai import OpenAI; OpenAI()` reads both vars""",
     },
@@ -563,6 +563,42 @@ def _codex_params_lines(params: dict[str, Any]) -> str:
     return "".join("\n" + line for line in lines)
 
 
+def model_context(catalog: list[ClientModel], public_id: str | None) -> int | None:
+    """The window the router has for the id a config is about to name, or ``None``.
+
+    ``None`` is #64's silence rather than a zero: an engine that published no window has not
+    reported one, and a config that printed ``0`` there would tell a client the model takes no
+    prompt at all.
+    """
+    if not public_id:
+        return None
+    for model in catalog:
+        if model.public_id == public_id:
+            return model.context
+    return None
+
+
+def _context_comment(context: int | None) -> str:
+    """One comment line naming the window, for the four cards whose format has a comment slot (#709).
+
+    A config that names a model should say how much that model can hold: the figure decides what a
+    client may send, and the pasted config is where an operator reads it rather than the page they
+    copied it from. The wording points at `GET /v1/models` because that is where the number comes
+    from — the engine's own claim for a concrete id, the smallest window among the engines serving it
+    for a bare id or a pool (#193's rule) — so a client that wants it as data reads the listing
+    rather than the comment.
+
+    Empty when nothing was reported, which keeps every card byte-identical to what it printed before
+    this line existed. The two OpenCode cards get nothing: they are JSON with no comment slot, and
+    their `limit` wants a context *and* an output figure the router never learns — a half-filled
+    `limit` was measured (#193) to drop the model from the picker entirely, so the honest place for
+    the figure is not inside those two files.
+    """
+    if context is None:
+        return ""
+    return f"\n# context window: {context} tokens — the figure GET /v1/models reports for this id"
+
+
 def _example_body(model: str, params: dict[str, Any]) -> str:
     body = json.dumps({"model": model, "messages": [{"role": "user", "content": "hello"}], **params})
     return body.replace("'", "'\\''")  # keep the shell single-quoted -d '…' intact whatever pins hold
@@ -574,15 +610,21 @@ def render_snippets(
     params: dict[str, Any] | None = None,
     models: list[ClientModel] | None = None,
     provider: str | None = None,
+    context: int | None = None,
 ) -> list[dict[str, str]]:
     """Render every tool snippet against a base URL, an (optional) concrete model id,
-    (#151) that model's pinned generation params, (#350) the key's catalog definitions, and
-    (#580) the provider label this instance's snippets use.
+    (#151) that model's pinned generation params, (#350) the key's catalog definitions,
+    (#580) the provider label this instance's snippets use, and (#709) that model's context window.
 
     Snippets support per-model generation options only for OpenCode/Codex/the generic curl example;
     with no params (or none pinned) the new tokens render empty and output is byte-identical to
     #123. ``models=None`` means "no definitions asked for"; ``include_models`` on a key that can
     route nothing renders the same snippets with an empty `models` map on the two OpenCode cards.
+
+    ``context`` is the chosen model's window as the router reports it, and it is a parameter rather
+    than read out of ``models`` because the two are gated apart: the list is what OpenCode's picker
+    gets, the window is a line the operator reads. Pass it whatever ``include_models`` says, and the
+    four comment-bearing cards say the number whenever it is known. ``None`` prints nothing.
 
     ``provider`` is the derived label from :func:`provider_label`; omitted, it is derived from this
     instance's ``server_name``. It is a parameter rather than read from settings inside the template
@@ -605,6 +647,8 @@ def render_snippets(
                 .replace("{models_block}", _opencode_models_block(models, chosen_model, pinned))
                 .replace("{models_v2_block}", _opencode_v2_block(models))
                 .replace("{codex_params}", _codex_params_lines(pinned) if pinned else "")
+                # Last, so a URL or a model id inside the window line is never re-interpolated.
+                .replace("{context_note}", _context_comment(context))
                 .replace("{example_body}", _example_body(chosen_model, pinned))
             ),
         }

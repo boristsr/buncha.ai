@@ -24,6 +24,7 @@ from .snippets import (
     base_netloc,
     client_base_url,
     key_config_view,
+    model_context,
     pinned_params,
     render_snippets,
     validated_base_override,
@@ -215,6 +216,12 @@ async def key_snippets(
     OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only
     thing its picker can offer, and the flags in it are the router's own capability verdict (#64) —
     an id here is an id this key answers for on ``GET /v1/models``. A key that is not the caller's is 404.
+
+    The four cards whose format has a comment slot also name the baked model's context window
+    (#709): ``# context window: 131072 tokens — the figure GET /v1/models reports for this id``. It
+    is independent of both flags, and it is absent when no engine reported a window — silence, not a
+    ``0`` a client would read as "takes no prompt". OpenCode's two cards carry no such line: they are
+    JSON with no comment slot, and their ``limit`` wants an output ceiling the router never learns.
     """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
@@ -235,7 +242,10 @@ async def key_snippets(
         key_prefix=record.key_prefix,
         revoked=record.revoked_at is not None,
         base_url=base,
-        tools=render_snippets(base, model, params, catalog if include_models else None),
+        tools=render_snippets(base, model, params, catalog if include_models else None,
+                              # Read off the whole catalog, not the gated one: the window is a fact
+                              # about the model the snippet names, not part of the picker list (#709).
+                              context=model_context(catalog, model)),
     )
 
 

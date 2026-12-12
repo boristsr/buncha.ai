@@ -201,6 +201,7 @@ from .snippets import (
     base_netloc,
     client_base_url,
     key_config_view,
+    model_context,
     pinned_params,
     render_snippets,
     validated_base_override,
@@ -3874,7 +3875,11 @@ async def keys_config(
         params_injected=bool(params),
         base_refusal=base_refusal,
         note=flag_note,
-        tools=render_snippets(base, chosen, params, catalog if include_models else None),
+        tools=render_snippets(base, chosen, params, catalog if include_models else None,
+                              # Same figure the dropdown prints beside each id (#391), now also in the
+                              # configs themselves: an operator reads the window in the file they paste
+                              # rather than in the control they copied the file from (#709).
+                              context=model_context(catalog, chosen)),
     )
 
 
