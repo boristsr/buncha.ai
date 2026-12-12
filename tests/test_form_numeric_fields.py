@@ -18,7 +18,9 @@ the fix, with `TestClient` and an admin session (the tables are in the ticket):
   build, `PATCH /admin/api/v1/servers/{id} {"max_concurrent": 0}` answers 422 "Input should be greater
   than or equal to 1", and `POST /admin/api/v1/invite-codes {"expires_in_days": 99999}` answers 422
   naming 365. #660 called a silent fallback on a settings field exactly the wrong thing; #661 removed
-  this shape from the Costs page.
+  this shape from the Costs page. (#697 has since ruled that `0` means **unlimited**, so it is no
+  longer a refusal on either door — `tests/test_unlimited_concurrency.py` covers what it does now, and
+  the refusals here are the values the door still refuses.)
 
 The fix is one helper, `_form_number`, that validates the field through the *same pydantic model the
 REST door uses*, so the sentence is the door's and a bound that moves in `schemas/admin.py` moves the
@@ -188,6 +190,23 @@ def test_a_valid_cap_still_saves_and_the_page_says_so():
         assert _server_cap(sid) == 6
 
 
+def test_zero_is_a_cap_that_saves_rather_than_a_value_that_becomes_one():
+    """#697: `0` means **no router-side limit**, so the card must store the 0 it was given.
+
+    This is the one value whose meaning changed under this file: the card used to answer "Server
+    updated." while storing 1, which was the lie #745 was filed for, and the door agreed by refusing
+    it. Both doors now agree the other way. Asserted on the row rather than the flash because a
+    successful flash is exactly what the old clamp also produced.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        sid = _seed_server("box-zero", _admin_id(), slots=4)
+        code, loc = _card(sid, c, "0")
+        assert code == 303
+        assert "Server updated" in _success_flash(c, loc)
+        assert _server_cap(sid) == 0
+
+
 @pytest.mark.parametrize("bad", ["1e2", "1.5", "abc", "NaN", "0x4", "٤"])
 def test_a_cap_the_box_cannot_mean_flashes_instead_of_showing_json(bad: str):
     """Every one of these was `{"detail":[{"type":"int_parsing"…}]}` rendered as a page.
@@ -243,20 +262,22 @@ def test_a_card_that_posts_no_cap_at_all_is_still_refused():
 
 
 @pytest.mark.parametrize(("bad", "bound"), [
-    ("0", "greater than or equal to 1"),
-    ("-5", "greater than or equal to 1"),
+    ("-5", "greater than or equal to 0"),
     ("65", "less than or equal to 64"),
     ("9" * 30, "less than or equal to 64"),
 ])
 def test_a_cap_outside_the_rest_door_s_range_is_refused_not_clamped(bad: str, bound: str):
-    """The headline: `0` used to answer **"Server updated."** and store 1.
+    """The headline: a cap the door refuses used to answer **"Server updated."** and store something else.
 
     The clamp and the REST door disagreed about the same field on the same router, and the page that
-    disagreed was the one an operator is looking at while they type.
+    disagreed was the one an operator is looking at while they type. `0` was this test's headline value
+    until #697 ruled it means unlimited — a negative is what a cap refusal answers now, and it matters
+    more than it did: the scheduler no longer clamps a non-positive value to 1, so a stored `-5` would
+    read as no ceiling at all.
     """
     with TestClient(app) as c:
         _login(c)
-        sid = _seed_server(f"box-range-{len(bad)}", _admin_id(), slots=4)
+        sid = _seed_server(f"box-range-{bad}", _admin_id(), slots=4)
         code, loc = _card(sid, c, bad)
         assert code == 303
         flash = _error_flash(c, loc)
@@ -274,9 +295,9 @@ def test_the_words_are_the_rest_door_s_words_for_the_same_value():
     with TestClient(app) as c:
         _login(c)
         sid = _seed_server("box-parity", _admin_id(), slots=4)
-        _, loc = _card(sid, c, "0")
+        _, loc = _card(sid, c, "-5")
         web = _error_flash(c, loc)
-        rest = c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 0})
+        rest = c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": -5})
         assert rest.status_code == 422
         detail = rest.json()["detail"][0]["msg"]
         assert web == f"max_concurrent: {detail}", (web, detail)

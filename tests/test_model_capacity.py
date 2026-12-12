@@ -123,6 +123,54 @@ def test_capacity_per_model_endpoint_and_404():
         assert c.get("/admin/api/v1/model-capacity/gone").status_code == 404
 
 
+def test_an_unlimited_contributor_leaves_the_sum_answerless():
+    """#697: a machine with no ceiling answers any count, so `capacity` has no number to report.
+
+    `0 + 4` reads as 4, which would tell a client to self-throttle against a bound the fleet does not
+    have; the contributor list alone does not say which entry was the unlimited one either. `null`
+    beside the list — where the uncapped machine is still visible with its `0` — is the answer that
+    cannot be misread as a ceiling.
+    """
+    async def _seed() -> dict:
+        await _ensure_tables()
+        suffix = uuid.uuid4().hex[:8]
+        name, pw = f"cap-unlim-{suffix}", "cappass123"
+        factory = get_session_factory()
+        async with factory() as s:
+            admin = User(username=name, password_hash=hash_password(pw), is_admin=True, is_active=True)
+            s.add(admin)
+            await s.commit()
+            await s.refresh(admin)
+            free = Server(owner_id=admin.id, name=f"unlim-{suffix}", connect_mode=ConnectMode.direct,
+                          engine_url=DEAD_ENGINE, max_concurrent=0, share_scope=ShareScope.owner)
+            capped = Server(owner_id=admin.id, name=f"capped-{suffix}", connect_mode=ConnectMode.direct,
+                            engine_url=DEAD_ENGINE, max_concurrent=4, share_scope=ShareScope.owner)
+            s.add_all([free, capped])
+            await s.commit()
+            await s.refresh(free)
+            await s.refresh(capped)
+            s.add_all([
+                ServerModel(server_id=free.id, model_id="any"),
+                ServerModel(server_id=capped.id, model_id="any"),
+                ServerModel(server_id=capped.id, model_id="capped-only"),
+            ])
+            await s.commit()
+        return {"name": name, "pw": pw, "free": free.id}
+
+    seed = asyncio.run(_seed())
+    with TestClient(app) as c:
+        _login(c, seed["name"], seed["pw"])
+        rows = {row["model"]: row for row in c.get("/admin/api/v1/model-capacity").json()}
+
+        assert rows["any"]["capacity"] is None
+        assert {s["max_concurrent"] for s in rows["any"]["servers"]} == {0, 4}
+        assert seed["free"] in {s["server_id"] for s in rows["any"]["servers"]}
+
+        # A model nobody leaves uncapped still sums exactly as it did before this rule existed.
+        assert rows["capped-only"]["capacity"] == 4
+        assert c.get("/admin/api/v1/model-capacity/any").json()["capacity"] is None
+
+
 def test_capacity_is_scoped_to_the_owner():
     seed = asyncio.run(_seed())
     with TestClient(app) as c:

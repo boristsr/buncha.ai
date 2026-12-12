@@ -438,7 +438,7 @@
                  submit, so collapsing never drops a setting from the form. #}
               <details class="settings-subsection" data-section="connection">
                 <summary>{% trans %}Connection settings{% endtrans %}
-                  <span class="muted substate">{% set tail = "" %}{% if s.single_model_mode %}{% set tail = tail + " · " + _("single-model") %}{% endif %}{% if s.residency_enabled %}{% set tail = tail + " · " + _("residency") %}{% endif %}{% if s.engine_api_key_enc %}{% set tail = tail + " · " + _("key stored") %}{% endif %}{% trans max=s.max_concurrent, node=s.node_type.value, tail=tail %}(max {{ max }} concurrent · {{ node }}{{ tail }}){% endtrans %}</span>
+                  <span class="muted substate">{% set tail = "" %}{% if s.single_model_mode %}{% set tail = tail + " · " + _("single-model") %}{% endif %}{% if s.residency_enabled %}{% set tail = tail + " · " + _("residency") %}{% endif %}{% if s.engine_api_key_enc %}{% set tail = tail + " · " + _("key stored") %}{% endif %}{% if s.max_concurrent == 0 %}{% trans node=s.node_type.value, tail=tail %}(unlimited concurrency · {{ node }}{{ tail }}){% endtrans %}{% else %}{% trans max=s.max_concurrent, node=s.node_type.value, tail=tail %}(max {{ max }} concurrent · {{ node }}{{ tail }}){% endtrans %}{% endif %}</span>
                 </summary>
                 <fieldset class="settings-group">
                   <legend>{% trans %}Connection{% endtrans %}</legend>
@@ -495,8 +495,12 @@
                       {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it. The URL should be <code>https://</code>, or the server should be registered in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer travel unencrypted to it. The URL should be <code>https://</code>, or the server should be registered in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% endif %}</small>
                   {% endif %}
                   <label>{% trans %}Max concurrent{% endtrans %}
-                    <input type="number" name="max_concurrent" min="1"
-                           max="{{ s.max_concurrent if not mine else 64 }}" value="{{ s.max_concurrent }}">
+                    <input type="number" name="max_concurrent" min="0"
+                           max="{{ 64 if mine or s.max_concurrent == 0 else s.max_concurrent }}" value="{{ s.max_concurrent }}">
+                    {# #697: 0 is a value with meaning, not an empty box — say what it means while
+                       the number is being typed. A foreign unlimited server is narrowed by naming
+                       a number (1–64); the ceiling attribute above makes room for that. #}
+                    <small class="hint">{% trans %}0 means no router-side limit: the engine's own limit then decides how many requests it takes.{% endtrans %}</small>
                     {% if not mine %}<small class="hint">{% trans %}You may lower this, never raise it.{% endtrans %}</small>{% endif %}
                   </label>
                   <label>{% trans %}Node type{% endtrans %}

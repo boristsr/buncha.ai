@@ -660,6 +660,44 @@ def test_an_admin_may_only_ask_less_of_someone_elses_machine():
         assert echo.status_code == 200, echo.text
 
 
+def test_an_unlimited_cap_reads_as_the_widest_value_and_not_the_smallest():
+    """#697: `0` is *no ceiling*, so C3 has to compare meanings rather than numbers.
+
+    `0 > 2` is False, so the rule as written before #697 would have let an administrator turn a
+    capped foreign machine into an uncapped one — the exact spending of resources its owner never
+    authorised that C3 exists to refuse — while refusing to put a number on a machine its owner
+    left unlimited, which is a reduction it should accept. Both directions, plus the echo.
+    """
+    _ensure_tables()
+    owner = f"own-unlim-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+
+        capped = _seed_server(uid, max_concurrent=2)
+        r = c.patch(f"/admin/api/v1/servers/{capped}", json={"max_concurrent": 0})
+        assert r.status_code == 403, r.text
+        assert "unlimited" in r.json()["detail"], r.text
+        assert _row(capped).max_concurrent == 2
+        assert _edit_rows(capped) == []
+
+        # Putting a number on somebody else's unlimited machine is asking *less* of it: allowed,
+        # recorded like any other accepted foreign edit.
+        free = _seed_server(uid, max_concurrent=0)
+        # Echoing the value the row already holds is not a touch, and 0 is that value here.
+        assert c.patch(f"/admin/api/v1/servers/{free}", json={"max_concurrent": 0}).status_code == 200
+        assert _edit_rows(free) == []
+        assert c.patch(f"/admin/api/v1/servers/{free}", json={"max_concurrent": 3}).status_code == 200
+        assert _row(free).max_concurrent == 3
+        assert any("unlimited (0) to 3" in change
+                   for row in _edit_rows(free) for change in json.loads(row.changes_json))
+
+        # Once an owner's unlimited machine has been capped, unlimited is again a widening: the same
+        # rule, read from the other side of the reduction.
+        assert c.patch(f"/admin/api/v1/servers/{free}", json={"max_concurrent": 0}).status_code == 403
+        assert _row(free).max_concurrent == 3
+
+
 # --------------------------------------------------------------------------- D: record + announce
 def test_an_accepted_foreign_edit_is_recorded_read_by_the_owner_and_announced(monkeypatch):
     """Answer D: the owner sees who changed their server and what changed — on the card, through the

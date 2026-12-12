@@ -286,6 +286,53 @@ def test_valid_values_still_import_after_the_check_landed():
         assert server is not None and server.max_concurrent == 8
 
 
+@pytest.mark.parametrize(("value", "expect"), [
+    (-5, "between 0 and 64, where 0 means unlimited"),
+    (65, "between 0 and 64, where 0 means unlimited"),
+])
+def test_a_cap_the_typed_door_refuses_is_named_by_this_door_too(value: int, expect: str):
+    """#697 turned an out-of-range cap from merely wrong into dangerous, and this door had nothing to catch it.
+
+    `int("-5")` parses, the applier stores it, and a cap that is not positive now means **no ceiling**
+    rather than the 1 the scheduler used to clamp it to — so the minus someone typed into
+    `data/config.yaml` would open a machine its owner capped, while `POST /admin/api/v1/servers` refuses
+    that same field. The bounds are read off `ServerCreate` rather than repeated here, which is the
+    #745/#788 rule one type over: the importer honours the bound the other door already has.
+    """
+    assert entry_value_problems("servers", {"name": "a", "max_concurrent": value}) == [
+        ("max_concurrent", repr(value), expect)]
+
+
+def test_no_ceiling_is_a_value_this_door_passes():
+    """`0` is the value #697 introduced, so the entry door has to let it through on both spellings."""
+    assert entry_value_problems("servers", {"name": "a", "max_concurrent": 0}) == []
+    assert entry_value_problems("servers", {"name": "a", "max_concurrent": "0"}) == []
+
+
+def test_an_import_that_says_no_ceiling_stores_the_zero_it_was_given():
+    """`entry.get("max_concurrent") or 8` read a deliberate `0` as a field that was not there.
+
+    Harmless while 0 could not be stored; the bug now that it can. The declared uncapped machine came
+    back capped at 8, with a 200, a `servers_created: 1`, and nothing said — the quiet substitution
+    #660 refused, on the import surface rather than a form.
+    """
+    _tables_ready()
+    name = _name()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(ADMIN_POST, json={"version": 2, "servers": [
+            {"name": name, "connect_mode": "tunnel", "max_concurrent": 0}]})
+        assert r.status_code == 200, r.text
+        assert r.json()["servers_created"] == 1, r.json()
+
+        async def _row():
+            async with get_session_factory()() as s:
+                return (await s.exec(select(Server).where(Server.name == name))).first()
+
+        server = asyncio.run(_row())
+        assert server is not None and server.max_concurrent == 0
+
+
 def test_this_routers_own_export_round_trips():
     """The strongest no-over-refusal check available: the document this router writes is the one
     artifact guaranteed to be re-imported, and it carries every tracked field with its real value —

@@ -55,11 +55,15 @@ def _reachable(server: Server) -> int:
 
 def _headroom_ratio(server: Server, model: str = "") -> float:
     sched = scheduler_registry.peek(server.id)
-    if sched is None or not sched.max_concurrent:
+    if sched is None:
         return 1.0
-    free = max(0, sched.max_concurrent - sched.active)
     # #98: same gate as scoring — busy on another model, no headroom for this candidate.
-    if sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model:
+    gated = sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model
+    # #697: no ceiling reads as always-room (1.0); the gate above still answers for it.
+    if sched.unlimited:
+        return 0.0 if gated else 1.0
+    free = max(0, sched.max_concurrent - sched.active)
+    if gated:
         free = 0
     return free / sched.max_concurrent
 

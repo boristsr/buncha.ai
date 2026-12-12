@@ -42,13 +42,18 @@ class Scored:
 
 def _headroom(server: Server, model: str = "") -> tuple[float, int]:
     sched = scheduler_registry.peek(server.id)
-    if sched is None or not sched.max_concurrent:
+    if sched is None:
         return 1.0, 0  # no scheduler yet → assume fully free
-    free = max(0, sched.max_concurrent - sched.active)
     # #98: a single-model server busy on another model has no usable headroom for this
     # request — it can only queue until the served model drains — so scoring ranks it
     # behind servers that can actually take it.
-    if sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model:
+    gated = sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model
+    # #697: no ceiling means always-room, which reads as the *emptiest* machine; #98's gate still
+    # applies, because unlimited is about the count and not about which model can start.
+    if sched.unlimited:
+        return (0.0 if gated else 1.0), sched.active
+    free = max(0, sched.max_concurrent - sched.active)
+    if gated:
         free = 0
     return free / sched.max_concurrent, sched.active
 

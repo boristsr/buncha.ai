@@ -97,7 +97,7 @@ Open the router's **Servers** page and expand *Register a server*.
 | **Name** | A slug — `[A-Za-z0-9_.-]` only — unique among live servers and usernames. This is not decoration: clients address your models as **`<name>/<model>`**, so the name is part of whatever you put in a client config. Leave it blank and the router invents one. |
 | **Connection type** | **Tunnel.** |
 | **Engine URL** | The URL the **agent** will dial on *your* machine — usually `http://127.0.0.1:8000`. The router never dials it; it only records it and prints it into the command you are about to run. |
-| **Max concurrent** | How many requests your engine should be given at once. Start under what it can truly handle; the router admits no more than this and refuses the rest with `503`. |
+| **Max concurrent** | How many requests your engine should be given at once. Start under what it can truly handle; the router admits no more than this and refuses the rest with `503`. **`0` means the router sets no limit at all** (#697) — it admits whatever the engine answers for, so the provider's own ceiling (deepseek's 2500 is the example this rule came from) is left to the provider rather than guessed here. |
 | Sharing | Whether your server is visible to nobody but you, to named people, or to everyone. Narrowing is always allowed; only you can widen it. |
 
 After creating, the page shows two things **once**: the `tunnel_token` (`tun-…`) and a complete

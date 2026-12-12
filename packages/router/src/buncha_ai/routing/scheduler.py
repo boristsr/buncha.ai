@@ -1,7 +1,8 @@
 """Slot manager + priority queue + dispatcher (§6.2, §6.7).
 
 Admission is per-server: a request tries a non-blocking slot grab; if the server is at
-`max_concurrent` it enqueues and awaits a slot future. **The waiters live in one fleet-wide queue**
+`max_concurrent` it enqueues and awaits a slot future. A cap of 0 means there is **no cap**
+(#697): the count never turns a grab away, and the engine's own limit is left to the engine. **The waiters live in one fleet-wide queue**
 (`WaitQueue`, #393) rather than two heaps per machine, and **the award is fleet-wide too** (#497): a slot
 freed anywhere goes to the best-placed waiter whose allowed-machine rule includes this machine, not to
 whoever parked here — `_may_award` is that predicate, and it replaced the machine-local binding #494's
@@ -361,7 +362,12 @@ class ServerScheduler:
     ) -> None:
         self.server_id = server_id
         self.owner_id = owner_id
-        self.max_concurrent = max(1, max_concurrent)
+        # #697: 0 is a stored value with meaning — **no router-side ceiling** — not a misread zero.
+        # The clamp that used to live here (`max(1, …)`) silently turned the rule into 1 slot.
+        # Negative values cannot reach the row (the schema doors refuse them); the guard stays for
+        # hand-built schedulers and reads as 0 → unlimited is NOT what a negative means, so the
+        # floor is kept at 0.
+        self.max_concurrent = max(0, max_concurrent)
         self.active = 0
         self.queued = 0
         self.closed = False
@@ -406,8 +412,20 @@ class ServerScheduler:
         # a quiet period and on a held caller at the same instant.
         self._stand_wake: asyncio.TimerHandle | None = None
 
-    def headroom(self, model: str | None = None) -> int:
-        free = max(0, self.max_concurrent - self.active)
+    @property
+    def unlimited(self) -> bool:
+        """Whether this machine runs with no router-side ceiling (#697).
+
+        One definition, because the rule reaches four places (grab, dispatch, headroom, and the
+        two ratio readers in `scoring`/`virtual`) and a `max_concurrent == 0` test written four
+        times is four chances to forget the single-model gate or divide by the zero.
+        """
+        return self.max_concurrent == 0
+
+    def headroom(self, model: str | None = None) -> float:
+        # #697: an unlimited machine always has room — `inf` is the honest value, and every
+        # caller of this asks only `> 0` / `<= 0`. A sentinel number would eventually look full.
+        free = math.inf if self.unlimited else float(max(0, self.max_concurrent - self.active))
         if (
             model is not None and self.single_model_mode
             and self.active_by_model and model not in self.active_by_model
@@ -691,7 +709,11 @@ class ServerScheduler:
         pass no rank (#232's prewarm, the realtime sessions' own reservation) keep the old behaviour:
         they are not competing for the turn, and a rank they did not state cannot be compared.
         """
-        if self.closed or self.active >= self.max_concurrent:
+        # #697: an unlimited machine never fails the count check — that check is the cap, and a
+        # cap of 0 says there is none. Everything else here (probe window, quiet period, the
+        # single-model gate, the residency hold) is a fact about the engine, not about the count,
+        # and stays in force.
+        if self.closed or (self.max_concurrent and self.active >= self.max_concurrent):
             return False
         if model in self.probing:
             return False
@@ -737,7 +759,8 @@ class ServerScheduler:
         # A single-model deferral can queue while slots are free; if the server drained
         # (or was idle) between the failed grab and this enqueue, hand out immediately.
         # A normal enqueue only happens at `active == max_concurrent`, so this is a no-op
-        # there — and the guard keeps a closed scheduler from granting anything.
+        # there — and the guard keeps a closed scheduler from granting anything. A machine with
+        # no ceiling (#697) reaches here only from those deferrals, never from the count.
         if not self.closed:
             self._dispatch_next()
 
@@ -1121,7 +1144,10 @@ class ServerScheduler:
         # nothing that mattered. Read once per dispatch, not per pop: nothing inside this loop can move
         # a quiet deadline, because nothing inside it serves anything.
         held = self.quiet_models()
-        while self.active < self.max_concurrent:
+        # #697: an unlimited machine dispatches until its line is empty — there is no count to
+        # stop at. The loop stays bounded by the queue draining: every grant pops one entry, and
+        # the holds inside (quiet period, residency, the model gate) break it as before.
+        while self.unlimited or self.active < self.max_concurrent:
             # #473 item 1 (SPEC-F2): rank decides the turn, so a slot is not handed to lower-ranked traffic
             # while the best-ranked candidate for it is paying a residency hold on this machine. Read before
             # the shadow peek: a slot this machine is deliberately holding is not a slot the shared backlog
@@ -1449,7 +1475,7 @@ class SchedulerRegistry:
             )
             self._by_server[server.id] = sched
         else:
-            sched.max_concurrent = max(1, server.max_concurrent)
+            sched.max_concurrent = max(0, server.max_concurrent)  # 0 = unlimited (#697)
             sched.owner_id = server.owner_id
             sched.single_model_mode = server.single_model_mode  # live re-read (#98)
             sched.closed = False  # server is live again

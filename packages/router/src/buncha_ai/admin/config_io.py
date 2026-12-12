@@ -271,6 +271,41 @@ class _TextLength:
 
 
 
+class _WholeNumberRange:
+    """A kind marker for an integer field the typed REST door bounds by **value** (#697).
+
+    The cast here is the applier's own `int()`, so it is still what the drift guard in
+    `tests/test_config_entry_values.py` looks for — `__name__` stays `int` for that reason. What the
+    cast cannot see is the range: `int("-1")` parses and the applier stores it, and since #697 a
+    cap that is not positive means **no ceiling at all** rather than the 1 the scheduler used to
+    clamp it to. So a minus typed into `data/config.yaml` would open a machine its owner capped,
+    while `POST /admin/api/v1/servers` refuses that same value. The bounds are read off the schema
+    the other door validates against, never repeated here: two copies of a number are two numbers
+    that can drift.
+    """
+
+    __name__ = "int"  # the cast this kind stands for; the drift guard reads it
+
+    def __init__(self, schema: Any, schema_field: str) -> None:
+        info = schema.model_fields[schema_field]
+        self.ge = next((m.ge for m in info.metadata if getattr(m, "ge", None) is not None), None)
+        self.le = next((m.le for m in info.metadata if getattr(m, "le", None) is not None), None)
+
+    def contains(self, value: int) -> bool:
+        return (self.ge is None or value >= self.ge) and (self.le is None or value <= self.le)
+
+    def expectation(self) -> str:
+        """The sentence that says what a parsed-but-out-of-range number wanted.
+
+        It names 0's meaning because that is the value a reader of this refusal is most likely to be
+        reaching for: `max_concurrent: -1` is a typo for 1, and `max_concurrent: 200` is someone who
+        wants no ceiling and should write 0 (#697).
+        """
+        bounds = f"between {self.ge} and {self.le}"
+        return f"{bounds}, where 0 means unlimited" if self.ge == 0 else bounds
+
+
+
 # The entry-level counterpart of `CONFIG_SECTION_SHAPES` (#658): the fields whose value each applier
 # hands straight to an enum constructor, `int()` or `float()`. A document can hold the right shapes
 # and still name `node_type: gpu`, and until this table existed that answer was a 500 — with the
@@ -287,7 +322,9 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         "node_type": NodeType,
         "share_scope": ShareScope,
         "model_access_mode": ModelAccessMode,
-        "max_concurrent": int,
+        # #697: `int` alone would accept `-1`, and a cap that is not positive now means *no
+        # ceiling*, so the cast stopped being a sufficient check on this field. See `_WholeNumberRange`.
+        "max_concurrent": _WholeNumberRange(ServerCreate, "max_concurrent"),
         # #787: the three switches and the #99 selection. The enums and numerics above are refused
         # because their cast raises; these two kinds are refused because their cast *cannot* raise and
         # so quietly means something else — `bool("false")` is True, and `for x in 5` is a TypeError
@@ -331,7 +368,9 @@ def _value_expectation(kind: Any) -> str:
         return "a list of model names"
     if isinstance(kind, _TextLength):
         return f"at most {kind.max_length} characters"
-    return "a whole number" if kind is int else "a number"
+    if kind is int or isinstance(kind, _WholeNumberRange):
+        return "a whole number"
+    return "a number"
 
 
 def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str, str, str]]:
@@ -383,6 +422,21 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
             # other half refuses that exact string.
             if isinstance(value, str) and len(value) > kind.max_length:
                 problems.append((field, repr(value), _value_expectation(kind)))
+            continue
+        if isinstance(kind, _WholeNumberRange):
+            # #697: the same argument as #788, one type over. `int()` parses `-1` and `200`, the
+            # applier stores them, and a cap that is not positive now means **no ceiling** rather
+            # than the 1 the scheduler used to clamp it to — so a minus typed into
+            # `data/config.yaml` would open a machine its owner capped while the REST door refuses
+            # that exact value. The cast is still performed first, so a typo keeps reading
+            # `not a whole number` rather than a range it never got far enough to violate.
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError, OverflowError):
+                problems.append((field, repr(value), _value_expectation(kind)))
+                continue
+            if not kind.contains(parsed):
+                problems.append((field, repr(value), kind.expectation()))
             continue
         try:
             parsed = kind(value)
@@ -1203,7 +1257,10 @@ async def _apply_servers(
                 # #284: warning state from the guard above; an exported entry carries no engine key,
                 # so the log line says the row has none rather than implying a leaked credential.
                 insecure_transport=bool(entry_verdict and entry_verdict.insecure_transport),
-                max_concurrent=int(entry.get("max_concurrent") or 8),
+                # `if not None`, not `or 8`: #697 made 0 a value with meaning (**no ceiling**), and
+                # `entry.get("max_concurrent") or 8` would turn an operator's deliberate 0 into 8.
+                max_concurrent=(int(entry["max_concurrent"])
+                                if entry.get("max_concurrent") is not None else 8),
                 node_type=NodeType(entry.get("node_type") or NodeType.auto.value),
                 share_scope=ShareScope(entry.get("share_scope") or ShareScope.owner.value),
                 # #98: single-model mode at creation (default False = historical interleaving).

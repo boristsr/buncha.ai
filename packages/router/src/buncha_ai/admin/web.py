@@ -2569,8 +2569,10 @@ def _form_number(
     `<input type=number>` really does submit — was FastAPI's JSON 422 rendered as a page of raw JSON,
     with the card gone and nothing naming the box, while a letter in the neighbouring `share_scope`
     select was a flash naming the value; and `max_concurrent=0` answered **"Server updated."** and
-    stored 1 where the REST door answers 422 naming the bound. #660 and #661 removed that shape from
-    the profile and Costs forms.
+    stored 1 where the REST door *at that time* answered 422 naming the bound. #660 and #661 removed
+    that shape from the profile and Costs forms. (#697 has since made `0` a meaningful value — it
+    means unlimited — so both doors now accept it, and the reading-off is what keeps them agreeing
+    about that too.)
 
     A field that arrived **empty** cannot be told from one the request omitted: FastAPI 0.165 reports an
     empty form value as `missing`, so both reach this helper as `None` — measured, not assumed. What

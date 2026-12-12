@@ -17,8 +17,11 @@ server row: the REST PATCH, the SSR settings form, and the bulk config import. T
   making the node less preferred, enabling single-model mode, closing the nested-router gate, and
   disabling are accepted. Raising a limit, revealing models the owner hid, making it more preferred,
   or opening the nesting gate are refused — an admin saying "more of this machine is available"
-  spends resources its owner never authorised. Wire protocols are not part of either list: #239
-  took them off the edit surface entirely, so no actor can propose a dialect at all.
+  spends resources its owner never authorised. `0` on `max_concurrent` is no limit at all (#697),
+  so it counts as the *widest* value: capping an unlimited foreign machine is a reduction and
+  passes, and setting a capped one to unlimited is a widening and is refused. Wire protocols are
+  not part of either list: #239 took them off the edit surface entirely, so no actor can propose a
+  dialect at all.
 - **D — an accepted foreign edit is recorded and announced.** `record_edit` writes who, when and
   what into the `serveredit` table and emits ``server_edited_by_admin`` on the notification bus, so
   an owner can see that somebody else changed their server. That is what makes C3's reductions
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from math import inf
 from typing import Any, cast
 
 from sqlmodel import select
@@ -70,6 +74,20 @@ log = get_logger("server_authority")
 # attracts high-priority requests, `auto` is classified from measured throughput, `slow` attracts
 # low-priority ones). Monotonic-down means an admin may only move a foreign server this way.
 NODE_PREFERENCE: dict[NodeType, int] = {NodeType.fast: 2, NodeType.auto: 1, NodeType.slow: 0}
+
+
+def _cap_effective(max_concurrent: int) -> float:
+    """The demand a `max_concurrent` value places on the machine, for wider/narrower compares.
+
+    `0` means no router-side limit (#697), so it is `inf`: wider than every number, and the only
+    way the "admin may only reduce" rule reads correctly against it.
+    """
+    return inf if max_concurrent == 0 else float(max_concurrent)
+
+
+def _cap_words(max_concurrent: int) -> str:
+    """How a cap reads in a sentence a person is sent: `4`, or `unlimited (0)`."""
+    return "unlimited (0)" if max_concurrent == 0 else str(max_concurrent)
 
 OWNER_ONLY_FIELDS = "engine URL, engine API key"
 
@@ -277,9 +295,16 @@ def reduction_refusal(
     if server.owner_id == actor_id:
         return None
     widening: list[str] = []
-    if max_concurrent is not None and max_concurrent > server.max_concurrent:
+    # #697: a ceiling of 0 is *no ceiling*, so it is the widest value the field can hold.
+    # Narrowing an unlimited foreign machine to a number passes (that is a reduction); setting a
+    # capped machine to 0 is exactly the widening this check exists to refuse — it would spend
+    # every slot the owner never authorised.
+    if max_concurrent is not None and _cap_effective(max_concurrent) > _cap_effective(
+        server.max_concurrent
+    ):
         widening.append(
-            f"max_concurrent would rise from {server.max_concurrent} to {max_concurrent}"
+            f"max_concurrent would rise from {_cap_words(server.max_concurrent)} "
+            f"to {_cap_words(max_concurrent)}"
         )
     if node_type is not None:
         before = NODE_PREFERENCE[server.node_type or NodeType.auto]
@@ -571,7 +596,10 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
             f"'{redact_url(changes.engine_url)}'"
         )
     if changes.max_concurrent is not None and changes.max_concurrent != before["max_concurrent"]:
-        out.append(f"max concurrent {before['max_concurrent']} to {changes.max_concurrent}")
+        out.append(
+            f"max concurrent {_cap_words(before['max_concurrent'])} "
+            f"to {_cap_words(changes.max_concurrent)}"
+        )
     if changes.node_type is not None and changes.node_type.value != before["node_type"]:
         out.append(f"node type {before['node_type']} to {changes.node_type.value}")
     if changes.single_model_mode is not None and changes.single_model_mode != before["single_model_mode"]:

@@ -364,7 +364,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `display_name` | string \| null | `null` | free-text label shown in the UI and analytics (#207, see 4.1a). Not a slug, not unique, never an id |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
 | `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275). Plain `http://` to a **public** address is accepted and badged — see `insecure_transport` below and `docs/security.md` §6 (#284) |
-| `max_concurrent` | int 1–64 | `1` | concurrency cap on this engine |
+| `max_concurrent` | int 0–64 | `1` | concurrency cap on this engine; **0 means unlimited** (#697) — the router stops counting and the provider's own limit decides |
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
 | `enabled` | bool | `true` | register already-disabled (present but not routable) if `false` |
@@ -573,7 +573,10 @@ settings form, and a `POST /admin/api/v1/config` entry:
   on (#439: the holds spend the owner's other callers' waiting time, so switching a foreign
   machine to enforced is not an administrator's call), or a hidden model made routable. Wire
   protocols are not on either list: they are what the engine's own probe reports and nobody can
-  set them (#239), so there is nothing for this rule to judge — see 4.4d.
+  set them (#239), so there is nothing for this rule to judge — see 4.4d. `max_concurrent: 0` is
+  **no limit at all** (#697), so it reads as the widest value this field can hold: putting a number
+  on an owner's unlimited machine is a reduction and passes, and setting a capped one to 0 is a
+  widening and is refused.
 - **An accepted foreign edit is recorded and announced.** One `serveredit` row per change carries who
   did it, when, what (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and which surface wrote it
   (#285: `rest`, `web`, `config_import` — required on the write, so no row is anonymous), read back
@@ -598,7 +601,9 @@ settings form, and a `POST /admin/api/v1/config` entry:
 - **The settings form gives an admin only what they may do.** On a server they do not own it renders no
   engine URL, no engine key field (the key is reported as *stored* or *none set*), no
   single-model or nesting box, and no Regenerate token; `max_concurrent` is clamped to the current
-  value and node types that would draw more traffic are disabled. Those fields are inert rather than
+  value — except on a machine its owner left unlimited (#697), where the box opens to the full range
+  because naming a number there *is* the reduction the rule allows — and node types that would draw
+  more traffic are disabled. Those fields are inert rather than
   merely hidden — a hand-crafted POST naming them, even with the owner form's `full_settings` marker,
   cannot write them.
 - **The config import keeps #141's shape.** An entry naming an out-of-bounds field on a foreign server
@@ -1779,7 +1784,9 @@ that *applies* a capability entry naming it (#243's strict answer vs #273's) —
   here does that". Routing is looser on purpose: an unknown candidate is still tried, last.
 - `GET /model-capacity` → `ModelCapacityOut` rows (#83): for each model, `capacity` = the sum of
   `max_concurrent` across the **live, enabled** servers offering it, and `servers[]` naming each
-  contributor. Use it to self-throttle instead of guessing.
+  contributor. Use it to self-throttle instead of guessing. `capacity` is `null` when any
+  contributor runs with no limit (`max_concurrent: 0`, #697) — the sum has no number then, and the
+  contributor list names the machine.
 - `GET /model-capacity/{model_id}` → one model's capacity; `404` when no live server currently offers
   it. Disabled/offline servers and tombstoned models (#88) are excluded, so the number is what is
   actually serveable right now.
@@ -2934,8 +2941,13 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     else's export into a multi-user instance therefore does not recreate their ownership, and
     re-importing an old document cannot re-share a pool somebody has since narrowed.
   - **an import-created server defaults `max_concurrent` to 8** (`_apply_servers`) while
-    `POST /servers` defaults it to 1 (`schemas/admin.py:140`). Pass the field explicitly when a fleet
-    is being declared.
+    `POST /servers` defaults it to 1 (`schemas/admin.py`). Pass the field explicitly when a fleet
+    is being declared. A present `0` imports as 0 — unlimited, #697 — and is not read as "missing,
+    use the default". A value outside the door's 0–64 is refused like any other bad entry value —
+    the same shape as the bullets above it (#658, #788): `422` naming the entry, or a skipped entry
+    when the document is the first-boot seed. This matters more
+    since #697 than it did before: a negative cap means *no ceiling*, where it used to be clamped
+    to 1, so a minus typed into `data/config.yaml` would have opened a machine its owner capped.
   - **three settings rows are security posture, not tuning** (#279): `cookie_secure`,
     `allow_private_engine_urls` and `trust_forwarded_for` are refused when a document would move them
     the lax way, unless the call acknowledges it. That refusal is the only case where an import

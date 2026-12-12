@@ -327,7 +327,9 @@ class Server(SQLModel, table=True):
     max_concurrent: int = 1  # router-side admission cap (§6.2). Default 1 (#145): self-hosted
     # single-model engines (llama.cpp / LM Studio / oMLX) thrash with >1 request in flight, so
     # the safe value is the accidental one on every create path (SSR form, ServerCreate, MCP).
-    # Fully editable per server.
+    # Fully editable per server. **0 means unlimited** (#697): the router stops counting against
+    # this row and admits whatever the engine answers for; a provider's own limit (deepseek's 2500
+    # is the example the rule came from) stays the engine's fact and is not emulated here.
     # Single-model mode (#98): some engines keep only ONE model resident (llama.cpp /
     # LM Studio / oMLX); interleaving different models across this server's slots makes
     # the engine unload a model mid-request. When True, concurrent requests on this

@@ -336,7 +336,9 @@ def test_an_admin_api_json_write_is_bounded_before_fastapi_validates_it():
         r = client.post("/admin/api/v1/servers", json=big)
         assert r.status_code == 413, r.text
         assert ADMIN_BODY_FLOOR_MESSAGE in r.text
-        small = client.post("/admin/api/v1/servers", json={"max_concurrent": 0})
+        # A value the schema still refuses (#697 moved the floor to 0, so `0` itself is a valid
+        # body now and would have made this assertion prove nothing).
+        small = client.post("/admin/api/v1/servers", json={"max_concurrent": -1})
         assert small.status_code == 422, small.text
 
 

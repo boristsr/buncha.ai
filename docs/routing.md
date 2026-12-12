@@ -310,7 +310,10 @@ different questions. Depth as a **refusal** is no longer one of those per-machin
 ruled the machine's own cap away (below, and §11), so `queue_global_depth` (`256`) is the fleet-wide
 refusal cap checked at admission and `queue_per_key_depth` (`8`) is the per-credential one (#342).
 
-Each server has `max_concurrent` slots (a column on the server row, default 1, #145). A request first
+Each server has `max_concurrent` slots (a column on the server row, default 1, #145). **0 means no
+router-side ceiling (#697)**: the count never turns a grab away, nothing enqueues against that row,
+and the engine's own limit — most providers have one, deepseek's 2500 is the example the rule came
+from — is left to the engine rather than emulated here. A request first
 tries a **non-blocking** slot grab; failing that it is enqueued and awaits a slot. A freed slot is
 awarded by **comparing an award key across the queue** — the heaps' pop-into-a-stash-and-repush-everything
 shape is gone, so the order a decision compares on is written down once, and a non-matching waiter stays

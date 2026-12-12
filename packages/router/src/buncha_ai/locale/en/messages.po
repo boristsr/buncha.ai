@@ -511,6 +511,10 @@ msgid "of %(cap)s"
 msgstr "of %(cap)s"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+msgid "no limit"
+msgstr "no limit"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid ""
 "Not shown to you: how busy someone else's engine is, and how many slots it "
 "allows, is its owner's operating picture — a shared server still tells you "
@@ -6173,6 +6177,11 @@ msgstr "key stored"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
+msgid "(unlimited concurrency · %(node)s%(tail)s)"
+msgstr "(unlimited concurrency · %(node)s%(tail)s)"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
 msgid "(max %(max)s concurrent · %(node)s%(tail)s)"
 msgstr "(max %(max)s concurrent · %(node)s%(tail)s)"
 
@@ -6239,6 +6248,14 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Max concurrent"
 msgstr "Max concurrent"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"0 means no router-side limit: the engine's own limit then decides how many "
+"requests it takes."
+msgstr ""
+"0 means no router-side limit: the engine's own limit then decides how many "
+"requests it takes."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "You may lower this, never raise it."

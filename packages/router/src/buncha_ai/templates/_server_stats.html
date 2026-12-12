@@ -218,7 +218,7 @@
               <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="{{ status_note(s.status) }}"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span>{{ disable_badge(s, user is defined and s.owner_id is not none and user.id == s.owner_id, badge_id="live-enabled-" ~ s.id, keep=True) }}</td>
               <td>
                 {% if detail %}
-                  <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">{% trans cap=s.max_concurrent %}of {{ cap }}{% endtrans %}</span>
+                  <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> {% if s.max_concurrent %}<span class="muted">{% trans cap=s.max_concurrent %}of {{ cap }}{% endtrans %}</span>{% else %}<span class="muted">{% trans %}no limit{% endtrans %}</span>{% endif %}
                 {% else %}
                   <span class="muted" title="{% trans %}Not shown to you: how busy someone else's engine is, and how many slots it allows, is its owner's operating picture — a shared server still tells you whether it is reachable.{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>
                 {% endif %}

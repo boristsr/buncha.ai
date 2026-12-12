@@ -248,6 +248,11 @@ def _offered_load_line(lanes: list[Lane], workers_per_lane: int, rows: list[dict
     parts = []
     for lane in lanes:
         cap = caps.get(lane.server)
+        if cap == 0:
+            # #697: 0 is the machine saying it puts no ceiling on itself, not a missing number —
+            # the ratio this line exists to print has no answer, and dividing by it would crash.
+            parts.append(f"{lane.server}={workers_per_lane} worker(s)/no limit set by the router")
+            continue
         if not cap:
             parts.append(f"{lane.server}={workers_per_lane} worker(s)/capacity unknown")
             continue

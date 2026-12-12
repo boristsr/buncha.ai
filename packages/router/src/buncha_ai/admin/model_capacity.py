@@ -79,9 +79,13 @@ def _to_out(model_id: str, contributors: list[Server]) -> ModelCapacityOut:
         ),
         key=lambda s: s.server,
     )
+    # #697: a contributor with no ceiling makes the sum meaningless as a number — "how many can
+    # be admitted at once" has no answer while one machine answers any count. None is the honest
+    # reply; the contributor list names the machine whose 0 caused it.
+    caps = [s.max_concurrent for s in contributors]
     return ModelCapacityOut(
         model=model_id,
-        capacity=sum(s.max_concurrent for s in contributors),
+        capacity=None if 0 in caps else sum(caps),
         servers=servers_out,
     )
 
@@ -96,8 +100,10 @@ async def list_capacity(
     offline contributes nothing), and a model its server's availability mode blocks contributes
     nothing and is not listed at all (#99). `capacity` is the sum of those servers' admission limits
     (`max_concurrent`), so it is how many requests they could admit at once in principle — free slots
-    right now are lower, and this route does not read the queue. A server shared to the caller is not
-    counted: capacity belongs to the owner, unlike the routing view, which admits shared servers.
+    right now are lower, and this route does not read the queue. A server at `0` has no limit (#697),
+    and any such contributor makes the sum `null` — see `ModelCapacityOut`. A server shared to the
+    caller is not counted: capacity belongs to the owner, unlike the routing view, which admits
+    shared servers.
     """
     servers = await _contributing_servers(user, db)
     offerings = await _offerings(db, list(servers))

@@ -180,7 +180,11 @@ class ServerCreate(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     connect_mode: ConnectMode = ConnectMode.tunnel
     engine_url: str = "http://127.0.0.1:8000"
-    max_concurrent: int = Field(default=1, ge=1, le=64)
+    # #697: **0 means unlimited** — the router puts no ceiling on this machine and admits as many
+    # requests as it answers for. Most providers have their own limit (deepseek answers 2500 at
+    # once); that limit is the engine's fact and the router leaves it to the engine rather than
+    # emulating it. The default stays 1 (#145), because a self-hosted engine usually wants one.
+    max_concurrent: int = Field(default=1, ge=0, le=64)
     node_type: NodeType = NodeType.auto
     share_scope: ShareScope = ShareScope.owner
     # Manual on/off switch (#33) at creation (#61): default True; pass False to register a
@@ -382,7 +386,8 @@ class ServerCreated(ServerOut):
 class ServerUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     engine_url: str | None = None
-    max_concurrent: int | None = Field(default=None, ge=1, le=64)
+    # `0` is accepted and means unlimited (see ServerCreate, #697); `None` leaves the row alone.
+    max_concurrent: int | None = Field(default=None, ge=0, le=64)
     node_type: NodeType | None = None
     share_scope: ShareScope | None = None
     # Manual enable/disable toggle (#33): None leaves it unchanged, True/False sets it.
@@ -609,11 +614,13 @@ class ModelCapacityOut(BaseModel):
 
     ``capacity`` is the sum of ``max_concurrent`` across the live, enabled servers that currently
     offer the model; ``servers`` lists each contributor so a client can see where the number comes
-    from. Tombstoned models and disabled or offline servers are excluded.
+    from. Tombstoned models and disabled or offline servers are excluded. A contributor whose cap
+    is `0` — unlimited (#697) — makes the sum meaningless as a number, so ``capacity`` is then
+    ``null`` and the contributor list says which machine it was.
     """
 
     model: str  # bare engine model id
-    capacity: int  # sum of max_concurrent across contributing live servers
+    capacity: int | None  # sum of max_concurrent; None when any contributor is unlimited (#697)
     servers: list[ModelCapacityServer]
 
 

@@ -300,7 +300,9 @@ def build_server(client: RouterClient) -> MCPServer:
 
         Omit `model` for every model at once; pass a bare engine model id for one model's total
         capacity and the servers contributing it. Disabled/offline servers and tombstoned models are
-        excluded, so the number reflects what is actually serveable right now.
+        excluded, so the number reflects what is actually serveable right now. `capacity` is `null`
+        when any contributing server runs with no limit (`max_concurrent: 0`, #697) — the sum has no
+        answer then, and `servers` names the machine whose 0 caused it.
         """
         return await client.model_capacity(model)
 
