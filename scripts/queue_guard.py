@@ -195,6 +195,11 @@ class Row:
     # of *classifiable* holds and quietly wrong if unknown holds are counted as stranger-held ones.
     residency_holder_same_account: bool | None = None
     residency_holder_owns_asked: bool | None = None
+    # #765: the caller's own relation to the machine the residency question was asked about, which is
+    # what makes the two above a population rather than a coincidence. Read with `.get` like them: a
+    # router older than it answers None, and the reading has to be "this build could not classify the
+    # row", never "the caller was a stranger".
+    residency_caller_owns_asked: bool | None = None
     # The model the shared backlog preferred (#315). #470 needs it: an `idle_fill` row does not name
     # the machine whose slot went unused — the verdict rides the passed-over waiter's row — so the
     # startability projection can only be paired by model, and this is the model to pair it with.
@@ -380,6 +385,7 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 # machine ids, these are relations already, so the ledger path needs no join.
                 residency_holder_same_account=log.residency_holder_same_account,
                 residency_holder_owns_asked=log.residency_holder_owns_asked,
+                residency_caller_owns_asked=log.residency_caller_owns_asked,
                 # #446: the bound that produced a hold's wait, and who else was standing for the pair.
                 residency_wait_bound=log.residency_wait_bound,
                 residency_pair_waiters=log.residency_pair_waiters,
@@ -490,6 +496,7 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     # is what a default of False would have it report.
                     residency_holder_same_account=item.get("residency_holder_same_account"),
                     residency_holder_owns_asked=item.get("residency_holder_owns_asked"),
+                    residency_caller_owns_asked=item.get("residency_caller_owns_asked"),
                     # #446: read with `.get` like the optional columns around it — a router older than
                     # #446 answers without them, and "this build recorded nothing" is the reading the
                     # missing key must give, not "the hold was bounded by nothing".
@@ -2369,6 +2376,24 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
             holder_owner["not_machine_owner"] += 1
     holder_owner_ms = sum(r.residency_wait_ms or 0 for r in holds
                           if r.residency_holder_owns_asked is False)
+    # #765: the two holder relations above are **not** the capped population, and the guard said they
+    # were until this. `_borrower_left_ms` tests three facts, and the first is about the caller: is it
+    # the owner of the machine the question was asked about. A stranger waiting behind *another* stranger
+    # on somebody else's box reads `holder_same_account is False, holder_owns_asked is False` too, and
+    # #570 ¶3 leaves that pair explicitly on today's rules. So `not_machine_owner` above is a superset,
+    # and before this column the extra rows inside it were unnameable — which is why a 7-day live read of
+    # 11,331 holds could not say whether the cap had ever been in play, only that it fired 42 times.
+    # The population is now three relations read together, all with `is`-comparisons so an unknown is
+    # never a no (#66): rows where any of the three was not recorded are counted apart.
+    capped_population = [r for r in holds
+                         if r.residency_caller_owns_asked is True
+                         and r.residency_holder_same_account is False
+                         and r.residency_holder_owns_asked is False]
+    # How much of that population the cap actually ended, as opposed to being in play and running out
+    # some other way (the resident released, the window elapsed, an award moved the caller elsewhere).
+    # The distinction is the measurement #632's ruling asked for and #765 found unobtainable.
+    capped_ended = [r for r in capped_population if r.residency_declined_by == "borrower-cap-spent"]
+    capped_bounded = [r for r in capped_population if r.residency_wait_bound == "borrower-cap"]
     h1_metrics = {
         "holds": len(holds),
         "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
@@ -2391,10 +2416,13 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         "holds_served_a_different_machine_named": elsewhere_named,
         "holds_with_no_residency_machine_recorded": len(unattributed),
         # #569: whose claim the holds in this window were defending. `other_account` is holds paid while
-        # a *different* account's conversation held the pair; `not_machine_owner` is the subset #570's
-        # ruled 20 s cap would apply to — a stranger's warm claim on the box's own owner. Unknown rows
-        # are counted apart, never into either, so a pre-#569 window reads "nothing recorded" rather
-        # than "every hold was a stranger's".
+        # a *different* account's conversation held the pair; `not_machine_owner` is the subset of those
+        # where the holder was also not the box's own owner. That is **not** the population #570's ruled
+        # 20 s cap applies to, and this file claimed it was until #765: the cap's predicate starts with
+        # the caller's own relation to the box, and a stranger behind another stranger on somebody
+        # else's engine reads identically across the two holder relations. It is kept because it is a
+        # true reading of the holder, just not a sizing of the cap. Unknown rows are counted apart, never
+        # into either, so a pre-#569 window reads "nothing recorded" rather than "every hold's".
         "holds_behind_same_account": holders["same_account"],
         "holds_behind_other_account": holders["other_account"],
         "holds_holder_unrecorded": holders["unknown"],
@@ -2402,6 +2430,18 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         "holds_defending_a_stranger_on_anothers_box": holder_owner["not_machine_owner"],
         "holds_holder_ownership_unrecorded": holder_owner["unknown"],
         "hold_wait_ms_defending_a_stranger_on_anothers_box": holder_owner_ms,
+        # #765: the population as the cap's own predicate defines it — the caller owns the machine it was
+        # asked about, the holder is a different known account, and the holder is not that machine's
+        # owner. `holds_holder_ownership_unrecorded` plus rows whose caller relation is unknown are
+        # excluded rather than guessed at, so a window on a router older than #765 reports 0 in play
+        # alongside the number it can actually read, `holds_cap_ended`, rather than dressing the
+        # superset above up as the population. `holds_cap_bounded` is holds the cap was the *narrowest*
+        # bound on: it was in play, and something else ended the wait first.
+        "holds_borrower_cap_population": len(capped_population),
+        "hold_wait_ms_borrower_cap_population": sum(r.residency_wait_ms or 0
+                                                    for r in capped_population),
+        "holds_borrower_cap_ended": len(capped_ended),
+        "holds_borrower_cap_bounded": len(capped_bounded),
     }
     if not holds and not any(ends.values()):
         h1 = Check(
@@ -2483,11 +2523,30 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                      # #569: whose claim the holds were defending. Printed only when the window can
                      # actually say — a build predating the columns answers "unrecorded" for every row,
                      # and a line that recited zeros would read as a measurement of zero strangers.
-                     + (f"; of the {len(holds)} hold(s), {holders['other_account']} were paid while a "
-                        f"different account held the pair, and {holder_owner['not_machine_owner']} of "
-                        f"those ({holder_owner_ms / 1000.0:.1f} s) were a stranger's claim against the "
-                        f"box's own owner — #570's capped population"
-                        if holder_owner["not_machine_owner"] or holder_owner["machine_owner"] else "")
+                      + (f"; of the {len(holds)} hold(s), {holders['other_account']} were paid while a "
+                         f"different account held the pair, and {holder_owner['not_machine_owner']} "
+                         f"({holder_owner_ms / 1000.0:.1f} s) were held by somebody who was not the "
+                         f"box's owner. Those two counts are independent readings of the holder, not "
+                         f"one inside the other — a caller's own account can hold a pair without that "
+                         f"account owning the box — and neither is the cap's population, which needs "
+                         f"the caller's side too"
+                         if holder_owner["not_machine_owner"] or holder_owner["machine_owner"] else "")
+                       # #765: the population as #632's own predicate defines it, not the holder-shaped
+                       # superset above. Printed whenever the window can name the caller's relation, and
+                       # saying plainly when it cannot: a router older than this column answers unknown
+                       # for every row, which is "this build could not classify them", not "the cap was
+                       # never in play". Conflating those is what let a 7-day window with 42 caps fire
+                       # and 0 classifiable rows read as a contradiction rather than as an instrument
+                       # that had not been installed.
+                       + (f"; #570's cap could reach {len(capped_population)} of them "
+                          f"({sum(r.residency_wait_ms or 0 for r in capped_population) / 1000.0:.1f} s), "
+                          f"of which it ended {len(capped_ended)} and bounded {len(capped_bounded)}"
+                          if capped_population else
+                          (f"; #570's cap could not be classified on any of them, yet "
+                           f"{len(borrower_ended)} ended at it — this router records the endings and "
+                           f"not the population, so read the ending count and leave the in-play figure "
+                           f"alone"
+                           if borrower_ended else ""))
                       # #632: whether the cap that population was ruled to have is actually firing. A
                       # capped hold is a *short* hold, so it hides in the wait distribution instead of
                       # announcing itself the way an at-cap row does — this clause is the only read in the
@@ -2523,7 +2582,18 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                 [f"{len(unattributed)} hold(s) carry neither of #532's residency machine ids, so their "
                  f"wait cannot be attributed to any box and they are excluded from the figures above: a "
                  f"privacy mode masking them as `analytics` does, or rows older than the columns"]
-                if unattributed else []),
+                if unattributed else []) + (
+                # #765: the one hint here that is about the instrument rather than the fleet. The cap
+                # demonstrably works (its endings are on the rows); what was missing was the ability to
+                # say how many arrivals it was guarding, which is the figure a maintainer would use to
+                # decide whether 20 s is the right total. Until the router being read writes the third
+                # relation, that decision has no denominator.
+                [f"{len(borrower_ended)} hold(s) ended at #570's cap and {len(capped_population)} could "
+                 f"be classified as the population it applies to: this router records the endings but "
+                 f"not the caller's own relation to the machine it queued at, so the cap's share of "
+                 f"holds and whether 20 s is the right total are both unreadable here. Read this again "
+                 f"after the router writes `residency_caller_owns_asked`"]
+                if borrower_ended and not capped_population else []),
         )
 
     # -- H2: a decline reason has to say whose conversation it measured -------------------------------
