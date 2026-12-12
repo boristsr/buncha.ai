@@ -82,7 +82,9 @@ from ..settings_runtime import (
     SettingPolicyError,
     credential_in_document,
     credential_keys_in_document,
+    defaults,
     exportable_overrides,
+    get_runtime_overrides,
     posture_loosening,
     posture_refusal,
     set_runtime_setting,
@@ -696,6 +698,25 @@ def import_result(*, model_sections: bool = True, scoped: bool = False) -> dict[
     """
     result: dict[str, Any] = {
         "settings": 0,
+        # #782: the settings section had no answer for a row it left alone. Every other section has
+        # carried a `*_skipped` since #243, and a refused settings row went only to the log — so an
+        # import that applied three of twelve lines answered `settings: 3` and said nothing about the
+        # nine, which is the opposite of how `foreign_rows` and `nested_servers` report their refusals.
+        # `settings_rows_skipped_reasons` maps each refused key to the sentence the write raised. The
+        # name is deliberately not `settings_skipped`: that key is #336's **section** flag, set to 1
+        # when a scoped call is refused the whole section and attempts no rows at all, and reusing it
+        # would make "nine rows refused" and "the section was not mine to touch" one number.
+        # Always present, for the same reason #286 made `restore_applied` always present: a missing key
+        # reads to a script as "this router does not report it", not as "nothing was refused".
+        "settings_rows_skipped": 0,
+        "settings_rows_skipped_reasons": {},
+        # A row that landed on the value this router was already running: `settings` counts it, because
+        # the import did write that row, and this says it changed nothing. A subset of `settings`, the
+        # shape #279 gave `posture_applied` — what an operator wants from a declarative re-import is to
+        # be able to tell "twelve rows applied, twelve already matched" from "twelve rows applied and
+        # this box was cold". Whether `settings` itself should stop counting an unchanged row is the
+        # half of #782 left for the maintainer; adding this beside it keeps every existing meaning.
+        "settings_unchanged": 0,
         "servers_created": 0,
         "servers_updated": 0,
         "servers_skipped": 0,
@@ -774,6 +795,17 @@ async def _apply_settings(
     Tightening is never refused, and a row whose value already matches this router is a no-op: both
     are what keep one document usable as a hardening tool and re-importable as an idempotent one.
 
+    Two counters say what this loop left alone (#782). A row the write refused — an unknown key, a
+    value outside its bounds, a pair rule — is counted in `settings_rows_skipped` with the refusal's own
+    sentence in `settings_rows_skipped_reasons`; a row that landed on the value already in force is
+    counted in `settings_unchanged` beside `settings`, so re-importing onto a box that already matches
+    reports that instead of the same figure an import onto a cold box reports. Neither is attempted when
+    a scoped caller sends the section, because #336 refuses that whole — which is what keeps #336's
+    `settings_skipped` a section flag and this pair a row count. A posture row refused by #279 is
+    deliberately **not** counted here either: `posture_skipped` is that row's counter, and mixing the
+    two would make one number answer both "the value is wrong" and "the value is allowed but this call
+    did not acknowledge it".
+
     A document that turns `allow_private_engine_urls` off also moves servers (#277): the write goes
     through `set_runtime_setting`, which reconciles the stored rows, and what it moved is counted
     here rather than left in the log. An import is the surface an agent drives, so the counters are
@@ -781,6 +813,12 @@ async def _apply_settings(
     """
     log = get_logger("config")
     guard_reports: list[Any] = []
+    # What this router runs with before the document is applied, so a row can be told from the value
+    # it lands on: an override row wins, and with no row the field's own default is what is live.
+    # `get_runtime_overrides` is the same read the boot path uses, so a row this router refuses to
+    # apply (#666) is not treated as a value the router holds.
+    overrides = await get_runtime_overrides()
+    env_defaults = defaults()
     for key, value in (section or {}).items():
         key = str(key)
         move = posture_loosening(key, value)
@@ -792,19 +830,37 @@ async def _apply_settings(
                 acknowledged=False, reason=posture_refusal(key, before, after),
             )
             continue
+        was = overrides[key] if key in overrides else env_defaults.get(key)
         try:
             applied = await set_runtime_setting(key, value, actor_name=actor_name,
                                                 guard_reports=guard_reports)
             result["settings"] += 1
+            # A credential is never reported as unchanged: what `set_runtime_setting` stores is a fresh
+            # ciphertext for the same secret (#247's rotation), so "did this move" cannot be answered
+            # from the rows without comparing plaintexts here, and this path must not do that (#325).
+            if key not in SECRET_RUNTIME_SETTINGS and applied == was:
+                result["settings_unchanged"] += 1
+            # Kept current so a later row is compared against what this call has already written.
+            # Each key appears once per document, so this only matters where one write moves
+            # another row — #277's guard cascade being the case that exists today.
+            overrides[key] = applied
         except SettingPolicyError as exc:
             # #208's pair rule is the one refusal whose reason is worth keeping: an import that
             # skips keyless access because the address cap is 0 is otherwise indistinguishable from
             # a typo'd key.
+            result["settings_rows_skipped"] += 1
+            result["settings_rows_skipped_reasons"][key] = str(exc)[:200]
             log.warning("config_setting_skipped", key=key, reason=str(exc))
         except (KeyError, ValueError, TypeError) as exc:
             # A credential's refusal sentence names the rule and quotes no value (#325), so the seed
             # file's log line can say why that row was left alone. Every other key keeps the old
             # bare line, because its text can repeat what the document held.
+            result["settings_rows_skipped"] += 1
+            # The response echoes to the caller that wrote the document, and only to it: the settings
+            # section is admin-only (#336), so whoever reads this sentence supplied the value the
+            # sentence quotes. The log above stays bare for those keys, because a log line is read by
+            # everyone.
+            result["settings_rows_skipped_reasons"][key] = str(exc)[:200]
             if key in SECRET_RUNTIME_SETTINGS:
                 log.warning("config_setting_skipped", key=key, reason=str(exc))
             else:

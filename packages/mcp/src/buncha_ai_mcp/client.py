@@ -580,7 +580,12 @@ class RouterClient:
         `trust_forwarded_for` (#279): the permission belongs on the call, never in the document.
         The returned per-section counters are where a refused posture row shows up
         (`posture_skipped`), alongside `settings`, `servers_created`/`servers_updated`,
-        `profiles_*`, `costs_*` and `capabilities_*`.
+        `profiles_*`, `costs_*` and `capabilities_*`. A settings row this router refused is reported
+        too, not only logged (#782): `settings_rows_skipped` with `settings_rows_skipped_reasons`
+        naming each key and the sentence that refused it, and `settings_unchanged` counting the rows
+        that landed on the value already in force — the difference between "twelve rows applied" on a
+        box that already matched and on a cold one. Say which of those happened rather than
+        summarising the call as "settings applied".
 
         `restore` is likewise sent only when true (#320). It lifts #243's two owner-boundary rules and
         nothing else — the reduce-only gate, which otherwise stops this call raising

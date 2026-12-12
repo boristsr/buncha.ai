@@ -2733,6 +2733,21 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (`warm_wait_shadow_enabled`, on by default) off, no candidate that held the model and was merely busy, or
   a build before #475.
 
+**What an endpoint returns is not what a page prints (#744).** The analytics endpoints return the
+figure they measured, and the SSR pages render it through one display filter, `nsep`, which separates
+thousands and prints a float at **four decimals** with trailing zeros trimmed. Four is the ceiling
+because nothing this router measures is deeper: `analytics._mean` rounds to one place and the rate
+columns to one or three, so a deeper print preserved no measurement and instead showed what the float
+stores — `1434779.6` is not exactly representable, and the filter's old ten decimals put
+`1,434,779.6000000001` on a prefill-rate card beside five neighbours showing one decimal each (#682).
+Two cases sit beside the ceiling, because the ceiling alone gets them wrong: a value **finer than the
+ceiling deepens until it shows as not zero** — a stored price is bounded only by `ge=0.0`, so
+$0.000012/Mtok is legal and a `0` in a price column reads as *free*, the misreading #217's `money`
+filter exists to prevent — and `-0.0` prints `0` rather than `-0`. `money` keeps its own rule for
+prices, and `nfield` hands an `<input type="number">` the stored value verbatim (#203, #661), so what
+a page displays cannot change what a save writes. A script that needs the exact figure reads the
+endpoint, not the page.
+
 ### Routing digest (`GET /digest`, web page) — one window read as text (#408)
 
 The Analytics and Requests pages answer one question per table, and every one of them needs a browser.
@@ -2925,6 +2940,31 @@ turned a protection off should be visible to more than the account that ran it:
   counted nowhere else, so `settings` never reads as though a refused protection had been applied.
 - a `config_posture_changed` warning line carrying the key, both values and `acknowledged=true`.
 - a `config_posture_changed` notification event naming the actor and every key moved.
+
+**A settings row this call left alone is reported, not only logged (#782).** Every other section of
+this document has carried a `*_skipped` since #243; the settings section did not, so an import that
+applied three of twelve lines answered `settings: 3` and said nothing about the nine, and a document
+whose every row this router refuses — the population #666 measured — read exactly like a document that
+changed nothing. Two counters say which rows did not land:
+
+- `settings_rows_skipped`, and `settings_rows_skipped_reasons` mapping each refused key to the
+  sentence the write raised (truncated at 200 characters). A row refused for being an unknown key, a
+  value outside its `RUNTIME_SETTINGS` bounds, a non-finite number (#666), a value outside #779's
+  boolean vocabulary, or one of #208's pair rules is counted here and its neighbours still apply.
+- `settings_unchanged`, a subset of `settings` in the same shape as `posture_applied`: rows that
+  landed on the value this router was already running, override row or environment default. Re-importing
+  a document onto a box that already matches therefore reports itself, which is what a declarative
+  apply needs to distinguish from the same figure on a cold box.
+
+Three relationships that stay as they were. A posture row refused by #279 is counted in
+`posture_skipped` and **not** here — that row's value is fine, the call simply did not acknowledge the
+move, and one number answering both reasons would be worse than two. #336's `settings_skipped` is
+still a **section** flag, 1 when a scoped caller is refused the whole section and no row is attempted,
+which is why the row counter is named apart from it rather than sharing the key. And a credential is
+never reported as unchanged: its write stores fresh ciphertext for the same secret (#247), so
+"did this move" cannot be answered from the rows, and a refusal sentence for a credential names the
+rule and quotes no value (#325). Whether `settings` itself should stop counting an unchanged row is a
+decision this change deliberately did not make (#782's remaining half).
 
 Settings are applied **before** the server entries on purpose: an imported engine URL is validated
 against the SSRF guard as it stands, so forcing `allow_private_engine_urls` on is what lets a
