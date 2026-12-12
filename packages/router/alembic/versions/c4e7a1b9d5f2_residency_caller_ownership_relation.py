@@ -52,8 +52,9 @@ def upgrade() -> None:
     # account, and a machine with no readable owner — one deleted after the row, which is why these are
     # bare ids — cannot be classified either way. With this column present the capped population becomes
     # three relations read together, so a window can report how often the cap was *in play* as well as
-    # how often it ended a wait: the 7-day live read this ticket was opened from had 11,331 holds, 103
-    # rows in the superset, 42 waits the cap ended, and nothing that could be classified either way.
+    # how often it ended a wait: the 7-day live read this ticket was opened from had 11,333 holds, 1,357
+    # where the holder was not the box's owner, 103 of those also behind a different account, 42 waits the
+    # cap ended, and nothing that could be classified either way.
     #
     # No backfill: a row written before this revision was not evaluated with the caller's ownership
     # recorded, and deriving it after the fact would reconstruct the exact figure this column exists to
