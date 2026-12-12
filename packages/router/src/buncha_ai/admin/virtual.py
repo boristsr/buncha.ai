@@ -23,6 +23,7 @@ from ..names import public_id
 from ..proxy.eligibility import accessible_profiles, profile_is_accessible
 from ..schemas.admin import VirtualProfileCreate, VirtualProfileOut, VirtualProfileUpdate
 from .cascade import tombstone_profile
+from .row_id import RowId
 from .sharing import validate_share_targets
 
 router = APIRouter(prefix="/admin/api/v1/virtual", tags=["admin-virtual"])
@@ -144,7 +145,7 @@ async def create_profile(
 
 @router.get("/{profile_id}", response_model=VirtualProfileOut)
 async def get_profile(
-    profile_id: int,
+    profile_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
@@ -166,7 +167,7 @@ async def get_profile(
 
 @router.patch("/{profile_id}", response_model=VirtualProfileOut)
 async def update_profile(
-    profile_id: int,
+    profile_id: RowId,
     payload: VirtualProfileUpdate,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -214,7 +215,7 @@ async def update_profile(
 
 @router.delete("/{profile_id}", status_code=204)
 async def delete_profile(
-    profile_id: int,
+    profile_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:

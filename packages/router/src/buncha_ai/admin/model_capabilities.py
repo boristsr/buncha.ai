@@ -51,6 +51,7 @@ from ..schemas.admin import (
     ModelCapabilitiesOut,
     ModelCapabilitiesUpdate,
 )
+from .row_id import RowId
 from .server_authority import describe_capability_changes, record_edit
 
 router = APIRouter(prefix="/admin/api/v1/model-capabilities", tags=["admin-model-capabilities"])
@@ -122,7 +123,7 @@ async def capability_fields(user: User = Depends(require_user)):
 
 @router.patch("/{row_id}", response_model=ModelCapabilitiesOut)
 async def update_model_capabilities(
-    row_id: int,
+    row_id: RowId,
     body: ModelCapabilitiesUpdate,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),

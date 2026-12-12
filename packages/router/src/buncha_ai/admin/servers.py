@@ -69,6 +69,7 @@ from ..tunnel.registry import registry
 from .cascade import owner_account_active, tombstone_server
 from .engine_policy import cleared_on_enable, enable_refusal
 from .name_checks import free_server_name, server_name_taken
+from .row_id import RowId
 from .server_authority import (
     ServerChanges,
     describe,
@@ -483,7 +484,7 @@ async def list_servers(
 
 @router.get("/{server_id}", response_model=ServerOut)
 async def get_server(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
@@ -509,7 +510,7 @@ async def get_server(
 
 @router.get("/{server_id}/models", response_model=list[ServerModelAvailabilityOut])
 async def server_models(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[ServerModelAvailabilityOut]:
@@ -544,7 +545,7 @@ async def server_models(
 
 @router.get("/{server_id}/edits", response_model=list[ServerEditOut])
 async def server_edits(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
     limit: int = Query(50, ge=1, le=200),
@@ -569,7 +570,7 @@ async def server_edits(
 
 @router.get("/{server_id}/connect-instructions", response_model=ServerConnectOut)
 async def connect_instructions(
-    server_id: int,
+    server_id: RowId,
     request: Request,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -619,7 +620,7 @@ async def connect_instructions(
 
 @router.patch("/{server_id}", response_model=ServerOut)
 async def update_server(
-    server_id: int,
+    server_id: RowId,
     payload: ServerUpdate,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -841,7 +842,7 @@ async def update_server(
 
 @router.post("/{server_id}/regenerate-token", response_model=ServerCreated)
 async def regenerate_token(
-    server_id: int,
+    server_id: RowId,
     request: Request,
     user: User = Depends(require_active_account),
     db: AsyncSession = Depends(session_scope),
@@ -889,7 +890,7 @@ async def regenerate_token(
 
 @router.post("/{server_id}/revoke", response_model=ServerOut)
 async def revoke_server(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
@@ -1004,7 +1005,7 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
 
 @router.post("/{server_id}/enable", response_model=ServerOut)
 async def enable_server(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
@@ -1025,7 +1026,7 @@ async def enable_server(
 
 @router.post("/{server_id}/disable", response_model=ServerOut)
 async def disable_server(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
@@ -1043,7 +1044,7 @@ async def disable_server(
 
 @router.post("/{server_id}/refresh", response_model=ServerOut)
 async def refresh_server(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
@@ -1111,7 +1112,7 @@ async def refresh_server(
 
 @router.post("/{server_id}/benchmark", response_model=BenchmarkOut)
 async def benchmark_server_model(
-    server_id: int,
+    server_id: RowId,
     body: BenchmarkRequest,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -1185,7 +1186,7 @@ async def benchmark_server_model(
 
 @router.delete("/{server_id}", status_code=204)
 async def delete_server(
-    server_id: int,
+    server_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:

@@ -177,6 +177,7 @@ from .login_guard import (
     sign_in_penalty,
 )
 from .name_checks import email_taken, free_server_name, server_name_taken, username_taken
+from .row_id import RowId
 from .server_authority import (
     NODE_PREFERENCE,
     PRICE_RULE,
@@ -2016,7 +2017,8 @@ async def requests_page(
 # --------------------------------------------------------------------------- one request (#408)
 @router.get("/requests/{log_id}")
 async def request_detail_page(
-    request: Request, log_id: int,
+    request: Request,
+    log_id: RowId,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -2612,7 +2614,7 @@ _TRAIL_PAGE_LIMIT = 200
 
 @router.get("/servers/{server_id}/edits")
 async def server_edit_trail(    request: Request,
-    server_id: int,
+    server_id: RowId,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -2854,7 +2856,7 @@ async def servers_register(
 @router.post("/servers/{server_id}")
 async def servers_update(
     request: Request,
-    server_id: int,
+    server_id: RowId,
     # #755: text, not `Form(...)`, for the three mandatory boxes on this card. FastAPI 0.165 reports an
     # empty form value as *missing*, so a box the operator cleared was answered by the framework with a
     # page of JSON — the card gone, the other edits on it gone, nothing naming the box — while the same
@@ -3149,7 +3151,7 @@ async def servers_update(
 @router.post("/servers/{server_id}/regenerate")
 async def servers_regenerate(
     request: Request,
-    server_id: int,
+    server_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3186,7 +3188,7 @@ async def servers_regenerate(
 @router.post("/servers/{server_id}/roll-name")
 async def servers_roll_name(
     request: Request,
-    server_id: int,
+    server_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3242,7 +3244,7 @@ async def servers_roll_name(
 @router.post("/servers/{server_id}/enabled")
 async def servers_set_enabled(
     request: Request,
-    server_id: int,
+    server_id: RowId,
     enabled: str = Form(...),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -3315,7 +3317,7 @@ async def servers_set_enabled(
 @router.post("/servers/{server_id}/refresh")
 async def servers_refresh(
     request: Request,
-    server_id: int,
+    server_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3372,7 +3374,7 @@ async def servers_refresh(
 @router.post("/servers/{server_id}/benchmark")
 async def servers_benchmark(
     request: Request,
-    server_id: int,
+    server_id: RowId,
     model: str = Form(...),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -3437,7 +3439,7 @@ async def servers_benchmark(
 @router.post("/servers/{server_id}/delete")
 async def servers_delete(
     request: Request,
-    server_id: int,
+    server_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3542,7 +3544,7 @@ async def keys_create(
 @router.post("/keys/{key_id}/revoke")
 async def keys_revoke(
     request: Request,
-    key_id: int,
+    key_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3566,7 +3568,7 @@ async def keys_revoke(
 @router.get("/keys/{key_id}/config")
 async def keys_config(
     request: Request,
-    key_id: int,
+    key_id: RowId,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
     base_url: str | None = Query(None),
@@ -3815,7 +3817,7 @@ async def tokens_create(
 @router.post("/tokens/{token_id}/revoke")
 async def tokens_revoke(
     request: Request,
-    token_id: int,
+    token_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3963,7 +3965,7 @@ async def users_create(
 @router.post("/users/{user_id}/toggle-admin")
 async def users_toggle_admin(
     request: Request,
-    user_id: int,
+    user_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -3985,7 +3987,7 @@ async def users_toggle_admin(
 @router.post("/users/{user_id}/toggle-active")
 async def users_toggle_active(
     request: Request,
-    user_id: int,
+    user_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -4010,7 +4012,7 @@ async def users_toggle_active(
 @router.post("/users/{user_id}/delete")
 async def users_delete(
     request: Request,
-    user_id: int,
+    user_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -4041,7 +4043,7 @@ async def users_delete(
 @router.post("/users/{user_id}/mint-token")
 async def users_mint_token(
     request: Request,
-    user_id: int,
+    user_id: RowId,
     name: str = Form(default="agent"),
     expires_in_days: str = Form(default=""),
     csrf_token: str = Form(...),
@@ -4104,7 +4106,7 @@ async def _has_other_admin(db: AsyncSession, target: User) -> bool:
 @router.post("/users/pending/{pending_id}/approve")
 async def users_approve(
     request: Request,
-    pending_id: int,
+    pending_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -4127,7 +4129,7 @@ async def users_approve(
 @router.post("/users/pending/{pending_id}/deny")
 async def users_deny(
     request: Request,
-    pending_id: int,
+    pending_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -4483,7 +4485,7 @@ async def virtual_create(
 @router.post("/virtual/{profile_id}")
 async def virtual_update(
     request: Request,
-    profile_id: int,
+    profile_id: RowId,
     strategy: str = Form(...),
     entries: str = Form(default=""),
     share_scope: str = Form(default="owner"),
@@ -4542,7 +4544,7 @@ async def virtual_update(
 @router.post("/virtual/{profile_id}/delete")
 async def virtual_delete(
     request: Request,
-    profile_id: int,
+    profile_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -4688,7 +4690,7 @@ def _cost_model_view(row: ServerModel) -> dict:
 @router.post("/model-costs/{row_id}")
 async def model_costs_update(
     request: Request,
-    row_id: int,
+    row_id: RowId,
     cost_in: str = Form(default=""),
     cost_cached: str = Form(default=""),
     cost_out: str = Form(default=""),
@@ -4906,7 +4908,7 @@ def _param_model_view(row: ServerModel) -> dict:
 @router.post("/model-params/{row_id}")
 async def model_params_update(
     request: Request,
-    row_id: int,
+    row_id: RowId,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -4949,7 +4951,7 @@ async def model_params_update(
 @router.post("/model-params/{row_id}/copy")
 async def model_params_copy(
     request: Request,
-    row_id: int,
+    row_id: RowId,
     copy_from: int = Form(...),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -4996,7 +4998,7 @@ async def model_params_copy(
 @router.post("/model-params/{row_id}/apply")
 async def model_params_apply(
     request: Request,
-    row_id: int,
+    row_id: RowId,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),

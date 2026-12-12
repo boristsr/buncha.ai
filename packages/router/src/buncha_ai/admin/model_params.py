@@ -27,6 +27,7 @@ from ..db import session_scope
 from ..genparams import KNOWN_PARAM_FIELDS, ParamsError, parse_params_json, stored_params
 from ..models import EDIT_SOURCE_REST, Server, ServerModel, User
 from ..schemas.admin import ModelParamFieldOut, ModelParamsCopy, ModelParamsOut, ModelParamsUpdate
+from .row_id import RowId
 from .server_authority import describe_param_changes, params_applied_summary, record_edit
 
 router = APIRouter(prefix="/admin/api/v1/model-params", tags=["admin-model-params"])
@@ -108,7 +109,7 @@ async def model_param_fields(user: User = Depends(require_user)):
 
 @router.patch("/{row_id}", response_model=ModelParamsOut)
 async def update_model_params(
-    row_id: int,
+    row_id: RowId,
     body: ModelParamsUpdate,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -146,7 +147,7 @@ async def update_model_params(
 
 @router.post("/{row_id}/copy", response_model=ModelParamsOut)
 async def copy_model_params(
-    row_id: int,
+    row_id: RowId,
     body: ModelParamsCopy,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -181,7 +182,7 @@ async def copy_model_params(
 
 @router.post("/{row_id}/apply-to-server")
 async def apply_model_params_to_server(
-    row_id: int,
+    row_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ):

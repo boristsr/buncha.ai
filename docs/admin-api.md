@@ -197,6 +197,20 @@ It is a `422` again, with the value quoted as its **spelling** (`"NaN"`, `"Infin
 an envelope otherwise identical to FastAPI's. The web forms share the handler; the `/v1` surface does not
 take this path at all, because it passes a body to the engine rather than validating it (#663).
 
+**An id the database cannot hold is a refusal, not a crash.** Every `{id}` on this door is a 64-bit
+integer, and a wider value used to answer `500`: FastAPI binds `9999999999999999999999` happily as an
+`int`, the handler runs, and the failure happens in the driver when the value reaches SQL
+(`OverflowError: Python int too large to convert to SQLite INTEGER`), so all 35 routes that take an id
+in their path — every method — returned `Internal Server Error`. A value outside
+`-9223372036854775808 … 9223372036854775807` cannot name a row, so it is now the validation refusal this
+door already gives for `banana`, and the ceiling is stated in `openapi.json` as `minimum`/`maximum` on
+every id parameter rather than being something a caller discovers by crashing. What a database *could*
+hold is untouched: `0`, `-1` and `9223372036854775807` all remain `404` misses (#776). The 24 SSR routes
+with an id in their path (`/servers/{id}/edits`, `/keys/{id}/config`, `/requests/{id}` and the form posts)
+carry the same bound and answer the same framework refusal they already gave a path id that was not a
+number at all; #771's fuller rule, that a browser should get the page with its own "not found" flash
+instead, is still open for path ids.
+
 **A page refuses in the page's own words.** The SSR routes (`/servers`, `/users`, `/virtual`, `/tokens`)
 answer a malformed form field with a flash, not with the JSON envelope above — a browser shows that
 envelope as a page of JSON, the card disappears, and nothing names the box the operator just typed into.

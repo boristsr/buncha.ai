@@ -19,6 +19,7 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import ClientKey, RequestLog, User, utcnow
 from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut, KeyUpdate
+from .row_id import RowId
 from .snippets import (
     base_netloc,
     client_base_url,
@@ -108,7 +109,7 @@ async def create_key(
 
 @router.patch("/{key_id}", response_model=KeyOut)
 async def update_key(
-    key_id: int,
+    key_id: RowId,
     payload: KeyUpdate,
     user: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
@@ -172,7 +173,7 @@ async def list_keys(
 
 @router.get("/{key_id}/snippets", response_model=KeySnippetsOut)
 async def key_snippets(
-    key_id: int,
+    key_id: RowId,
     request: Request,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -240,7 +241,7 @@ async def key_snippets(
 
 @router.delete("/{key_id}", status_code=204)
 async def revoke_key(
-    key_id: int,
+    key_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:

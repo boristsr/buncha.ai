@@ -62,6 +62,7 @@ from .config_io import (
     parse_config_format,
     section_shape_refusal,
 )
+from .row_id import RowId
 
 router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
 
@@ -197,7 +198,7 @@ async def list_tokens(
 
 @router.delete("/tokens/{token_id}", status_code=204)
 async def revoke_token(
-    token_id: int,
+    token_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:

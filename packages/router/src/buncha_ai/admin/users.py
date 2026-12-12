@@ -41,6 +41,7 @@ from .credential_revocation import invalidate_credentials, revocation_history
 from .name_checks import email_taken, username_taken
 from .pii_vault import VaultUnreadable, clear_hold, get_row, read_identity, set_hold
 from .pii_vault import status as vault_status
+from .row_id import RowId
 
 router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
 
@@ -88,7 +89,7 @@ async def list_pending(
 
 @router.post("/pending/{pending_id}/approve", response_model=UserOut)
 async def approve_pending(
-    pending_id: int,
+    pending_id: RowId,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> UserOut:
@@ -120,7 +121,7 @@ async def approve_pending(
 
 @router.delete("/pending/{pending_id}", status_code=204)
 async def deny_pending(
-    pending_id: int,
+    pending_id: RowId,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
@@ -203,7 +204,7 @@ async def create_user(
 
 @router.get("/{user_id}", response_model=UserOut)
 async def get_user(
-    user_id: int,
+    user_id: RowId,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> UserOut:
@@ -223,7 +224,7 @@ async def get_user(
 
 @router.patch("/{user_id}", response_model=UserOut)
 async def update_user(
-    user_id: int,
+    user_id: RowId,
     payload: UserUpdate,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
@@ -311,7 +312,7 @@ async def update_user(
 
 @router.get("/{user_id}/edits", response_model=list[CredentialRevocationOut])
 async def user_edits(
-    user_id: int,
+    user_id: RowId,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> list[CredentialRevocationOut]:
@@ -350,7 +351,7 @@ async def _vault_user(db: AsyncSession, user_id: int) -> User:
 
 @router.get("/{user_id}/pii-vault", response_model=PiiVaultStatusOut)
 async def pii_vault_status(
-    user_id: int,
+    user_id: RowId,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> PiiVaultStatusOut:
@@ -376,7 +377,7 @@ async def pii_vault_status(
 
 @router.get("/{user_id}/pii-vault/identity", response_model=PiiVaultIdentityOut)
 async def pii_vault_identity(
-    user_id: int,
+    user_id: RowId,
     reason: str = Query(min_length=3, max_length=300),
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
@@ -415,7 +416,7 @@ async def pii_vault_identity(
 
 @router.post("/{user_id}/pii-vault/hold", response_model=PiiVaultStatusOut)
 async def pii_vault_hold(
-    user_id: int,
+    user_id: RowId,
     payload: PiiVaultHoldIn,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
@@ -438,7 +439,7 @@ async def pii_vault_hold(
 
 @router.delete("/{user_id}/pii-vault/hold", response_model=PiiVaultStatusOut)
 async def pii_vault_clear_hold(
-    user_id: int,
+    user_id: RowId,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> PiiVaultStatusOut:
@@ -458,7 +459,7 @@ async def pii_vault_clear_hold(
 
 @router.delete("/{user_id}", status_code=204)
 async def delete_user(
-    user_id: int,
+    user_id: RowId,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:

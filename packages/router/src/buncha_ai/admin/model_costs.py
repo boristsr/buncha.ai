@@ -32,6 +32,7 @@ from ..auth.deps import require_user
 from ..db import session_scope
 from ..models import Server, ServerModel, User
 from ..schemas.admin import ModelCostOut, ModelCostUpdate
+from .row_id import RowId
 from .server_authority import PRICE_RULE
 
 router = APIRouter(prefix="/admin/api/v1/models", tags=["admin-models"])
@@ -130,7 +131,7 @@ async def list_costs(
 
 @router.patch("/{row_id}", response_model=ModelCostOut)
 async def set_cost(
-    row_id: int,
+    row_id: RowId,
     payload: ModelCostUpdate,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -173,7 +174,7 @@ async def set_cost(
 
 @router.delete("/{row_id}/cost", response_model=ModelCostOut)
 async def clear_cost(
-    row_id: int,
+    row_id: RowId,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ModelCostOut:
