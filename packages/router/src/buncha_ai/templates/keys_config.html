@@ -41,6 +41,14 @@
     <div class="flash flash-error" role="alert">{{ base_refusal }}</div>
   {% endif %}
 
+  {% if note %}
+    {# #771: a `?include_params=` or `?include_models=` this page could not read as yes or no, so the
+       block is built without it and says which. Python-authored like the note on the Analytics page,
+       so it prints untranslated; it is a warning because the snippets below are not the ones the URL
+       asked for, and a pasted config is only wrong once it is pasted. #}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+
   {% if model and not model_known %}
     {# #350: an id the operator typed or bookmarked is printed as typed rather than silently
        swapped, because a snippet is only wrong once it is pasted and used. The notice says which

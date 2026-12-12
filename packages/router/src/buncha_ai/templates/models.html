@@ -66,6 +66,13 @@
     <p class="muted">{{ notice }}</p>
   {% endif %}
 
+  {% if note %}
+    {# #771: a filter value the URL carried that this page could not use, so it fell back and says so.
+       Python-authored like `notice` above, and printed untranslated for the same reason; it is a
+       warning rather than a muted line because the list below it is not the list the URL asked for. #}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+
   {% if viewing_as_other %}
     {# #238's answer to "may an admin preview another account's list?": yes, and it answers routability
        only. The share scope and grantee list that produced that answer are deliberately not restated

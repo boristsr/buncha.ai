@@ -9,6 +9,13 @@
     {% trans trimmed %}A health check never rewrites stored defaults, so they survive re-discovery. Extras with no field of their own, such as <code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields that define the request itself (<code>model</code>, <code>messages</code>, <code>input</code>, <code>prompt</code>, <code>stream</code>, <code>previous_response_id</code>) cannot carry a default.{% endtrans %}
   </p>
 
+  {% if note %}
+    {# #771: a filter value the URL carried that this page could not use, so it fell back and says
+       which filter it dropped. Python-authored like `note` on the Analytics page, so it prints
+       untranslated. #}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+
   {% if server_filter %}
     {# #391: the anchor stays inside the message rather than being split out. Its position is part of
        the sentence, and `scripts/locale/author.py` holds `<a href>` aside byte-for-byte, so a locale

@@ -268,6 +268,7 @@ def _registry_lines(registry: dict[str, Any]) -> list[str]:
 def digest_text(
     digest: dict[str, Any], *, period: str, switches: dict[str, bool] | None = None,
     measured: list[dict[str, Any]] | None = None, registry: dict[str, Any] | None = None,
+    note: str | None = None,
 ) -> str:
     """Render one window's digest as the plain-text block the operator copies.
 
@@ -282,6 +283,9 @@ def digest_text(
     tables with different meanings — traffic on one side, deliberate measurement on the other — and a
     caller who forgets it gets a digest that says so out loud rather than one that silently omits the
     half an operator might be reading the page for.
+
+    `note` is a filter the page could not honour (#771): it prints under the heading, so a block quoted
+    from this page carries the same caveat the operator saw on it.
     """
     totals = digest["totals"]
     lines: list[str] = []
@@ -292,6 +296,12 @@ def digest_text(
 
     lines.append(f"ROUTING DIGEST - {period}")
     lines.append(rule("="))
+    if note:
+        # #771: the block says when the window it names is the page's default rather than what the URL
+        # asked for. It is the same sentence the page flashes, and it belongs here because the block is
+        # the artefact that leaves this page — pasted into a ticket, quoted in a chat — and a heading
+        # that names a window the numbers do not describe is the silent substitution #229 refuses.
+        lines.append(f"  note: {note}")
     lines.append("")
 
     def labelled(label: str, value: str) -> str:

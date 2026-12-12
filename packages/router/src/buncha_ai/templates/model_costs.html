@@ -12,6 +12,13 @@
     {% trans trimmed %}Prices print as money, with the exact stored value on hover; an em dash means the model is unpriced, not free. Beside a cached price the row says what it saves, or 'no discount' when the two input prices match, and says nothing where no cached price is set. Press <em>Edit prices</em> to change a row: the field holds the stored value verbatim, so a sub-cent price stays exact. Only the owner of a server may price the models on it; an administrator reads every server's prices and edits the servers they own.{% endtrans %}
   </p>
 
+  {% if note %}
+    {# #771: a filter value the URL carried that this page could not use, so it fell back and says
+       which filter it dropped. Python-authored like `note` on the Analytics page, so it prints
+       untranslated; it is a warning because the wall below is not the one the URL asked for. #}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+
   {# #217: the wall becomes a workable list. One link builder so a filter never drops the other
      filters or the search term; the server chips come from the unfiltered set (handler), so
      narrowing to one server still offers the servers you could switch to. #}

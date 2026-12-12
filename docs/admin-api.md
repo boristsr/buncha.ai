@@ -2195,6 +2195,20 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   place above the table rather than on each numeric header, which is what removed the "label" from
   the sentence this paragraph used to write). The period survives the page's own links — the Errors-only
   toggle and the Requests page both keep the bounds rather than slipping back to a window.
+- **A mistyped filter of any other type answers the page too** (#771): `window`, `errors_only`,
+  `privacy`, `server`, and the key-config `include_params` / `include_models` are read in the handler
+  rather than bound by FastAPI. A bound parameter that cannot parse is refused before the handler runs,
+  and the app-level validation handler answers it with `422` and a JSON body — on a page route that is a
+  browser showing a page of JSON, with the list, the filter chips and the navigation gone, and the
+  sentence framework vocabulary. Thirteen URLs did that, including `?window=` (what a URL with the value
+  deleted looks like) and the `?error_class=unsupported` filter the dashboard links to (#762). Each now
+  falls back to that page's own default and names the value it rejected, in the same note the page uses
+  for a bad `from`/`to` pair; `/digest.txt` prints the same sentence inside the block, because that block
+  is the artefact that leaves the page (#408). A window that is a number but out of range keeps its clamp
+  — `window=1000000` is 30 days and `window=-5` is 1 hour, neither says anything, because a clamp is not
+  a substitution. The doors keep their `422` in JSON (#660): `/admin/api/v1/analytics/requests?window=abc`
+  and `/users/search?q=…&exclude=abc` answer a machine, and `/users/search` is a JSON endpoint for the
+  share-picker's own fetch rather than a page.
 - `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
   snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",
   "waiting", "oldest_wait_s", "servers": [{"id", "name", "display_name", "waiting",

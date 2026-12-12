@@ -1662,21 +1662,132 @@ def _bounds_query(since: datetime, until: datetime | None, window: int) -> str:
     return urlencode({"from": _utc_stamp(since), "to": _utc_stamp(until)}, quote_via=quote, safe=":")
 
 
+# --------------------------------------------------------------------------- typed query filters (#771)
+# A page's typed query parameters used to be bound by FastAPI, so a value it cannot parse was refused
+# before the handler ran, and the app-level `RequestValidationError` handler in `main.py` answered it
+# with `422` and a JSON body. On a page route a browser shows that answer as a page of JSON: the list,
+# the filter chips and the navigation are gone, and the sentence is framework vocabulary
+# (`Input should be a valid integer, unable to parse string as an integer`). #771 measured thirteen URLs
+# across eight pages, including `?window=` — what a URL with an emptied parameter looks like — and the
+# filter `?error_class=unsupported` #762 put on the dashboard, which is how a query string ends up in an
+# address bar and in a bookmark.
+#
+# #229 already rules what a filter does when it cannot honour what it was given: fall back to what the
+# page's own links offer, and name in words the value that was rejected. Only the string filters had
+# been wired to that rule (`_period`, `_norm_deleted`, the leaderboard's metric); the typed ones never
+# got it, because their refusal happened in the framework. These helpers are that wiring. The REST door
+# keeps its `422` with its own sentence — #660's rule is that a machine caller reads JSON — so this is a
+# rule about pages, not about validation.
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on", "t", "y"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off", "f", "n"})
+
+
+def _q_rejected(name: str, text: str, noun: str, fallback: str) -> str:
+    """#229's sentence for one rejected filter: the value, what it should have been, what is shown.
+
+    The value is quoted back because the reader is the one who typed it, and the page's fallback is
+    named because a filter that quietly reads something else looks like it answered the question.
+    """
+    if not text:
+        return f"{name} is empty — {fallback}."
+    return f'{name}="{text[:80]}" is not {noun} — {fallback}.'
+
+
+def _q_int(request: Request, name: str, default: int, *, noun: str, fallback: str) -> tuple[int, str | None]:
+    """An integer filter read by the page rather than by the framework.
+
+    Absent means the page's default, with nothing to say. A value that is a number but out of the
+    page's range is not a typo and keeps today's behaviour — the handler clamps it — so a window of
+    `1000000` still means the longest window the page reads, while `1e9` is a typo and says so.
+    """
+    raw = request.query_params.get(name)
+    if raw is None:
+        return default, None
+    text = raw.strip()
+    try:
+        return int(text), None
+    except ValueError:
+        return default, _q_rejected(name, text, noun, fallback)
+
+
+def _q_flag(request: Request, name: str, *, noun: str, fallback: str) -> tuple[bool, str | None]:
+    """A boolean filter, accepting the spellings a browser and a hand-written link both use.
+
+    Absent or empty means off: a checkbox that posts nothing, and a parameter someone cleared in the
+    URL bar, both mean the same thing to the reader. The word list is pydantic's own lax set, so the
+    in-page link (`errors_only=1`) and an old bookmark (`errors_only=yes`) keep working.
+    """
+    text = (request.query_params.get(name) or "").strip().lower()
+    if text in _TRUE_WORDS:
+        return True, None
+    if not text or text in _FALSE_WORDS:
+        return False, None
+    return False, _q_rejected(name, text, noun, fallback)
+
+
+def _q_id(request: Request, name: str, *, noun: str, fallback: str) -> tuple[int | None, str | None]:
+    """An optional id filter: absent or empty means no filter at all, which is not a fallback."""
+    raw = request.query_params.get(name)
+    if raw is None or not raw.strip():
+        return None, None
+    text = raw.strip()
+    try:
+        return int(text), None
+    except ValueError:
+        return None, _q_rejected(name, text, noun, fallback)
+
+
+def _join_notes(*notes: str | None) -> str | None:
+    """The page's one warning line, when the URL carried more than one value it could not use."""
+    parts = [note for note in notes if note]
+    return " ".join(parts) if parts else None
+
+
+def _hours_phrase(hours: int) -> str:
+    """`24 hours` / `1 hour`, the shape every window label on these pages already uses."""
+    return f"{hours} hour{'s' if hours != 1 else ''}"
+
+
+# The window each page opens on. Named because #771 moved the default out of the route signature and
+# into the handler, where the fallback sentence has to quote the same number.
+_WINDOW_DEFAULT_HOURS = 24
+_LEADERBOARD_DEFAULT_HOURS = 24 * 7
+_WINDOW_NOUN = "a number of hours"
+_FLAG_NOUN = "yes or no"
+
+
+def _window_filter(request: Request, default: int = _WINDOW_DEFAULT_HOURS) -> tuple[int, str | None]:
+    """The `?window=` of a page that reads a rolling window, read the #771 way.
+
+    One helper because four pages share this answer, and the note has to quote the same default the
+    handler falls back to. The caller drops the note when a fixed `?from=&to=` period is in force: the
+    period replaced the window, so saying it fell back would describe something the page is not doing.
+    """
+    return _q_int(request, "window", default, noun=_WINDOW_NOUN,
+                  fallback=f"showing the last {_hours_phrase(default)}")
+
+
 # --------------------------------------------------------------------------- analytics
 @router.get("/analytics")
 async def analytics_page(
     request: Request,
-    window: int = 24,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    window = max(1, min(window, 24 * 30))  # clamp the window to 1 hour .. 30 days
     # #351: `?from=&to=` replaces that rolling window with one fixed period, and then every figure
     # on this page — tiles, bars, per-server table, every breakdown — is read over it together. A
     # bar links here, so clicking a bucket is asking the same question with that bucket's bounds.
     start, until, note = _period(request)
+    # #771: `?window=` is read here, not bound by the framework, so a value it could not parse is the
+    # page's own fallback with the value named rather than a page of JSON. A fixed period replaces the
+    # window, so in that case nothing fell back and there is nothing to say.
+    window, window_note = _window_filter(request)
+    if until is not None:
+        window_note = None
+    note = _join_notes(window_note, note)
+    window = max(1, min(window, 24 * 30))  # clamp the window to 1 hour .. 30 days
     since = start or utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
     stats = await analytics.summary(db, since=since, until=until, user_id=scope)
@@ -1741,7 +1852,6 @@ async def analytics_page(
 @router.get("/leaderboard")
 async def leaderboard_page(
     request: Request,
-    window: int = 24 * 7,
     metric: str = "",
     board: str = "users",
     model: str = "",
@@ -1765,12 +1875,17 @@ async def leaderboard_page(
 
     The window is the same rolling-window / fixed-period pair the Analytics page uses (#351), so a
     figure on this page and a figure on that page over the same range agree rather than each
-    carrying its own idea of "the last week".
+    carrying its own idea of "the last week". `?window=` is read in the handler, not bound by the
+    framework (#771): a value that is not a number of hours falls back to a week and names itself.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    window = max(1, min(window, analytics.MAX_PERIOD_HOURS))
     start, until, note = _period(request)
+    window, window_note = _window_filter(request, _LEADERBOARD_DEFAULT_HOURS)
+    if until is not None:
+        window_note = None
+    note = _join_notes(window_note, note)
+    window = max(1, min(window, analytics.MAX_PERIOD_HOURS))
     since = start or utcnow() - timedelta(hours=window)
     metric = analytics.parse_leaderboard_metric(metric)
     # The four boards are named here rather than derived from the query functions, so the links on
@@ -1848,18 +1963,24 @@ async def profile_leaderboard(
 @router.get("/requests")
 async def requests_page(
     request: Request,
-    window: int = 24,
-    errors_only: bool = False,
     error_class: str | None = None,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    window = max(1, min(window, 24 * 30))
     # #351: the same period the Analytics bars link to, so the attempts listed here are the ones
     # the bar the operator clicked counted — the page used to be pinned to "last N hours" alone.
     start, until, note = _period(request)
+    # #771: `window` and `errors_only` are read here rather than bound by the framework, so a value
+    # the reader mistyped is the page's own fallback with that value named, not a page of JSON.
+    window, window_note = _window_filter(request)
+    if until is not None:
+        window_note = None  # the period replaced the window, so nothing fell back
+    errors_only, errors_note = _q_flag(request, "errors_only", noun=_FLAG_NOUN,
+                                       fallback="listing every attempt, not only the failed ones")
+    note = _join_notes(window_note, errors_note, note)
+    window = max(1, min(window, 24 * 30))
     since = start or utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
     requests = await analytics.recent_requests(
@@ -1935,16 +2056,27 @@ def _shadow_switches() -> dict[str, bool]:
     return {label: bool(getattr(settings, key, False)) for label, key in _DIGEST_SWITCHES}
 
 
-async def _read_digest(request: Request, window: int, db: AsyncSession) -> dict[str, Any]:
+async def _read_digest(request: Request, db: AsyncSession) -> dict[str, Any]:
     """One window's digest: the numbers, their plain text, and the same period labels the other pages use.
 
-    One function because the page and `/digest.txt` must not be able to disagree. The text is computed
-    here rather than in the template so the block a viewer reads, the block the clipboard receives, and
-    the block a script fetches are literally the same string.
+    One function because the page and `/digest.txt` must not be able to disagree — which is why it reads
+    `?window=` itself rather than taking it as an argument. The text is computed here rather than in the
+    template so the block a viewer reads, the block the clipboard receives, and the block a script
+    fetches are literally the same string.
+
+    A `?window=` the reader mistyped (#771) joins the period note into the page's one warning line, and
+    is dropped when a fixed `?from=&to=` period is in force because then the window was replaced, not
+    substituted. It also goes inside the text block: this block is pasted into tickets and chat windows
+    (#408), and a block that says "the last 24 hours" while describing something else is the silent
+    substitution #229 refuses.
     """
+    window, filter_note = _window_filter(request)
     window = max(1, min(window, 24 * 30))
     # #351's period handling, so an Analytics-style link and the window chips ask the same question.
-    start, until, note = _period(request)
+    start, until, period_note = _period(request)
+    if until is not None:
+        filter_note = None
+    note = _join_notes(filter_note, period_note)
     since = start or utcnow() - timedelta(hours=window)
     data = await analytics.routing_digest(db, since=since, until=until, user_id=None)
     # #413's measured block comes from its own table, and is passed separately for the same reason it
@@ -1956,7 +2088,7 @@ async def _read_digest(request: Request, window: int, db: AsyncSession) -> dict[
         # same question for a reviewer to reconcile.
         "digest_text": digest_text(data, period=_period_in(since, until, window),
                                    switches=_shadow_switches(), measured=measured,
-                                   registry=conversation_registry.snapshot()),
+                                   registry=conversation_registry.snapshot(), note=note),
         "window": window,
         "note": note,
         "period": _period_label(since, until),
@@ -1969,7 +2101,6 @@ async def _read_digest(request: Request, window: int, db: AsyncSession) -> dict[
 @router.get("/digest")
 async def digest_page(
     request: Request,
-    window: int = 24,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -1980,13 +2111,12 @@ async def digest_page(
     denied = await _require_admin_page(request, user)
     if denied is not None:
         return denied
-    return render(request, "digest.html", user=user, **(await _read_digest(request, window, db)))
+    return render(request, "digest.html", user=user, **(await _read_digest(request, db)))
 
 
 @router.get("/digest.txt")
 async def digest_text_page(
     request: Request,
-    window: int = 24,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -1999,7 +2129,7 @@ async def digest_text_page(
     denied = await _require_admin_page(request, user)
     if denied is not None:
         return denied
-    bundle = await _read_digest(request, window, db)
+    bundle = await _read_digest(request, db)
     return PlainTextResponse(bundle["digest_text"])
 
 
@@ -3425,8 +3555,6 @@ async def keys_config(
     db: AsyncSession = Depends(session_scope),
     base_url: str | None = Query(None),
     model: str | None = Query(None),
-    include_params: bool = Query(False),
-    include_models: bool = Query(False),
 ):
     """Per-key ready-to-paste client configs for common tools (#123): OpenCode, Codex, Claude
     Code, Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only as
@@ -3437,9 +3565,16 @@ async def keys_config(
     ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151).
     ``?model=`` picks which model the snippets bake, from the ids this key can address (#350);
     ``?include_models=1`` writes those ids into OpenCode's ``models`` block, which is the only way
-    its picker has anything to offer."""
+    its picker has anything to offer. Both flags are read by the handler (#771): a value that is
+    neither yes nor no is off, and the page names the value it refused rather than answering the
+    framework's JSON where the snippets were."""
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    include_params, params_note = _q_flag(request, "include_params", noun=_FLAG_NOUN,
+                                          fallback="leaving the pinned generation params out")
+    include_models, models_note = _q_flag(request, "include_models", noun=_FLAG_NOUN,
+                                          fallback="leaving the model list out of OpenCode's block")
+    flag_note = _join_notes(params_note, models_note)
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
@@ -3477,6 +3612,7 @@ async def keys_config(
         include_models=include_models,
         params_injected=bool(params),
         base_refusal=base_refusal,
+        note=flag_note,
         tools=render_snippets(base, chosen, params, catalog if include_models else None),
     )
 
@@ -4409,7 +4545,6 @@ async def virtual_delete(
 async def model_costs_page(
     request: Request,
     q: str | None = Query(default=None),
-    server: int | None = Query(default=None),
     priced: str = Query(default="all"),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -4432,6 +4567,12 @@ async def model_costs_page(
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    # #771: `?server=` is read here, not bound by the framework. Absent or empty means every server,
+    # which is what the page shows anyway; a value that is not an id lists every server and says which
+    # filter it dropped. The server chips stay clickable either way, so the page is one click from the
+    # narrowing the reader meant.
+    server, server_note = _q_id(request, "server", noun="a server id",
+                                fallback="listing every server")
     stmt = (
         select(ServerModel, Server)
         .join(Server, Server.id == ServerModel.server_id)
@@ -4477,7 +4618,7 @@ async def model_costs_page(
         shown += 1
     return render(request, "model_costs.html", user=user, groups=groups, shown=shown, total=total,
                   priced_total=priced_total, server_options=server_options,
-                  q=(q or "").strip(), priced=priced, server_filter=server)
+                  q=(q or "").strip(), priced=priced, server_filter=server, note=server_note)
 
 
 def _model_priced(row: ServerModel) -> bool:
@@ -4674,7 +4815,6 @@ async def _visible_model_row(
 @router.get("/model-params")
 async def model_params_page(
     request: Request,
-    server: int | None = Query(default=None),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -4686,11 +4826,14 @@ async def model_params_page(
     Anthropic Messages body, where there is no translation layer for the names (#163 §13), and
     never into a multipart upload. Engine-specific extras stay JSON in the collapsed
     custom-fields section; a knob written in both places fails the save rather than guessing.
-    ``?server=`` narrows the page to one server — the link from that server's card.
+    ``?server=`` narrows the page to one server — the link from that server's card; a value that
+    is not an id lists every server and names the filter it dropped (#771).
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
     pairs = await _visible_model_rows(db, user)
+    server, server_note = _q_id(request, "server", noun="a server id",
+                                fallback="listing every server")
     if server is not None:
         pairs = [p for p in pairs if p[1].id == server]
     groups: list[dict] = []
@@ -4703,7 +4846,8 @@ async def model_params_page(
             groups.append(group)
         group["models"].append(_param_model_view(model_row))
     return render(request, "model_params.html", user=user, groups=groups,
-                  fields=list(KNOWN_PARAM_FIELDS.values()), server_filter=server)
+                  fields=list(KNOWN_PARAM_FIELDS.values()), server_filter=server,
+                  note=server_note)
 
 
 def _is_param_scalar(value: object) -> bool:
@@ -4963,7 +5107,6 @@ async def models_page(
     view: str = Query("key"),
     protocol: str = Query(OPENAI),
     as_user: str = Query(""),
-    privacy: bool = Query(False),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -4986,7 +5129,8 @@ async def models_page(
     ``anthropic-version`` header, so the Messages view lists concrete engine models only and omits
     virtual profiles (#163). ``privacy`` previews the identity as a privacy-mode key: that flag is the
     only thing that ever distinguishes a key from its owner, because sharing and profile access are
-    per user and never per key. ``as_user`` renders another account's view, for an admin only; it is a
+    per user and never per key; a value that is not one of the page's yes-or-no words falls back to off
+    and says so (#771). ``as_user`` renders another account's view, for an admin only; it is a
     read-only diagnostic that changes no share state (#141, #243), and a non-admin passing it is
     ignored. In that preview mode the page answers *is this id requestable for that account* and stops
     there: a row's reason names no share scope and no grantee, because the Servers page already shows
@@ -4994,6 +5138,13 @@ async def models_page(
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    # #771: `privacy` is a checkbox the filter bar reaches as `?privacy=on`, and a value the reader
+    # mistyped used to be the framework's `bool_parsing` refusal - a page of JSON where the catalog was.
+    # Off is the page's ordinary view, so that is the fallback, and the note says which identity the
+    # rows describe rather than leaving a privacy-mode list to be read as an ordinary one.
+    privacy, privacy_note = _q_flag(request, "privacy", noun=_FLAG_NOUN,
+                                    fallback="listing the catalog for an ordinary key, not a "
+                                             "privacy-mode one")
     door = ANTHROPIC if protocol == ANTHROPIC else OPENAI
     show_all = view == "all"
 
@@ -5111,7 +5262,7 @@ async def models_page(
     model_speeds, model_speeds_bare, speed_report = await _speed_maps(db, user)
     return render(request, "models.html", user=user, concrete=concrete, bare=bare, profiles=profiles,
                   fleet=fleet, view="all" if show_all else "key", protocol=door,
-                  as_user=wanted, privacy=privacy, notice=notice,
+                  as_user=wanted, privacy=privacy, notice=notice, note=privacy_note,
                   identity_label=identity.username, viewing_as_other=identity.id != user.id,
                   model_speeds=model_speeds, model_speeds_bare=model_speeds_bare,
                   speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=speed_report["min_samples"],
