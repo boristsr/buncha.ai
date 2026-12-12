@@ -17,7 +17,12 @@ from ..logging_config import get_logger, redact_url
 from ..models import Server, ServerStatus, utcnow
 from ..monitor.health import reset_server
 from ..notify import ServerStatusChanged, emit, restart
-from ..proxy.discovery import discover_server
+from ..proxy.discovery import (
+    HEALTH_CAUSE_TUNNEL_LINK_DOWN,
+    HEALTH_CAUSE_TUNNEL_LINK_UP,
+    discover_server,
+    log_health_change,
+)
 from ..routing import warmth
 from ..routing.pins import pin_table
 from ..routing.scheduler import scheduler_registry
@@ -70,6 +75,15 @@ async def _set_status(
                     old_status=old_status.value, new_status=new_status.value,
                 )
     if change is not None:  # #110: tunnel link up/down is a server status event
+        # #739: the record of the flip, written whatever the bus does. A link the ASGI server
+        # closed on shutdown is exactly the case where the record matters most and the
+        # announcement must not fire — the close code on this line is what tells the two apart.
+        log_health_change(
+            change, logger_name="tunnel",
+            cause=(HEALTH_CAUSE_TUNNEL_LINK_DOWN if new_status == ServerStatus.offline
+                   else HEALTH_CAUSE_TUNNEL_LINK_UP),
+            **({"close_code": closed_by_code} if closed_by_code is not None else {}),
+        )
         # #703: two reasons this flip is the router's own restart rather than the fleet. A link the
         # ASGI server closed with 1012 ended because *this process* is going away; a machine this
         # process inherited is simply re-making the link its start interrupted. Either way the write

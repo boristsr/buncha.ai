@@ -205,7 +205,57 @@ def _models_route_absent(status: int) -> bool:
     return status in _MODELS_ROUTE_ABSENT
 
 
-async def set_server_status(server_id: int, status: ServerStatus) -> None:
+# #739: the vocabulary shared by every log line that records a health-related status flip. An
+# operator asking "when did this machine's health change, and why?" greps for one event,
+# `server_health_changed`, and each name below says which mechanism wrote the status. The details
+# each mechanism holds — the failure count and threshold, the WebSocket close code — ride on the
+# same line so the answer is never split across lines that age out separately.
+HEALTH_CAUSE_PROBE_FAILURES = "probe_failures"
+HEALTH_CAUSE_DISCOVERY_RECOVERY = "discovery_recovery"
+HEALTH_CAUSE_NESTED_REFUSED = "nested_router_refused"
+HEALTH_CAUSE_TUNNEL_LINK_UP = "tunnel_link_up"
+HEALTH_CAUSE_TUNNEL_LINK_DOWN = "tunnel_link_down"
+HEALTH_CAUSE_EXPLICIT_WRITE = "explicit_write"
+
+
+def log_health_change(
+    change: ServerStatusChanged, *, cause: str, logger_name: str = "discovery", **context: object
+) -> None:
+    """Record one real health-status transition as one line (#739).
+
+    Called from the three places that write a status the router routes on — `set_server_status`,
+    the recovery inside `discover_server`, and the tunnel endpoint's `_set_status` — at the moment
+    a `ServerStatusChanged` payload exists, which is the code's own definition of "a real flip":
+    a write of the status a server already had records nothing, here or on the bus.
+
+    This line is the **record**; the announcement is negotiated separately. #703's restart mutes
+    are about who gets *notified*, and a muted flip still happened, so it still gets this line.
+    That is what makes a restart readable rather than silent: the lines are there, and their
+    `cause` (and a tunnel close code of 1012) says why nobody was paged.
+    """
+    get_logger(logger_name).info(
+        "server_health_changed",
+        server_id=change.server_id,
+        server_name=change.server_name,
+        old_status=change.old_status,
+        new_status=change.new_status,
+        cause=cause,
+        **context,
+    )
+
+
+async def set_server_status(
+    server_id: int, status: ServerStatus, *, cause: str = HEALTH_CAUSE_EXPLICIT_WRITE,
+    **context: object,
+) -> None:
+    """Write a server's status; a real flip gets its #739 record and, unless muted, its #110 event.
+
+    `cause` names the mechanism making this write for the log line, and `context` carries what
+    that mechanism knows (failure count, threshold). Callers that flip a server as a verdict —
+    the health loop, the nesting guard — pass their own cause; the default reads "an explicit
+    write with no richer story", which is what a test or a future admin action is until it names
+    itself.
+    """
     factory = get_session_factory()
     change: ServerStatusChanged | None = None
     async with factory() as session:
@@ -223,6 +273,7 @@ async def set_server_status(server_id: int, status: ServerStatus) -> None:
                     old_status=old_status.value, new_status=status.value,
                 )
     if change is not None:  # #110: a real status flip is a notification event (emit outside the session)
+        log_health_change(change, cause=cause, **context)  # #739: the record, before any announcement talk
         if restart.muted_by_restart(change):
             # #703: the discovery cycle is putting back online a machine this process inherited — the
             # router restarted, the machine did not. The write stands, only the announcement is quiet.
@@ -345,7 +396,8 @@ async def _refuse_nested_router(
         session.add(server)
         await session.commit()
     invalidate_server(server_id)  # learned warmth for a refused nesting is meaningless
-    await set_server_status(server_id, ServerStatus.degraded)  # #110: emits the status-change event
+    # #110: emits the status-change event; #739: the cause names the nesting guard, not a probe.
+    await set_server_status(server_id, ServerStatus.degraded, cause=HEALTH_CAUSE_NESTED_REFUSED)
 
 
 # #139's outcome, and the one wording every surface that announces it uses. Three surfaces used to
@@ -964,6 +1016,10 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # learned warmth verdict for it before the next arrival can trust a pre-outage
         # "proven warm" flag and dispatch into a cold engine past the guard (#103).
         invalidate_server(server_id)
+        # #739: a cycle that answered is the recovery mechanism, whatever state the row was in
+        # before it. The record is written before the #703 mute is consulted, because the mute
+        # is about the notification, not about whether the transition happened.
+        log_health_change(recovery, cause=HEALTH_CAUSE_DISCOVERY_RECOVERY)
         if restart.muted_by_restart(recovery):
             # #703: this return-to-online is the router's own restart, not a recovery — but the
             # warmth above still had to be dropped, because the engine really was re-probed.

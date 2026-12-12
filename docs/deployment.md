@@ -1131,6 +1131,20 @@ when it went down, and the next flap notifies, since the startup pardon is spent
 and a router that is **force-killed** — its tasks cancelled before any close code arrives — does
 announce its machines going offline, which is the honest reading of a kill.
 
+**Every health flip writes its own named line (#739).** The muted events above are one case of a wider
+rule: every real health-status transition — a machine going away or returning, the health cycle marking
+a server degraded, a tunnel link falling or forming — writes exactly one `server_health_changed` line
+carrying the machine (id and name), the old and new status, the `cause` of the write, and what that
+cause knows. The cause vocabulary is small: `probe_failures` (with `consecutive_failures` and
+`threshold` on the line, so the flip is readable without reconstructing the failures that led to it),
+`discovery_recovery` (a cycle that answered), `nested_router_refused` (the nesting guard took the
+machine out of rotation), `tunnel_link_up` / `tunnel_link_down` (the down edge carries the WebSocket
+`close_code`), and `explicit_write` (a write with no richer story yet). The line is the **record** and
+a notification is only the **delivery**: across a router restart a transition gets its line and, under
+#703, possibly no notification — and the line's cause says why. Grepping `server_health_changed`
+beside a machine id answers "when did this server's health change, and why" without the ledger,
+because these are fleet-state events, not traffic: the request log stays a record of requests.
+
 **Measuring an outage across a restart (#623).** Note what the two routes do and do not say about a
 restart: `/healthz` keeps answering `200` right up until the process is told to stop — it stays `200`
 *while draining* — so the last healthy probe an outside poller sees is the moment before `SIGTERM`, and

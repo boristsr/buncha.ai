@@ -29,7 +29,11 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectMode, Server, ServerStatus
 from ..proxy.backoff import advance_backoff, record_probe_failure, reset_backoff
-from ..proxy.discovery import discover_server, set_server_status
+from ..proxy.discovery import (
+    HEALTH_CAUSE_PROBE_FAILURES,
+    discover_server,
+    set_server_status,
+)
 from ..proxy.eligibility import inactive_owner_ids, owner_is_active
 from ..tunnel.registry import registry
 
@@ -129,7 +133,14 @@ async def health_check_cycle() -> None:
             _failures[server_id] = count
             await record_probe_failure(server_id, count)
             if count >= threshold:
-                await set_server_status(server_id, ServerStatus.degraded)
+                # #739: the count and the threshold ride on the transition line itself — the
+                # per-failure lines that led here are separate lines, and an operator reading
+                # the flip should not have to reconstruct the run from them.
+                await set_server_status(
+                    server_id, ServerStatus.degraded,
+                    cause=HEALTH_CAUSE_PROBE_FAILURES,
+                    consecutive_failures=count, threshold=threshold,
+                )
                 log.warning("health_degraded", server_id=server_id, consecutive_failures=count)
             else:
                 log.info("health_probe_failed", server_id=server_id, consecutive_failures=count)

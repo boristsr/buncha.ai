@@ -979,7 +979,9 @@ by the registry's own keepalive — and a caller who walks away is noticed at `c
 An answer the router must hold in memory is bounded by `max_response_body_bytes` (`67108864`, boot-only, #266) and
 refused with `502 response_too_large` rather than buffered. Health probes run every
 `health_check_interval_s` (`60`) via `GET /v1/models`; `health_failure_threshold` (`3`) consecutive
-failures mark a server degraded and exclude it until it recovers (#121).
+failures mark a server degraded and exclude it until it recovers (#121). Each real transition — in
+either direction, from whichever mechanism wrote it — also records itself as one `server_health_changed`
+log line naming its cause (#739; `docs/deployment.md` §7 carries the vocabulary).
 
 **The caller leaving has three states** (#322, extending #169 past the queue — #321 measured 93 % of one
 machine's engine time going to clients who had already gone):
