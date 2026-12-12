@@ -17,7 +17,7 @@ from io import BytesIO
 import pytest
 from babel.messages.catalog import Catalog
 from babel.messages.pofile import read_po, write_po
-from scripts.locale import author, briefs, terminology
+from scripts.locale import author, briefs, sync, terminology
 
 from buncha_ai import i18n
 
@@ -1135,6 +1135,33 @@ def test_a_run_translates_the_blank_entries_and_writes_the_catalog(locale_dir):
     assert strings[("1 server", "%(n)s servers")] == ("1 hull", "%(n)s hulls")
     # The header says who authored the file, so nobody hand-edits something the next run rewrites.
     assert "scripts/locale/author.py" in _catalog(i18n.PSEUDO_LOCALE).header_comment
+
+
+def test_an_author_run_leaves_the_header_date_at_the_constant(locale_dir):
+    """#794: `author` writes the same bytes as `sync`, so it must not restamp the header.
+
+    #789 made `POT-Creation-Date` a constant for one reason: a field two branches cannot agree on is a
+    conflict with no content in it. That held while `sync` was the only writer. The documented rebase
+    recipe is `sync` then `author`, though, and Babel copies the freshly extracted template's clock into
+    the catalog on `update()`, so the recipe's last writer restamped all three catalogs with the wall
+    clock and every branch that followed the recipe pushed a date nobody measured. #758 and #759 were
+    refused three times over that one line, and each refusal looked like carelessness rather than a
+    defect in the tool.
+
+    The assertion is on the bytes rather than on `catalog.creation_date`, because the bytes are what
+    two branches diff: a value Babel happens to render another way would still conflict.
+    """
+    endpoint = _Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert report.translated == 3  # the run really wrote the file
+    text = (i18n.catalog_path(i18n.PSEUDO_LOCALE)).read_text(encoding="utf-8")
+    assert '"POT-Creation-Date: 1970-01-01 00:00+0000\\n"' in text
+    # The same constant `sync` writes, read rather than duplicated: two writers agreeing by copying a
+    # literal is two literals that can drift.
+    assert _catalog(i18n.PSEUDO_LOCALE).creation_date == sync.CATALOG_CREATION_DATE
 
 
 def test_the_run_counts_every_completion_it_asked_for_not_only_the_batches(locale_dir):

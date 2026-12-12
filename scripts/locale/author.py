@@ -64,6 +64,12 @@ from scripts.docwriter.spans import MARKUP_CHARS, PLACEHOLDER, Guarded
 from . import briefs, page_gaps, terminology
 from . import extract as extract_mod
 
+# #794: `sync` and `author` are two writers of the same bytes, so they have to agree on the header.
+# #789 made `POT-Creation-Date` a constant for exactly one reason — a field two branches cannot agree
+# on is a conflict with no content in it — and an `author` run undid it, because the catalog it holds
+# was just updated from a freshly extracted template and Babel copies that template's clock.
+from .sync import CATALOG_CREATION_DATE
+
 REPO = Path(__file__).resolve().parents[2]
 # The translation cache. `.cache` is git-ignored, which is the right home for build state that is not a
 # secret: `/tmp` is wiped by a reboot and takes the run's work with it, and beside the code it would
@@ -1807,6 +1813,13 @@ def author_catalog(
         # A locale this run authored has nothing awaiting anyone's confirmation, and a fuzzy header on a
         # catalog that reports 100 % is the combination `msgfmt` complains about (#353).
         catalog.fuzzy = False
+        # Babel writes `POT-Creation-Date` from this, and `catalog.update(template)` above copied the
+        # extracted template's clock into it (#794). Re-pin it to `sync`'s constant: the documented
+        # rebase recipe is `sync` then `author`, so if the last writer stamps the wall clock then every
+        # branch that follows the recipe pushes a clock — which is how #758 and #759 were refused on
+        # review three times over one header line. Order should not matter between two commands
+        # that write one file.
+        catalog.creation_date = CATALOG_CREATION_DATE
         with path.open("wb") as handle:
             write_po(handle, catalog, width=78)
         save_cache(locale, cache, model=model, brief=brief)
