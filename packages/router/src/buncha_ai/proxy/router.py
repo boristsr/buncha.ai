@@ -3305,12 +3305,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # so flipping a server's `residency_enabled` takes effect on the next dispatch with no reload
         # and no cache to invalidate.
         #
-        # The wait is taken **before** `acquire_slot` and never inside one: a held caller occupies no
-        # engine, so a hold cannot manufacture the queue pressure its own cost side is measured
-        # against. Two deliberate costs of that placement, both accepted for being measurable: a held
-        # caller that then meets a full queue pays the wait and hops (#314), and the wait is not
-        # charged to `queue_wait_ms`, because #211's three windows describe waiting for a slot and
-        # this is waiting for a different reason. Reading a held request means adding the two.
+        # The wait is paid **while the caller stands in the queue**, not before it joins one. #439 put it
+        # in front of `acquire_slot` so a held caller would occupy no engine, and #472 measured what that
+        # cost (#473 item 1, SPEC-F2): during the hold the caller was in no queue at all, so the place its
+        # rank earned was decided by the instant the hold ended, and it re-entered behind medium traffic it
+        # outranks. So `acquire_slot` parks the waiter at `arrival_at` first and then awaits the hold, which
+        # keeps what #439 was after and drops what it cost: the caller still occupies no engine through the
+        # hold, it is counted in `queued` like any other waiter, and the queue's own patience clock
+        # (`queue_wait_timeout_s`) starts when the hold ends rather than being spent on the hold. The depth
+        # bounds answer the arrival **before** that first hold is paid (#342, SPEC-R1), so a caller refused
+        # for depth never pays seconds it will not use; the re-entry after a fleet award is a second
+        # admission, and the bound answers it there (#531). The hold is recorded in `residency_wait_ms` and
+        # not `queue_wait_ms` because #211's three windows describe waiting for a slot and this is waiting
+        # for a pair. Reading a held request means adding the windows.
         #
         # A planner fault must not affect routing, same discipline as the Phase-1 instrument and the
         # shadow immediately above: on an exception the request proceeds exactly as it would have.
@@ -3742,9 +3749,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                          already_waited_ms=ctx.residency_wait_ms or 0)
                 # The slot goes back before the wait, which is the whole point: the hold is what protects
                 # a conversation that is still generating, so holding the capacity through it would spend
-                # the engine's turn on a caller that is not dispatching (#439 moved the hold in front of
-                # the queue for exactly this reason). `acquire_slot` puts the caller back at its original
-                # arrival, and `_stand_head` is what keeps that place worth having while the hold is owed.
+                # the engine's turn on a caller that is not dispatching (#439's rule). This is the one path
+                # where a wait is paid after a slot has already been granted, so the slot is what is handed
+                # back; #473 item 1 moved the wait inside the queue, and `acquire_slot` puts the caller back
+                # at its original arrival there, with `_stand_head` keeping that place worth having while
+                # the hold is owed. The depth bounds answer this re-entry as they answer any arrival
+                # (#531), and a refusal here becomes #314's hop to the next candidate rather than an answer.
                 slot.release()
             if hop:
                 continue
