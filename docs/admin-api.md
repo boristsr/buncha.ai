@@ -1526,7 +1526,10 @@ answers `restore_skipped` — see §6a)
   Codex), and the example request body; off by default, and models without pinned params render
   identically. `?include_models=1` (#350) writes the ids this key can address into both OpenCode
   cards' `models` map — OpenCode discovers nothing for a custom OpenAI-compatible provider, so that
-  map is all its picker has to offer — each entry carrying the router's own capability verdict (#64),
+  map is all its picker has to offer, and it is a snapshot taken when the snippet was rendered:
+  adding a server or a model later does not update a file someone has already pasted, so the answer
+  to "how do I make OpenCode discover models" is that you re-generate the config and paste it again
+  (#721) — each entry carrying the router's own capability verdict (#64),
   with an unreported flag omitted rather than written `false` because OpenCode turns a model's tools
   and attachments off on a `false`. A model whose row carries thinking levels (#502) also gets them in
   the v2 card as `capabilities.reasoning.effort` (#503), in the **engine's own spellings** so what the

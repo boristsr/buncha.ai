@@ -119,6 +119,8 @@ _TOOLS: list[dict[str, str]] = [
             "`models` are what its picker offers, and each must match the `id` this key answers "
             "for on `GET {base}/v1/models`. Its picker turns off tools or attachments for a model "
             "flagged false here, so the flags are the router's own verdict (#64), not guesses. "
+            "The list is a snapshot: add a server or a model tomorrow and OpenCode still offers "
+            "only what this file lists, so re-generate and re-paste it (#721). "
             "The config interpolates BUNCHA_AI_API_KEY — export it first."
         ),
         "snippet": """{
@@ -142,7 +144,10 @@ _TOOLS: list[dict[str, str]] = [
             "The same provider in the shape OpenCode 2 reads: `providers` + `package` + "
             "`settings`, which the config schema now marks the older `provider` block deprecated. "
             "Measured against OpenCode 2.1.4. A v2 model entry has no documented `options` slot, "
-            "so pinned generation params appear on the card above rather than here."
+            "so pinned generation params appear on the card above rather than here. OpenCode 2 "
+            "discovers nothing for this provider shape too, so this map is the whole picker: a "
+            "snapshot taken when the config was copied, re-generate it after adding a model "
+            "(#721)."
         ),
         "snippet": """{
   "$schema": "https://opencode.ai/config.json",

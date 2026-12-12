@@ -125,8 +125,9 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
     # `LM Studio` and `vLLM`, which are ruled kept for the same reason — is #538's open question, so they are
     # declared here rather than exempted by a word list nobody ruled.
     "keys_config.html": (
-        Gap("client snippet help", ("p.muted",), 260,
-            "the instruction paragraph under each snippet is a `admin/snippets.py` string (#543)"),
+        Gap("client snippet help", ("p.muted",), 275,
+            "the instruction paragraph under each snippet is a `admin/snippets.py` string (#543; "
+            "#721 added the two sentences telling the reader the model list is a snapshot)"),
         Gap("client recipe headings", ("h3",), 16,
             "the headings are the tools the snippets are for (`OpenCode v2`, `Codex CLI`, `Claude Code`, "
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),

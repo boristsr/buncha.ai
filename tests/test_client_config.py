@@ -768,6 +768,26 @@ def test_the_config_page_and_the_rest_route_both_print_the_window():
     assert "8192" in _model_select(page)
 
 
+def test_the_opencode_notes_say_the_model_list_is_a_snapshot():
+    """#721: the question behind it was "how do we make OpenCode auto-discover models?".
+
+    It cannot, for a custom OpenAI-compatible provider — which both notes already said — but that
+    only half-answers a reader who has just pasted the file. The half they needed is what happens
+    the next day: a model added to the router does not appear in a config already sitting in
+    `~/.config/opencode`, so the instruction is to re-generate and paste again.
+
+    Pinning the meaning rather than the sentence, because the false claim this ticket was filed
+    against ("OpenCode discovers the models") is the thing that must not come back.
+    """
+    notes = {t["id"]: t["note"] for t in render_snippets("http://r.test", None)}
+    for tool in ("opencode", "opencode-v2"):
+        note = notes[tool]
+        assert "discovers nothing" in note or "does not discover" in note, \
+            f"the {tool} note no longer says OpenCode discovers nothing here"
+        assert "snapshot" in note and ("re-generate" in note or "paste again" in note), \
+            f"the {tool} note does not tell the reader what to do when the catalog changes"
+
+
 def test_base_url_derivation_and_override_validation():
     # public_url setting first, trailing slash trimmed…
     assert client_base_url(Settings(public_url="https://omni.example/")) == "https://omni.example"
