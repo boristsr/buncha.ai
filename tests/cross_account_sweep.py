@@ -1,0 +1,186 @@
+"""#674 item 2: the table the cross-account sweep drives, shared by its test and the census guard.
+
+One row per route that addresses an object by id and is not admin-only. `test_route_authz_census.py`
+asserts this table covers every such route in the app, so a new `{id}` handler cannot escape the sweep;
+`test_cross_account_refusal.py` drives each row twice — once as the object's owner (which must work)
+and once as a signed-in stranger (which must not) — and reads the owner's rows afterwards.
+
+Fields:
+
+* `method`, `path` — the route, with the route table's own placeholder names so the census can match
+  it against the app.
+* `kind` — `rest` (JSON, `/admin/api/v1/...`) or `page` (the server-rendered surface, which answers a
+  refusal by redirecting to its own page with an error flash, #229).
+* `owner` — the status the owner gets. A tuple means "one of these", for routes whose answer depends
+  on an engine that is not really running in a test.
+* `stranger` — `(status, reason)`. `not_found` is the router's *"no such object"*, the shape #141
+  chose so a stranger cannot tell a foreign object from a missing one; `not_mine` is *"not yours"*
+  (403), which the virtual-profile surface has always used; `no_offers` is #83's capacity sentence,
+  which says nobody offers this **to you** without naming who does; `redirect` is the page's own
+  bounce, whose flash must say so.
+* `body` — the JSON or form body both callers send, chosen so that an accepted request really would
+  change the row: a refusal that leaves the row identical is then a measurement, not a coincidence.
+* `overrides` — fixture keys other than the default ones that fill this row's placeholders. The page
+  block uses its own server, key, token, profile and model rows because the REST block ends by
+  deleting its own: an owner driven on a row the earlier half already removed would answer the
+  stranger's question for the wrong reason.
+* `owner_flash_ok` — the owner may legitimately get an error flash because the operation needs a live
+  engine the test does not have. The stranger must still be refused; only the owner's flash is
+  excused.
+"""
+from __future__ import annotations
+
+SWEEP: list[dict] = [
+    # --- the admin REST surface ---------------------------------------------------------------
+    {"method": "GET", "path": "/admin/api/v1/servers/{server_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "PATCH", "path": "/admin/api/v1/servers/{server_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {"display_name": "STRANGER LABEL"}},
+    {"method": "GET", "path": "/admin/api/v1/servers/{server_id}/models", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "GET", "path": "/admin/api/v1/servers/{server_id}/edits", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    # The one read that carries a credential: the connect instructions print the tunnel token.
+    {"method": "GET", "path": "/admin/api/v1/servers/{server_id}/connect-instructions", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "POST", "path": "/admin/api/v1/servers/{server_id}/disable", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "POST", "path": "/admin/api/v1/servers/{server_id}/enable", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "POST", "path": "/admin/api/v1/servers/{server_id}/refresh", "kind": "rest",
+     "owner": (200, 502), "stranger": (404, "not_found"), "body": None},
+    {"method": "POST", "path": "/admin/api/v1/servers/{server_id}/regenerate-token", "kind": "rest",
+     "owner": (200, 400), "stranger": (404, "not_found"), "body": None},
+    {"method": "POST", "path": "/admin/api/v1/servers/{server_id}/revoke", "kind": "rest",
+     "owner": (200, 400, 404), "stranger": (404, "not_found"), "body": None},
+    # The benchmark names the model by its **bare engine id**, which is what the route documents; the
+    # public `<server>/<model>` spelling is a 422 from the schema, so this is the body that would
+    # really spend someone's GPU minutes if it were accepted.
+    {"method": "POST", "path": "/admin/api/v1/servers/{server_id}/benchmark", "kind": "rest",
+     "owner": (200, 400, 409, 422, 502, 503), "stranger": (404, "not_found"),
+     "body": {"model": "alpha"}},
+    {"method": "GET", "path": "/admin/api/v1/keys/{key_id}/snippets", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "PATCH", "path": "/admin/api/v1/models/{row_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {"cost_in_per_mtok": 9.0}},
+    {"method": "DELETE", "path": "/admin/api/v1/models/{row_id}/cost", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "PATCH", "path": "/admin/api/v1/model-capabilities/{row_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {"declared": {"tools": True}}},
+    {"method": "PATCH", "path": "/admin/api/v1/model-params/{row_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {"params": {"temperature": 0.9}}},
+    {"method": "POST", "path": "/admin/api/v1/model-params/{row_id}/apply-to-server", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {}},
+    {"method": "POST", "path": "/admin/api/v1/model-params/{row_id}/copy", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {"copy_from": "{copy_src}"}},
+    # Capacity answers a stranger with its own sentence rather than "not found": the model exists, but
+    # no live server of *yours* offers it. Saying so is #83's scoping, and it must not name the owner.
+    {"method": "GET", "path": "/admin/api/v1/model-capacity/{model_id:path}", "kind": "rest",
+     "owner": 200, "stranger": (404, "no_offers"), "body": None},
+    {"method": "GET", "path": "/admin/api/v1/virtual/{profile_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "PATCH", "path": "/admin/api/v1/virtual/{profile_id}", "kind": "rest",
+     "owner": 200, "stranger": (403, "not_mine"), "body": {"strategy": "best"}},
+    {"method": "DELETE", "path": "/admin/api/v1/virtual/{profile_id}", "kind": "rest",
+     "owner": 204, "stranger": (403, "not_mine"), "body": None},
+    {"method": "DELETE", "path": "/admin/api/v1/keys/{key_id}", "kind": "rest",
+     "owner": 204, "stranger": (404, "not_found"), "body": None},
+    {"method": "DELETE", "path": "/admin/api/v1/tokens/{token_id}", "kind": "rest",
+     "owner": 204, "stranger": (404, "not_found"), "body": None},
+    {"method": "DELETE", "path": "/admin/api/v1/servers/{server_id}", "kind": "rest",
+     "owner": 204, "stranger": (404, "not_found"), "body": None,
+     "overrides": {"{server_id}": "doomed"}},
+
+    # --- the server-rendered surface ----------------------------------------------------------
+    # Its own rows: the REST block has already deleted the objects it drove.
+    {"method": "GET", "path": "/keys/{key_id}/config", "kind": "page",
+     "owner": 200, "stranger": (303, "redirect"), "body": None,
+     "overrides": {"{key_id}": "page_key"}},
+    {"method": "POST", "path": "/keys/{key_id}/revoke", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{key_id}": "page_key"}},
+    {"method": "GET", "path": "/requests/{log_id}", "kind": "page",
+     "owner": 200, "stranger": (303, "redirect"), "body": None},
+    {"method": "GET", "path": "/servers/{server_id}/edits", "kind": "page",
+     "owner": 200, "stranger": (303, "redirect"), "body": None,
+     "overrides": {"{server_id}": "page_server"}},
+    {"method": "POST", "path": "/servers/{server_id}", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"),
+     # The body the card really posts. #755 makes Name, node type and share scope mandatory boxes, so
+     # a POST without them is refused as `<field>: Field required` rather than reaching the write — and
+     # the sweep has to send what a browser sends, or an owner's 303 here would be that refusal.
+     "body": {"name": "{page_server_name}", "display_name": "STRANGER LABEL",
+              "engine_url": "{engine_url}", "max_concurrent": "4", "node_type": "auto",
+              "share_scope": "owner"},
+     "overrides": {"{server_id}": "page_server"}},
+    {"method": "POST", "path": "/servers/{server_id}/enabled", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"enabled": "off"},
+     "overrides": {"{server_id}": "page_server"}},
+    # Refresh and benchmark need an engine that answers; in a test there is none, so the owner's own
+    # attempt legitimately flashes an error. The stranger must still get the page's "not yours".
+    {"method": "POST", "path": "/servers/{server_id}/refresh", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{server_id}": "page_server"}, "owner_flash_ok": True},
+    # Regenerate answers its own owner by re-rendering the page with the freshly minted run command
+    # (#243), so 200 is the success; only a refusal bounces.
+    {"method": "POST", "path": "/servers/{server_id}/regenerate", "kind": "page",
+     "owner": (200, 303), "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{server_id}": "page_server"}},
+    {"method": "POST", "path": "/servers/{server_id}/roll-name", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{server_id}": "page_server"}},
+    {"method": "POST", "path": "/servers/{server_id}/benchmark", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"model": "delta"},
+     "overrides": {"{server_id}": "page_server"}, "owner_flash_ok": True},
+    {"method": "POST", "path": "/model-costs/{row_id}", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"cost_in": "9", "cost_out": "9"},
+     "overrides": {"{row_id}": "page_model"}},
+    {"method": "POST", "path": "/model-params/{row_id}", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"temperature": "0.9"},
+     "overrides": {"{row_id}": "page_model"}},
+    {"method": "POST", "path": "/model-params/{row_id}/apply", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{row_id}": "page_model"}},
+    {"method": "POST", "path": "/model-params/{row_id}/copy", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"copy_from": "{page_copy_src}"},
+     "overrides": {"{row_id}": "page_model"}},
+    {"method": "POST", "path": "/virtual/{profile_id}", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"),
+     "body": {"name": "{page_profile_name}", "strategy": "best"},
+     "overrides": {"{profile_id}": "page_profile"}},
+    {"method": "POST", "path": "/virtual/{profile_id}/delete", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{profile_id}": "page_profile"}},
+    {"method": "POST", "path": "/tokens/{token_id}/revoke", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{token_id}": "page_token"}},
+    {"method": "POST", "path": "/servers/{server_id}/delete", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{server_id}": "page_doomed"}},
+
+    # --- pages only an administrator may drive (role refusal, not ownership) ------------------
+    # `owner_role_refusal` marks these: the sweep's owner is an ordinary account, so its own attempt
+    # is refused too — by role, with "Admin access required." rather than "not yours". A stranger must
+    # get the same bounce, and neither caller may have written anything.
+    {"method": "POST", "path": "/settings/reset/{key}", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {"key": "queue_wait_timeout_s"}},
+    {"method": "POST", "path": "/users/{user_id}/delete", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {}},
+    {"method": "POST", "path": "/users/{user_id}/mint-token", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {}},
+    {"method": "POST", "path": "/users/{user_id}/toggle-active", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {}},
+    {"method": "POST", "path": "/users/{user_id}/toggle-admin", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {}},
+    {"method": "POST", "path": "/users/pending/{pending_id}/approve", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {}},
+    {"method": "POST", "path": "/users/pending/{pending_id}/deny", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {}},
+    {"method": "POST", "path": "/users/invites/{code}/expire", "kind": "page", "owner_role_refusal": True,
+     "owner": (303, 403), "stranger": (303, "redirect"), "body": {}},
+]
+
+
+def sweep_keys() -> set[tuple[str, str]]:
+    """The (method, path) pairs this table drives, for the census's completeness rule."""
+    return {(e["method"], e["path"]) for e in SWEEP}

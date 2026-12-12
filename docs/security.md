@@ -636,6 +636,34 @@ drives GETs only. A path that is public by configuration rather than by structur
 because asserting a `200` for `/.well-known/security.txt` would be asserting the router publishes a
 disclosure nobody wrote.
 
+### Every object-id route is driven by its owner and by a stranger (#674)
+
+`require_user` says the caller has an account; it does not say the account owns the object in the
+path. That second half is a line of handler code on every `{id}` route, and the auth review (#107)
+read it once. `tests/test_cross_account_refusal.py` reads it now, from a table
+(`tests/cross_account_sweep.py`) that lists **every** route addressing an object by id and is not
+admin-only, and drives each row twice against the same row: once by its owner, once by a signed-in
+stranger who owns nothing of the sort.
+
+Both sides are the point. A stranger's `404` proves nothing if the owner cannot reach the route
+either, and it proves nothing if the row was never going to change — so every body in the table is one
+that *would* mutate the row, and all twelve watched rows are read back afterwards to show nothing moved
+and the owner's edit trail did not grow.
+
+What the refusal says is part of the assertion, not incidental. A stranger gets the same *"no such
+object"* an owner gets for a row that does not exist (#141: a foreign object must not be
+distinguishable from a missing one), except on the virtual profiles, which have always answered
+*"not yours"* (403), and on model capacity, which answers #83's *"No live server offers this model"*
+— true of the caller, and worded so it cannot name the account that does offer it. Pages refuse with
+their own redirect and an error flash (#229), never a page of JSON. Eight rows are the pages an
+ordinary account is refused by **role** rather than by ownership (`/users/…`, `/settings/reset/…`); the
+table marks them, and the owner's own attempt is asserted to carry the role sentence.
+
+The census and the sweep are tied together: `test_the_sweep_and_the_census_agree_on_what_has_an_object_id`
+fails if an `{id}` route exists that the sweep does not drive, or if the sweep drives a route that has
+gone or has become admin-only. That is the completeness rule, so a new handler cannot arrive without
+its ownership check being tested.
+
 ### What suspending an account stops, and what it does not (#292)
 
 An administrator deactivating somebody's account (`PATCH /admin/api/v1/users/{id}` with
