@@ -121,6 +121,7 @@ from ..routing.conversation import conversation_registry
 from ..schemas.admin import (
     InviteCreate,
     KeyCreate,
+    ModelParamsCopy,
     ServerCreate,
     ServerUpdate,
     UserCreate,
@@ -4952,7 +4953,7 @@ async def model_params_update(
 async def model_params_copy(
     request: Request,
     row_id: RowId,
-    copy_from: int = Form(...),
+    copy_from: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -4962,16 +4963,26 @@ async def model_params_copy(
     not a model name, and it must be a row this viewer can see as well. The stored text moves
     verbatim, so a source that keeps no defaults clears this row's; copying a row onto itself is
     refused with an error flash.
+
+    ``copy_from`` is read here rather than bound as ``int`` (#778). As a bare ``Form(...)`` it was
+    the framework's parse: a value SQLite cannot store reached ``_visible_model_row`` and came back
+    as **500**, and a blank or a letter came back as the framework's JSON — the page of raw JSON
+    #745 and #755 removed from the other forms. Read through :func:`_form_number` it is refused with
+    the REST door's own sentence over the page it came from, and a value the storage cannot hold is
+    refused before it is asked for.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    source_id, error = _form_number(ModelParamsCopy, "copy_from", copy_from, required=True)
+    if error is not None:
+        return await _redirect(request, "/model-params", category="error", message=error)
     found = await _visible_model_row(db, user, row_id)
     if found is None:
         return await _redirect(request, "/model-params", category="error",
                                message="Model row not found.")
     row, srv = found
-    source = await _visible_model_row(db, user, copy_from)
+    source = await _visible_model_row(db, user, source_id)
     if source is None:
         return await _redirect(request, "/model-params", category="error",
                                message="Copy source not found.")

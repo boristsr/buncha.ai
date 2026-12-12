@@ -211,6 +211,21 @@ carry the same bound and answer the same framework refusal they already gave a p
 number at all; #771's fuller rule, that a browser should get the page with its own "not found" flash
 instead, is still open for path ids.
 
+**Integers in a body carry the same limit** (#778). Seven fields accepted one without bounding it —
+`waiting_bound` on key create and update, `share_user_ids` on a server edit and on a virtual profile
+create and update, `user_id` on `POST /tokens`, and `copy_from` on the model-params copy — and each
+answered `500` for a value past 64 bits, because Pydantic binds the value, the handler runs, and the
+driver is where it fails. They now answer the `422` that their bounded neighbours (`max_concurrent`,
+`max_uses`, `expires_in_days`) have always answered, naming the field. Two choices there are deliberate.
+`waiting_bound` gained the storage's ceiling and **no policy ceiling**: a per-key queue depth of ten
+trillion is not a sensible configuration, but what a sensible maximum is has not been ruled, and this
+bound refuses the impossible without inventing a number that would also refuse a legitimate key. And the
+document states a body field's bound as the nearest JSON float, since pydantic has no other way to write
+it — so `openapi.json` says `9223372036854775808` where the door refuses anything above
+`9223372036854775807`. On the pages, the three *share* pickers go on dropping a grantee they cannot grant
+(#168's rule for any unknown id) and the params page's copy form answers with the REST door's own
+sentence in a flash, which is what the rest of its forms have done since #745.
+
 **A page refuses in the page's own words.** The SSR routes (`/servers`, `/users`, `/virtual`, `/tokens`)
 answer a malformed form field with a flash, not with the JSON envelope above — a browser shows that
 envelope as a page of JSON, the card disappears, and nothing names the box the operator just typed into.

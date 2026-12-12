@@ -357,14 +357,16 @@ def test_a_cleared_invite_limit_is_the_default_and_the_page_says_so():
 
 # --------------------------------------------------------------------------- the drift guard
 # Numeric form fields that are not read through `_form_number`, and why they may stay. `list[int]`
-# arrives from checkboxes and `int` from a row picker, both with values the page writes; the class is
-# the same as the two fixed here, so they are named rather than assumed safe.
+# arrives from checkboxes and the values are ones the page writes; the class is the same as the fields
+# fixed here, so they are named rather than assumed safe.
 NUMERIC_FORM_ALLOWLIST = {
     "servers_update.share_user_ids": "checkbox values the page writes",
     "virtual_create.share_user_ids": "checkbox values the page writes",
     "virtual_update.share_user_ids": "checkbox values the page writes",
-    "model_params_copy.copy_from": "the row id from a select the page writes",
 }
+# `model_params_copy.copy_from` was the fourth entry — "the row id from a select the page writes" — and
+# #778 moved it onto `_form_number`, because a value the storage cannot hold used to reach the row lookup
+# and answer a browser with 500. It is a text field now, so it belongs to the fixed set, not the allowlist.
 
 
 def _form_annotations(source: str) -> dict[str, str]:
@@ -409,8 +411,12 @@ def test_the_three_fixed_fields_are_text_and_the_guard_sees_a_planted_one():
                   "users_create_invite.expires_in_days"):
         assert annotations[field] in ("str", "str | None"), \
             f"{field} is still bound as {annotations[field]!r}"
-    assert {"servers_update.share_user_ids", "model_params_copy.copy_from"} <= _numeric(annotations), \
+    assert {"servers_update.share_user_ids", "virtual_create.share_user_ids",
+            "virtual_update.share_user_ids"} <= _numeric(annotations), \
         "the parser has to see the fields the allowlist covers, or it guards nothing"
+    # #778: read in the handler now, so the guard must see it as text and the allowlist must not claim it.
+    assert annotations["model_params_copy.copy_from"] in ("str", "str | None"), \
+        f"copy_from is bound as {annotations['model_params_copy.copy_from']!r} again"
 
     # Appended at module level: a parameter with a default cannot be inserted in front of the
     # handler's `request: Request`, and a source that does not parse would make the guard pass by

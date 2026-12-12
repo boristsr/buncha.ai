@@ -28,6 +28,15 @@ from ..models import (
 )
 from ..names import SLUG_HINT, is_slug
 from ..security import MIN_PASSWORD_LEN
+from ..storage_range import SQLITE_INT_MAX, SQLITE_INT_MIN
+
+#: An integer a body may name, bounded to what the storage can hold (#778). These are row ids and
+#: id-shaped counts: a value outside SQLite's 64-bit range names no row, but until this bound it was
+#: accepted, reached the driver, and came back as `500 Internal Server Error` rather than as a refusal
+#: naming the field. Bounding is not new on this surface — `max_concurrent`, `max_uses` and
+#: `expires_in_days` beside them already carry theirs, and answer `422` — these were the fields nobody
+#: bounded. The path door gets the same range from `admin/row_id.py` (#776).
+RowIdBody = Annotated[int, Field(ge=SQLITE_INT_MIN, le=SQLITE_INT_MAX)]
 
 
 def _slug_field(v: str) -> str:
@@ -129,7 +138,7 @@ class TokenCreate(BaseModel):
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
     # #60: admin-only — mint the token for another user (e.g. a dedicated operator account).
     # The token then acts as that user; `created_by` records who minted it.
-    user_id: int | None = None
+    user_id: RowIdBody | None = None
 
 
 class TokenOut(BaseModel):
@@ -381,7 +390,7 @@ class ServerUpdate(BaseModel):
     # share_scope == specific: replace the grant list (§10.3). On a server the actor does
     # not own these fields may only narrow sharing (#141): tightening share_scope or
     # dropping grantees is accepted, any widening is rejected with 403.
-    share_user_ids: list[int] | None = None
+    share_user_ids: list[RowIdBody] | None = None
     # Model availability control (#99): None leaves each unchanged. Setting model_access_mode
     # switches the mode (blocklist / allowlist / disabled); setting model_selection REPLACES
     # the selected bare engine ids ([] clears the selection). Selection ids are the bare ids
@@ -635,7 +644,11 @@ class KeyCreate(BaseModel):
     # non-null value is refused rather than ignored — silence here would read as "stored" to a client
     # that just tried to name its own exception. `PATCH /{key_id}` carries the same rule for keys that
     # were minted before the exception existed, or before anyone knew they needed one.
-    waiting_bound: int | None = Field(default=None, ge=0)
+    #
+    # The upper end is the storage's, not a policy ceiling (#778). A depth beyond it cannot be stored at
+    # all and used to answer 500; what a *sensible* maximum depth is has not been ruled, so this bound
+    # refuses the impossible without inventing a number that would also refuse a legitimate key.
+    waiting_bound: int | None = Field(default=None, ge=0, le=SQLITE_INT_MAX)
 
     @field_validator("priority")
     @classmethod
@@ -658,7 +671,8 @@ class KeyUpdate(BaseModel):
     the router-wide number again; an absent field changes nothing.
     """
 
-    waiting_bound: int | None = Field(default=None, ge=0)
+    # Same bounds as on minting, including the storage's upper end (#778).
+    waiting_bound: int | None = Field(default=None, ge=0, le=SQLITE_INT_MAX)
 
 
 class KeyOut(BaseModel):
@@ -968,7 +982,7 @@ class VirtualProfileCreate(BaseModel):
     strategy: VirtualStrategy = VirtualStrategy.any
     entries: list[str] = Field(default_factory=list)  # ordered concrete model ids (bare or server/model)
     share_scope: ShareScope = ShareScope.owner
-    share_user_ids: list[int] = Field(default_factory=list)  # grantees when share_scope == specific
+    share_user_ids: list[RowIdBody] = Field(default_factory=list)  # grantees when share_scope == specific
 
     @field_validator("name")
     @classmethod
@@ -980,7 +994,7 @@ class VirtualProfileUpdate(BaseModel):
     strategy: VirtualStrategy | None = None
     entries: list[str] | None = None
     share_scope: ShareScope | None = None
-    share_user_ids: list[int] | None = None
+    share_user_ids: list[RowIdBody] | None = None
 
 
 class VirtualProfileOut(BaseModel):
@@ -1054,7 +1068,7 @@ class ModelParamsUpdate(BaseModel):
 
 
 class ModelParamsCopy(BaseModel):
-    copy_from: int
+    copy_from: RowIdBody
 
 
 class ModelParamFieldOut(BaseModel):
