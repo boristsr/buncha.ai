@@ -1425,11 +1425,16 @@ stored one, and a read of it returns only the marker.
 
 ## 10. Transport security and cookies
 
-* Session, CSRF and flash cookies are marked `Secure` when `BUNCHA_AI_COOKIE_SECURE=true`. Set it
-  whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile). The flash cookie
-  (`lr_flash`) is the third signed cookie (#278): it carries a signed `{category, text}` payload and
-  the text can quote what the router was just told, so it gets the same flags as the other two.
-* All three cookies are `HttpOnly` and `SameSite=Lax`.
+* Session and flash cookies are **signed** with `session_secret` and marked `Secure` when
+  `BUNCHA_AI_COOKIE_SECURE=true`; the CSRF cookie is an opaque random token, not a signature. Set
+  `cookie_secure` whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile). The
+  flash cookie (`lr_flash`) is the third cookie the router sets (#278): it carries a signed
+  `{category, text}` payload and the text can quote what the router was just told, so it gets the same
+  flags as the other two.
+* All three cookies are `HttpOnly` and `SameSite=Lax`. The CSRF check is double-submit — the cookie
+  value must equal the submitted form field — so what protects it is that a cross-site page can neither
+  read the cookie nor know the token. A forged CSRF pair buys nothing on its own: the write behind every
+  such form still needs a session cookie or a bearer credential, which is the thing that cannot be forged.
 * The compose `tls` profile terminates TLS with nginx + certbot webroot; see
   [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
 * Behind a proxy, set `BUNCHA_AI_PUBLIC_URL` so generated agent commands use `wss://` and the
@@ -1449,6 +1454,30 @@ stored one, and a read of it returns only the marker.
   `insecure_transport` rather than refusing it (§6). Use `https://` on the engine URL, or tunnel mode,
   where the agent dials the engine locally. An engine on `localhost` or your LAN is deliberately
   unwarned.
+
+
+### A cookie this router did not issue buys nothing (#674)
+
+The signed session cookie is the panel's whole browser-side credential: `auth/sessions.py` resolves it
+on every request and `auth/deps.py` turns it into a user row. Flags and epochs are already pinned
+(#278, #247, #276); what was not pinned was the **signature**, so a handler that trusted a payload an
+attacker wrote would have passed the suite. `tests/test_cookie_forgery.py` is that half, driven on both
+surfaces a forged cookie would be used on — the admin REST door, which must answer `401` rather than
+`403` because an unauthenticated caller is not somebody missing a permission, and a page, which must
+bounce to `/login` rather than render as that account:
+
+| Forgery | Why it fails |
+|---|---|
+| Signed under a different secret, same salt | The signature does not match this deployment's `session_secret` |
+| One valid cookie's payload under another valid cookie's signature | The signature covers payload **and** timestamp, so splicing breaks it |
+| Signed with the real secret but carrying `"is_admin": true` | The payload carries an id, an epoch and an issue stamp and nothing else; the role is read from the user row (#141's authority model), so an invented claim is inert |
+| The flash cookie presented as a session, and the session cookie presented as a flash | The salts differ, so each fails the other's signature — and `peek_flash` must not render an attacker-chosen banner |
+| Structurally junk: no signature, truncated, a hand-written blob | Refused as `401` / a bounce, never as a `500` |
+| A real cookie used past its 12 hours, or for a row that does not exist | `unsign`'s `max_age`, and the user lookup |
+
+The expiry case is reached by back-dating the signature rather than by waiting: the cookie is exactly
+what the router issued twelve hours ago, so no secret and no forgery is involved, and it is the refusal
+no other module can test.
 
 ---
 
