@@ -987,6 +987,29 @@ def test_the_operating_guide_points_contributors_at_the_currency_step() -> None:
     assert "test_docs_currency" in guide, "the pointer does not say where the checks live"
 
 
+def test_the_operating_guide_records_the_keep_working_rule() -> None:
+    """#737 records the maintainer's queue rule, so an unattended run does not stop to ask.
+
+    The rule was stated in chat on 2026-12-11 and existed nowhere in the repo, which is the whole
+    complaint: an agent that finishes one ticket and reports back is following nothing, and the
+    maintainer spends a reply telling it to continue. This guards the *prose*, the same way the
+    add-the-test rule above does — the behaviour cannot be asserted directly. What has to survive is
+    the maintainer's own sentence, the ticket it came from, and the two things that legitimately stop
+    a run: a `decision` whose answer has not arrived, and an action only the maintainer can take.
+    """
+    guide = AGENTS.read_text(encoding="utf-8")
+    flat = _flat(guide)
+    assert "Keep working through tickets in the milestone until all tickets are done" in flat, (
+        "the maintainer's own wording is what a later run matches itself against"
+    )
+    assert "#737" in flat, "the rule is recorded without naming the ticket it came from"
+    assert "`decision`" in flat, "the rule does not say which label is a stop condition"
+    assert "deploy" in flat.lower() and "review" in flat.lower(), (
+        "the rule names no maintainer-only actions, so a run stops at a deploy or a review it "
+        "should have reported and moved past"
+    )
+
+
 def test_every_test_file_named_in_the_docs_exists() -> None:
     """A guide that cites a test file that has gone away sends a reader somewhere that is not there."""
     named = {found for path in guide_files()

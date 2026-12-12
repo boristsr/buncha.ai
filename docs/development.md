@@ -866,6 +866,9 @@ Work is tracked as Gitea issues on `boristsr/buncha.ai`. The lifecycle an agent 
 - **`decision` is the only label that means "waiting on the maintainer"** — AGENTS.md's triage rule
   makes it the one place he reads to find what waits on him. A ticket needing a design call carries it,
   and its comment states the question being answered. Nothing else on a ticket means that.
+- **Finish one ticket and take the next.** #737 records the maintainer's rule of 2026-12-11 — work the
+  queue until it is done or until something genuinely stops you — in AGENTS.md § Working the queue to
+  completion. Stopping after one ticket to ask whether to continue is what that rule removes.
 - **Blocked is a comment, not a label.** A ticket that cannot proceed says in a comment what it waits
   for, who has to act, and what clears it. When that someone is the maintainer, the ticket gets
   `decision` as well. **`awaiting-action` is deprecated** (#337): the label object stays so closed

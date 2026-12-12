@@ -241,6 +241,25 @@ An agent still may not reverse a recorded decision, and still may not act on a t
 has not arrived. The `decision` label's meaning, the ownership and secrets rules, one-ticket-per-commit,
 and the "log first, investigate after" rule (#158) are untouched by this subsection.
 
+### Working the queue to completion (#737)
+
+The maintainer's rule of 2026-12-11, verbatim: *"Keep working through tickets in the milestone until all
+tickets are done, or you are blocked and need answers or reviews."* It is working discipline, not
+authority — everything above still binds on every ticket you work.
+
+- **One ticket finished is not a stopping point.** Take the next ticket, implement it, and keep going.
+  Do not pause to ask whether to continue; asking is what this rule removes.
+- **Two things stop you.** A ticket whose answer has not arrived — the `decision` label is that signal —
+  and a step only the maintainer can take: a deploy, a merge, a milestone assignment, a live window on
+  someone's fleet, a review of shipped work.
+- **A blocked ticket says so in a comment** — what it waits for, who acts, what clears it — and then you
+  move to the next one. Blocked is a comment, not a label (`docs/development.md` § Working with tickets).
+- **Which queue.** Issues carrying a milestone are that milestone's queue, and putting an issue on one is
+  the maintainer's act (#337: that is what adds `development-approved`). When no milestone covers the
+  current work, the queue is this repo's open issues that the rules above let you schedule — not
+  `decision`, not `future-idea`, not blocked — and when that set is empty you report the state rather
+  than inventing work.
+
 ## Writing back to the maintainer
 
 The reader of a reply is the project's maintainer, not another agent. They know the product well, but
