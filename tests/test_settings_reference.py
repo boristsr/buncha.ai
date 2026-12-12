@@ -22,7 +22,7 @@ from pathlib import Path
 
 from buncha_ai import settings_catalog
 from buncha_ai.config import Settings
-from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from buncha_ai.settings_runtime import RETIRED_SETTING_NAMES, RUNTIME_SETTINGS, env_var_name
 
 REPO = Path(__file__).resolve().parents[1]
 REFERENCE = REPO / "docs" / "settings.md"
@@ -190,3 +190,56 @@ def test_the_reference_is_linked_from_the_development_guide():
     development = (REPO / "docs" / "development.md").read_text(encoding="utf-8")
     assert "settings.md" in development
     assert os.path.exists(REFERENCE)
+
+
+RETIRED_HEADING = "## Names that used to be settings"
+
+
+def test_a_withdrawn_setting_name_is_answered_in_the_reference():
+    """#720: someone who remembers a control lands on what replaced it, not on an empty search.
+
+    The maintainer asked what the **Fleet-wide queue order** switch did. The honest answer is that it
+    no longer exists — #494 retired it with the two award orders it chose between — and the code says
+    so properly: no field, no control, `PUT /admin/api/v1/settings` answers `Unknown setting`, and a
+    stored row on the old name is read at boot and logged rather than dropped in silence. What the
+    question could not find was a *document*. This reference is the file whose stated job is to be
+    exhaustive about settings, and a name it never mentions reads as one that never existed, so a
+    retired name has to be recorded here with what answers for it now.
+
+    Two kinds, and the guard separates them, because a test that only grepped the file would pass on
+    the rename row alone:
+
+    * A name with **no field behind it** appears nowhere in the generated tables — its only record is
+      the retired section below them, so a future retirement that skips that table is what this fails.
+    * A **renamed** name keeps its generated row, because its field still exists and still folds a
+      stored value. Listing it in the retired table as well would make the file say twice, in two
+      shapes, about one key.
+
+    Each row must also name its successor and the boot event, not merely say "removed": the question
+    asked what the thing *did*, and a table that stops at its absence answers nothing. The event names
+    are read out of `settings_runtime` rather than retyped, so a log rename moves this test instead of
+    leaving a guide describing a line the router no longer writes.
+    """
+    text = REFERENCE.read_text(encoding="utf-8")
+    assert RETIRED_HEADING in text
+    section = text[text.index(RETIRED_HEADING):]
+
+    not_fields = sorted(n for n in RETIRED_SETTING_NAMES if n not in Settings.model_fields)
+    assert not_fields, "no withdrawn setting name to record — check RETIRED_SETTING_NAMES"
+    for name in not_fields:
+        assert f"| `{name}` |" in section, f"{name} is retired and the reference does not say so"
+
+    renamed = [n for n in RETIRED_SETTING_NAMES if n in Settings.model_fields]
+    assert renamed, "the renamed quiet period is expected to still be a field"
+    for name in renamed:
+        assert f"| `{name}` |" in _generated_block(text), f"{name} lost its generated row"
+        assert f"| `{name}` |" not in section, f"{name} is a field and belongs in the tables above"
+
+    for successor in ("queue_per_key_depth", "conv_residency_slice_floor_replies", "one-rung ladder"):
+        assert successor in section, f"the retired section does not say what answers with {successor}"
+
+    runtime = (REPO / "packages" / "router" / "src" / "buncha_ai" / "settings_runtime.py").read_text(
+        encoding="utf-8")
+    for event in ("setting_retired", "setting_name_retired"):
+        assert f'"{event}"' in runtime, f"{event} is no longer an event this router logs"
+        assert f"`{event}`" in section, f"the retired section does not name the boot line {event}"
