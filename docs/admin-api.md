@@ -237,7 +237,19 @@ typed). Every value the form submits is checked, including the one a card re-sub
 no compatibility path for a row written before this, because no row holds a value over the bound. Only
 the `string_too_long` refusal is taken from the door — the shape refusals (`SLUG_HINT`, #246's account
 rules) stay the page's own wording, and #207's rule that an old name containing spaces may stay is a
-charset rule, untouched by the length check.
+charset rule, untouched by the length check. **A password has the same two doors** (#770):
+`UserCreate.password` and `UserUpdate.password` state `max_length=256`, while #246's shared validator
+checks only the minimum, so sign-up, the Users create form and Profile's password change hashed values
+the API refused to write. Nothing it produced was unusable — an account created with a 3 000-character
+password signed in with it, and a pending request holding one was approvable — and this build's hasher
+does **not** truncate the way bcrypt does at 72 bytes (signing in with a different long password that
+shares the first 72 bytes answers `401`), so the ceiling is hygiene rather than a safety hole. The
+Profile change is where it bites hardest, because a change there also revokes every other session
+(#276): the refusal leaves the stored hash and the session cut-off untouched, so a refused attempt costs
+a retry and nothing else. The password boxes deliberately carry no `maxlength` — a browser enforces the
+minimum but **silently truncates** a pasted value at the maximum, which would store 256 characters of a
+3 000-character passphrase and print no message, leaving an account whose owner cannot sign in. The
+server refuses instead, and names the bound it refused.
 
 **Every admin write is bounded, and bounded before it is read** (#258, #600). The inference surface has
 §7's `max_request_body_bytes` (64 MB by default); the admin surfaces have a fixed **2 MiB** that is not a
@@ -259,7 +271,9 @@ Names (server, username, profile) are restricted to `[A-Za-z0-9_.-]` and must be
 unique among **active** entries; a violation is a `422`/`409`. A username is also at least
 `MIN_USERNAME_LEN` (5) characters and a password at least `MIN_PASSWORD_LEN` (8) (#237) — both are
 single constants that the web forms, the REST schemas and the pages' `minlength` hints all read, so
-they cannot disagree. Since #246 the *check* is one shared function too
+they cannot disagree. A password is also at most 256 characters (`UserCreate`/`UserUpdate`), and since
+#770 the three pages that write a credential read that ceiling off the same schemas rather than only the
+minimum. Since #246 the *check* is one shared function too
 (`account_rules.validate_username_password`), called by first-boot bootstrap, sign-up, the admin's
 create-user form and `UserCreate` here, so a new account-creating path cannot skip the rule and a
 raised minimum is a one-line change. Nothing grandfather: an account created before the minimum was

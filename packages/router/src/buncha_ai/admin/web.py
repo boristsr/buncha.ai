@@ -124,6 +124,7 @@ from ..schemas.admin import (
     ServerCreate,
     ServerUpdate,
     UserCreate,
+    UserUpdate,
     VirtualProfileCreate,
 )
 from ..security import (
@@ -902,9 +903,12 @@ async def signup_submit(
     # door was the widest way past it. Read off the door rather than repeated here, and put in the
     # inline hint without the field prefix the form already shows — #237 pins the wording of #246's own
     # hints, and this sentence is not one of those: no page has ever named the maximum before.
-    too_long = _form_length(UserCreate, "username", username)
-    if too_long is not None:
-        field_errors.setdefault("username", too_long.removeprefix("username: "))
+    # #770 added the password to the same reading: `UserCreate.password` is 256 and this form hashed
+    # past it, so a credential the admin API says cannot exist was creatable here.
+    for field, value in (("username", username), ("password", password)):
+        refusal = _form_length(UserCreate, field, value)
+        if refusal is not None:
+            field_errors.setdefault(field, refusal.removeprefix(f"{field}: "))
 
     # Email: normalize (syntax), then — when enabled — verify the domain can actually
     # receive mail (MX). A DNS outage is indeterminate and accepted (fail open), so a
@@ -1094,6 +1098,13 @@ async def profile_password(
         errors.append("Current password is incorrect.")
     if len(new_raw) < MIN_PASSWORD_LEN:
         errors.append(f"New password must be at least {MIN_PASSWORD_LEN} characters.")
+    elif (too_long := _form_length(UserUpdate, "password", new_raw)) is not None:
+        # #770: the ceiling is `UserUpdate`'s own 256, read off the door rather than repeated here. A
+        # longer password hashed fine and this page also revoked every other session (#276), so the
+        # change cost the account its browsers for a credential `PATCH /admin/api/v1/users/{id}`
+        # refuses to write. Nothing is stuck — the account can sign in with the password it has and
+        # change it again — which is why the refusal is here for the rule and not for a lockout.
+        errors.append(too_long.removeprefix("password: ").replace("String", "New password", 1))
     elif new_raw != confirm_password:
         errors.append("New passwords do not match.")
     if errors:
@@ -3918,11 +3929,15 @@ async def users_create(
         return await _redirect(
             request, "/users", category="error", message=" ".join(account_errors.values()))
     # #756: #246's rule is the minimum and the charset; the *maximum* is `UserCreate`'s, and this page
-    # was the way past it. (Only the username: a password is stored as a hash, so an over-long one has
-    # no row the door later refuses to read, and #246's own minimum is what this form exists to enforce.)
-    too_long = _form_length(UserCreate, "username", username)
-    if too_long is not None:
-        return await _redirect(request, "/users", category="error", message=too_long)
+    # was the way past it. #770 extended the same reading to the password. Nothing the overflow
+    # produces is unusable — argon2 hashes a 3000-character password and that account signs in with it,
+    # and it can be changed again — so this is the two-doors-one-value rule rather than a lockout: a
+    # credential this form can write and `PATCH /admin/api/v1/users/{id}` refuses is still a credential
+    # the product says cannot exist.
+    for field, value in (("username", username), ("password", secret)):
+        refusal = _form_length(UserCreate, field, value)
+        if refusal is not None:
+            return await _redirect(request, "/users", category="error", message=refusal)
     # Admin-created accounts are trusted, so we normalize the email (syntax) but skip the
     # MX deliverability check — internal mailboxes need not be publicly reachable.
     email = email_validation.normalize_email(email_raw) if email_raw else None
