@@ -691,20 +691,41 @@ def test_the_security_reference_is_linked_from_the_operator_guides() -> None:
     assert "§14" in reference, "settings.md does not point at the security-settings reference"
 
 
+def _edit_reference_row(document: str, row_prefix: str, replacement: str) -> str:
+    """Rewrite one row of the §14 table, and only that table (#772).
+
+    `docs/security.md` names several settings twice — once in the section that explains the rule, once
+    in the reference — and the reference guard reads the `SECURITY_REF_HEADING` slice alone. A
+    document-wide `replace` therefore edits whichever copy comes first, which for
+    `signup_ip_limit_per_min` is §4's table: the probe's edit lands, the reference stays correct, and
+    the non-vacuity assertion below reports a guard that missed drift it was never shown. Slicing the
+    same way `security_reference_rows` does is what makes the probe test the guard it is paired with.
+    """
+    head, found, tail = document.partition(SECURITY_REF_HEADING)
+    assert found, f"docs/security.md has no {SECURITY_REF_HEADING!r} section to edit"
+    return head + found + tail.replace(row_prefix, replacement, 1)
+
+
 def test_the_security_reference_guard_fails_on_a_stale_default_and_a_deleted_row() -> None:
-    """Non-vacuity (#291's rule): the guards must report a reference that has drifted."""
+    """Non-vacuity (#291's rule): the guards must report a reference that has drifted.
+
+    The probe key is chosen from a **sorted** list (#772): `security_card_keys()` is a set, and Python
+    randomises string hashes per process, so `next(...)` over it used to pick a different key on every
+    run — which turned this test red or green at random whenever one of those keys was a setting the
+    document names twice.
+    """
     document = SECURITY.read_text(encoding="utf-8")
     rows = security_reference_rows()
-    probe_key = next(key for key in security_card_keys() if key in rows)
+    probe_key = next(key for key in sorted(security_card_keys()) if key in rows)
+    probe_cell = f"| `{probe_key}` | `{rows[probe_key][0]}` |"
 
-    moved = document.replace(f"| `{probe_key}` | `{rows[probe_key][0]}` |",
-                             f"| `{probe_key}` | `999999` |", 1)
+    moved = _edit_reference_row(document, probe_cell, f"| `{probe_key}` | `999999` |")
     assert moved != document, "the probe could not edit the security table"
     assert not _stated_default_matches(probe_key, security_reference_rows(moved)[probe_key][0]), (
         f"the default guard missed the changed default for {probe_key}"
     )
 
-    removed = document.replace(f"| `{probe_key}` | `{rows[probe_key][0]}` |", "", 1)
+    removed = _edit_reference_row(document, probe_cell, "")
     assert probe_key not in security_reference_rows(removed), "the table still lists a deleted row"
     assert security_card_keys() - set(security_reference_rows(removed)) == {probe_key}, (
         "the completeness guard missed the deleted row"
