@@ -272,6 +272,12 @@ entry, field and value, and the box boots on the rest. `POST /admin/api/v1/confi
 whole document instead, naming every such field at once; both doors check values before anything
 is applied, so a bad value no longer leaves the entries before it written.
 
+The fields whose cast cannot fail are checked against a rule instead (#787). `bool()` accepts any
+non-empty string, so `single_model_mode: "false"` in a seed file switched the flag ON — and stamped
+it as human-owned, so inference no longer corrects it — and `model_selection: 5` raised `TypeError`
+out of the same drop helper, which is `Application startup failed. Exiting.` again one field later.
+A switch is therefore `true`/`false`, `0`, `1`, or empty; a model-name list must be a list of names.
+
 A number that is not finite counts as one of those values too (#667), which is worth saying because
 the door's check *is* the applier's cast, and a cast is exactly what cannot see it: `float("inf")`
 parses, and `int(inf)` raises `OverflowError`, which the door did not catch. Measured with

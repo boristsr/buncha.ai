@@ -2866,7 +2866,7 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
   - **a well-shaped entry whose value cannot be parsed is refused whole too** (#658): `422` naming every
     `(section, entry, field)` with the value found and what it wanted — for the enum fields that is the
     list of allowed values, so `node_type: gpu` says `not one of: fast, slow, auto`. The tracked fields
-    are the ones an applier hands straight to an enum constructor or a numeric cast:
+    are the ones an applier reads into a cast:
     `servers[].{connect_mode,node_type,share_scope,model_access_mode,max_concurrent}`,
     `virtual_profiles[].{strategy,share_scope}`, and the three `model_costs[].cost_*` prices. The check
     *is* the applier's own cast, so it cannot refuse a value the applier would have taken:
@@ -2885,6 +2885,18 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     entries before it written. The seed again degrades rather than refusing: it drops that **entry**
     (a typo in one server row says nothing about the file's other rows), logs
     `config_seed_entry_skipped` naming section, entry, field and the value found, and boots.
+  - **the fields whose cast cannot fail are refused against a written rule** (#787):
+    `servers[].{single_model_mode,residency_enabled,allow_nested_router}`, `servers[].model_selection`
+    and `virtual_profiles[].entries`. `bool()` answers True for `"false"`, so a quoted boolean — or one
+    interpolated from an env file, where every value is a string — turned `single_model_mode: "false"`
+    into the flag being ON and stamped #255's ownership marker, which means the fingerprint cycle never
+    corrects it. A model-name list was iterated whatever was there, so `model_selection: "abc"` stored
+    the one-letter names `a`, `b`, `c`, and the scalar `model_selection: 5` raised `TypeError`: a `500`
+    on both import doors with the document's earlier entries already committed, and `Application
+    startup failed. Exiting.` reached from the seed. So a switch accepts `true`/`false`, the numbers `0`
+    and `1`, and the empties `null`/`""`, and refuses a word with `not true or false`; a name list must
+    be a list of names, where a `{model: …}` item is read as that name because it is the shape the
+    export writes and the reader accepts. An empty list stays a statement, not an omission (#301).
   - **the document is capped at 2 MiB** (#258), refused with 413 `Config document exceeds the 2 MB
     import limit` before it is read, so an oversized or crafted document never reaches `yaml.safe_load`.
     A fleet export is a few hundred KB, so a real import is nowhere near the bound.

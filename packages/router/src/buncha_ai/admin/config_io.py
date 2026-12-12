@@ -175,6 +175,83 @@ def section_shape_refusal(cfg: dict[str, Any]) -> str | None:
     )
 
 
+def _bool_flag(value: Any) -> bool:
+    """A switch field's cast, written as a function so the door can refuse what it cannot mean (#787).
+
+    `bool()` never raises: `bool("false")`, `bool("no")` and `bool("off")` are each True, so an entry
+    that quotes a boolean — or interpolates one from an env file, where every value is a string — made
+    `single_model_mode: "false"` turn the flag ON, and #255's ownership stamp then kept the fingerprint
+    cycle from ever correcting it. Same on #296's nesting gate and #439's residency holds. The applier's
+    cast stays a plain truth test; naming it here is what lets `entry_value_problems` refuse the
+    ambiguous spellings before it runs.
+    """
+    return bool(value)
+
+
+def _name_list(value: Any) -> list[str]:
+    """A list-of-model-names field's cast, for the same reason (#787).
+
+    Two failures the inline comprehensions produced. A scalar reached `for x in value` and raised
+    `TypeError`, which is neither of the exceptions #658's door catches, so `model_selection: 5` and
+    `entries: 5` answered 500 on both import doors — and, reached from the seed, `Application startup
+    failed. Exiting.` A string iterated as its characters, so `model_selection: "abc"` ruled the
+    one-letter names `a`, `b`, `c` in or out on that machine, and a pool gained three members named
+    `a`, `b`, `c` that no engine hosts.
+
+    An item that is a `{model: …}` map is the shape `_profile_entries` reads on the way out, so it is
+    read as that name rather than `str()`-ed into a model literally called `{'model': 'qwen'}`, which
+    matches nothing and answers every request with a route gap. Anything else contributes nothing: the
+    door has already refused it, and an applier reached past the door must not invent a model name.
+    """
+    if not isinstance(value, list):
+        return []
+    names: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            item = item.get("model")
+        if isinstance(item, str) and item.strip():
+            names.append(item)
+    return names
+
+
+def _is_bool_spelling(value: Any) -> bool:
+    """Whether a switch field's value says true or false without the router guessing.
+
+    A real boolean; the two numbers `bool()` already reads as false and true; and an empty string,
+    which the appliers treat as false today. YAML's unquoted `yes`/`no`/`on`/`off` arrive as real
+    booleans, so they are not affected. A word is refused rather than parsed: `"false"` and `"no"`
+    mean the opposite of what `bool()` does with them, and a document cannot be blamed for the
+    difference once the answer is a 422 that says `true or false`.
+    """
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return value in (0, 1)
+    if isinstance(value, str):
+        return not value.strip()
+    return False
+
+
+def _is_name_list(value: Any) -> bool:
+    """Whether a model-name list field is a list of names, item by item (#787).
+
+    The scalar half is the crash; the item half is the garbage. A blank item is refused rather than
+    dropped the way the create path dropped it silently: #334 ruled the same for a blank capability
+    flag, and an entry whose `- ` line YAML read as `null` is a typo the caller can only fix if the
+    answer names it. An empty list stays valid — `"entries": []` is #301's statement that the pool is
+    empty, not an omission.
+    """
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        if isinstance(item, dict):
+            item = item.get("model")
+        if not isinstance(item, str) or not item.strip():
+            return False
+    return True
+
+
+
 # The entry-level counterpart of `CONFIG_SECTION_SHAPES` (#658): the fields whose value each applier
 # hands straight to an enum constructor, `int()` or `float()`. A document can hold the right shapes
 # and still name `node_type: gpu`, and until this table existed that answer was a 500 — with the
@@ -192,10 +269,19 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         "share_scope": ShareScope,
         "model_access_mode": ModelAccessMode,
         "max_concurrent": int,
+        # #787: the three switches and the #99 selection. The enums and numerics above are refused
+        # because their cast raises; these two kinds are refused because their cast *cannot* raise and
+        # so quietly means something else — `bool("false")` is True, and `for x in 5` is a TypeError
+        # that climbed out of the route and out of `main.py`'s lifespan.
+        "single_model_mode": _bool_flag,
+        "residency_enabled": _bool_flag,
+        "allow_nested_router": _bool_flag,
+        "model_selection": _name_list,
     },
     "virtual_profiles": {
         "strategy": VirtualStrategy,
         "share_scope": ShareScope,
+        "entries": _name_list,  # #787: the pool's membership, same cast as `model_selection`
     },
     "model_costs": {
         "cost_in_per_mtok": float,
@@ -212,6 +298,10 @@ def _is_enum(kind: Any) -> bool:
 def _value_expectation(kind: Any) -> str:
     if _is_enum(kind):
         return "one of: " + ", ".join(str(member.value) for member in kind)
+    if kind is _bool_flag:
+        return "true or false"
+    if kind is _name_list:
+        return "a list of model names"
     return "a whole number" if kind is int else "a number"
 
 
@@ -227,6 +317,13 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
     and cannot disagree with it. Two values make that identity insufficient rather than wrong (#667),
     and both are handled below: `int()` refuses an infinity by raising `OverflowError`, and a
     non-finite float parses cleanly, so the cast alone cannot see it.
+
+    Two kinds go the other way, because their cast never fails at all (#787). A switch is read with
+    `bool()`, which is True for `"false"` as much as for `"true"`, and a model-name list is read by
+    iterating, so a scalar raises `TypeError` — the 500 and the first-boot brick #658 exists to stop,
+    arriving through a field the table had not learned. Those two are checked against a written rule
+    (`_is_bool_spelling`, `_is_name_list`) and the appliers call the same helpers the table names, so
+    the door and the write are still one fact rather than two.
     """
     problems: list[tuple[str, str, str]] = []
     for field, kind in CONFIG_ENTRY_VALUE_KINDS.get(section, {}).items():
@@ -237,6 +334,20 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
             continue  # the entry says nothing about this field
         if _is_enum(kind) and not value:
             continue  # "" is an omission under the applier's truthiness test, not a value
+        if kind is _bool_flag:
+            # The two kinds the applier's own cast cannot refuse (#787). A switch is read with
+            # `bool()`, which answers True for every non-empty string, so the door cannot wait for the
+            # cast to fail — it has to say which spellings mean a switch and which are a word.
+            if not _is_bool_spelling(value):
+                problems.append((field, repr(value), _value_expectation(kind)))
+            continue
+        if kind is _name_list:
+            # Read by iterating, so a scalar is a `TypeError` and a string is a list of its own
+            # characters: the identity "the check is the cast" buys nothing here, and the rule is
+            # written out instead (#_is_name_list).
+            if not _is_name_list(value):
+                problems.append((field, repr(value), _value_expectation(kind)))
+            continue
         try:
             parsed = kind(value)
         except (TypeError, ValueError, OverflowError):
@@ -893,21 +1004,24 @@ def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
     note_stale_protocols(entry, name, log)
     selection = None
     if "model_selection" in entry and isinstance(entry["model_selection"], list):
-        selection = [str(x) for x in entry["model_selection"] if str(x).strip()]
+        selection = _name_list(entry["model_selection"])
     return ServerChanges(
         engine_url=str(entry["engine_url"]) if entry.get("engine_url") else None,
         max_concurrent=int(entry["max_concurrent"]) if entry.get("max_concurrent") is not None else None,
         node_type=NodeType(entry["node_type"]) if entry.get("node_type") else None,
         single_model_mode=(
-            bool(entry["single_model_mode"]) if entry.get("single_model_mode") is not None else None
+            _bool_flag(entry["single_model_mode"])
+            if entry.get("single_model_mode") is not None else None
         ),
         # #439: residency enforcement, declarative like the flag above. Absent in exports
         # predating #439 → no change, so an old document never switches a machine's holds on.
         residency_enabled=(
-            bool(entry["residency_enabled"]) if entry.get("residency_enabled") is not None else None
+            _bool_flag(entry["residency_enabled"])
+            if entry.get("residency_enabled") is not None else None
         ),
         allow_nested_router=(
-            bool(entry["allow_nested_router"]) if entry.get("allow_nested_router") is not None else None
+            _bool_flag(entry["allow_nested_router"])
+            if entry.get("allow_nested_router") is not None else None
         ),
         model_access_mode=(
             ModelAccessMode(str(entry["model_access_mode"])) if entry.get("model_access_mode") else None
@@ -1061,22 +1175,23 @@ async def _apply_servers(
                 # this machine, so it stamps the flag as owned and inference never runs. An entry
                 # that omits it keeps the marker NULL — a declarative document that says nothing
                 # must not silently opt a server out of inference forever.
-                single_model_mode=bool(entry.get("single_model_mode") or False),
+                single_model_mode=_bool_flag(entry.get("single_model_mode")),
                 single_model_human_set_at=(
                     utcnow() if entry.get("single_model_mode") is not None else None
                 ),
                 # #139 (additive): absent in exports predating #139 → default gate.
-                allow_nested_router=bool(entry.get("allow_nested_router") or False),
+                allow_nested_router=_bool_flag(entry.get("allow_nested_router")),
                 # #439: residency enforcement at creation (default False = today's fair
                 # interleaving). No ownership stamp, because nothing is ever inferred here.
-                residency_enabled=bool(entry.get("residency_enabled") or False),
+                residency_enabled=_bool_flag(entry.get("residency_enabled")),
                 # #99: availability control on create (mode defaults to blocklist, selection empty).
                 model_access_mode=ModelAccessMode(
                     entry.get("model_access_mode") or ModelAccessMode.blocklist.value
                 ),
-                model_selection_json=json.dumps(
-                    [str(x) for x in entry.get("model_selection") or [] if str(x).strip()]
-                ),
+                # #787: `_name_list`, the cast the door checks. The comprehension this replaces
+                # iterated whatever was there, so a scalar 500ed the route and a string "abc" stored
+                # three one-letter model names.
+                model_selection_json=json.dumps(_name_list(entry.get("model_selection"))),
                 # #239: protocols_json keeps the column's own default ("[]" = never probed). A stale
                 # `protocols` key in an older export is ignored with a warning rather than seeding a
                 # dialect the engine was never asked about.
@@ -1257,14 +1372,23 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
         if not name or not is_slug(name):
             continue
         strategy = VirtualStrategy(entry.get("strategy") or VirtualStrategy.any.value)
-        entries_json = json.dumps([{"model": str(m)} for m in (entry.get("entries") or [])])
+        # #787: `_name_list` is the cast the door checks, and it reads a `{model: …}` item as the name
+        # `_profile_entries` reads back on the way out, instead of `str()`-ing the whole map into a
+        # model called `{'model': 'qwen'}`. A value that is not a list stays *no statement* rather
+        # than becoming `[]`: #301 reserves an explicit empty list for "this pool is empty", and an
+        # applier reached past the door must not hand back a pool nobody meant to clear.
+        raw_entries = entry.get("entries")
+        entries_json = (
+            json.dumps([{"model": m} for m in _name_list(raw_entries)])
+            if isinstance(raw_entries, list) else None
+        )
         # Presence, not truthiness, for `entries`: `"entries": []` is the statement "this pool is
         # empty" and must still clear it, while an entry that omits the key is editing something
         # else (#301). `strategy` is the opposite, and matches how it is read above: a falsy value
         # is the entry saying nothing (#658), so it leaves the profile's strategy alone rather than
         # writing a default it never named.
         has_strategy = bool(entry.get("strategy"))
-        has_entries = "entries" in entry
+        has_entries = "entries" in entry and entries_json is not None
         existing = (
             await db.exec(select(VirtualProfile).where(
                 VirtualProfile.owner_id == admin_id, VirtualProfile.name == name,
@@ -1275,14 +1399,16 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
         ).first()
         if existing is None:
             db.add(VirtualProfile(
-                owner_id=admin_id, name=name, strategy=strategy, entries_json=entries_json,
+                owner_id=admin_id, name=name, strategy=strategy,
+                # A new pool with nothing named in its entry is an empty pool, as it was before #787.
+                entries_json=entries_json if entries_json is not None else "[]",
                 share_scope=ShareScope(entry.get("share_scope") or ShareScope.owner.value),
             ))
             result["profiles_created"] += 1
         else:
             if has_strategy:
                 existing.strategy = strategy
-            if has_entries:
+            if has_entries and entries_json is not None:
                 existing.entries_json = entries_json
             if entry.get("share_scope"):
                 new_scope = ShareScope(entry["share_scope"])

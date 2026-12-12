@@ -46,7 +46,7 @@ from buncha_ai.admin.config_io import (
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
-from buncha_ai.models import ConnectMode, Server, ServerModel, User
+from buncha_ai.models import ConnectMode, Server, ServerModel, User, VirtualProfile
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -603,19 +603,37 @@ def test_every_cast_an_applier_performs_is_tracked():
     `CONFIG_ENTRY_VALUE_KINDS`. Adding a field to an applier without adding it to the table turns
     this test red, which is the point: the table and the appliers are not allowed to be two facts.
     """
-    casts = _entry_casts_in(config_io, {"_apply_servers", "_apply_virtual", "_apply_costs"})
+    casts, _plain_bools = _entry_casts_in(config_io, {"_apply_servers", "_apply_virtual", "_apply_costs"})
     tracked = {(kind.__name__, field)
                for fields in CONFIG_ENTRY_VALUE_KINDS.values() for field, kind in fields.items()}
     untracked = sorted(casts - tracked)
     assert not untracked, f"applier casts the door does not know about: {untracked}"
 
 
-def _entry_casts_in(module, func_names: set[str]) -> set[tuple[str, str]]:
-    """(constructor name, entry field) for every cast of an entry value inside the named functions."""
+def test_a_switch_field_is_read_through_the_cast_the_door_can_refuse():
+    """#787's half of the drift guard, for the one cast that raises nothing.
+
+    `bool(entry.get("single_model_mode") or False)` parses anything and answers True for the string
+    `"false"`, so a table that forgot it would never go red on its own: the door has nothing to catch,
+    the import answers 200, and the machine is misconfigured. Switch fields are therefore read through
+    `_bool_flag`, and the only plain `bool()` of an entry value left in the appliers is `strategy`'s
+    presence test (#658: a falsy enum is the entry saying nothing). A new boolean entry field written
+    with a bare `bool(...)` lands in this set and fails it, which is the only way such a field is
+    visible to the suite.
+    """
+    _casts, plain_bools = _entry_casts_in(config_io, {"_apply_servers", "_apply_virtual", "_apply_costs"})
+    assert plain_bools == {"strategy"}, f"switch fields read with a bare bool(): {sorted(plain_bools)}"
+
+
+def _entry_casts_in(module, func_names: set[str]) -> tuple[set[tuple[str, str]], set[str]]:
+    """(cast, entry field) for every cast of an entry value inside the named functions, and the
+    fields read with a bare `bool()` — which is a presence test, not a value cast, and #787's rule
+    is that a switch must not be read that way."""
     tree = ast.parse(inspect.getsource(module))
     found: set[tuple[str, str]] = set()
+    plain_bools: set[str] = set()
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.FunctionDef) and node.name in func_names):
+        if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in func_names):
             continue
         locals_: dict[str, str] = {}  # cin -> "cost_in_per_mtok"
         for sub in ast.walk(node):
@@ -627,21 +645,28 @@ def _entry_casts_in(module, func_names: set[str]) -> set[tuple[str, str]]:
             if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
                 name = sub.func.id
                 if name not in {"ConnectMode", "NodeType", "ShareScope", "ModelAccessMode",
-                                "VirtualStrategy", "int", "float", "bool"}:
+                                "VirtualStrategy", "int", "float", "bool",
+                                "_bool_flag", "_name_list"}:
                     continue
                 if not sub.args:
                     continue
                 field = _literal_key(sub.args[0])
                 if field is None and isinstance(sub.args[0], ast.Name):
                     field = locals_.get(sub.args[0].id)
-                if field and name != "bool":
-                    found.add((name, field))
-    return found
+                if not field:
+                    continue
+                if name == "bool":
+                    plain_bools.add(field)
+                    continue
+                found.add((name, field))
+    return found, plain_bools
 
 
 def _literal_key(node) -> str | None:
     """The entry key an expression reads: `entry["k"]`, `entry.get("k", …)`, or either inside a
     boolean default (`entry.get("k") or Default.value`, which is how the appliers spell "absent")."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
     if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
         return node.slice.value if isinstance(node.slice.value, str) else None
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
@@ -653,3 +678,270 @@ def _literal_key(node) -> str | None:
                 return key
         return None
     return None
+
+
+# --------------------------------------------------------------------------- #787: the casts that cannot fail
+# Five fields `CONFIG_ENTRY_VALUE_KINDS` did not track, measured on a throwaway router 2026-12-12.
+# Their applier's cast raises nothing, so #658's door — which waits for the cast to fail — waved them
+# through, and #658's three faces came back through them: `model_selection: 5` answered **500** on both
+# import doors with the document's earlier entry already committed, the same value in
+# `data/config.yaml` answered `ERROR: Application startup failed. Exiting.` (the `TypeError` from
+# `for x in 5` is not a `ValueError`), and `single_model_mode: "false"` answered 200 while storing
+# `true` — which also stamps #255's ownership marker, so the fingerprint cycle never corrects it.
+SWITCH_FIELDS = ["single_model_mode", "residency_enabled", "allow_nested_router"]
+SWITCH_WORDS = ["false", "no", "off", "true", "yes", "0", "1", 2, -1, [1], {}, {"a": 1}]
+LIST_FIELDS = [("servers", "model_selection"), ("virtual_profiles", "entries")]
+LIST_SCALARS = [5, "abc", 0, True, {"model": "qwen"}, 1e999]
+LIST_BAD_ITEMS = [[None], [{}], [[]], [5], [True], ["", "x"], ["qwen", None], [{"no_model": "x"}]]
+
+
+def _profiles() -> dict[str, str]:
+    async def _go() -> dict[str, str]:
+        async with get_session_factory()() as s:
+            return {p.name: p.entries_json for p in (await s.exec(select(VirtualProfile))).all()}
+
+    return asyncio.run(_go())
+
+
+def _server_field(name: str, field: str):
+    """One column of the row the import wrote, read back rather than trusted from the counter."""
+    async def _run() -> object:
+        async with get_session_factory()() as s:
+            srv = (await s.exec(select(Server).where(Server.name == name))).first()
+            return None if srv is None else getattr(srv, field)
+
+    return asyncio.run(_run())
+
+
+def _wipe_profiles() -> None:
+    """The seed's profile section is guarded by `_table_empty(VirtualProfile)`, so a leftover row
+    would silently stop the path under test from running at all."""
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            await s.exec(delete(VirtualProfile))
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+@pytest.mark.parametrize("field", SWITCH_FIELDS)
+def test_a_word_in_a_switch_field_is_refused_though_bool_accepts_it(field: str) -> None:
+    """Every spelling `bool()` reads as True, including the ones that *say* false.
+
+    The expectation is asserted because it is the fix: `bool("false") is True` is not a fact an
+    operator can infer from a 200, and the sentence has to name what the field wanted. `"true"` is
+    refused with the same words on purpose — a quoted boolean is a word, and accepting it while
+    refusing `"no"` would make the door's rule depend on which word the operator typoed.
+    """
+    for value in SWITCH_WORDS:
+        problems = entry_value_problems("servers", {"name": "a", field: value})
+        assert [p[0] for p in problems] == [field], (field, value, problems)
+        assert problems[0][2] == "true or false", (field, value, problems[0][2])
+
+
+def test_a_real_boolean_and_the_empties_are_not_refused() -> None:
+    """No document that worked before this ticket stops working: `true`, `false`, the numbers `bool()`
+    already reads, an empty string, and `null` all import today and must keep importing. YAML's
+    unquoted `yes`/`no`/`on`/`off` arrive as real booleans, so they are among these too."""
+    for field in SWITCH_FIELDS:
+        for value in (True, False, 0, 1, 0.0, "", None):
+            assert entry_value_problems("servers", {"name": "a", field: value}) == [], (field, value)
+    assert entry_value_refusal({"version": 2, "servers": [
+        {"name": "a", "single_model_mode": False, "residency_enabled": True,
+         "allow_nested_router": 0}]}) is None
+
+
+@pytest.mark.parametrize("section,field", LIST_FIELDS)
+@pytest.mark.parametrize("value", LIST_SCALARS)
+def test_a_scalar_where_a_list_belongs_is_refused_rather_than_iterated(section: str, field: str,
+                                                                       value) -> None:
+    """`for x in 5` raises `TypeError`, which is not in #658's `except` — and that handler is in the
+    door anyway, which never looked at this field. The value list is a scalar of every kind, including
+    `True` (iterate it and Python says so) and `1e999`, which is `inf` by the time it arrives."""
+    problems = entry_value_problems(section, {"name": "a", field: value})
+    assert [p[0] for p in problems] == [field], (section, field, value, problems)
+    assert problems[0][2] == "a list of model names", (section, field, value, problems[0][2])
+
+
+@pytest.mark.parametrize("section,field", LIST_FIELDS)
+@pytest.mark.parametrize("value", LIST_BAD_ITEMS)
+def test_an_item_that_is_not_a_model_name_is_refused(section: str, field: str, value) -> None:
+    """The second half, and the half that produced no error at all: a string iterated into
+    one-character names, a dict `str()`-ed into a model literally called `{}`, a `null` into one
+    called `None`. Each was measured stored, on a router that answered 200.
+
+    Each case is a list holding one bad item, because a bare scalar is the other test's job and a
+    bare `null` is the entry saying nothing. An empty list is absent from this list because it is not
+    a mistake: `"entries": []` is #301's statement that the pool is empty.
+    """
+    problems = entry_value_problems(section, {"name": "a", field: value})
+    assert [p[0] for p in problems] == [field], (section, field, value, problems)
+
+
+def test_a_string_is_not_a_list_of_one_character_models() -> None:
+    """The specific garbage the ticket was filed for: `model_selection: "abc"` stored
+    `["a", "b", "c"]`, so a typoed quote ruled the one-letter names in or out of that machine's
+    routing, and `entries: "abc"` gave a pool three members that no engine hosts. Both are refused.
+
+    A list of names, and a list of `{model: …}` maps, are not: the second is the shape
+    `_profile_entries` reads on the way out, so reading it as the name it carries is the round trip
+    the export already implies.
+    """
+    assert entry_value_problems("servers", {"name": "a", "model_selection": "abc"})
+    assert entry_value_problems("virtual_profiles", {"name": "a", "entries": "abc"})
+    assert entry_value_problems("servers", {"name": "a", "model_selection": []}) == []
+    assert entry_value_problems("virtual_profiles", {"name": "a", "entries": []}) == []
+    assert entry_value_problems("virtual_profiles", {"name": "a", "entries": ["qwen", "llama"]}) == []
+    assert entry_value_problems("virtual_profiles", {
+        "name": "a", "entries": [{"model": "qwen"}]}) == []
+
+
+@pytest.mark.parametrize("door", [ADMIN_POST, SCOPED_POST])
+@pytest.mark.parametrize("section,field,value", [
+    ("servers", "single_model_mode", "false"),
+    ("servers", "residency_enabled", "no"),
+    ("servers", "allow_nested_router", "off"),
+    ("servers", "model_selection", 5),
+    ("servers", "model_selection", "abc"),
+    ("virtual_profiles", "entries", 5),
+    ("virtual_profiles", "entries", "abc"),
+])
+def test_both_import_doors_refuse_the_shape_and_write_nothing(door: str, section: str, field: str,
+                                                             value) -> None:
+    """Face 1 and face 2 together, on both doors: the 500 and the half-apply.
+
+    A valid entry is placed *before* the bad one so the assertion is about the row, not the status
+    code — before this fix the good row had already committed when the `TypeError` climbed out, which
+    is what #372's "nothing in this document was applied" promise forbids.
+    """
+    _tables_ready()
+    good, bad = _name("ok787"), _name("bad787")
+    with TestClient(app) as client:
+        _login(client)
+        doc: dict = {"version": 2, "servers": [
+            {"name": good, "connect_mode": "tunnel", "max_concurrent": 3}]}
+        entry = {"name": bad, field: value}
+        if section == "servers":
+            entry["connect_mode"] = "tunnel"
+            doc["servers"].append(entry)
+        else:
+            doc["virtual_profiles"] = [entry]
+        r = client.post(door, json=doc)
+        assert r.status_code == 422, (door, field, value, r.status_code, r.text[:200])
+        assert f"`{field}`" in r.text, r.text[:200]
+        names = _server_names()
+        assert good not in names, "a refused document must not have created its valid entry"
+        assert bad not in names
+        assert bad not in _profiles()
+
+
+def test_a_switch_stores_the_value_the_document_meant() -> None:
+    """The other half of the fix: what a valid boolean writes, read back from the row.
+
+    `single_model_mode: false` is the case that matters most — #255 stamps `single_model_human_set_at`
+    when a config document names the flag, so a value that arrived as the opposite did not merely
+    misconfigure the machine, it opted that machine out of inference's correction permanently.
+    """
+    _tables_ready()
+    name = _name("flags787")
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(ADMIN_POST, json={"version": 2, "servers": [{
+            "name": name, "connect_mode": "tunnel", "single_model_mode": False,
+            "residency_enabled": True, "allow_nested_router": False}]})
+        assert r.status_code == 200, r.text
+        assert _server_field(name, "single_model_mode") is False
+        assert _server_field(name, "residency_enabled") is True
+        assert _server_field(name, "allow_nested_router") is False
+
+
+def test_a_model_map_item_imports_as_the_name_it_carries() -> None:
+    """`entries: [{model: qwen}]` used to store a pool member named `{'model': 'qwen'}`.
+
+    That shape is this module's own reader (`_profile_entries` reads `entry.get("model")`), so the
+    document form the export supports was the document form the import corrupted — and a pool whose
+    members match no engine answers every request with a route gap while looking configured on the
+    Virtual Models page.
+    """
+    _tables_ready()
+    _wipe_profiles()
+    name = _name("pool787")
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(ADMIN_POST, json={"version": 2, "virtual_profiles": [
+            {"name": name, "entries": [{"model": "qwen"}]}]})
+        assert r.status_code == 200, r.text
+        stored = json.loads(_profiles()[name])
+        assert stored == [{"model": "qwen"}], stored
+
+
+def test_an_explicit_empty_selection_or_pool_is_still_a_statement() -> None:
+    """#301's rule untouched by the new kind: `"entries": []` clears the pool and `"model_selection":
+    []` clears the selection, because an empty list is what the operator wrote, not an omission."""
+    _tables_ready()
+    _wipe_profiles()
+    server, pool = _name("sel787"), _name("pool787")
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(ADMIN_POST, json={"version": 2, "servers": [
+            {"name": server, "connect_mode": "tunnel", "model_selection": ["a", "b"]}],
+            "virtual_profiles": [{"name": pool, "entries": ["x", "y"]}]})
+        assert r.status_code == 200, r.text
+        assert json.loads(_server_field(server, "model_selection_json")) == ["a", "b"]
+        assert json.loads(_profiles()[pool]) == [{"model": "x"}, {"model": "y"}]
+        r = client.post(ADMIN_POST, json={"version": 2, "servers": [
+            {"name": server, "model_selection": []}],
+            "virtual_profiles": [{"name": pool, "entries": []}]})
+        assert r.status_code == 200, r.text
+        assert json.loads(_server_field(server, "model_selection_json")) == []
+        assert json.loads(_profiles()[pool]) == []
+
+
+def test_the_seed_boots_past_a_scalar_list_field_and_names_the_entry() -> None:
+    """Face 3, which is why this was not merely a status-code ticket: `model_selection: 5` in
+    `data/config.yaml` raised out of `seed_config_from_yaml`, into `main.py`'s lifespan, and the box
+    printed `Application startup failed. Exiting.` — #658's failure returning through a field its
+    table had not learned, recoverable only with shell access on the machine.
+
+    The good row in the same file must still seed: one typoed value says nothing about the other rows.
+    """
+    _tables_ready()
+    _wipe_servers()
+    _wipe_profiles()
+    good, bad = _name("keep787"), _name("brick787")
+    _write_seed({"version": 2, "servers": [
+        {"name": good, "connect_mode": "tunnel", "max_concurrent": 2},
+        {"name": bad, "connect_mode": "tunnel", "model_selection": 5}]})
+    try:
+        with TestClient(app) as client:
+            assert client.get("/login").status_code == 200
+        names = _server_names()
+        assert good in names, "the bad row must not cost the good one"
+        assert bad not in names
+    finally:
+        _remove_seed()
+
+
+def test_the_seed_drops_a_scalar_pool_membership_and_says_which_field() -> None:
+    """The same drop for the profile section, named: `config_seed_entry_skipped` carries the field and
+    the value as written, so the operator can find the line in the file."""
+    _tables_ready()
+    _wipe_servers()
+    _wipe_profiles()
+    good, bad = _name("keeppool"), _name("badpool")
+    _write_seed({"version": 2, "virtual_profiles": [
+        {"name": good, "entries": ["m1"]},
+        {"name": bad, "entries": "abc"}]})
+    try:
+        with capture_logs() as logs:
+            asyncio.run(seed_config_from_yaml())
+        skips = _entry_skips(logs)
+        assert [e["field"] for e in skips] == ["entries"], skips
+        assert skips[0]["found"] == "'abc'"
+        assert skips[0]["expected"] == "a list of model names"
+        assert bad in skips[0]["entry"]
+        profiles = _profiles()
+        assert good in profiles and bad not in profiles
+        assert json.loads(profiles[good]) == [{"model": "m1"}]
+    finally:
+        _remove_seed()
