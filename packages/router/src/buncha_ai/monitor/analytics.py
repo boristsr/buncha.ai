@@ -497,6 +497,14 @@ async def summary(
     # Cached input tokens (#66): only rows where the engine reported a cached count contribute;
     # a NULL (not reported) counts as 0 here, so `uncached` is "prompt minus known-cached".
     cached_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.cached_tokens), 0)).where(*conds)) or 0
+    # #786: the denominator the cached slice came from. `prompt_tokens` below is every row in the window,
+    # so `cached_tokens` over it is a blend of cache behaviour and how much of the traffic ran on engines
+    # that publish no cache counter at all (LM Studio, #437). A caller that wants the share the reporting
+    # engines achieved divides against this; 0 here means nothing was reported, not that nothing hit.
+    cached_prompt_tok = await db.scalar(
+        select(func.coalesce(func.sum(RequestLog.prompt_tokens), 0)).where(
+            *conds, RequestLog.cached_tokens.is_not(None))
+    ) or 0
     return {
         "total": int(total),
         # #234: `errors` are faults, `unsupported` are the engine's "no such route" answers.
@@ -517,6 +525,9 @@ async def summary(
         "total_tokens": int(in_tok) + int(out_tok),
         "cached_tokens": int(cached_tok),
         "uncached_tokens": int(in_tok) - int(cached_tok),
+        # #786: the prompt tokens behind that cached slice. `cached_tokens / cache_reporting_prompt_tokens`
+        # is the share the reporting engines achieved; `cached_tokens / prompt_tokens` is the fleet blend.
+        "cache_reporting_prompt_tokens": int(cached_prompt_tok),
     }
 
 
@@ -2177,6 +2188,15 @@ async def routing_digest(
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
+                # #786: the prompt tokens of the rows whose engine published a cache count, which is the
+                # denominator `cached_tokens` above was actually taken over. Engines that publish nothing
+                # (LM Studio, #437) put their whole prompt in the total while contributing no cached slice,
+                # so a share of the two is a blend of cache behaviour and reporting coverage — and on a
+                # fleet of mute engines it is 0 %, which is a claim about the caches rather than about the
+                # counters. Kept as a count of tokens rather than a percentage so every surface that wants
+                # the honest share can divide it against its own window.
+                func.coalesce(func.sum(case((RequestLog.cached_tokens.is_not(None),
+                                             RequestLog.prompt_tokens), else_=0)), 0),
                 func.min(RequestLog.ts),
                 func.max(RequestLog.ts),
             ).where(*conds)
@@ -2194,8 +2214,12 @@ async def routing_digest(
         "prompt_tokens": int(row[8] or 0),
         "completion_tokens": int(row[9] or 0),
         "cached_tokens": int(row[10] or 0),
-        "first_ts": row[11],
-        "last_ts": row[12],
+        # #786: `cached_tokens` over this is the cache share the reporting engines actually achieved;
+        # over `prompt_tokens` it is the blend the line used to print. 0 means no engine published a
+        # counter in this window, which is not the same as a cache that never hits (#66).
+        "cache_reporting_prompt_tokens": int(row[11] or 0),
+        "first_ts": row[12],
+        "last_ts": row[13],
     }
     # Every rate here is over `requests`, which excludes the router's own pre-warm rows (#334) by
     # `_window`'s default: a fleet at idle spends most of its rows loading models for nobody, and a

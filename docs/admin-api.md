@@ -2229,6 +2229,15 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133), and
   `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
   request (SSE or realtime), with `refusals - refusals_streamed` the plain-HTTP half.
+  `cache_reporting_prompt_tokens` (#786) is the **prompt tokens of the rows whose engine published a cache
+  counter**, because `cached_tokens` is a sum over exactly those rows while `prompt_tokens` is every row:
+  an engine that omits the field contributes its whole prompt to the denominator and nothing to the
+  numerator (#437's LM Studio family). So `cached_tokens / prompt_tokens` is what this fleet's traffic did
+  *including* its mute engines, and `cached_tokens / cache_reporting_prompt_tokens` is what the reporting
+  engines achieved — measured on one window, 88.5 % over everything against 92.8 % over the 95.4 % of
+  prompt tokens that were reported. `0` here means no engine published a counter in the window, which is
+  not the same reading as a cache that never hits; `uncached_tokens` is unchanged and stays
+  `prompt − known-cached`, the conservative figure the cost columns price with (#162).
   **`errors` and `unsupported` are two numbers, everywhere** (#234). `errors` is what failed and is
   somebody's fault — an engine's own 4xx or 5xx (`upstream_4xx` stays counted: a server that rejects
   half its traffic must not read healthier than one that serves it), a transport failure where the
@@ -2759,7 +2768,12 @@ that is not on a page is a figure nobody has.
 - `not measured` and `0` are different sentences here. Each shadow section prints how many rows it
   actually **judged** (`evaluated`) and the switch state beside it, because "the eviction shadow found
   nothing" and "the eviction shadow is off" are the same zero and different facts — and #397's acting
-  commit is chosen from exactly that difference (#66).
+  commit is chosen from exactly that difference (#66). The traffic block's **cache reuse** line obeys the
+  same rule (#786): it prints the share of *all* prompt tokens and then the share of the reported subset
+  with its coverage — `90.0 % of the 66.7 % whose engine reported a cache count` — because a window whose
+  engines publish no cache counter would otherwise print `0.0 %`, which is a claim about caches made by
+  engines that said nothing about caches. Such a window says `not measured - no engine published a cache
+  count in this window` instead.
 - The classes do not blend: refusals (null-server rows, #133) are listed apart from engine errors
   (server-attributed rows), route gaps stay out of fault counts (#234), a caller that hung up is counted
   as departed rather than as a fault (#322), and the router's own pre-warm rows are in no figure at all

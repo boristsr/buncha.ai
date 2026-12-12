@@ -324,9 +324,23 @@ def digest_text(
                                        f"    cached {_count(totals['cached_tokens'])}"
                                        f"    out {_count(totals['completion_tokens'])}"))
     if totals["requests"]:
-        lines.append(labelled("cache reuse",
-                              f"{_rate(totals['cached_tokens'], totals['prompt_tokens'])}"
-                              " of prompt tokens"))
+        # #786: the two denominators are different populations, so the line says which share it is twice
+        # rather than once. `cached_tokens` is a sum over rows whose engine published a cache counter;
+        # `prompt_tokens` is every row, so the first percentage is the fleet blend and the second is what
+        # the reporting engines actually achieved. A window with no reporting engine says `not measured`:
+        # this fleet's LM Studio boxes (#437) publish nothing, and printing `0.0 %` for them would turn
+        # "no counter" into "no cache hits", which is the misreading `analytics.html`'s own column header
+        # was written to prevent.
+        reporting = totals["cache_reporting_prompt_tokens"]
+        if reporting:
+            lines.append(labelled("cache reuse",
+                                  f"{_rate(totals['cached_tokens'], totals['prompt_tokens'])}"
+                                  " of prompt tokens"))
+            lines.append(f"{'':18}{_rate(totals['cached_tokens'], reporting)} of the "
+                         f"{_rate(reporting, totals['prompt_tokens'])} whose engine reported a cache count")
+        else:
+            lines.append(labelled("cache reuse",
+                                  "not measured - no engine published a cache count in this window"))
     lines.append(labelled("first row", f"{_stamp(totals['first_ts'])}"
                                       f"   last row {_stamp(totals['last_ts'])} UTC"))
     if not totals["requests"]:
