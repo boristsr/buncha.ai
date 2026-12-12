@@ -13,9 +13,11 @@ import contextlib
 import os
 import statistics
 import time
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import select
 from structlog.testing import capture_logs
 
 from buncha_ai import security
@@ -83,6 +85,29 @@ def _attempt(client: TestClient, username: str, password: str):
 
 def _login(client: TestClient) -> None:
     assert _attempt(client, ADMIN_USER, ADMIN_PASS).status_code == 303
+
+
+def _account(username: str, password: str) -> int:
+    """A real account row for a sign-in test, hashed the way the route verifies (#261's cost)."""
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            user = User(username=username, password_hash=hash_password(password), is_active=True)
+            s.add(user)
+            await s.commit()
+            await s.refresh(user)
+            return user.id
+
+    return asyncio.run(_go())
+
+
+def _drop(username: str) -> None:
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            for user in (await s.exec(select(User).where(User.username == username))).all():
+                await s.delete(user)
+            await s.commit()
+
+    asyncio.run(_go())
 
 
 class Capture:
@@ -230,6 +255,50 @@ def test_the_admin_reset_clears_one_username_or_every_username():
     assert [row.username for row in guard.sign_in_guard_rows()] == ["intruder"]
     assert guard.clear_sign_in_failures() == 1
     assert guard.sign_in_guard_rows() == []
+
+
+def test_case_rotation_does_not_buy_a_second_budget():
+    """#677: one account is one budget, so changing the case of a guess restarts nothing.
+
+    Before the fold, `Alice` / `alice` / `ALICE` were three counters, which made the per-username
+    backoff a speed bump an attacker could step around by rotating case on every attempt. The key
+    is the folded name, and that is also what the Users page row and the `login_storm` event name:
+    the account being attacked, not each spelling of it.
+    """
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
+        guard.record_sign_in_failure("MixedCase")
+        assert guard.sign_in_penalty("MIXEDCASE").delay_s == 0.0
+        guard.record_sign_in_failure("mixedcase")
+        assert guard.sign_in_penalty("MiXeDcAsE").delay_s > 0, \
+            "a second spelling of the same name started a fresh budget"
+        assert guard.record_sign_in_failure("ALICE-MIXED") == 1  # a different name is untouched
+        assert [row.username for row in guard.sign_in_guard_rows()][:1] == ["mixedcase"]
+        guard.record_sign_in_success("MIXEDCASE")
+        assert guard.sign_in_penalty("mixedcase").delay_s == 0.0
+        assert guard.clear_sign_in_failures("aLiCe-mixed") == 1
+
+
+def test_sign_in_answers_the_same_account_whatever_the_case_typed():
+    """#677 on the route: an operator who types `CASEUSER` is the operator who typed `caseuser`.
+
+    Uniqueness already refuses the second spelling, so exactly one row can match — folding the
+    lookup is what stops the panel from answering "invalid username or password" about a real
+    account because somebody typed it in a different case. A wrong password still refuses, in
+    either case: folding the name is not folding the credential.
+    """
+    tag = uuid.uuid4().hex[:6]
+    username = f"caseuser-{tag}"
+    password = "casepassword1"
+    _account(username, password)
+    try:
+        with TestClient(app) as c:
+            assert _attempt(c, username.upper(), password).status_code == 303
+            with TestClient(app) as other:
+                refused = _attempt(other, username.upper(), "wrongpassword1")
+                assert refused.status_code == 401
+                assert "Invalid username or password." in refused.text
+    finally:
+        _drop(username)
 
 
 # --------------------------------------------------------------------------- per-address bucket

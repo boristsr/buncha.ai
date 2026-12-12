@@ -13,8 +13,10 @@ import argparse
 import asyncio
 import json
 
+from sqlalchemy import func
 from sqlmodel import select
 
+from buncha_ai.admin.name_checks import fold_name
 from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
 from buncha_ai.db import dispose_engine, get_session_factory
 from buncha_ai.models import ClientKey, KeyPriority, User, utcnow
@@ -23,7 +25,10 @@ from buncha_ai.models import ClientKey, KeyPriority, User, utcnow
 async def _create(user: str, name: str, priority: str) -> None:
     factory = get_session_factory()
     async with factory() as session:
-        user_row: User | None = (await session.exec(select(User).where(User.username == user))).first()
+        user_row: User | None = (await session.exec(
+            # #677: `--user Admin` means the same account as `--user admin`.
+            select(User).where(func.lower(User.username) == fold_name(user)).order_by(User.id)
+        )).first()
         if user_row is None:
             user_row = (await session.exec(select(User).where(User.is_admin.is_(True)))).first()
         if user_row is None:

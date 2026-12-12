@@ -15,6 +15,8 @@ Three controls, all on by default (a guard that ships `off` protects nobody):
    and reaches the ceiling by the ninth. Delays age out with the window and a correct sign-in clears
    the username, so there is **no lockout** on purpose: an attacker must not be able to lock a real
    operator out of the panel. An admin can also clear a username explicitly from the Users page.
+   The budget is keyed on the **folded** name (#677), so `Alice`, `alice` and `ALICE` are one
+   username here and case rotation is not a way around the delay.
 2. **Per-address cap on sign-in** — a coarse token bucket (`login_ip_limit_per_min`) on top, charged
    before the credential check because that check (a database read plus an argon2 verify) is the
    work worth bounding. A successful sign-in gets its token back, so an office behind one NAT or one
@@ -55,6 +57,19 @@ from ..config import get_settings
 from ..logging_config import get_logger
 from ..notify.events import LoginStorm, SignupStorm
 from ..notify.manager import emit as notify_emit
+from .name_checks import fold_name
+
+
+def _guard_key(username: str) -> str:
+    """The identity the guard tracks a username under (#677): the folded name.
+
+    The backoff is per username, so before this `Alice`, `alice` and `ALICE` were three separate
+    budgets spent on one guessed account — case rotation was a free way around the delay. The fold
+    is `name_checks.fold_name`, the same rule the uniqueness checks use, so the guard's key and the
+    account's name cannot disagree about when two spellings are one name. What the Users page and
+    the `login_storm` event show is this key: the account being attacked, not each spelling.
+    """
+    return fold_name(username.strip())
 
 
 def _log():
@@ -341,7 +356,7 @@ def sign_in_penalty(username: str) -> Penalty:
     cannot build a huge integer just to cap it.
     """
     threshold, window_s, max_s, _ = _limits()
-    stamps = _failures_in_window(username, time.monotonic(), window_s)
+    stamps = _failures_in_window(_guard_key(username), time.monotonic(), window_s)
     if max_s <= 0 or len(stamps) < threshold:
         return Penalty(failures=len(stamps), delay_s=0.0)
     exponent = min(len(stamps) - threshold, _MAX_BACKOFF_EXPONENT)
@@ -357,6 +372,7 @@ def record_sign_in_failure(username: str) -> int:
     """
     threshold, window_s, _, _ = _limits()
     now = time.monotonic()
+    username = _guard_key(username)
     stamps = _failures_in_window(username, now, window_s)
     stamps.append(now)
     if username not in _failures and len(_failures) >= _MAX_TRACKED:
@@ -379,6 +395,7 @@ def record_sign_in_success(username: str) -> None:
     The penalty exists to slow a guessing run, not to punish an operator who mistyped twice and
     then signed in correctly.
     """
+    username = _guard_key(username)
     _failures.pop(username, None)
     _storm_emitted.pop(username, None)
 
@@ -394,6 +411,7 @@ def clear_sign_in_failures(username: str | None = None) -> int:
         _failures.clear()
         _storm_emitted.clear()
         return count
+    username = _guard_key(username)
     cleared = _failures.pop(username, None) is not None
     _storm_emitted.pop(username, None)
     return 1 if cleared else 0

@@ -59,6 +59,9 @@ replacement and revoke the old row.
   attacker supplied is never adopted: session fixation has nothing to fixate. A failed login writes
   no cookie at all and now counts against the failed-sign-in guard (#244), which slows further
   attempts against that username and caps attempts from that address — see `docs/security.md` §4.
+  A username is matched **in any case** (#677): `Admin` reaches the `admin` account, because
+  uniqueness already treats the two spellings as one name. The password is not folded — a wrong
+  password refuses in either case.
   Logout deletes the cookie locally.
 - With `BUNCHA_AI_SESSION_SECRET` unset the router generates an ephemeral key per process
   (`config.py`, logged as `ephemeral_session_secret`). Every restart is then a rotation: no session

@@ -433,6 +433,24 @@ def test_the_identity_picker_is_an_admin_diagnostic_that_leaks_nothing_to_anyone
         assert _requestable_ids(ghost) == set()
 
 
+def test_the_identity_picker_finds_an_account_in_any_case():
+    """#677: the filter resolves the account the admin meant, not only the spelling they typed.
+
+    The notice is the only feedback this control gives when a name misses, so a lookup that folded
+    for uniqueness but not here would say "no active account named X" about an account that exists
+    — and a create with that spelling is already refused as its duplicate.
+    """
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        _login(c)
+        bob = _create_user(c, f"mb-bob-{tag}", "bobpassword1")
+        _seed_model(_seed_server(f"mb-bob-{tag}", bob), f"bob-model-{tag}")
+
+        page = c.get(f"/models?as_user=MB-BOB-{tag}").text
+        assert "No active account named" not in page
+        assert _requestable_ids(page) == {f"mb-bob-{tag}/bob-model-{tag}"}
+
+
 def test_the_inventory_is_the_accounts_own_scope_for_a_user_and_the_fleet_for_an_admin():
     """*All known rows* is an inventory, not a fleet-wide disclosure: an account sees its own servers
     plus what is shared to it, while an operator's view is the fleet — with the access rule stated as

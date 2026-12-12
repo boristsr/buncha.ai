@@ -756,7 +756,7 @@ incident can be tightened without a restart:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `login_fail_threshold` | `3` | Failed sign-ins against one username, inside the window below, that start a delay. |
+| `login_fail_threshold` | `3` | Failed sign-ins against one username, inside the window below, that start a delay. The username is the **folded** name (#677): `Alice`, `alice` and `ALICE` spend one budget, so rotating case is not a way around the delay. |
 | `login_fail_window_s` | `900` (15 min) | How far back failures are counted; older ones drop out. |
 | `login_backoff_max_s` | `60` | Ceiling on the delay. `0` turns the delay off. |
 | `login_ip_limit_per_min` | `60` | Attempts per minute from one source address, across all usernames. `0` turns it off. |

@@ -179,7 +179,14 @@ from .login_guard import (
     sign_in_guard_rows,
     sign_in_penalty,
 )
-from .name_checks import email_taken, free_server_name, profile_name_taken, server_name_taken, username_taken
+from .name_checks import (
+    email_taken,
+    fold_name,
+    free_server_name,
+    profile_name_taken,
+    server_name_taken,
+    username_taken,
+)
 from .row_id import RowId
 from .server_authority import (
     NODE_PREFERENCE,
@@ -770,7 +777,11 @@ async def login_submit(
     if delay > 0:
         await asyncio.sleep(delay)
 
-    user = (await db.exec(select(User).where(User.username == username))).first()
+    user = (await db.exec(
+        # #677: sign-in matches the name in any case, so `Alice` and `alice` are one account.
+        # Ordering by id keeps a pair that predates the rule resolving the same way every time.
+        select(User).where(func.lower(User.username) == fold_name(username)).order_by(User.id)
+    )).first()
     # The verify always runs (#261): a name with no row is checked against a decoy hash, so the
     # answer's timing does not say whether the username exists. The result alone is never a reason
     # to sign in — `user is None` and a tombstoned row refuse whatever the verify returned, and
@@ -5443,7 +5454,10 @@ async def models_page(
     notice: str | None = None
     wanted = as_user.strip()
     if wanted and user.is_admin:
-        found = (await db.exec(select(User).where(User.username == wanted))).first()
+        found = (await db.exec(
+            # #677: the admin typing `Alice` in the filter means the same account as `alice`.
+            select(User).where(func.lower(User.username) == fold_name(wanted)).order_by(User.id)
+        )).first()
         if found is None or found.deleted_at is not None:
             notice = f"No active account named \"{wanted}\" — showing your own view instead."
         else:
