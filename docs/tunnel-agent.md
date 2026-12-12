@@ -168,6 +168,10 @@ looks routable, and then every request to it fails on the engine hop (§6), beca
 * Nothing listens. The container opens no port and accepts no connections.
 * `--restart unless-stopped` is what makes it survive a reboot; the agent does the rest of the resilience
   itself, reconnecting forever with backoff capped at 60 s.
+* A router restart looks like a dropped link with close code 1012 ("service restarted"), and the agent
+  simply reconnects. The router records that as its own event and does not notify the operator about it
+  (#703) — restarting the router is not a machine going away, and one message per tunnel server per
+  deploy is not information.
 
 Watch it once, immediately:
 

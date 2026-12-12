@@ -2094,6 +2094,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
   `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
   `notify_servers` allow-list — empty = every server) and `notify_gotify_priority` (0 quiet .. 10 loud).
+  Two server status transitions are off the bus whatever these switches say, because neither is a fleet
+  event: a tunnel link the router itself ended (close code 1012) and the first return of a tunnel machine
+  the process inherited, which is the router's restart rather than a recovery (#703, `docs/deployment.md`
+  §7). The status write and a named log line happen either way.
   Gotify's endpoint pair (#111) is runtime-editable here too, which is what #325 added: `notify_gotify_url`
   and `notify_gotify_token`, each defaulting to `BUNCHA_AI_NOTIFY_GOTIFY_URL` / `_TOKEN`, so an
   environment-configured deployment behaves as before while pointing alerts at another server no longer

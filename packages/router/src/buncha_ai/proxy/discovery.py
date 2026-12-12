@@ -46,7 +46,7 @@ from ..models import (
     User,
     utcnow,
 )
-from ..notify import ServerStatusChanged, emit
+from ..notify import ServerStatusChanged, emit, restart
 from ..reasoning import SOURCE_DECLARED, levels_from_template_caps, levels_json, parse_levels
 from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import invalidate_server, note_native_residency
@@ -223,7 +223,17 @@ async def set_server_status(server_id: int, status: ServerStatus) -> None:
                     old_status=old_status.value, new_status=status.value,
                 )
     if change is not None:  # #110: a real status flip is a notification event (emit outside the session)
-        emit(change)
+        if restart.muted_by_restart(change):
+            # #703: the discovery cycle is putting back online a machine this process inherited — the
+            # router restarted, the machine did not. The write stands, only the announcement is quiet.
+            get_logger("discovery").info(
+                "notify_status_muted_after_restart", server_id=server_id,
+                old_status=change.old_status, new_status=change.new_status,
+                cause="inherited_at_startup",
+                rule="a flip the router itself caused is not a fleet event (#703)",
+            )
+        else:
+            emit(change)
         if status in (ServerStatus.degraded, ServerStatus.offline):
             # #406: the status the router publishes is the status it routes on, so a flip to
             # non-routable is the moment a parked waiter's fate is decided. Every machine whose health
@@ -954,7 +964,17 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # learned warmth verdict for it before the next arrival can trust a pre-outage
         # "proven warm" flag and dispatch into a cold engine past the guard (#103).
         invalidate_server(server_id)
-        emit(recovery)
+        if restart.muted_by_restart(recovery):
+            # #703: this return-to-online is the router's own restart, not a recovery — but the
+            # warmth above still had to be dropped, because the engine really was re-probed.
+            log.info(
+                "notify_status_muted_after_restart", server_id=server_id,
+                old_status=recovery.old_status, new_status=recovery.new_status,
+                cause="inherited_at_startup",
+                rule="a flip the router itself caused is not a fleet event (#703)",
+            )
+        else:
+            emit(recovery)
 
     log.info(
         "discovery_ok", server_id=server_id, models=len(seen),

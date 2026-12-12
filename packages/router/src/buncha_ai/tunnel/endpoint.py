@@ -16,7 +16,7 @@ from ..db import get_session_factory
 from ..logging_config import get_logger, redact_url
 from ..models import Server, ServerStatus, utcnow
 from ..monitor.health import reset_server
-from ..notify import ServerStatusChanged, emit
+from ..notify import ServerStatusChanged, emit, restart
 from ..proxy.discovery import discover_server
 from ..routing import warmth
 from ..routing.pins import pin_table
@@ -41,7 +41,19 @@ async def _lookup_server(raw_token: str) -> Server | None:
         ).first()
 
 
-async def _set_status(server_id: int, new_status: ServerStatus) -> ServerStatusChanged | None:
+async def _set_status(
+    server_id: int,
+    new_status: ServerStatus,
+    *,
+    closed_by_code: int | None = None,
+) -> ServerStatusChanged | None:
+    """Write a server's status and, unless #703 mutes it, announce the flip on the notification bus.
+
+    `closed_by_code` is the WebSocket close code this call is reacting to, when it is reacting to a
+    close: 1012 says the ASGI server ended the tunnel because it is itself restarting. The write
+    happens whatever the code — the row must say what the link is doing — and only the announcement
+    is negotiated. A muted flip leaves its own log line behind.
+    """
     factory = get_session_factory()
     change: ServerStatusChanged | None = None
     async with factory() as session:
@@ -58,7 +70,23 @@ async def _set_status(server_id: int, new_status: ServerStatus) -> ServerStatusC
                     old_status=old_status.value, new_status=new_status.value,
                 )
     if change is not None:  # #110: tunnel link up/down is a server status event
-        emit(change)
+        # #703: two reasons this flip is the router's own restart rather than the fleet. A link the
+        # ASGI server closed with 1012 ended because *this process* is going away; a machine this
+        # process inherited is simply re-making the link its start interrupted. Either way the write
+        # above stands and only the announcement is skipped, and this line is its record.
+        reason: str | None = None
+        if restart.muted_by_close_code(closed_by_code):
+            reason = f"websocket_{closed_by_code}"
+        elif restart.muted_by_restart(change):
+            reason = "inherited_at_startup"
+        if reason is not None:
+            get_logger("tunnel").info(
+                "notify_status_muted_after_restart", server_id=server_id,
+                old_status=change.old_status, new_status=change.new_status, cause=reason,
+                rule="a flip the router itself caused is not a fleet event (#703)",
+            )
+        else:
+            emit(change)
     return change
 
 
@@ -321,10 +349,14 @@ async def tunnel_ws(websocket: WebSocket) -> None:
     )
 
     ping_task = asyncio.create_task(_heartbeat(conn))
+    closed_by_code: int | None = None
     try:
         await _receive_loop(conn, log)
-    except WebSocketDisconnect:
-        pass
+    except WebSocketDisconnect as exc:
+        # The code matters (#703): 1012 is the ASGI server saying "I am restarting", which is the
+        # router's own news and not the machine's. Any other code — or the loop ending without a
+        # code, on a silence timeout — is a link that really went away, and is announced as usual.
+        closed_by_code = exc.code
     finally:
         ping_task.cancel()
         discover_task.cancel()
@@ -334,5 +366,5 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         # Fail queued requests and drop pins for a server that just went offline (§6.2, §6.4).
         scheduler_registry.fail_server(server.id, ConnectionError("tunnel closed"))
         pin_table.invalidate_server(server.id)
-        await _set_status(server.id, ServerStatus.offline)
-        log.info("tunnel_disconnected", server_id=server.id)
+        await _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code)
+        log.info("tunnel_disconnected", server_id=server.id, close_code=closed_by_code)

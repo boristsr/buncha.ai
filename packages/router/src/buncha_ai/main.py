@@ -45,6 +45,8 @@ from .monitor.retention import retention_loop
 from .monitor.slow_log import SlowResponseLog
 from .notify.manager import get_manager, notification_loop
 from .notify.providers import maybe_register_gotify
+from .notify.restart import reset as reset_restart_state
+from .notify.restart import snapshot_fleet_at_start
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.errors import OpenAIAPIError
@@ -158,6 +160,14 @@ async def lifespan(app: FastAPI):
     # outward read, and decrypted only inside the send that posts it.
     maybe_register_gotify(get_manager())
 
+    # Restart rule (#703): remember the tunnel servers this process inherits, before any loop or
+    # agent connection can change one. A tunnel server's liveness is its link to *this* process, so a
+    # router restart drops every link and each agent reconnecting looks like a machine coming back —
+    # N notifications for a deploy. Snapshot first, and the first return of each of those machines is
+    # muted (the write and its log line stay). Sockets are not open yet here, so nothing can race the
+    # read.
+    await snapshot_fleet_at_start()
+
     # Hot-path state: reload pins, reload the scores the previous process measured, start the log
     # queue, and launch background loops.
     await pin_table.load()
@@ -189,6 +199,11 @@ async def lifespan(app: FastAPI):
     log.info("startup_complete", data_dir=str(settings.data_dir), scores_restored=seeded)
     yield
     _state["ready"] = False
+    # The restart pardon set belongs to a running process (#703): this one is finished, and whatever
+    # announced the tunnels dropping is already done — uvicorn closes the WebSocket connections
+    # before it sends the lifespan shutdown event. Clearing here means no test, and no process that
+    # restarts its own app, inherits a previous process's pardons.
+    reset_restart_state()
     log.info("shutdown_begin", draining=True)
     health_task.cancel()
     metrics_task.cancel()

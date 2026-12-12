@@ -1105,6 +1105,32 @@ tags the metadata step actually produced rather than trusting the template.
   SQLite, and disposes the engine pool. Give orchestrators a **≥ 30s** stop grace period so
   in-flight inference and SSE streams can complete.
 
+**A restart of the router is not a fleet event (#703).** A tunnel server's liveness *is* its WebSocket
+to this process (§5, §11 of the routing guide), so a restart drops every tunnel link: the machine's
+agent reconnects a few seconds later and the new process sees it come up. Announced as written, that
+is a notification per machine twice over on every deploy — the report called it obnoxious, and it was.
+Neither half is announced, and neither rule is a timer:
+
+- **The link this process ended.** A WebSocket server closing because it is restarting says so:
+  uvicorn closes every tunnel with close code **1012 (service restarted)**. The tunnel handler reads
+  that code and mutes the resulting `offline` event. Any other close — the agent's socket dropping,
+  four lines of silence on the heartbeat — is a link that genuinely went away and is announced.
+- **The link this process inherited.** At startup the router remembers the tunnel machines whose rows
+  had connected at least once before it began, and mutes the first return of each. "Was here before
+  the restart" is the rule, and it deliberately does not ask whether the row said `online`: a router
+  that is stopped abruptly leaves those rows saying `offline`, and status is exactly the field a
+  restart makes untrustworthy.
+
+What neither rule touches is the status **write**. The row always records what the link is doing — the
+window between two router processes really is a window in which nothing is connected — and every muted
+event leaves its own log line, `notify_status_muted_after_restart` with its `cause`
+(`websocket_1012` / `inherited_at_startup`), so the router's record of the fleet stays complete and
+only the delivery is quiet. Two costs, both accepted in #703: a machine that was **already down** when
+the router restarted gets no notice for its first return in the new process (the operator was told
+when it went down, and the next flap notifies, since the startup pardon is spent once per machine);
+and a router that is **force-killed** — its tasks cancelled before any close code arrives — does
+announce its machines going offline, which is the honest reading of a kill.
+
 **Measuring an outage across a restart (#623).** Note what the two routes do and do not say about a
 restart: `/healthz` keeps answering `200` right up until the process is told to stop — it stays `200`
 *while draining* — so the last healthy probe an outside poller sees is the moment before `SIGTERM`, and

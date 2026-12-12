@@ -12,7 +12,9 @@ The public surface emitters and startup code use:
 Design rules live in the submodules: enable/disable semantics and storm guards
 (manager.py), provider contract and the credential rule — env-only secrets, with the one
 exception #325 approved for the Gotify app token (providers.py), the
-detector heuristic (detector.py).
+detector heuristic (detector.py), and the restart rule — a tunnel link this process ended (close code
+1012) and the first return of a machine this process inherited are the router's own restart rather
+than a recovery, so neither is announced (restart.py, #703).
 """
 from __future__ import annotations
 
