@@ -523,7 +523,15 @@ and the queue it stood in changes nothing. The ledger half is
 `tests/test_warm_gate_ledger.py::test_the_requests_listing_keeps_which_bound_ran_apart_from_who_was_waiting`,
 which is where the guard's two readings are proved to survive the API.
 `tests/sim_fleet.py` charges an agent for holding a machine (`cold_chain_ms` per new conversation), so
-"held too long" is a number.
+"held too long" is a number. End to end there is a **rig** for it since #723:
+`tests/test_design_thrash_interleaving.py` runs the maintainer's interleaved-agent matrix — 2 conversations
+from the box owner, owner plus a stranger, and 4 mixed accounts on one one-slot box — and reads the delay off
+the engine rather than off a wait column.
+`tests/test_design_thrash_interleaving.py::test_four_mixed_agents_re_prefill_once_a_period` is the run rule
+as arithmetic (32 turns across 4 conversations, 7 re-prefills against a ceiling of one delay per run of
+service), and `tests/test_design_thrash_interleaving.py::test_residency_rations_delays_a_box_without_it_would_pay`
+is the comparison that makes it a claim: the same interleave with residency off costs 29 delays. What a hold
+costs under real traffic is still the guard's read and not this rig's.
 **Measured:** the gap that opened this ticket stands as measured — **101 holds, median 63.8 s, 22 ran to the
 300 s cap**, against 22 `grace-elapsed` and 30 `window-elapsed`, those 22 counted from the wait column
 because the ending had no reason attached (#473 item 2). Read with SPEC-F1: the loneliest held caller
@@ -1409,6 +1417,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_warmth.py` — SPEC-E1
 - `tests/test_design_prewarm.py` — SPEC-M2
 - `tests/test_design_parent_evidence.py` — SPEC-C1
+- `tests/test_design_thrash_interleaving.py` — SPEC-H1, SPEC-P1
 
 Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a
 mechanism still works.
@@ -1440,16 +1449,18 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 30 rules.** Twenty-six ids have a design-corpus test (`SPEC-Q1`–`Q4`, `SPEC-P1`–`P3`,
+**Coverage of the 30 rules.** Twenty-seven ids have a design-corpus test (`SPEC-Q1`–`Q4`, `SPEC-P1`–`P3`,
 `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
-`SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); fifteen are read by a live guard check — the ids
-`scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`, `SPEC-M1`,
-`SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F4`, `SPEC-R1` and `SPEC-S1` — and twelve have both.
-The four with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
+`SPEC-H1`, `SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); fifteen are read by a live guard check — the ids `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`,
+`SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F4`, `SPEC-R1` and `SPEC-S1` — and thirteen have both.
+The three with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
 witness tests named in its entry — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design
 is met and whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that
-does not exist yet. The other three are read live and not by a rig: `SPEC-H1`–`H3`, because what they rule on is
-what a hold costs under real traffic, which a simulated fleet cannot say. Two ids left that list as their rigs
+does not exist yet. The other two are read live and not by a rig: `SPEC-H2` and `SPEC-H3`, because what they rule
+on is what a hold costs under real traffic, which a simulated fleet cannot say. `SPEC-H1` left that list when
+#723 wrote `tests/test_design_thrash_interleaving.py`: one delay per run of service, and a run that ends at the
+window and the reply floor together, are countable on a box that bills itself for changing its prefix — which is
+the run's shape, not what it costs on a real fleet, and that stays the guard's read. Two ids left that list as their rigs
 landed: `SPEC-Q2` when #522 wrote `tests/test_design_start_now.py`, and `SPEC-H4` when #572 wrote its design
 tests; #587 added the witnesses for the two `SPEC-H4` shapes those tests did not reach — a hold the award moves
 twice, and the never-asked hop that leaves no column behind — and the census that runs the guard's own read over a
