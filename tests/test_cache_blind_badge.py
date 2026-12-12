@@ -24,6 +24,7 @@ import html as html_lib
 import re
 from datetime import timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
@@ -79,7 +80,13 @@ async def _seed() -> dict:
     A grantee user shares `blind` with `share_scope="specific"` but owns nothing, so the #206
     visibility ruling can be read from its own page rather than inferred.
     """
-    suffix = f"{id(asyncio.current_task())}"
+    # A uuid, not `id(asyncio.current_task())`. That first draft used the current task's object
+    # id as the suffix, and a CPython object id is only unique among *live* objects: once a task
+    # is collected its id is handed out again, so two `_seed()` calls in one process can produce
+    # the same suffix and the second insert dies on `UNIQUE constraint failed: user.username`.
+    # Whether that happened depended on which test files ran first and whether the allocator had
+    # reused the address — the failure appeared in a full-suite run and never in this file alone.
+    suffix = uuid4().hex[:12]
     admin_name, admin_pass = f"cb-admin-{suffix}", "cbadminpass1"
     grantee_name, grantee_pass = f"cb-grantee-{suffix}", "cbgranteepass1"
     models = {"blind": f"cb-blind-{suffix}", "reporting": f"cb-reporting-{suffix}",
