@@ -1435,6 +1435,8 @@ stored one, and a read of it returns only the marker.
   value must equal the submitted form field — so what protects it is that a cross-site page can neither
   read the cookie nor know the token. A forged CSRF pair buys nothing on its own: the write behind every
   such form still needs a session cookie or a bearer credential, which is the thing that cannot be forged.
+  `auth/serializers.py` deliberately has no third serializer for it (#804), and
+  `tests/test_cookie_forgery.py` fails if one appears without that decision being made again.
 * The compose `tls` profile terminates TLS with nginx + certbot webroot; see
   [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
 * Behind a proxy, set `BUNCHA_AI_PUBLIC_URL` so generated agent commands use `wss://` and the

@@ -1,14 +1,15 @@
-"""#278: all three signed cookies carry `Secure` when `cookie_secure` is on, none when it is off.
+"""#278: all three cookies the router sets carry `Secure` when `cookie_secure` is on, none when it is off.
 
-The router signs three cookies — `lr_session` (`auth/sessions.py`), `lr_csrf` (`auth/csrf.py`) and
-`lr_flash` (`auth/flash.py`). The flash one used to omit the `secure=` argument its two siblings
-pass, so a deployment with `BUNCHA_AI_COOKIE_SECURE=true` got a cookie sent over the wire that the
-other two would not have been. The flash payload is signed with the session secret and its text can
-quote what the router was just told (`admin/web.py` echoes an unsafe engine URL into it), so the flag
-is not decoration.
+The router sets three cookies — the signed `lr_session` (`auth/sessions.py`) and `lr_flash`
+(`auth/flash.py`), and the double-submit token `lr_csrf` (`auth/csrf.py`, which is random rather than
+signed, #804). The flash one used to omit the `secure=` argument its two siblings pass, so a deployment
+with `BUNCHA_AI_COOKIE_SECURE=true` got a cookie sent over the wire that the other two would not have
+been. The flash payload is signed with the session secret and its text can quote what the router was
+just told (`admin/web.py` echoes an unsafe engine URL into it), so the flag is not decoration.
 
-The test pins the set rather than only the flash cookie: a fourth signed cookie added later has to be
-decided about, and that is the point of asserting all three together.
+The test pins the set rather than only the flash cookie: a fourth cookie added later has to be decided
+about, and that is the point of asserting all three together. Whether a new cookie is signed or opaque is
+a different question, and `auth/serializers.py` answers it for the signed ones.
 
 Cookies are threaded through explicit `Cookie` headers instead of the client's jar on purpose: httpx
 refuses to store or send a `Secure` cookie over plain http, and the test drives the app over http.

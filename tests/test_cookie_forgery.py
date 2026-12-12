@@ -204,6 +204,37 @@ def test_a_session_cookie_is_not_read_as_a_flash_message():
         flash_serializer().loads(session_value)
 
 
+def test_the_csrf_token_is_an_opaque_token_and_not_a_third_credential():
+    """#804: `lr_csrf` is random, not signed — so it cannot be presented as a session.
+
+    Two-sided on purpose. A CSRF value must fail both real serializers, because nothing signs it; and
+    `auth/serializers.py` must expose exactly the two serializers it documents, so a third cannot appear
+    without somebody deciding what it signs and which salt it carries. If a future design does sign the
+    CSRF cookie, this is the test to change, and #586's ruling on salt renames applies to whatever salt
+    it picks.
+    """
+    from buncha_ai.auth import csrf as csrf_module
+    from buncha_ai.auth import serializers as serializer_module
+
+    client = TestClient(app)
+    client.get("/login")
+    token = client.cookies.get(csrf_module.CSRF_COOKIE)
+    assert token, "the sign-in page issued no CSRF cookie, so this proves nothing"
+    for serializer in (session_serializer(), flash_serializer()):
+        with pytest.raises(BadSignature):
+            serializer.loads(token)
+    refused = TestClient(app)
+    refused.cookies.set(SESSION_COOKIE, token)
+    assert refused.get("/admin/api/v1/me").status_code == 401
+    assert refused.get("/servers", follow_redirects=False).status_code == 303
+
+    signed = sorted(n for n in dir(serializer_module) if n.endswith("_serializer"))
+    assert signed == ["flash_serializer", "session_serializer"], (
+        f"auth/serializers.py now exposes {signed}: decide what a third serializer signs, then update "
+        f"this test and §10 of docs/security.md with it")
+    assert not hasattr(serializer_module, "CSRF_SALT"), (
+        "a CSRF salt came back, and nothing signs the CSRF cookie (#804)")
+
 # --------------------------------------------------------------------------- malformed values
 def test_a_structurally_broken_session_cookie_is_refused_and_not_a_server_error():
     ids = _user_ids()
