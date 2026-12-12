@@ -2180,7 +2180,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   listings still show the gap classes, because each such row really is a failed attempt.
   In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
   and `null` for every withheld field, and the in-flight / queued tiles sum only the servers the
-  caller owns. The enable flag and the badge's two words (`enabled`, `disabled_by_guard`,
+  caller owns. The one figure that is **not** withheld is `totals.yours` (#763): the caller's own
+  requests in flight are theirs to see wherever they run, which is the point of the figure — the
+  shared engines their keys are serving them on are exactly the ones they own no view of.
+  The enable flag and the badge's two words (`enabled`, `disabled_by_guard`,
   `guard_reason`, `disable_label`, `disable_note`, #348) are **not** withheld: they arrive on every
   row, `disable_label`/`disable_note` being `null` while the server is enabled. See §4.4f for the
   rule (`analytics.sees_server_detail()`, owner-or-admin), the
@@ -2386,7 +2389,11 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   from "traffic that generated nothing measurable".
 - `GET /analytics/dashboard?minutes=60` — the composite payload the live dashboard page polls every
   5 s (#120): the window's per-minute series (throughput bars, red error slice, latency line) plus
-  the current in-flight / queued tiles and the per-server rows the stats table renders. The SSR page
+  the current in-flight / queued tiles and the per-server rows the stats table renders. `totals.yours`
+  (#763) is the one figure in the payload that is **not** server-scoped: requests the caller's own
+  account holds a slot for right now, on every machine — the complement of `totals.active`, which
+  counts all traffic on the servers the caller can see and, for a non-admin, says nothing about the
+  shared engines their own keys are running on (#206). The SSR page
   renders that payload once without JS (its first-paint snapshot) and `dashboard.js` re-polls this
   endpoint for the live view. Each server row
   carries `enabled`, `disabled_by_guard`, `guard_reason` and the badge's own two words

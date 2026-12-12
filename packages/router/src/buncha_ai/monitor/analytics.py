@@ -1177,6 +1177,23 @@ async def realtime_session_rows(db: AsyncSession, *, user_id: int | None, is_adm
     return rows
 
 
+def your_in_flight(user_id: int) -> int:
+    """How many of the viewer's **own** requests are in flight right now, on any machine (#763).
+
+    The Dashboard's other live tiles answer a different question: they sum each visible server's
+    `active`, which is traffic on the servers the viewer *owns* — and a server shared with them reports
+    no live figures at all (#206), so for a non-admin those tiles say nothing about requests the viewer
+    is making on someone else's engine. This is the complementary figure: the requests attributed to
+    this account, wherever they are being served.
+
+    Nothing here is withheld, because the subject is the viewer's own traffic rather than another
+    owner's machine — the same reasoning `realtime_session_rows` uses when it scopes by key ownership
+    instead of by server. A request made with no credential (#208) has no account and belongs to no
+    one's tile.
+    """
+    return scheduler_registry.active_for_user(user_id)
+
+
 # --------------------------------------------------------------------------- routing analytics (§11)
 # Columns a routing report aggregates over, in a fixed tuple order.
 # `error_class` (#204) lets a per-server row count failures the way every fleet view does:

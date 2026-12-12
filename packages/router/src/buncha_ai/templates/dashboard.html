@@ -32,6 +32,14 @@
       <span class="stat-value" id="live-active-total">{{ live_active }}</span>
       <span class="stat-label">{% trans %}Requests in flight{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
+    {# #763: the other half of the question the tile above asks. That one is scoped to the servers
+       this viewer can see, and a server shared with them carries no live figures (#206), so it says
+       nothing about requests their own keys are making on someone else's engine. This tile is scoped
+       to the account instead, on every machine. The label reuses the two ids already in the catalog. #}
+    <div class="stat" title="Requests your own keys are making right now, on any server they can reach — not only the servers you own. Not a windowed count.">
+      <span class="stat-value" id="live-mine-total">{{ live_mine }}</span>
+      <span class="stat-label">{% trans %}Requests in flight{% endtrans %} {% trans %}from your keys{% endtrans %}</span>
+    </div>
     <div class="stat" title="Requests the router is holding a slot for but has not dispatched yet: waiting behind a server's concurrency cap or a warm-model gate. This is queue depth, not queue wait — the wait itself is the Avg latency tiles below and the Wait column on the Requests page.">
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
       <span class="stat-label">{% trans %}Requests queued{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>

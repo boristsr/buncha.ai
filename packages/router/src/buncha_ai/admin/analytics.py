@@ -291,7 +291,10 @@ async def get_dashboard(
     servers the viewer owns, which is what they can act on. ``backlog`` follows the same rule:
     it is per model rather than per server (#314), because "a backlog for model X" is the
     question the scheduling model asks, and a machine whose load is withheld contributes no
-    waiters to it.
+    waiters to it. ``totals.yours`` (#763) is the one figure that is **not** server-scoped: it is
+    the viewer's own requests holding a slot right now, on every machine including the ones they
+    can see no load figures for — the complement of ``active``, which counts everyone's traffic on
+    the servers they own.
     """
     # #537: this payload carries badge *words*, not only numbers, so the request has to resolve the
     # viewer's language the way a page render does. `i18n.current_locale` is otherwise set only inside
@@ -314,6 +317,8 @@ async def get_dashboard(
                 "active": sum(s["active"] for s in servers if s["active"] is not None),
                 "queued": sum(s["queued"] for s in servers if s["queued"] is not None),
                 "realtime": sum(r["sessions"] for r in realtime),
+                # #763: the viewer's own requests in flight, on machines they cannot see at all.
+                "yours": analytics.your_in_flight(user.id),
             },
             "backlog": backlog["models"],
             "realtime": realtime,

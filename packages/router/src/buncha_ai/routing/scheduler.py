@@ -377,6 +377,14 @@ class ServerScheduler:
         # from the moment the flag is set.
         self.single_model_mode = single_model_mode
         self.active_by_model: dict[str, int] = {}
+        # #763: the same in-flight count cut by the account holding each slot. Nothing routes on it —
+        # it exists so the Dashboard can answer "how much of MY traffic is in flight right now", which
+        # the per-server `active` figure cannot: a machine this viewer does not own withholds its load
+        # (#206), and their own requests are not what that figure counts anyway. It is written and
+        # unwritten at exactly the two places `active` is, so the two can only drift together.
+        # `None` is a caller with no account — a keyless request (#208) or a prewarm probe — which is
+        # counted here but belongs to nobody's tile.
+        self.active_by_user: dict[int | None, int] = {}
         self.current_model: str | None = None
         # Family affinity (#154): model → family memo learned at each admission, and the
         # family the dispatcher last served (None until a classified request arrives —
@@ -648,9 +656,11 @@ class ServerScheduler:
         return sum(1 for entry in self.wait_queue.waiting(self.server_id)
                    if entry.model == model and entry.conv_id not in exclude)
 
-    def _occupy(self, model: str, family: str | None = None) -> None:
+    def _occupy(self, model: str, family: str | None = None,
+                user_id: int | None = None) -> None:
         self.active += 1
         self.active_by_model[model] = self.active_by_model.get(model, 0) + 1
+        self.active_by_user[user_id] = self.active_by_user.get(user_id, 0) + 1
         self.current_model = model
         if family:
             self.family_of[model] = family
@@ -691,7 +701,7 @@ class ServerScheduler:
             return False
         if rank is not None and self._outranked_by_stand(rank, user_id):
             return False
-        self._occupy(model, family)
+        self._occupy(model, family, user_id)
         return True
 
     def _outranked_by_stand(self, rank: int, user_id: int | None) -> bool:
@@ -731,7 +741,7 @@ class ServerScheduler:
         if not self.closed:
             self._dispatch_next()
 
-    def release(self, model: str = "") -> None:
+    def release(self, model: str = "", user_id: int | None = None) -> None:
         """Release a held slot and immediately hand it to the next eligible waiter."""
         self.active = max(0, self.active - 1)
         left = self.active_by_model.get(model, 0) - 1
@@ -739,6 +749,14 @@ class ServerScheduler:
             self.active_by_model[model] = left
         else:
             self.active_by_model.pop(model, None)
+        # #763: the same pairing as above, keyed by the account the `Slot` was handed to. A release
+        # that names no account gives back a slot the count never attributed to anyone (a prewarm
+        # probe, a keyless grab), which is the bucket it was taken from.
+        mine = self.active_by_user.get(user_id, 0) - 1
+        if mine > 0:
+            self.active_by_user[user_id] = mine
+        else:
+            self.active_by_user.pop(user_id, None)
         if self.current_model not in self.active_by_model:
             self.current_model = next(iter(self.active_by_model), None)
         self._dispatch_next()
@@ -1145,7 +1163,7 @@ class ServerScheduler:
                 break
             if alt is not None:
                 self._note_backlog_shadow(entry, alt, self._pick_reason(entry, head, busy=busy))
-            self._occupy(entry.model, entry.family)
+            self._occupy(entry.model, entry.family, entry.user_id)
             # #497: name the machine that freed the slot before resolving the future, so the winner's
             # `Slot` and the walk's forward hop can both find the granting machine. Written here rather
             # than inferred afterwards: this is the only instant that knows which dispatch handed the slot.
@@ -1278,6 +1296,10 @@ class ServerScheduler:
         self.wait_queue.fail_parked(self.server_id, exc)
         self.queued = 0
         self.active_by_model.clear()
+        # `active_by_user` is deliberately NOT cleared (#763): the requests on this machine are still
+        # running and still hold their slots, and each one releases here later. Zeroing the per-model
+        # table is about admission state a dead machine will never gate again; zeroing the per-account
+        # one would under-report traffic that is genuinely still in flight.
         self.current_model = None
         self.last_family = None  # family bias is only meaningful for a live batch sequence
         self.probing.clear()
@@ -1438,6 +1460,20 @@ class SchedulerRegistry:
 
     def global_queued(self) -> int:
         return sum(s.queued for s in self._by_server.values())
+
+    def active_for_user(self, user_id: int) -> int:
+        """Requests `user_id`'s account holds a slot for right now, on **every** machine (#763).
+
+        The Dashboard's own-traffic tile is the only reader, and it needs the fleet-wide sum rather
+        than a per-server one: this viewer's requests run on machines they do not own, and #206 withholds
+        those machines' load figures from them. Nothing is withheld here, because the figure describes
+        the viewer's own traffic, not another owner's engine — the same reason `realtime_session_rows`
+        scopes by key ownership instead of by server.
+
+        A machine with no scheduler contributes nothing, as in `global_queued`: `drop` has removed it,
+        so the requests it held are no longer the router's to count.
+        """
+        return sum(sched.active_by_user.get(user_id, 0) for sched in self._by_server.values())
 
     def key_waiting(self, key_id: int | None) -> int:
         """#342: how many live waiters the fleet's one queue is holding for one credential.
@@ -1778,16 +1814,22 @@ class Slot:
     `displacement` (#513) is what this request's wait did to somebody else's place, and what somebody
     else's place cost it — None when the request never reached the queue, which is the case that has no
     line to join. Like `shadow` it changes nothing about the slot itself.
+
+    `user_id` (#763) is the account the slot was granted to, carried so the release can give the slot
+    back to the same per-account count it came from. Nothing about the request depends on it: the
+    dashboard's "your requests in flight" tile is its only reader.
     """
 
-    __slots__ = ("_model", "_released", "_sched", "displacement", "shadow")
+    __slots__ = ("_model", "_released", "_sched", "_user", "displacement", "shadow")
 
     def __init__(self, sched: ServerScheduler, model: str = "",
                  shadow: BacklogShadow | None = None,
                  granted: ServerScheduler | None = None,
-                 displacement: QueueDisplacement | None = None) -> None:
+                 displacement: QueueDisplacement | None = None,
+                 user_id: int | None = None) -> None:
         self._sched = granted if granted is not None else sched
         self._model = model
+        self._user = user_id
         self._released = False
         self.shadow = shadow
         self.displacement = displacement
@@ -1800,7 +1842,7 @@ class Slot:
     def release(self) -> None:
         if not self._released:
             self._released = True
-            self._sched.release(self._model)
+            self._sched.release(self._model, self._user)
 
 
 async def watch_client_disconnect(
@@ -1901,7 +1943,7 @@ async def acquire_slot(
     settings = get_settings()
     sched = scheduler_registry.get(server)
     if stand is None and sched.try_acquire(model, family, rank=rank, user_id=user_id):
-        return Slot(sched, model)
+        return Slot(sched, model, user_id=user_id)
 
     # Busy → enqueue, subject to the depth bounds: #342's bound on this caller's own line, then the
     # machine's share and the fleet's (#386 ruling 6 says the fleet depth is the refusal that should be
@@ -2054,7 +2096,11 @@ async def acquire_slot(
                     # the same slot the caller has always held.
                     granted=scheduler_registry.peek(entry.granted_by),
                     # #513: what this wait cost somebody else's place, and what it cost in its own.
-                    displacement=facts())
+                    displacement=facts(),
+                    # #763: the account this slot belongs to. The increment happened on the granting
+                    # machine's dispatcher, which is the scheduler `granted` resolves to, so the two
+                    # meet on the same object exactly as `active` does.
+                    user_id=entry.user_id)
     finally:
         if poller is not None:
             poller.cancel()

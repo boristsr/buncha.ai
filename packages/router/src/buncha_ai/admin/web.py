@@ -1523,6 +1523,10 @@ async def dashboard(
     # #270: live realtime sockets, per key. They are not scheduler state — an idle session holds no
     # slot and queues nothing — so they render beside the two live tiles rather than inside them.
     live_realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
+    # #763: the viewer's own requests in flight, wherever they are being served. The two tiles above
+    # are scoped to servers the viewer can see, so for a non-admin they exclude the shared engines
+    # their keys are actually running on; this one is scoped to their account instead.
+    live_mine = analytics.your_in_flight(user.id)
     # id → name for every server (including tombstoned ones) so recent activity can label
     # a server by name even after it is deleted; friendly names are not unique, so the id
     # is always shown alongside.
@@ -1540,6 +1544,7 @@ async def dashboard(
         live_queued=sum(s["queued"] for s in servers if s["queued"] is not None),
         live_realtime=sum(r["sessions"] for r in live_realtime),
         live_realtime_keys=live_realtime,
+        live_mine=live_mine,
         graph_svg=_hour_graph_svg(live_series),
     )
 

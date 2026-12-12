@@ -403,7 +403,9 @@ def test_dashboard_endpoint_payload_totals_and_live_state():
             assert [s["id"] for s in data["servers"]] == [sid]
             mine = data["servers"][0]
             assert mine["active"] == 2 and mine["queued"] == 3  # live scheduler state
-            assert data["totals"] == {"active": 2, "queued": 3, "realtime": 0}
+            # #763: `yours` is not derived from `active` — `_prime` wrote the counter directly, so no
+            # account holds anything here, and the account-scoped figure stays a zero.
+            assert data["totals"] == {"active": 2, "queued": 3, "realtime": 0, "yours": 0}
             # #314: `queued` counts machines, the backlog counts waiters per model. Nothing waits
             # here — `_prime` sets the counter without queueing — so the reader reports an empty list
             # rather than inventing a row for a server that has a queue counter only.

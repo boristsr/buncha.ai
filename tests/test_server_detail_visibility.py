@@ -299,15 +299,20 @@ def test_live_and_dashboard_rest_return_the_trimmed_rows():
             assert row[key] is None, key
         payload = c.get("/admin/api/v1/analytics/dashboard").json()
         # The server carries 3 active and 7 queued in the registry; a grantee's tiles sum only
-        # the servers they own, so the withheld row contributes nothing.
-        assert payload["totals"] == {"active": 0, "queued": 0, "realtime": 0}
+        # the servers they own, so the withheld row contributes nothing. `yours` (#763) is 0 here
+        # because this test wrote the scheduler's counters directly — no account holds a slot, and
+        # the account figure is not derived from the server one.
+        assert payload["totals"] == {"active": 0, "queued": 0, "realtime": 0, "yours": 0}
         assert next(s for s in payload["servers"] if s["id"] == info["sid"])["active"] is None
 
     with TestClient(app) as c:
         _login_viewer(c, info, "peer")
         totals = c.get("/admin/api/v1/analytics/dashboard").json()["totals"]
+        # The owner sees their machine's load and still reports no request of their own (#763):
+        # "requests in flight on your servers" and "your requests in flight" are different questions,
+        # and the second one is answered by who made the request, not by who owns the engine.
         assert totals == {"active": LIVE["active"], "queued": LIVE["queued"],
-                       "realtime": 0}
+                          "realtime": 0, "yours": 0}
 
 
 # --------------------------------------------------------------------------- the pages

@@ -93,6 +93,10 @@
     // holds several open. The per-key line is what makes the cap's effect readable.
     el = document.getElementById("live-realtime-total");
     if (el) el.textContent = data.totals.realtime == null ? 0 : data.totals.realtime;
+    // #763: the viewer's own traffic, which is not the server-scoped figure above. A non-admin's
+    // `active` excludes every engine they do not own; this tile is how they see their own load there.
+    el = document.getElementById("live-mine-total");
+    if (el) el.textContent = data.totals.yours == null ? 0 : data.totals.yours;
     var keys = document.getElementById("live-realtime-keys");
     var keysText = document.getElementById("live-realtime-keys-text");
     if (keys && keysText) {
