@@ -13,9 +13,11 @@ senses of that are checkable without reading anything by hand, and both were mea
 * **settings nothing reads** — this file. `Settings` is the operator's hands on the router, so a field
   that is stored, shown on the Settings page, documented in `docs/settings.md`, and consulted by
   nothing is exactly the shadow #717 describes. #232 is the precedent: `discovery_interval_seconds`
-  and `discovery_interval_s` both existed, neither had a reader, and a deployment that set
-  `LLM_ROUTER_DISCOVERY_INTERVAL_SECONDS=900` changed nothing while looking configured. #232 deleted
-  both by hand; this test is what stops the next one arriving.
+  and `discovery_interval_s` both existed, neither had a reader, and a deployment that set the pre-rename
+  spelling of `DISCOVERY_INTERVAL_SECONDS=900` changed nothing while looking configured. #232 deleted
+  both by hand; this test is what stops the next one arriving. (The old variable is described rather than
+  quoted because `test_env_prefix_shim.py` forbids the retired prefix in any Python file — prose about it
+  is still a spelling of it, and that guard is deliberately blunt.)
 
 Measured on the audit run: **139 fields, 0 unread.** The scan is precise rather than a name search —
 a field mentioned only in another module's comment or docstring does not pass, and neither does a field
@@ -60,7 +62,7 @@ class _Uses(ast.NodeVisitor):
         self._settings_class = settings_class
         self._registries = registries
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:  # noqa: N802
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if not (self._settings_class and node.name == "Settings"):
             self.generic_visit(node)
 
@@ -68,14 +70,14 @@ class _Uses(ast.NodeVisitor):
     def _is_registry_literal(value: ast.expr | None) -> bool:
         return isinstance(value, (ast.Dict, ast.List, ast.Set, ast.Tuple))
 
-    def visit_Assign(self, node: ast.Assign) -> None:  # noqa: N802
+    def visit_Assign(self, node: ast.Assign) -> None:
         if self._registries and self._is_registry_literal(node.value) and any(
             isinstance(t, ast.Name) and t.id.isupper() for t in node.targets
         ):
             return
         self.generic_visit(node)
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:  # noqa: N802
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if (
             self._registries
             and isinstance(node.target, ast.Name)
@@ -85,16 +87,16 @@ class _Uses(ast.NodeVisitor):
             return
         self.generic_visit(node)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:  # noqa: N802
+    def visit_Attribute(self, node: ast.Attribute) -> None:
         self.names.add(node.attr)
         self.generic_visit(node)
 
-    def visit_keyword(self, node: ast.keyword) -> None:  # noqa: N802
+    def visit_keyword(self, node: ast.keyword) -> None:
         if node.arg:
             self.names.add(node.arg)
         self.generic_visit(node)
 
-    def visit_Constant(self, node: ast.Constant) -> None:  # noqa: N802
+    def visit_Constant(self, node: ast.Constant) -> None:
         if isinstance(node.value, str):
             self.names.add(node.value)
         self.generic_visit(node)
