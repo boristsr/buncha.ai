@@ -758,6 +758,20 @@ msgid "Uncached input"
 msgstr "非缓存输入"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"The cost of this window's traffic, computed from the stored per-model "
+"prices and the token counts the engines reported. A model with no price "
+"contributes nothing, and a refusal (no server) contributes nothing. Cached "
+"input is billed at the cached price when one is stored, otherwise at the "
+"base input price."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, fuzzy
+msgid "Cost (USD)"
+msgstr "费用"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Requests over time"
 msgstr "请求随时间变化"
 

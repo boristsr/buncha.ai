@@ -901,6 +901,24 @@ msgid "Uncached input"
 msgstr "Uncached input"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"The cost of this window's traffic, computed from the stored per-model "
+"prices and the token counts the engines reported. A model with no price "
+"contributes nothing, and a refusal (no server) contributes nothing. Cached "
+"input is billed at the cached price when one is stored, otherwise at the "
+"base input price."
+msgstr ""
+"The cost of this window's traffic, computed from the stored per-model "
+"prices and the token counts the engines reported. A model with no price "
+"contributes nothing, and a refusal (no server) contributes nothing. Cached "
+"input is billed at the cached price when one is stored, otherwise at the "
+"base input price."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Cost (USD)"
+msgstr "Cost (USD)"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Requests over time"
 msgstr "Requests over time"
 

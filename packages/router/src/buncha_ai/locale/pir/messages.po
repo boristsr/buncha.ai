@@ -904,6 +904,24 @@ msgid "Uncached input"
 msgstr "Uncached plunder"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"The cost of this window's traffic, computed from the stored per-model "
+"prices and the token counts the engines reported. A model with no price "
+"contributes nothing, and a refusal (no server) contributes nothing. Cached "
+"input is billed at the cached price when one is stored, otherwise at the "
+"base input price."
+msgstr ""
+"The booty for this window's plunder, tallied from the per-hull rates in the"
+" ledger and the token counts the engines reported. A hull with no price "
+"adds naught to the haul, and a refusal (no hull) adds naught. Cached input "
+"be billed at the cached rate when one be stored, otherwise at the base "
+"plunder price."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Cost (USD)"
+msgstr "Booty (doubloons)"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Requests over time"
 msgstr "Plunder over time"
 
