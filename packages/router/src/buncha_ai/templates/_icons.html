@@ -1,0 +1,36 @@
+{# Icons shared by more than one page (#796).
+
+   This app ships no icon font and loads no CDN (#281, #687), so an icon is inline SVG drawn at one
+   weight in `currentColor`. An icon used once stays on the page that uses it — the copy affordance in
+   `keys.html`, the sharing badges in `servers.html` — and this file holds the one that recurs.
+
+   Every icon here is `aria-hidden="true"` and `focusable="false"`. That is the whole point of the
+   file: the glyph before this was an emoji typed *inside* the button, so it entered the button's
+   accessible name and a screen reader said "dice regenerate name". A picture that only repeats what
+   the words already say must stay out of the accessibility tree.
+
+   It is drawn as one `<symbol>` referenced by `<use>`, rather than repeated per control, because the
+   Servers page puts this button on **every server card** — two per card. Inlining the drawing that
+   many times cost 9 KB on that page, which is payload spent on the same shape over and over; the
+   sprite pays the drawing once, at the top of the page that uses it, and each control is a one-line
+   reference. `icon_defs()` therefore belongs on any page that calls `roll_icon()` and nowhere else:
+   a page that uses no icon should not carry the drawing, and the landing page in particular cannot
+   — `tests/test_landing_page.py` asserts that page holds no `<rect>` about its own artwork (#77),
+   and a die face is a rounded `<rect>`. #}
+{% macro icon_defs() -%}
+<svg class="icon-defs" aria-hidden="true" focusable="false">
+  {# The regenerate control: a die, because the action rolls a new generated value. Drawn at
+     `stroke-width: 1.4` to match `.copy-icon` and `.tag-icon`, with the pips filled so the face
+     reads at the 0.9em the button's own text gives it. #}
+  <symbol id="icon-roll" viewBox="0 0 16 16">
+    <rect x="2.4" y="2.4" width="11.2" height="11.2" rx="2.2" fill="none"
+          stroke="currentColor" stroke-width="1.4"/>
+    <circle cx="5.7" cy="5.7" r="1.05" fill="currentColor"/>
+    <circle cx="8" cy="8" r="1.05" fill="currentColor"/>
+    <circle cx="10.3" cy="10.3" r="1.05" fill="currentColor"/>
+  </symbol>
+</svg>
+{%- endmacro %}
+{% macro roll_icon() -%}
+<svg class="roll-icon" aria-hidden="true" focusable="false"><use href="#icon-roll"/></svg>
+{%- endmacro %}

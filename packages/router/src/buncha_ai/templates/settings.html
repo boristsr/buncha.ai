@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_icons.html" import roll_icon, icon_defs with context %}
 {% block title %}{% trans %}Settings{% endtrans %} — Buncha.AI{% endblock %}
 
 {# #205: every setting renders its display name (settings_catalog.SETTING_LABELS), never the raw
@@ -84,6 +85,10 @@
 {% endmacro %}
 
 {% block content %}
+  {# #796: the icon sprite for this page's one regenerate button. Drawn by reference, like every
+     other use of it, so the die is one drawing in `_icons.html` rather than a copy per page — the
+     same 436 bytes the Servers page pays, against ~75 bytes saved by inlining one control. #}
+  {{ icon_defs() }}
   <h1>{% trans %}Settings{% endtrans %}</h1>
   <p class="muted">{% trans trimmed %}
     Runtime system configuration, grouped by what the knobs govern. An edit applies immediately, without a
@@ -224,7 +229,7 @@
               <button type="button" class="btn-secondary roll-name" hidden
                       data-roll-name data-target="{{ f.key }}"
                       data-endpoint="/labels/name-suggestion"
-                      title="{% trans trimmed %}Roll a generated instance name into this box. Nothing is saved until you press Save settings.{% endtrans %}">🎲 {% trans %}Regenerate name{% endtrans %}</button>
+                      title="{% trans trimmed %}Roll a generated instance name into this box. Nothing is saved until you press Save settings.{% endtrans %}">{{ roll_icon() }}{% trans %}Regenerate name{% endtrans %}</button>
             {% endif %}
             <div class="field-foot">
               <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ f.default if f.default is not none else '—' }}</code></small>

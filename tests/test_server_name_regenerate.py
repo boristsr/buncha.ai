@@ -365,7 +365,7 @@ def test_the_closed_register_card_says_a_name_can_be_rolled():
     """#346 item 3: the form sits inside a `<details>` closed by default (#95) and the dice is a JS
     control, so an operator who never opens that section concludes the generator does not exist — which
     is the report this ticket is. The `<summary>` therefore carries the #140 `substate` shape saying a
-    name is pre-filled and 🎲 rolls another: that line renders while the section is still shut, the only
+    name is pre-filled and Regenerate name rolls another: that line renders while the section is still shut, the only
     place an operator who does not open it can read it. Opening it leaves the intro to say how."""
     _ensure_admin()
     with TestClient(app) as c:
@@ -373,7 +373,7 @@ def test_the_closed_register_card_says_a_name_can_be_rolled():
         page = c.get("/servers").text
     start = page.index("<summary>Register a server")
     head = page[start:page.index("</summary>", start)]
-    assert "🎲" in head and "pre-filled" in head, head
+    assert "Regenerate name" in head and "pre-filled" in head, head
     assert 'class="muted substate"' in head, "the #140 collapsed-state shape, as on the card subsections"
     intro = page[page.index("</summary>", start):
                  page.index('<form method="post" action="/servers" class="card">', start)]
@@ -385,7 +385,7 @@ def test_the_closed_register_card_says_a_name_can_be_rolled():
 def test_the_registration_form_offers_a_label_dice_and_a_spaced_placeholder():
     """#346: the label box gets its own dice, and its placeholder is the spaced pair.
 
-    Before this the only 🎲 on the page wrote into the slug box, so the label an operator actually
+    Before this the only regenerate button on the page wrote into the slug box, so the label an operator actually
     reads had no generator, and the placeholder shown in it was `Galloping-Goliath` — a hostname in a
     box whose own hint says spaces are fine.
     """

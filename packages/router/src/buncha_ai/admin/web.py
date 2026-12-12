@@ -2836,8 +2836,8 @@ async def _render_servers(
         # #296: the nested-router outcome, said at the action rather than three minutes later on a tag.
         nested_notice=nested_notice, nested_refused=nested_refused,
         suggested_name=suggested_server_name(),
-        # #346: the Display name box's placeholder and 🎲 answer are the space-joined pair, not the
-        # slug suggestion above. Same words, different join, because this box is a label.
+        # #346: the Display name box's placeholder and the regenerate button's answer are the space-joined
+        # pair, not the slug suggestion above. Same words, different join, because this box is a label.
         suggested_label=suggested_display_name(),
         status_code=status_code,
         status=status, enabled=enabled, server_errors=server_errors,
@@ -3472,8 +3472,8 @@ async def servers_roll_name(
             request, "/servers", category="error",
             message=f"'{server.name}' is a name you chose, not a generated one. This button renames "
                     "the server straight away, so it only rolls generated names. To keep the choice, "
-                    "use the 🎲 button in the Identity section: it fills the Name box, and nothing "
-                    "happens until you save.",
+                    "use the Regenerate name button in the Identity section: it fills the Name box, and "
+                    "nothing happens until you save.",
         )
     old = server.name
     server.name = await free_server_name(db)

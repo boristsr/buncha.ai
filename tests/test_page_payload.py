@@ -106,12 +106,12 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 194 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 200 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
-    # arrives pre-filled and 🎲 rolls another. Both are the copy this ticket asked for; nothing else
+    # arrives pre-filled and Regenerate name rolls another. Both are the copy this ticket asked for; nothing else
     # grew, and the dice's own markup is unchanged. #346's second half adds a **label** dice beside
-    # every card's Display name box and the register form's — its own 🎲, a hint saying a label may be
+    # every card's Display name box and the register form's — its own regenerate button, a hint saying a label may be
     # rolled or typed, and a spaced placeholder in place of the slug suggestion: 164,478 bytes on the
     # fixture fleet before that, 168,674 after. The +4,196 bytes is the button and its copy on each
     # card; nothing was shortened to fit.
@@ -150,9 +150,23 @@ REVIEW_BUDGETS: dict[str, int] = {
     # app ships no third-party assets and loads no CDN, and a badge that depends on a network is a
     # badge that is missing exactly when the router's own machines are unreachable. 1,454 bytes of
     # headroom left, which is tight enough that the next card-head badge should be measured first.
+    #
+    # #796 replaces the 🎲 emoji that used to be typed inside the five regenerate buttons — it was in
+    # each button's accessible name, so a screen reader said "dice regenerate name". The replacement is
+    # an SVG die, `aria-hidden`, drawn once as a `<symbol>` at the top of this page and referenced by
+    # `<use>` from each control: 198,067 bytes before it and 199,94x after (+~1,880 — 436 bytes for the
+    # sprite, and ~72 for each reference on this fixture's twenty buttons). Inlining the drawing per
+    # button instead, which is what `keys.html` does for its one copy icon, measured 203,631 bytes:
+    # this page puts two of these buttons on **every server card**, so the sprite is what keeps an
+    # accessibility fix from costing 5 KB of repeated markup. Nothing was shortened to fit.
+    # 200 KB = 204,800 leaves ~4.8 KB: the register form's suggested name is drawn afresh per run, so
+    # this page drifts a handful of bytes and the headroom is quoted loosely.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 254 * KB,  # #649 raised this line 250 → 254 KB, for a control and its copy.
+    "/settings": 255 * KB,  # #796 raised this line 254 → 255 KB: the same sprite (436 bytes) plus the
+    # one regenerate button this page's Branding card references. 259,625 bytes before it, 260,149
+    # after (+524, and this page does not drift). 255 KB = 261,120 leaves 971 bytes.
+    # #649 raised this line 250 → 254 KB, for a control and its copy.
     # #632 added `conv_residency_borrower_cap_s` — the borrower cap #570 ruled — which is one more switch
     # on the residency card: its label, its checkbox, the catalog entry saying the bound is the caller's
     # **cumulative** held-out time rather than one slice, and the meaning line telling a reader that the
@@ -259,7 +273,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     # card, 189,478 after #334's four pre-warm fields — the switch on the warm card and its three tuning
     # knobs inside that card's Advanced section. Each step is the field, its label, its control and the
     # tooltip that says what it does — the growth is the knob and its copy, and nothing was shortened to
-    # fit. #346 adds one more control to that card: the 🎲 beside the instance name, the only Branding
+    # fit. #346 adds one more control to that card: the regenerate button beside the instance name, the only Branding
     # field that is a label rather than a language code — 194,089 bytes before it, 194,440 after (+351).
     # #378 turns the `ui_locale` text box into the select this comment already described, and states the
     # whole chain the default sits at the end of: 195,947 bytes before that, 196,323 after (+376). The

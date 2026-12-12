@@ -286,6 +286,19 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
   width: 0.9em; height: 0.9em; margin-right: 0.3em;
   vertical-align: -0.12em; flex: none;
 }
+/* #796: the regenerate control's icon. Same size and baseline as `.copy-icon` above, because the two
+   sit in the same kind of control and a different metric between them reads as a stray mark. The
+   glyph here used to be the emoji U+1F3B2 typed into the button, which put it in the button's
+   accessible name; this rule is for an SVG that is `aria-hidden` and only decorates the words. */
+.roll-icon {
+  width: 0.9em; height: 0.9em; margin-right: 0.3em;
+  vertical-align: -0.12em; flex: none;
+}
+/* #796: the sprite the `.roll-icon` references is defined once at the top of each page that uses
+   the icon (`servers.html`, `settings.html`). It holds `<symbol>` elements, which render nothing on
+   their own, and hiding the container is the usual way to keep an unused `<svg>` out of the layout —
+   the `<use>` references resolve against the document, not against what is painted. */
+.icon-defs { display: none; }
 .inline { display: inline; margin: 0; }
 .flash { padding: 0.6rem 0.9rem; border-radius: 8px; margin-bottom: 1rem; border: 1px solid var(--border); }
 .flash-error { background: rgba(255,107,107,0.12); color: var(--error); }
