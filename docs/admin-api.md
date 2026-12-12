@@ -2122,7 +2122,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   the trailing window and then divides that count by the window's length, so `_min_rpm` and the event's
   `baseline_rpm` are per minute at any window rather than per window (#235): widening the window steadies the
   reading without quietly softening the floor. The event's `requests` stays the raw count over the window, which
-  is truthful beside `window_s`. Event gating
+  is truthful beside `window_s`. What the throttle is worth is counted in the process rather than the
+  ledger (#718): a tick whose surge was real but whose alert the window held back raises
+  `alerts_suppressed` and logs `notify_spike_suppressed` with the time since the last alert, the window,
+  and both rates. `GET /admin/api/v1/analytics/cooldowns` reports that tally, and a restart erases it
+  along with the throttle's own state — see `process_scope` below. Event gating
   (`notify_status_enabled`, `notify_spike_enabled` — the spike detector's own switch, and it stops the
   **scan**, not only the event: while it is off the window/floor keys below decide nothing and the baseline
   history stops advancing, so a later re-enable compares against windows recorded before the gap,
@@ -2792,13 +2796,20 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `model_swap_cooldown_window_s` anywhere in the period — the only figure comparable with `max_swaps` —
   `within_rate_window_share` the proportion of a machine's holds that came back within one window of
   the last, and `machines_at_cap` the machines whose peak reached the cap: zero there means that axis
-  was inert however busy the period looks. `gaps` names the two windows this report **cannot** measure
-  — `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of its own, and
-  `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a restart —
-  each with its value and the reason, so a quiet report cannot be read as evidence that those two are
-  right (#66). `knobs` lists all six with the effective value and what each one's evidence is;
-  `verdict` is one sentence naming which case this window is, including "nothing was held back", which
-  means *not measured*. `machines` gives both windows' figures per machine, masked exactly like
+  was inert however busy the period looks. `warm_busy` and `notify_spike` cover the two windows that
+  leave no ledger row, from counters in the process that does the holding: `warm_busy` gives the
+  mid-swap verdicts this process has seen (`verdicts`), the attempts the short window passed over
+  (`skips`), the extra probes it paid while the engine stayed wedged (`reprobes`), and the gap from a
+  verdict until that machine served that model again (`gap_p50_s` / `gap_p90_s` / `gap_max_s`, with
+  `gap_measured` saying how many verdicts have answered); `notify_spike` gives the alerts the window
+  let through (`alerts_fired`) and the surges it suppressed (`alerts_suppressed`), plus
+  `hold_remaining_s`, and answers `running: false` when no detector has been consulted — a state, not
+  a zero. Both carry `scope: process` and `since`, and `process_scope` names them again with the
+  reason: a restart erases these counters, so a period spanning one reports that restart's share and
+  never the hours before it, and a quiet report cannot be read as evidence that those two values are
+  right (#66). `knobs` lists all six with the effective value, what each one's evidence is, and
+  whether that evidence is the ledger or this process; `verdict` is one sentence naming which case
+  this window is, including "nothing was held back", which means *not measured*. `machines` gives both windows' figures per machine, masked exactly like
   `/evictions`: the viewer's own machines named even on another account's rows, a machine they do not
   own as `another server` with its figures kept (#206). A refusal whose note named no machine is not a
   machine and gets no bucket row; it stays in the totals. Nothing acts on any of it: this is the

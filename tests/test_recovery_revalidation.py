@@ -195,7 +195,7 @@ def test_recovery_republishes_cold_models_as_unloaded():
             # The router also still holds learned state from before the outage.
             future = time.monotonic() + 3600.0
             warmth._warm[(sid, "chat-a")] = future
-            warmth._cooldown[(sid, "embed-b")] = future
+            warmth._cooldown[(sid, "embed-b")] = (future, warmth.LOAD_COOLDOWN)
             warmth._native[sid] = (time.monotonic(), {"chat-a": LOADED, "embed-b": LOADED})
 
             # The recovery discovery must re-probe every model, known ones included.
@@ -302,7 +302,7 @@ def test_invalidate_server_only_clears_its_own_server():
         future = time.monotonic() + 600.0
         warmth._warm[(1, "a")] = future
         warmth._warm[(2, "a")] = future
-        warmth._cooldown[(1, "b")] = future
+        warmth._cooldown[(1, "b")] = (future, warmth.LOAD_COOLDOWN)
         warmth._native[1] = (time.monotonic(), {"a": LOADED})
 
         warmth.invalidate_server(1)

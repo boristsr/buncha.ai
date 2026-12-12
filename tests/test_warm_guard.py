@@ -872,6 +872,16 @@ async def test_instant_probe_failure_takes_the_short_busy_cooldown_and_reprobes_
         assert sorted(row.status for row in rows) == [502, 502, 503, 503, 503], [
             (row.status, row.error_class) for row in rows
         ]  # two probe attempts (r1, r3) + three client refusals
+        # #718's instrument is what `warm_busy_cooldown_s` is now chosen from: this window leaves no
+        # ledger row of its own, so these counters are its only record. Two probes reached the wedged
+        # engine, the second is a repeat inside the same episode, and the arrival between them was
+        # passed over rather than poking the engine again.
+        stats = warmth.busy_swap_stats()
+        assert stats["verdicts"] == 2, stats
+        assert stats["reprobes"] == 1, stats
+        assert stats["skips"] == 1, stats
+        assert stats["open_episodes"] == 1, "the engine never answered, so this gap stays unmeasured"
+        assert stats["gaps_s"] == []
     finally:
         await _teardown(client, engine, router)
 
@@ -904,6 +914,11 @@ async def test_slow_probe_failure_keeps_the_long_cooldown():
         ra2 = int(r2.headers["retry-after"])
         assert 4 <= ra2 <= get_settings().warm_cooldown_s + 1, ra2  # ~30 s left, not ~3
         assert _kinds(events) == [(model, "probe")], events  # exactly one probe: cooldown held
+        # #181's other class is not this instrument's business: a probe that spent real time is a
+        # failed load, so no mid-swap verdict is counted, and the long window's skip on r2 is not
+        # counted as a `warm_busy_cooldown_s` skip either.
+        stats = warmth.busy_swap_stats()
+        assert stats["verdicts"] == 0 and stats["skips"] == 0, stats
     finally:
         await _teardown(client, engine, router)
 

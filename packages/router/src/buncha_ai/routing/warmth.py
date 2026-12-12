@@ -105,13 +105,16 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections import deque
+from datetime import datetime
+from typing import Any
 
 import httpx
 
 from ..config import Settings, get_settings
 from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
-from ..models import ModelStatus, Server
+from ..models import ModelStatus, Server, utcnow
 from ..proxy.engine_state import LOADED, LOADING, NOT_LOADED, load_state_map
 from ..proxy.engines import infers_residency_for
 from ..proxy.protocols import OPENAI
@@ -137,9 +140,15 @@ caller to that machine's queue and lets the dispatcher hand it over when the dea
 difference is the whole shape of the ruling on #400 — a quiet period is a wait, not a refusal."""
 
 # (server_id, model) → monotonic deadline. `_warm`: proven warm (probe/native/served).
-# `_cooldown`: probe just failed — do not re-probe until the deadline.
+# `_cooldown`: probe just failed — do not re-probe until the deadline, and **which window** set it.
+# The kind is part of the value because the two windows answer different questions and only one of
+# them has a ledger row: #312's load-failure window refuses as `model_load_failed`, while #181's
+# mid-swap window refuses as `model_warming` beside the warm gate's own waits, so after the fact the
+# ledger cannot tell them apart. `#718`'s instrument below is therefore this process's memory.
+BUSY_COOLDOWN = "busy"
+LOAD_COOLDOWN = "load"
 _warm: dict[tuple[int, str], float] = {}
-_cooldown: dict[tuple[int, str], float] = {}
+_cooldown: dict[tuple[int, str], tuple[float, str]] = {}
 # #312: (server_id, model) → monotonic deadline until which a load must not be attempted. A load
 # is the most expensive failure in this fleet — the engine spends `warm_probe_timeout_s` or
 # `warm_wait_timeout_s` saying it cannot do it — so every request queued behind the first one must
@@ -235,11 +244,119 @@ _NATIVE_STATUS = {
 }
 
 
+# #718's instrument for `warm_busy_cooldown_s` (#181's mid-swap window).
+#
+# This window leaves no ledger row of its own: the admission it declines is recorded as `warming`
+# beside the warm gate's other waits, and the instant 5xx that opened it is only a log line. So its
+# evidence is this process's memory, and a restart erases it — which the cooldown report states as
+# `scope: process` rather than hiding, so silence cannot read as "this value is right" (#66).
+#
+# An **episode** is one machine-and-model pair from the moment the engine says "mid-swap" until that
+# pair answers again. It is what makes the window's length measurable rather than merely counted: the
+# gap says how long the engine stayed wedged, and the pokes say how many probes a window shorter than
+# that gap paid for.
+_BUSY_SAMPLES = 200  # closed episodes kept, oldest dropped: a tuning read, not a history
+_BUSY_EPISODES_MAX = 1_000  # open episodes, so a fleet with many models cannot grow this unbounded
+_busy_episode: dict[tuple[int, str], list[float]] = {}  # (server, model) → [monotonic start, pokes]
+_busy_gaps: deque[float] = deque(maxlen=_BUSY_SAMPLES)
+_busy_pokes: deque[int] = deque(maxlen=_BUSY_SAMPLES)
+_busy_verdicts = 0  # instant 5xx refusals classified as mid-swap
+_busy_skips = 0  # admissions declined while that shorter window was running
+_busy_reprobes = 0  # probes that went back to a pair still inside the same episode
+_busy_started_at: datetime = utcnow()
+
+
+def _note_busy_verdict(server_id: int, model: str) -> None:
+    """An instant 5xx said "mid-swap": start this pair's episode, or continue the one already open."""
+    global _busy_verdicts
+    _busy_verdicts += 1
+    key = (server_id, model)
+    if key in _busy_episode:
+        return  # the wedge is still the same wedge; a second verdict does not restart the clock
+    if len(_busy_episode) >= _BUSY_EPISODES_MAX:
+        _busy_episode.pop(next(iter(_busy_episode)), None)  # oldest first, insertion order
+    _busy_episode[key] = [time.monotonic(), 0]
+
+
+def _note_busy_skip() -> None:
+    """An arrival was passed over while #181's shorter window was running.
+
+    The benefit side of the same measurement: every skip is a probe the engine was not asked for.
+    """
+    global _busy_skips
+    _busy_skips += 1
+
+
+def _note_busy_poke(server_id: int, model: str) -> None:
+    """A probe is about to touch an engine this process still believes is mid-swap.
+
+    Counted at the probe, not at its answer: what a window shorter than the wedge costs is the round
+    trip, whether or not this attempt succeeds.
+    """
+    global _busy_reprobes
+    episode = _busy_episode.get((server_id, model))
+    if episode is None:
+        return
+    episode[1] += 1
+    _busy_reprobes += 1
+
+
+def _close_busy_episode(server_id: int, model: str) -> None:
+    """That pair answered again, so the wedge this episode waited out has an end to measure."""
+    episode = _busy_episode.pop((server_id, model), None)
+    if episode is None:
+        return
+    _busy_gaps.append(round(time.monotonic() - episode[0], 1))
+    _busy_pokes.append(int(episode[1]))
+
+
+def busy_cooldowns_live() -> int:
+    """How many machine-and-model pairs are inside #181's window right now.
+
+    A reader rather than a field the report computes itself: `_cooldown` is private, and "is anything
+    held back this instant" is the one question about this window that a query cannot answer.
+    """
+    now = time.monotonic()
+    return sum(1 for until, kind in _cooldown.values() if kind == BUSY_COOLDOWN and until > now)
+
+
+def busy_swap_stats() -> dict[str, Any]:
+    """What this process has seen of #181's mid-swap window since it started (#718).
+
+    Raw samples rather than percentiles: the cooldown report owns the arithmetic every report in
+    `monitor/` uses, and this module must not grow a presentation layer. `since` is when counting
+    began, so a figure that spans a restart reads as this process's share rather than the period's.
+    """
+    return {
+        "since": _busy_started_at.isoformat(),
+        "verdicts": _busy_verdicts,
+        "skips": _busy_skips,
+        "reprobes": _busy_reprobes,
+        "open_episodes": len(_busy_episode),
+        "live_now": busy_cooldowns_live(),
+        "gaps_s": list(_busy_gaps),
+        "pokes": list(_busy_pokes),
+    }
+
+
 def reset() -> None:
-    """Drop all learned state (test isolation / server removal)."""
+    """Drop all learned state (test isolation / server removal).
+
+    The #718 instrument resets with it, including its counters and its "counting since" stamp: a
+    test must see only its own traffic, and a report that mixed another fleet's samples into a
+    process-scoped figure would be reporting a number nobody waited for.
+    """
+    global _busy_verdicts, _busy_skips, _busy_reprobes, _busy_started_at
     _warm.clear()
     _cooldown.clear()
     _load_failed.clear()
+    _busy_episode.clear()
+    _busy_gaps.clear()
+    _busy_pokes.clear()
+    _busy_verdicts = 0
+    _busy_skips = 0
+    _busy_reprobes = 0
+    _busy_started_at = utcnow()
     _swap_hold.clear()
     _swap_times.clear()
     _swap_refusals.clear()
@@ -576,6 +693,10 @@ def _confirm(server_id: int, model: str, single_model: bool,
         _note_residency_family(server_id, engine_type)
     infers = _infers_residency.get(server_id, False)
     _warm[(server_id, model)] = until
+    # #718: this pair answering is the end of the mid-swap episode its instant 5xx opened, so the
+    # gap this window actually cost becomes measurable here and nowhere else — warmth is proven at
+    # one funnel, whether it came from a probe, a native read or a served dispatch.
+    _close_busy_episode(server_id, model)
     _last_service[server_id] = now  # #333: this machine did work for a caller
     # #400: the per-model stamp, and with it the restart of every quiet clock this machine is holding.
     # Serving X says X has just proved it wants this machine, which is exactly the fact the rule reads:
@@ -731,10 +852,16 @@ def invalidate_server(server_id: int) -> None:
     warm = [key for key in _warm if key[0] == server_id]
     cooldown = [key for key in _cooldown if key[0] == server_id]
     failed = [key for key in _load_failed if key[0] == server_id]
+    episodes = [key for key in _busy_episode if key[0] == server_id]
     for key in warm:
         _warm.pop(key, None)
     for key in cooldown:
         _cooldown.pop(key, None)
+    # #718: an episode waiting on a machine this call has just declared unknowable is no longer
+    # waiting on anything. Its verdict stays counted; only the gap it was waiting to measure is gone,
+    # which is why `verdicts` can exceed the number of measured gaps in the report.
+    for key in episodes:
+        _busy_episode.pop(key, None)
     # #312: this is the memory's "something says the engine's state may have moved" clause — a
     # server rediscovered after an outage (possibly a restarted engine) and an agent reconnecting to
     # its engine both land here, so a load failure that was really a transient engine fault is
@@ -777,9 +904,10 @@ def invalidate_server(server_id: int) -> None:
         mirror.note(server_id, model, START_HELD, until=until)
     for model, quiet_until in quiet.items():   # `quiet_claims` may carry an unbounded claim (#422)
         mirror.note(server_id, model, START_QUIET, until=quiet_until)
-    if warm or cooldown or failed or native is not None or residency is not None:
+    if warm or cooldown or failed or episodes or native is not None or residency is not None:
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
                  dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
+                 dropped_busy_episodes=len(episodes),
                  dropped_native=native is not None, dropped_residency=residency is not None)
     # #333's swap memories deliberately survive this call. A flap that only lost the network leaves
     # the engine holding the same model, and dropping the ping-pong hold there would restore the
@@ -1294,7 +1422,10 @@ def swap_back_s(server_id: int, model: str, *, now: float | None = None) -> floa
 def retry_after(server_id: int, model: str, reason: str) -> int:
     """Retry-After hint for the 503 `model_warming` refusal."""
     if reason == "cooldown":
-        return max(1, math.ceil(_cooldown.get((server_id, model), 0.0) - time.monotonic()))
+        cooling = _cooldown.get((server_id, model))
+        if cooling is None:
+            return 1  # the window has already run out; a retry now costs nothing extra
+        return max(1, math.ceil(cooling[0] - time.monotonic()))
     if reason == "loading_timeout":
         # #312: this wait has just recorded a failed load, so the hint is that window rather than
         # the 5 s guess below — the next arrival is refused `model_load_failed` until it ends, and a
@@ -1382,9 +1513,11 @@ async def _probe_under_gate(
     settings = get_settings()
     key = (server.id, model)
     now = time.monotonic()
-    cd_until = _cooldown.get(key)
-    if cd_until is not None:
-        if cd_until > now:
+    cooling = _cooldown.get(key)
+    if cooling is not None:
+        if cooling[0] > now:
+            if cooling[1] == BUSY_COOLDOWN:
+                _note_busy_skip()
             return False, "cooldown"
         _cooldown.pop(key, None)
     if _warm.get(key, 0.0) > now:
@@ -1394,6 +1527,9 @@ async def _probe_under_gate(
         await _publish_warm(server.id, model, server.single_model_mode, server.engine_type)
         return True, "native_loaded"
     sched = scheduler_registry.get(server)
+    # #718: this probe is a second touch of an engine this process still believes is mid-swap.
+    # Counted before the round trip, because the cost of too short a window is the attempt itself.
+    _note_busy_poke(server.id, model)
     sched.begin_probe(model)
     start = time.monotonic()
     status: int | None = None
@@ -1470,7 +1606,9 @@ async def _probe_under_gate(
     busy = status is not None and status >= 500 and latency_ms <= settings.warm_instant_failure_ms
     cooldown_s = settings.warm_busy_cooldown_s if busy else settings.warm_cooldown_s
     cd_until = time.monotonic() + cooldown_s
-    _cooldown[(server.id, model)] = cd_until
+    _cooldown[(server.id, model)] = (cd_until, BUSY_COOLDOWN if busy else LOAD_COOLDOWN)
+    if busy:
+        _note_busy_verdict(server.id, model)  # #718: this is the verdict the short window is for
     # #397: a failed probe means this machine declined to bring the model up and will decline again
     # until the cooldown runs out, which is what `refused` says — regardless of whether the cause was a
     # load that spent real time failing (#312's memory, recorded below) or the instant 5xx that is an
@@ -1508,9 +1646,11 @@ async def ensure_warm(
     _note_residency_family(server.id, server.engine_type)  # #375: see `swap_guard_holds`
     key = (server.id, model)
     now = time.monotonic()
-    cd_until = _cooldown.get(key)
-    if cd_until is not None:
-        if cd_until > now:
+    cooling = _cooldown.get(key)
+    if cooling is not None:
+        if cooling[0] > now:
+            if cooling[1] == BUSY_COOLDOWN:
+                _note_busy_skip()
             return False, "cooldown"
         _cooldown.pop(key, None)
     if _warm.get(key, 0.0) > now:

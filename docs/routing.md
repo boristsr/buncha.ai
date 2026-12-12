@@ -752,10 +752,15 @@ nothing waited and nothing was tried — and the note's `server_id:reason` pairs
 record of which hosts this window kept out. One refusal can hold out a whole candidate list, so the
 report counts **exclusions** per machine beside the refusal total, and says how many refusals named no
 machine and how many notes the 240-char bound cut short, rather than letting a partial list stand for a
-complete one. Two windows have no durable record at all and are named in the payload's `gaps` with their
-reason rather than scored zero: `warm_busy_cooldown_s`, whose mid-swap skip leaves no ledger row of its
-own, and `notify_spike_cooldown_s`, whose suppression state is in-process only and is erased by a
-restart. The report measures; it decides nothing, and every value stays the operator's to set.
+complete one. The two windows that leave no ledger row at all are read from the process that does the
+holding instead: `warm_busy_cooldown_s` from `routing/warmth`'s mid-swap instrument — verdicts seen,
+attempts passed over, extra probes paid while the engine stayed wedged, and the gap until that machine
+served the model again — and `notify_spike_cooldown_s` from the spike detector's tally of alerts fired
+and surges suppressed. Both are reported as `scope: process` beside the instant counting started, and
+named again in `process_scope`, because a restart erases them: a period that spans one sees that
+restart's share, and a detector that never ran is reported as never having run rather than as
+suppressing nothing (#66). The report measures; it decides nothing, and every value stays the
+operator's to set.
 
 **The fifth rule about a swap defers it instead of declining it (#400), and now also bounds it
 (#478).** A model this machine has served is not pushed out for another model until it has served

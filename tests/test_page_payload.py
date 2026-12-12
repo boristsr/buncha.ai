@@ -163,7 +163,17 @@ REVIEW_BUDGETS: dict[str, int] = {
     # this page drifts a handful of bytes and the headroom is quoted loosely.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 257 * KB,  # #716 raised this line 255 → 257 KB: one more field row in the Data
+    "/settings": 260 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    # Commit 2 (69772bc) rewrote the five cooldown help strings to say that a refusal is attributed
+    # from `admission_note` and what the cooldown report reads per machine: +253 words of prose, each
+    # rendered twice per row (`title` and `data-tip`, #543), taking the page 261,865 → 265,189 bytes.
+    # That commit left this guard and `locale_gaps`' word ceiling red and did not say so — the failure
+    # is stated here rather than buried in the next commit's diff. Commit 3 moves the two windows with
+    # no ledger row (`warm_busy_cooldown_s`, `notify_spike_cooldown_s`) from "nothing in the ledger" to
+    # counters in the process: +26 more words, 265,543 bytes measured. Nothing was shortened to fit: an
+    # operator tuning a window has to read on the card where its evidence comes from, and whether a
+    # restart erases it. 260 KB = 266,240 leaves 697 bytes.
+    # #716 raised this line 255 → 257 KB: one more field row in the Data
     # retention card — `db_vacuum_interval_s`, its label, its checkbox-and-number control, and the
     # catalog sentence saying the rewrite runs only while nothing is in flight and only when the freed
     # space is worth copying the file for. 260,607 bytes before it, 261,865 after (+1,258 on the same

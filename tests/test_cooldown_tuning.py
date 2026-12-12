@@ -19,8 +19,9 @@ The parts this suite pins, because they are the places a reader could be misled:
   a machine inside their own refusal that they do not own becomes `another server` with its figures
   kept, because which machine was held back is that machine's operator's fact;
 * a refusal whose note named no machine is counted as unattributed, never guessed onto a machine;
-* the two unmeasurable knobs are reported in `gaps`, not scored zero — an operator must not read a
-  quiet report as evidence that `warm_busy_cooldown_s` or `notify_spike_cooldown_s` is right (#66);
+* the two windows with no ledger row are read from counters in the process that holds them and named
+  in `process_scope`, with `running: false` for a spike detector that never ran — an operator must not
+  read a quiet report as evidence that `warm_busy_cooldown_s` or `notify_spike_cooldown_s` is right (#66);
 * an empty window says "nothing was held back", which is *not measured*, never "these values are fine".
 
 Counts are asserted on an **owner-scoped** read over a model name this suite minted, so a figure is
@@ -41,6 +42,7 @@ from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ConnectMode, RequestLog, Server, User, utcnow
 from buncha_ai.monitor.cooldowns import KNOBS, cooldown_report
+from buncha_ai.notify.detector import spike_cooldown_stats
 from buncha_ai.proxy.admission import (
     LOAD_FAILED,
     MAX_NOTE_CHARS,
@@ -276,20 +278,36 @@ def test_an_admin_read_names_every_machine_and_keeps_the_stranger_row() -> None:
     assert report["swap"]["refusals"] >= 5, "the stranger's refusal is in an admin's window too"
 
 
-def test_the_unmeasurable_windows_are_stated_as_gaps_not_zeros() -> None:
+def test_the_process_scoped_windows_are_named_and_not_invented() -> None:
+    """#181 and #110 leave no ledger row, so their evidence is this process's counters (#718).
+
+    Two things have to hold at once: the report says which knobs it read from the process rather than
+    the ledger, and it does not turn "this process counted nothing" into a figure that reads as the
+    window doing nothing useful (#66).
+    """
     report = _report(asyncio.run(_seed()), None)
-    gap_ids = {g["id"] for g in report["gaps"]}
-    assert gap_ids == {"warm_busy_cooldown_s", "notify_spike_cooldown_s"}
-    for gap in report["gaps"]:
-        assert gap["value_s"] > 0, "the value is still reported; only the evidence is missing"
-        assert gap["why"], "a gap has to say why it is a gap"
+    scoped = {k["id"] for k in report["process_scope"]}
+    assert scoped == {"warm_busy_cooldown_s", "notify_spike_cooldown_s"}
+    for entry in report["process_scope"]:
+        assert entry["value_s"] > 0, "the value is still reported; only the period is not"
+        assert entry["why"], "a process-scoped figure has to say why it is one"
     assert len(report["knobs"]) == len(KNOBS) == 6
-    measured = {k["id"]: k["measured"] for k in report["knobs"]}
-    assert measured["warm_busy_cooldown_s"] is False
-    assert measured["notify_spike_cooldown_s"] is False
-    assert measured["model_swap_cooldown_s"] is True
-    assert measured["warm_cooldown_s"] is True
-    assert measured["pin_flip_cooldown_s"] is True
+    scopes = {k["id"]: k["scope"] for k in report["knobs"]}
+    assert scopes["warm_busy_cooldown_s"] == "process"
+    assert scopes["notify_spike_cooldown_s"] == "process"
+    assert all(scope == "ledger" for id_, scope in scopes.items()
+               if id_ not in scoped), "the four ledger knobs stay ledger-read"
+    assert all(k["measured"] for k in report["knobs"]), "every knob now names its evidence"
+    busy = report["warm_busy"]
+    assert busy["scope"] == "process" and busy["value_s"] > 0
+    assert busy["gap_p50_s"] is None, "a process that has seen no verdict has no gap, not a zero gap"
+    spike = report["notify_spike"]
+    stats = spike_cooldown_stats()
+    assert spike["scope"] == "process" and spike["value_s"] > 0
+    assert spike["running"] is (stats is not None), (
+        "no detector consulted is reported as not running, not as suppressing nothing")
+    if stats is not None:
+        assert spike["alerts_suppressed"] == stats["alerts_suppressed"]
 
 
 def test_an_empty_window_says_it_measured_nothing() -> None:
@@ -358,7 +376,10 @@ def test_the_endpoint_answers_for_the_bootstrap_admin() -> None:
         body = got.json()
         assert len(body["knobs"]) == 6
         assert body["swap"]["refusals"] >= 1
-        assert {g["id"] for g in body["gaps"]} == {"warm_busy_cooldown_s", "notify_spike_cooldown_s"}
+        assert {s["id"] for s in body["process_scope"]} == {
+            "warm_busy_cooldown_s", "notify_spike_cooldown_s"}
+        assert body["warm_busy"]["scope"] == "process"
+        assert body["notify_spike"]["scope"] == "process"
         assert body["verdict"]
 
 

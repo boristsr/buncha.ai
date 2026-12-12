@@ -16,10 +16,13 @@ out — `swap_cooldown` for #333, `load_failed` and `warming` for #312. A row th
 bound cut short is counted separately: a truncated note names the first few hosts only, and a report
 that read it as the whole list would blame machines it happened to see (#66).
 
-Two of the six have no durable record at all, and this module says so as a `gap` rather than inventing
-a number (#66: an unmeasured thing reads as unmeasured). Those two are the ticket's instrumentation
-debt, listed in `docs/routing.md` §11 so the next read of this report cannot mistake silence for
-health.
+Two of the six leave no ledger row at all, and their evidence is therefore this process's counters
+rather than a query (#718 commit 3): `warm_busy_cooldown_s` is counted by `routing/warmth`'s mid-swap
+instrument and `notify_spike_cooldown_s` by the spike detector's own tally. Both are reported with
+`scope: process` and a `since` stamp, and named in `process_scope`, because a restart erases them: a
+period that spans one sees that restart's share, never the hours before it. `notify_spike` answers
+`running: false` when no detector has been consulted, which is a state and not a zero (#66: an
+unmeasured thing reads as unmeasured).
 """
 from __future__ import annotations
 
@@ -31,9 +34,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..config import get_settings
 from ..models import RequestLog, Server, utcnow
+from ..notify.detector import spike_cooldown_stats
 from ..proxy.admission import LOAD_FAILED, SWAP_COOLDOWN, WARMING, parse_note
 from ..routing.metrics import metrics_registry
-from ..routing.warmth import swap_counters
+from ..routing.warmth import busy_swap_stats, swap_counters
 from .analytics import OTHER_SERVER, _owned_server_ids, _window
 
 # The ledger classes each window leaves behind. Named here, not inline, because a class list is the
@@ -45,6 +49,55 @@ FLIP_COOLDOWN = "cooldown"
 # blames other rules (`offline`, `not_shared`) says nothing about a cooldown and must not count.
 SWAP_REASONS = (SWAP_COOLDOWN,)
 LOAD_REASONS = (LOAD_FAILED, WARMING)
+# The two knobs whose evidence is this process's counters rather than the ledger (#718 commit 3):
+# neither leaves a row of its own, so what is measured here resets when the router restarts.
+_PROCESS_SCOPED = ("warm_busy_cooldown_s", "notify_spike_cooldown_s")
+
+
+def _busy_section(settings: Any, stats: dict[str, Any]) -> dict[str, Any]:
+    """#181's mid-swap window, read from this process's instrument (`warmth.busy_swap_stats`).
+
+    The tuning question is the wedge's length against the window's length: `gap_p50_s` is how long
+    a machine that said "mid-swap" took to answer that model again, and `reprobes` is how many
+    probes a window shorter than that paid for. `skips` is the other side — attempts the window kept
+    the engine from taking. All three are counts since this process started, not since `window_start`.
+    """
+    gaps = stats["gaps_s"]
+    pokes = stats["pokes"]
+    return {
+        "scope": "process",
+        "value_s": settings.warm_busy_cooldown_s,
+        "since": stats["since"],
+        "verdicts": stats["verdicts"],
+        "skips": stats["skips"],
+        "reprobes": stats["reprobes"],
+        # Verdicts whose pair has not answered yet — including ones whose machine was invalidated,
+        # which drops the wait rather than measuring it. `verdicts` can therefore exceed the samples.
+        "open_waits": stats["open_episodes"],
+        "live_pairs_now": stats["live_now"],
+        "gap_measured": len(gaps),
+        "gap_p50_s": _pct(gaps, 0.5),
+        "gap_p90_s": _pct(gaps, 0.9),
+        "gap_max_s": round(max(gaps), 1) if gaps else None,
+        "pokes_p50": _pct([float(p) for p in pokes], 0.5),
+        "pokes_max": max(pokes) if pokes else None,
+    }
+
+
+def _spike_section(settings: Any, stats: dict[str, Any] | None) -> dict[str, Any]:
+    """#110's spike window, read from the bus loop's detector — or reported as not running.
+
+    `running: False` is a state, not a zero: no detector means the window was never consulted, and
+    printing `alerts_suppressed: 0` for it would read as evidence that the throttle prevents nothing.
+    """
+    if stats is None:
+        return {
+            "scope": "process", "value_s": settings.notify_spike_cooldown_s,
+            "running": False, "since": None, "ticks": None,
+            "alerts_fired": None, "alerts_suppressed": None, "hold_remaining_s": None,
+        }
+    return {"scope": "process", "value_s": settings.notify_spike_cooldown_s, "running": True, **stats}
+
 
 KNOBS: tuple[dict[str, str], ...] = (
     {
@@ -100,24 +153,28 @@ KNOBS: tuple[dict[str, str], ...] = (
     {
         "id": "warm_busy_cooldown_s",
         "label": "Mid-swap re-check window (#181)",
-        "evidence": "none in the ledger",
+        "evidence": "this process's counters: mid-swap verdicts, the admissions they passed over, "
+                    "and the gap until that pair answered again",
         "note": (
             "A warm-up probe refused within `warm_instant_failure_ms` is treated as the engine being "
             "mid-swap rather than broken, and is re-probed after this shorter window. Nothing "
-            "distinguishes that case in a ledger row: the skip leaves no row of its own and the "
-            "failure is recorded under the same class as a real probe failure. Tuning it needs an "
-            "instrument, not a query."
+            "distinguishes that case in a ledger row, so it is counted in the process instead: "
+            "`gap_p50_s` is how long a machine that said mid-swap took to serve that model again, "
+            "`reprobes` is how many probes a window shorter than that paid for, and `skips` is the "
+            "attempts it saved. All three reset at a restart, so they are this process's share and "
+            "not the period's."
         ),
     },
     {
         "id": "notify_spike_cooldown_s",
         "label": "Notification spike window (#110)",
-        "evidence": "none in the ledger",
+        "evidence": "this process's counters: alerts fired, and the surges the window suppressed",
         "note": (
-            "Traffic-spike notifications are suppressed for this long after one is emitted. The "
-            "suppression state lives in the process only (`notify/detector.py`), so a restart erases "
-            "it and a report cannot say how many alerts the window prevented — which is the whole "
-            "question an operator would ask about a notification throttle."
+            "Traffic-spike notifications are suppressed for this long after one is emitted. A "
+            "suppressed alert is a notification that was not sent, so there is no row to query and "
+            "the detector counts it in the process instead: `alerts_suppressed` is what the window "
+            "prevented and `alerts_fired` what it let through. `running: false` means no detector "
+            "was consulted at all, which is not the same as suppressing nothing."
         ),
     },
 )
@@ -394,17 +451,26 @@ async def cooldown_report(
         "retry_success_rate": round(retry_served / retry_measured, 3) if retry_measured else None,
     }
 
-    # --- the two windows with no evidence, stated as gaps so the report cannot be read as "fine"
-    out["gaps"] = [
+    # --- #181's mid-swap window: counted in this process, because nothing in the ledger says it
+    out["warm_busy"] = _busy_section(settings, busy_swap_stats())
+
+    # --- #110's spike window: the same in-process shape, and `None` when no detector has run
+    out["notify_spike"] = _spike_section(settings, spike_cooldown_stats())
+
+    # --- the two windows whose evidence a restart erases, stated so a quiet report cannot be read
+    # as "these values are right" (#66). They are measured now, but only for the process that is
+    # answering: a period spanning a restart sees that restart's share and nothing before it.
+    out["process_scope"] = [
         {"id": "warm_busy_cooldown_s", "value_s": settings.warm_busy_cooldown_s,
-         "why": "the mid-swap skip leaves no ledger row of its own"},
+         "why": "counted in this process only; a restart erases it with the cooldown itself"},
         {"id": "notify_spike_cooldown_s", "value_s": settings.notify_spike_cooldown_s,
-         "why": "suppression state is in-process only and a restart erases it"},
+         "why": "counted in this process only; a restart erases it with the throttle's own state"},
     ]
     for knob in KNOBS:
         entry = dict(knob)
         entry["value_s"] = getattr(settings, knob["id"])
         entry["measured"] = knob["evidence"] != "none in the ledger"
+        entry["scope"] = "process" if knob["id"] in _PROCESS_SCOPED else "ledger"
         out["knobs"].append(entry)
 
     out["verdict"] = _verdict(out, span_s)
@@ -422,7 +488,12 @@ def _verdict(report: dict[str, Any], span_s: float) -> str:
     swap = report["swap"]
     warm = report["warm"]
     flip = report["pin_flip"]
-    if swap["refusals"] == 0 and warm["refusals"] == 0 and flip["shadow_evaluated"] == 0:
+    busy = report["warm_busy"]
+    spike = report["notify_spike"]
+    spike_activity = spike["running"] and bool(
+        spike["alerts_fired"] or spike["alerts_suppressed"])
+    if (swap["refusals"] == 0 and warm["refusals"] == 0 and flip["shadow_evaluated"] == 0
+            and busy["verdicts"] == 0 and not spike_activity):
         return (
             "nothing was held back in this window: no swap refusal, no load-failure refusal, and "
             "the displacement shadow evaluated no row. That is 'not measured', not 'these values "
@@ -452,11 +523,25 @@ def _verdict(report: dict[str, Any], span_s: float) -> str:
             f"the flip window held back {flip['held_back']} of "
             f"{flip['displaced'] + flip['held_back']} displacement-shaped rows"
         )
+    if busy["verdicts"]:
+        parts.append(
+            f"this process has seen {busy['verdicts']} mid-swap verdict(s), which passed over "
+            f"{busy['skips']} attempt(s) and paid {busy['reprobes']} more while waiting them out"
+            + (f", and {busy['gap_measured']} of them have answered ({busy['gap_p50_s']} s p50)"
+               if busy["gap_measured"] else ", none of them answered yet")
+        )
+    if spike_activity:
+        parts.append(
+            f"the spike window let {spike['alerts_fired']} alert(s) through and suppressed "
+            f"{spike['alerts_suppressed']}"
+        )
     tail = ""
     if swap["refusals_unattributed"] or warm["refusals_unattributed"]:
         tail = (f" {swap['refusals_unattributed'] + warm['refusals_unattributed']} refusal(s) named "
                 "no machine, so they are in the totals and in no bucket. ")
-    return "; ".join(parts) + ". " + tail + "Two windows have no ledger evidence at all — see `gaps`."
+    return ("; ".join(parts) + ". " + tail
+            + "The mid-swap and spike figures are this process's counters and reset at a restart "
+            "— see `process_scope`.")
 
 
 async def _machines(

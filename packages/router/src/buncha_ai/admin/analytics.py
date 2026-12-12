@@ -648,12 +648,17 @@ async def get_cooldowns(
     one machine's holds that came back within one window of the last. `machines_at_cap` counts the
     machines whose peak reached the cap — zero means the axis was inert however busy the period looks.
 
-    `gaps` names the two windows this report **cannot** measure — `warm_busy_cooldown_s`, whose
-    mid-swap skip leaves no ledger row of its own, and `notify_spike_cooldown_s`, whose suppression
-    state is in-process only and is erased by a restart. They are listed rather than scored zero so a
-    quiet report cannot be read as evidence that those values are right (#66). `knobs` lists all six
-    with their effective values and what each one's evidence is; `verdict` is one sentence naming
-    which case this window is, including "nothing was held back", which is *not measured*.
+    `warm_busy` and `notify_spike` cover the two windows that leave no ledger row, from the counters
+    in the process that does the holding: `warm_busy` reports the mid-swap verdicts this process has
+    seen, the attempts the short window passed over, the extra probes it paid while a machine stayed
+    wedged, and the gap until that machine served the model again; `notify_spike` reports the alerts
+    the spike window let through and the surges it suppressed, and answers `running: false` when no
+    detector has been consulted at all — which is a state, not a zero. Both carry `scope: process`
+    and a `since` stamp, and `process_scope` names them again: a restart erases them, so a period
+    that spans one reports that restart's share and never the hours before it (#66). `knobs` lists
+    all six with their effective values, what each one's evidence is, and whether that evidence is
+    the ledger or this process; `verdict` is one sentence naming which case this window is, including
+    "nothing was held back", which is *not measured*.
 
     `machines` gives both windows' figures per machine, masked like `/evictions`: a machine the viewer
     owns is named, a machine they do not becomes "another server" with its figures kept (#206). A

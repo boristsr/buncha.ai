@@ -133,9 +133,13 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 20_300,
+        Gap("setting help prose", ("button.tip",), 20_600,
             "the 115 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
-            "one button, so it counts twice (#543)"),
+            "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
+            "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
+            "`admission_note` and what the report reads per machine) and 26 more in commit 3 (the two windows "
+            "with no ledger row are read from counters in the process). Neither commit raised this ceiling "
+            "when it landed, so the page sat 236 words past its own declaration until this line moved."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

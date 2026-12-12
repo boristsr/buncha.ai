@@ -17,7 +17,7 @@ import contextlib
 import os
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -39,7 +39,7 @@ from buncha_ai.notify import (
     UserRegistrationPending,
     notification_loop,
 )
-from buncha_ai.notify.detector import TrafficSpikeDetector
+from buncha_ai.notify.detector import TrafficSpikeDetector, spike_cooldown_stats
 from buncha_ai.notify.manager import NotificationManager
 from buncha_ai.notify.providers import LogProvider
 from buncha_ai.proxy import discovery
@@ -461,11 +461,55 @@ def test_traffic_spike_detector_fires_once_on_a_surge(monkeypatch):
     asyncio.run(_tick())  # quiet window → recorded as the baseline (0 requests)
     _seed_logs(30, 5)  # sudden 30 requests inside the current 60 s window
     asyncio.run(_tick())  # 30 vs baseline 0, above the absolute floor → spike
-    asyncio.run(_tick())  # still elevated → the cooldown suppresses a second alert
+    asyncio.run(_tick())  # the rate is unchanged, so the baseline has caught up: not a surge again
     assert len(cap.events) == 1
     spike = cap.events[0]
     assert isinstance(spike, TrafficSpike)
     assert (spike.requests, spike.window_s) == (30, 60)
+    # "No second alert" and "the window stopped a second alert" are different facts, and this run is
+    # the first one (#718's counters exist to tell them apart: a surge the baseline swallowed is not
+    # a surge the cooldown suppressed).
+    assert (detector.alerts_fired, detector.alerts_suppressed) == (1, 0)
+
+
+def test_the_spike_window_counts_the_alerts_it_suppressed(monkeypatch):
+    """#718's instrument for `notify_spike_cooldown_s`: what the throttle prevented.
+
+    A suppressed alert is a notification that was *not* sent, so there is no ledger row to query and
+    the process is the only place the fact survives. The detector counts the ticks where the surge was
+    real and only the cooldown stood between it and an alert, and reports `None`-shaped absence when
+    no detector ran at all — a tick the event switch skipped is not a tick the window was consulted
+    on, and must not read as "the window suppressed nothing" (#66).
+    """
+    _ensure_tables()
+    _clear_request_logs()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    detector = TrafficSpikeDetector(bus)
+
+    async def _tick() -> None:
+        await detector.tick()
+        await bus.drain()
+
+    asyncio.run(_tick())      # baseline
+    _seed_logs(30, 5)
+    asyncio.run(_tick())      # fires
+    _seed_logs(45, 5)         # the surge is still rising: 75 rpm against a 15 rpm baseline
+    asyncio.run(_tick())      # a real surge again, and the window is what stops the second alert
+    assert (detector.alerts_fired, detector.alerts_suppressed) == (1, 1)
+    assert detector.ticks == 3
+    stats = detector.cooldown_stats()
+    assert stats["alerts_suppressed"] == 1 and stats["alerts_fired"] == 1
+    assert stats["hold_remaining_s"] > 0, "the window is still holding at this instant"
+    assert datetime.fromisoformat(stats["since"]) <= utcnow(), (
+        "the stamp says when this process began counting, so a figure spanning a restart reads as "
+        "that restart's share")
+    assert spike_cooldown_stats() == stats, "the cooldown report reads this detector's tally"
+
+    with _settings(notify_spike_enabled=False):
+        asyncio.run(_tick())
+    assert detector.ticks == 3, "a tick the event switch skipped was never a tick on the window"
 
 
 def test_spike_needs_both_the_absolute_floor_and_the_relative_factor(monkeypatch):
