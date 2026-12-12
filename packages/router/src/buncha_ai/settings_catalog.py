@@ -141,6 +141,7 @@ SETTING_LABELS: dict[str, str] = {
     # — how long an erased account stays identifiable, not how long traffic history is kept.
     "deleted_account_pii_retention_days": "Deleted-account identity retention",
     "retention_interval_s": "Retention job interval",
+    "db_vacuum_interval_s": "Database compact interval",
     "notify_enabled": "Enable Notifications",
     "notify_disabled_providers": "Silenced providers",
     "notify_check_interval_s": "Notification check interval",
@@ -365,6 +366,7 @@ ROUTING_HELP: dict[str, str] = {
     # erasure request reads this row first, so it names the ceiling and the per-subject alternative.
     "deleted_account_pii_retention_days": "How many days a deleted account's encrypted identity stays readable before the retention job purges it. Erasure anonymizes the account's own rows at once; this window is what an abuse investigation can still read. 0 turns the vault off and keeps nothing. The ceiling is 90 days wherever this is set, and one account can be held past its window instead of raising this for every account.",
     "retention_interval_s": "How often the retention job runs to prune old request logs, metrics, and expired routing state.",
+    "db_vacuum_interval_s": "How often the same job rewrites the database file so deleted rows return their space to the filesystem. It runs only while nothing is waiting, because the rewrite holds the file, and only when the space the database has freed is worth copying it for. Set 0 to compact by hand instead.",
     "upstream_connect_timeout": "Maximum seconds to open a connection to an upstream engine before giving up.",
     "upstream_read_timeout": "Maximum seconds to wait for data from an upstream engine once connected. Raise for slow or very large generations.",
     "tunnel_head_timeout_s": "Maximum seconds a request over a tunnel waits for its engine's status line and headers — the first bytes of the answer. A streaming engine sends those with its first token, so this never binds there; an engine that answers a non-streaming request in one piece sends nothing at all until the whole completion exists, so on such an engine this window is the ceiling on how long an answer may take. It defaults to the same value as `upstream_read_timeout` so a tunneled server is never held to a stricter limit than a direct one dialling the same engine. A machine that is unreachable does not wait this out: a dead tunnel link is reported by the keepalive, and a caller who gives up is noticed within `client_disconnect_poll_s`. A wait that runs out is recorded as `upstream_timeout`, answered to the caller as a 504 with that code, and charged to neither the server's error rate nor its fault columns: an engine still composing an answer it cannot send in pieces is not a machine that is unwell, and the row is kept for what it says rather than as blame.",
@@ -659,7 +661,8 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "them, and how long an erased account's encrypted identity survives it. The vault's "
         "window is separate on purpose: traffic history is a debugging choice, and keeping a deleted "
         "account identifiable is a privacy promise with a ceiling.",
-        ("request_log_retention_days", "deleted_account_pii_retention_days", "retention_interval_s"),
+        ("request_log_retention_days", "deleted_account_pii_retention_days", "retention_interval_s",
+         "db_vacuum_interval_s"),
     ),
     (
         "security", "Sign-in & sign-up guards",
@@ -768,6 +771,9 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     "upstream_connect_timeout", "upstream_read_timeout", "tunnel_head_timeout_s",
     # The retention job's cadence. How long rows are kept is policy and stays visible.
     "retention_interval_s",
+    # The same job's compaction cadence: a storage housekeeping interval, not something an operator
+    # reaches for when clients start getting refused.
+    "db_vacuum_interval_s",
     # The slow-response log threshold (#221): the key this tier started with (#236).
     "slow_response_log_ms",
     # The notification bus's cadence, storm guard and spike thresholds (#251's answer). The master

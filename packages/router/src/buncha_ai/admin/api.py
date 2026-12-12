@@ -23,8 +23,10 @@ from ..db import session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
 from ..engine_keys import active_key_id
 from ..models import AdminApiToken, InviteCode, InviteUse, User, utcnow
+from ..monitor.retention import compact_database, optimise_database, truncate_wal
 from ..routing.pins import pin_table
 from ..schemas.admin import (
+    DatabaseCompactOut,
     EngineKeyReencrypt,
     EngineKeyStatus,
     InviteCreate,
@@ -359,7 +361,7 @@ async def _settings_out() -> SettingsOut:
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     """The runtime-editable settings, as three maps (admin only).
 
-    `effective` is the current value of every runtime-editable key — 115 of the router's 139 settings
+    `effective` is the current value of every runtime-editable key — 116 of the router's 140 settings
     fields; `overrides` holds only those changed at runtime, which are persisted in the database and
     therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
     startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and
@@ -466,6 +468,35 @@ async def engine_keys_reencrypt(admin: User = Depends(require_admin)) -> EngineK
     there is no plaintext to re-encrypt, so the fix is re-entering the key or restoring the secret.
     """
     return EngineKeyReencrypt(**await drain_stored_keys())
+
+
+# --------------------------------------------------------------------------- storage housekeeping (#716)
+@router.post("/database/compact", response_model=DatabaseCompactOut)
+async def database_compact(admin: User = Depends(require_admin)) -> DatabaseCompactOut:
+    """Run the retention job's housekeeping now: statistics, write-ahead log, and a rewrite if one is
+    due (#716).
+
+    Admin-only, because it is the one route that can hold the database file. `VACUUM` takes an exclusive
+    lock, so this route **declines while anything is in flight** — queued or holding a slot — rather than
+    making a request wait out `busy_timeout` for the sake of disk space: `reason` says
+    `traffic_in_flight` with both counts, and a retry later is the answer. It also declines when the
+    space the database has freed is too small to be worth copying it for (`nothing_worth_reclaiming`
+    with `free_bytes`), and while another connection still holds the write-ahead log open
+    (`readers_open`). The first two are the ordinary answers on a database that has not been pruned
+    since it was last rewritten.
+
+    What it always does is `PRAGMA optimize` and the log fold, neither of which needs the lock: the
+    statistics are what makes the planner's choices track the traffic the fleet actually sends, and the
+    `-wal` file is the other thing that grows during a busy week.
+
+    A rewrite is safe to run at any time and never changes a row; it is slow on a large file, so run it
+    out of hours. `db_vacuum_interval_s` is the same job on a schedule, and `0` there means this route is
+    the only way to reach it.
+    """
+    optimised = await optimise_database()
+    wal = await truncate_wal()
+    result = await compact_database()
+    return DatabaseCompactOut(**result, optimised=bool(optimised.get("ran")), wal=wal)
 
 
 # --------------------------------------------------------------------------- browser sessions (#247)

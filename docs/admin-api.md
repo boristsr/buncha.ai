@@ -1471,6 +1471,8 @@ account's erased identity, and the only one that decrypts),
 `POST /admin/api/v1/engine-keys/re-encrypt`, `GET /admin/api/v1/session-epoch`,
 `POST /admin/api/v1/session-epoch`
 
+**Storage housekeeping** (admin only, #716) — `POST /admin/api/v1/database/compact`
+
 **Dispatch pins** (admin only, #394) — `GET /admin/api/v1/pins`, `POST /admin/api/v1/pins/clear`
 
 **Whole-config import / export** (§6) — `GET /admin/api/v1/config`,
@@ -2058,9 +2060,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 115 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 116 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **115 of the 139 settings fields**, and
+  **116 of the 140 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2198,6 +2200,19 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   (`rewritten` is the total across passes). Rows on an unreadable key are left byte-for-byte alone.
   The same drain also runs at startup and every `BUNCHA_AI_ENGINE_KEY_MIGRATE_INTERVAL_S`, so the
   upgrade itself decouples pre-split rows from the session secret.
+- `POST /database/compact` → `{ran, reason, bytes_before, bytes_after, reclaimed_bytes,
+  free_bytes, database_bytes, queued, active, optimised, wal}` — runs the retention job's housekeeping
+  now instead of on its cadence (#716). It always does the two cheap things (`PRAGMA optimize`, and
+  folding the write-ahead log back into the database) and reports each in `wal`. The rewrite is the one
+  expensive thing, so it **declines rather than waiting**: `reason` is `traffic_in_flight` with `queued`
+  and `active` while anything is queued or holding a slot, because `VACUUM` takes the file exclusively
+  and a request whose ledger-row write lands on that lock waits out `busy_timeout` and fails. It answers
+  `nothing_worth_reclaiming` with `free_bytes` when the space SQLite has freed is too small to be worth
+  copying the whole file for — the ordinary answer on a database that has not been pruned since it was
+  last rewritten — and `readers_open` when another connection still holds the log. `reclaim_pending`
+  says the rewrite committed but the file has not shrunk *yet*, which in WAL mode is a checkpoint away.
+  `db_vacuum_interval_s` is the same job on a schedule, and `0` there makes this route the only way to
+  reach it. A rewrite never changes a row; it is slow on a large file, so run it out of hours.
 - A server whose stored key cannot be read answers `/v1` requests with `500 server_misconfigured`
   naming that server and the remedy, logs `decrypt_failed` with the server and key fingerprint, and is
   recorded against that server as `error_class="decrypt_failed"`. There is no `Retry-After`: the fault

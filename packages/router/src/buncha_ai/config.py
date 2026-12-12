@@ -838,6 +838,10 @@ class Settings(BaseSettings):
     # expired ResponseState, on this cadence.
     request_log_retention_days: int = 30
     retention_interval_s: float = 3600.0
+    # How often the same job rewrites the database file (#716). Deleting rows returns their pages to
+    # SQLite's free list, not to the filesystem, so a router that prunes 30 days of traffic every week
+    # keeps a file the size of its busiest week. `0` leaves compaction to the operator.
+    db_vacuum_interval_s: float = 86400.0
     # #293: how long a deleted account's identity stays in the encrypted deletion vault before the
     # retention job purges it. Erasure anonymizes the live rows immediately; this window is the
     # security-investigation half only (GDPR names no period — Art. 5(1)(e) wants one that is

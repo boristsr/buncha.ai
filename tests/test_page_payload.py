@@ -163,9 +163,16 @@ REVIEW_BUDGETS: dict[str, int] = {
     # this page drifts a handful of bytes and the headroom is quoted loosely.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 255 * KB,  # #796 raised this line 254 → 255 KB: the same sprite (436 bytes) plus the
+    "/settings": 257 * KB,  # #716 raised this line 255 → 257 KB: one more field row in the Data
+    # retention card — `db_vacuum_interval_s`, its label, its checkbox-and-number control, and the
+    # catalog sentence saying the rewrite runs only while nothing is in flight and only when the freed
+    # space is worth copying the file for. 260,607 bytes before it, 261,865 after (+1,258 on the same
+    # fixture). Nothing was shortened to fit: an operator deciding whether the database file is allowed
+    # to rewrite itself has to read that condition on the card, not in a guide.
+    # 257 KB = 263,168 leaves 1,303 bytes.
+    # #796 raised this line 254 → 255 KB: the same sprite (436 bytes) plus the
     # one regenerate button this page's Branding card references. 259,625 bytes before it, 260,149
-    # after (+524, and this page does not drift). 255 KB = 261,120 leaves 971 bytes.
+    # after (+524, and this page does not drift).
     # #649 raised this line 250 → 254 KB, for a control and its copy.
     # #632 added `conv_residency_borrower_cap_s` — the borrower cap #570 ruled — which is one more switch
     # on the residency card: its label, its checkbox, the catalog entry saying the bound is the caller's

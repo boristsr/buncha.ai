@@ -221,6 +221,9 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # exists to avoid. `BOUND_HELP` below is what makes the refusal say that instead of a bare number.
     "deleted_account_pii_retention_days": (int, 0, PII_RETENTION_CEILING_DAYS),
     "retention_interval_s": (float, 60.0, 86_400.0),
+    # `0` means "never compact on a schedule"; the ceiling is one month, past which the setting
+    # is not a cadence but a forgotten promise.
+    "db_vacuum_interval_s": (float, 0.0, 2_592_000.0),
     # Notification framework (#110): master switch + per-provider disable list; the spike
     # knobs are read fresh on every bus tick, so edits take effect within one cadence.
     # (notify_queue_max is boot-only: the bus queue is sized once at construction.)

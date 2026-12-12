@@ -761,6 +761,33 @@ class EngineKeyReencrypt(BaseModel):
     unreadable_key_ids: list[str]
 
 
+# --------------------------------------------------------------------------- storage housekeeping (#716)
+class DatabaseCompactOut(BaseModel):
+    """What a compaction did, including the cases where it did nothing.
+
+    Every figure is optional because the branches differ: a decline reports a `reason` and the count or
+    byte figure behind it, a run reports the before and after sizes. A caller that assumes `bytes_after`
+    exists would read a `null` as zero on the decline path.
+    """
+
+    ran: bool
+    reason: str | None = None
+    error: str | None = None
+    bytes_before: int | None = None
+    bytes_after: int | None = None
+    reclaimed_bytes: int | None = None
+    free_pages_before: int | None = None
+    free_bytes: int | None = None
+    database_bytes: int | None = None
+    queued: int | None = None
+    active: int | None = None
+    wal_pages_pending: int | None = None
+    wal_pages_moved: int | None = None
+    reclaim_pending: bool | None = None
+    optimised: bool = False
+    wal: dict
+
+
 # --------------------------------------------------------------------------- browser sessions (#247)
 class SessionEpochOut(BaseModel):
     epoch: int  # current browser-session epoch; cookies on any other value are refused

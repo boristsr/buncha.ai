@@ -547,8 +547,9 @@ def test_the_documented_rules_match_the_code():
     # (139, 115), by retiring the residency slice's reply cap rather than adding a field: the yield is an
     # AND of the window and the floor now, so the cap ends nothing, and like the two retirements before it
     # a stored row is read at boot and logged rather than kept as a setting — which is what
-    # `test_docs_currency.py` derives).
-    assert "Of the 139 settings fields, 115 are runtime-editable" in deployment
+    # `test_docs_currency.py` derives). #716's `db_vacuum_interval_s` returns the pair to (140, 116):
+    # one runtime field on the retention card, the cadence the database file is rewritten on.
+    assert "Of the 140 settings fields, 116 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

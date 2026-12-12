@@ -20,14 +20,19 @@ them: an age-based rule would prune a long-`pin_ttl_s` pin while memory was stil
 from __future__ import annotations
 
 import asyncio
+import time
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy import and_, case, delete, func
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 
 from ..admin.pii_vault import purge_expired as purge_vault_rows
 from ..config import get_settings
-from ..db import get_session_factory
+from ..db import get_engine, get_session_factory
 from ..logging_config import get_logger
 from ..models import (
     ConnectionPin,
@@ -169,16 +174,227 @@ async def prune_expired() -> dict[str, int]:
     return counts
 
 
+# What a rewrite has to be worth before it runs. `VACUUM` copies the whole database into a new file, so
+# the pages SQLite has freed but not returned have to outweigh that copy: at least
+# `_VACUUM_MIN_FREE_BYTES`, and at least `_VACUUM_MIN_FREE_FRACTION` of the file. A 40 MB database
+# holding 1 MB of free pages is not worth rewriting on a schedule; a 200 MB one holding 60 MB is. Both
+# are measured rather than one, because a large free list in a huge file can be a rounding error, and a
+# small file can be nearly all free space.
+_VACUUM_MIN_FREE_BYTES = 8 * 1024 * 1024
+_VACUUM_MIN_FREE_FRACTION = 0.2
+# The `-wal` file is the other thing that grows, and so the other half of "the tables are never
+# optimised": a busy week leaves it large even when the database inside it is small. Its size costs a
+# `stat()`, which is why the loop may ask on every pass; the rewrite below never does.
+_WAL_TRUNCATE_MIN_BYTES = 8 * 1024 * 1024
+
+
+def _sqlite_file_for(url: str) -> Path | None:
+    """The file a database URL writes, or None when it writes none.
+
+    `make_url` rather than string surgery, because `sqlite+aiosqlite:////var/lib/buncha/buncha_ai.db`
+    has **four** slashes - three from the scheme plus the leading slash of the absolute path - and
+    splitting on `://` leaves a doubled slash that names the right file to the kernel and a wrong one to
+    anyone reading a log line. An in-memory database names `:memory:`, a URI-mode one names a `file:`
+    string, and a non-SQLite URL is §2.3's swap point; all are None, so the job declines over a storage
+    layout it does not own instead of failing over it.
+    """
+    try:
+        dburl = make_url(url)
+    except Exception:  # a URL this release cannot parse is not a file this release may rewrite
+        return None
+    if not dburl.drivername.startswith("sqlite"):
+        return None
+    name = dburl.database or ""
+    if not name or name == ":memory:" or name.startswith("file:"):
+        return None
+    return Path(name)
+
+
+def _database_file() -> Path | None:
+    """The SQLite file this router writes (None for a database that has no file)."""
+    return _sqlite_file_for(get_settings().database_url)
+
+
+@asynccontextmanager
+async def _autocommit():
+    """A connection SQLite will let run `VACUUM` and `wal_checkpoint` on.
+
+    Both refuse to run inside a transaction, and SQLAlchemy opens one implicitly on the first statement,
+    so the isolation level has to be set before anything is executed rather than the statement wrapped.
+    A separate connection from the pool is deliberate: the session-scoped ones the retention job is
+    handed are already inside a transaction by the time it has committed its deletes.
+    """
+    conn = await get_engine().connect()
+    try:
+        yield await conn.execution_options(isolation_level="AUTOCOMMIT")
+    finally:
+        await conn.close()
+
+
+async def _wal_checkpoint_truncate(conn) -> tuple[int, int, int]:
+    """Fold the write-ahead log into the main file; returns `(busy, pages_in_log, pages_written)`."""
+    busy, log_pages, moved = (await conn.exec_driver_sql(
+        "PRAGMA wal_checkpoint(TRUNCATE)")).one()
+    return int(busy or 0), int(log_pages or 0), int(moved or 0)
+
+
+def _compact_is_due(last_compact: float, now: float, interval_s: float) -> bool:
+    """Whether the rewrite's own clock has run out (#716).
+
+    `0` means the operator turned the schedule off, and the on-demand route is then the only way to
+    reach a rewrite. Split out from the loop because the loop's clock is `time.monotonic()` and a test
+    should be able to ask the question without owning a clock.
+    """
+    if interval_s <= 0:
+        return False
+    return (now - last_compact) >= interval_s
+
+
+async def compact_database() -> dict:
+    """Rewrite the database file so deleted rows actually return their space (#716).
+
+    Deleting is not shrinking: `DELETE` returns pages to SQLite's free list and the file keeps the size
+    of its busiest week, which is how a router that prunes 30 days of traffic every hour ends up holding
+    a file its operator cannot explain. `VACUUM` is the rewrite that puts the bytes back.
+
+    Returns what happened **including the cases where nothing happened**, because "nothing to do", "not
+    now", and "could not do it" are three different answers an operator needs in a log line.
+
+    Three gates, all of them about what the rewrite costs rather than about caution:
+
+    * **Nothing may be waiting or running.** `VACUUM` takes an exclusive lock at the end, and a request
+      whose ledger-row write lands on that lock waits out `busy_timeout` (5 s) and then fails. The job
+      would be trading disk space for somebody's answer, so it declines while the queue or the slots are
+      non-empty; the next pass, or the on-demand route, tries again.
+    * **The log must fold.** The checkpoint is also what makes the measurement honest - see the comment
+      below - and it cannot truncate while another connection holds a read transaction.
+    * **The freed space must be worth a copy** (`_VACUUM_MIN_FREE_*`).
+
+    The rewrite never changes a row. It is slow on a large file, so an operator running it by hand does
+    it out of hours; `db_vacuum_interval_s` is the same job on a schedule.
+    """
+    from ..routing.scheduler import scheduler_registry  # deferred: `main` starts this loop before the
+    # routing package is otherwise needed, and importing it at module scope would make
+    # `monitor.retention` part of the routing import graph to read two counters.
+
+    path = _database_file()
+    if path is None:
+        return {"ran": False, "reason": "not_a_sqlite_file"}
+
+    waiting = scheduler_registry.global_queued()
+    running = scheduler_registry.global_active()
+    if waiting or running:
+        return {"ran": False, "reason": "traffic_in_flight",
+                "queued": waiting, "active": running}
+
+    async with _autocommit() as conn:
+        # Fold the log in **before measuring**. `page_count` counts the pages the database can see,
+        # which includes frames still sitting in the `-wal` file, while `freelist_count` and the file
+        # on disk know only about the main file. Measuring before the checkpoint is how this job could
+        # read a free list that is not on disk, or a 4 KB file that is really 300 MB.
+        busy, log_pages, moved = await _wal_checkpoint_truncate(conn)
+        if busy:
+            return {"ran": False, "reason": "readers_open",
+                    "wal_pages_pending": log_pages, "wal_pages_moved": moved}
+
+        page_size = int((await conn.exec_driver_sql("PRAGMA page_size")).scalar() or 0)
+        pages = int((await conn.exec_driver_sql("PRAGMA page_count")).scalar() or 0)
+        free_pages = int((await conn.exec_driver_sql("PRAGMA freelist_count")).scalar() or 0)
+        freed = free_pages * page_size
+        database_bytes = pages * page_size
+        if freed < _VACUUM_MIN_FREE_BYTES or freed < database_bytes * _VACUUM_MIN_FREE_FRACTION:
+            return {"ran": False, "reason": "nothing_worth_reclaiming",
+                    "free_bytes": freed, "database_bytes": database_bytes}
+
+        before = path.stat().st_size
+        try:
+            await conn.exec_driver_sql("VACUUM")
+        except OperationalError as exc:
+            # SQLite refuses to vacuum a database another connection is still using. The file is
+            # untouched - the refusal is what the lock is for - so this is a "not now", and the
+            # message is the part an operator needs in order to act on it.
+            return {"ran": False, "reason": "sqlite_refused", "error": str(exc)[:200]}
+
+        # **Fold again, or the rewrite is invisible.** Measured on this router's own SQLite: in WAL mode
+        # `VACUUM` leaves the main file at its old size and puts the rebuilt, shorter database in the
+        # log - page_count drops from 4730 to 3 while the file on disk stays 19 MB. The bytes only
+        # return to the filesystem at the next checkpoint that manages to truncate the log. Skipping
+        # this is how a compaction can report 19 MB reclaimed while `ls` still shows 19 MB.
+        busy_after, pending_after, moved_after = await _wal_checkpoint_truncate(conn)
+        after = path.stat().st_size
+
+    return {"ran": True, "bytes_before": before, "bytes_after": after,
+            "reclaimed_bytes": max(0, before - after), "free_pages_before": free_pages,
+            # The rewrite is committed either way; this says whether the file has shrunk *yet*. A
+            # reader that appeared between the two checkpoints means the bytes come back on whichever
+            # checkpoint next manages to truncate the log.
+            "reclaim_pending": bool(busy_after),
+            "wal_pages_pending": pending_after, "wal_pages_moved": moved_after}
+
+
+async def optimise_database() -> dict:
+    """`PRAGMA optimize` - the planner-statistics half, cheap enough for every pass (#716).
+
+    This is the part of "optimise the tables" that never needs the exclusive lock: it updates the
+    statistics for the indexes the traffic is actually using, which is what keeps the query planner's
+    choices tracking a fleet whose shape changes week to week.
+    """
+    if _database_file() is None:
+        return {"ran": False, "reason": "not_a_sqlite_file"}
+    async with _autocommit() as conn:
+        await conn.exec_driver_sql("PRAGMA optimize")
+    return {"ran": True}
+
+
+async def truncate_wal() -> dict:
+    """Fold the write-ahead log back into the database when it has grown on its own (#716).
+
+    A large `-wal` is not waste the way a free list is - SQLite reuses those frames - but it is disk
+    the operator is paying for, and it is the first file they notice in `ls`. Declining while a reader
+    holds the log open is correct rather than a failure: the next pass folds what it can.
+    """
+    path = _database_file()
+    if path is None:
+        return {"ran": False, "reason": "not_a_sqlite_file"}
+    wal = path.with_name(path.name + "-wal")
+    wal_bytes = wal.stat().st_size if wal.exists() else 0
+    if wal_bytes < _WAL_TRUNCATE_MIN_BYTES:
+        return {"ran": False, "reason": "wal_small", "wal_bytes": wal_bytes}
+    async with _autocommit() as conn:
+        busy, log_pages, moved = await _wal_checkpoint_truncate(conn)
+    return {"ran": not busy, "reason": "readers_open" if busy else "truncated",
+            "wal_bytes_before": wal_bytes, "wal_pages_pending": log_pages,
+            "wal_pages_moved": moved}
+
+
 async def retention_loop() -> None:
-    """Background cadence: prune every `retention_interval_s` (§9)."""
+    """Background cadence: prune every `retention_interval_s`, and compact on its own (§9, #716).
+
+    Three things happen on one cadence because they are one job: the prune (with the day's roll-up in
+    front of it), `PRAGMA optimize` every pass, and the rewrite on `db_vacuum_interval_s`. The rewrite
+    keeps its own clock rather than sharing the prune's because it is the expensive one and its interval
+    is a storage decision the operator can set to zero without stopping the prune.
+    """
     settings = get_settings()
     log = get_logger("retention")
+    last_compact = time.monotonic()
     while True:
         await asyncio.sleep(settings.retention_interval_s)
         try:
             counts = await prune_expired()
             if any(counts.values()):
                 log.info("retention_pruned", **counts)
+            await optimise_database()
+            wal = await truncate_wal()
+            if wal.get("ran"):
+                log.info("wal_truncated", **wal)
+            if _compact_is_due(last_compact, time.monotonic(), settings.db_vacuum_interval_s):
+                last_compact = time.monotonic()
+                result = await compact_database()
+                if result["ran"]:
+                    log.info("database_compacted", **result)
+                else:
+                    log.info("database_compact_declined", **result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # pragma: no cover - defensive

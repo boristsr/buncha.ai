@@ -62,7 +62,7 @@ an instance that had not been renamed yet booted on the values its operator tune
 defaults. #584 deleted that bridge once the swap had been proven on the live deployments; a leftover
 old-prefixed name is now ignored like any other unknown one.
 
-Of the 139 settings fields, 115 are runtime-editable — settable on the Settings page or through
+Of the 140 settings fields, 116 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -82,11 +82,12 @@ outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-0
 process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
 template edit visible without a restart during development.
 
-The Settings page shows all 115 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 116 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
-pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence,
+pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence
+and the database compact interval (#716),
 `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more (#251) —
-inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 115 stay
+inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 116 stay
 runtime-editable, stay
 listed by `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below,
 whether
@@ -1407,6 +1408,27 @@ bug when they are read from the restored dashboard:
 
 Back up before you restore, if the live database is still readable: the online backup in this section is
 safe to take while the router runs, and it is the only way back from a restore you did not want.
+
+### The database file is bigger than the rows in it (#716)
+
+Retention prunes and the file stays. `DELETE` returns pages to SQLite's free list rather than to the
+filesystem, so a router that has pruned 30 days of traffic for a month keeps a file the size of its
+busiest week, and `ls` says more than `select count(*)` does. Two settings and one route address it:
+
+- `db_vacuum_interval_s` is how often the retention job rewrites the file so freed pages come back. It
+  runs only while **nothing is queued or in flight**, because `VACUUM` takes an exclusive lock and the
+  job would otherwise be trading disk space for somebody's answer, and only when the free space is worth
+  copying the file for. `0` leaves it to the operator.
+- `POST /admin/api/v1/database/compact` runs the same housekeeping now, and says which of those two
+  reasons it declined when it declines. `admin/api` calls it the only route that can hold the database
+  file, which is why it is admin-only and why the answer to `traffic_in_flight` is to retry later.
+- `PRAGMA optimize` and the write-ahead log fold run on every retention pass regardless: neither needs
+  the exclusive lock, and the `-wal` file is the other thing an operator notices growing.
+
+One WAL detail worth knowing before you time a manual run: in WAL mode `VACUUM` leaves the main file at
+its old size and puts the rebuilt, shorter database in the log. The bytes return to the filesystem at the
+next checkpoint that truncates the log — which the job does itself, immediately after the rewrite. If you
+vacuum the file with your own `sqlite3` shell, checkpoint it afterwards or `ls` will disagree with you.
 
 ### Moving the database to a renamed volume (#582)
 

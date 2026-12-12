@@ -1487,6 +1487,15 @@ class SchedulerRegistry:
     def global_queued(self) -> int:
         return sum(s.queued for s in self._by_server.values())
 
+    def global_active(self) -> int:
+        """Requests holding a slot on some machine **right now**.
+
+        The only reader is #716's compaction gate, which needs the two counters together: `global_queued`
+        alone would let the database rewrite start the moment a queue drained, while twenty requests were
+        still about to write their ledger rows into the file `VACUUM` is about to take exclusively.
+        """
+        return sum(s.active for s in self._by_server.values())
+
     def active_for_user(self, user_id: int) -> int:
         """Requests `user_id`'s account holds a slot for right now, on **every** machine (#763).
 
