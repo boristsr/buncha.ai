@@ -521,6 +521,43 @@ serve files only under a prefix you chose.
 being found by a scanner first: each blank answer is a finding, and the run's `server:` / `via:` tally names
 which component wrote each response. See `scripts/loadtest/README.md` § Security probe.
 
+### The client address your front proxy hides (#680)
+
+The router records the peer it accepted the connection from, and behind a front proxy that peer is the
+proxy. One address decides all of it, because every address-based thing reads the same resolved value
+(`net.client_ip`): the request log's **Client IP** column and the dashboard, the client IP allow list,
+the per-address sign-in and sign-up caps (`login_ip_limit_per_min`, `signup_ip_limit_per_min`), the
+unauthenticated rate limiter, and the realtime (#100) upgrade. So the first thing an operator notices
+after putting a proxy in front is that the request log names one address for every caller — which is the
+report #680 came from, and not a fault: it is what an untrusted header looks like.
+
+`trust_forwarded_for` — Settings → Security posture, **"Trust X-Forwarded-For"**, off by default — moves
+the read to the **leftmost** `X-Forwarded-For` entry. Off is the default because that header is something
+a client can write, and the address it yields is what the caps and the allow list then key on. Two
+conditions both have to hold before turning it on:
+
+- **your proxy writes the header.** Caddy's `reverse_proxy` and Traefik do it without being told. nginx
+  has to be, and the shipped `tls` profile already is:
+  `deploy/nginx/templates/buncha-ai.conf.template` sends `proxy_set_header X-Forwarded-For
+  $proxy_add_x_forwarded_for;` beside `X-Real-IP`. The router reads the forwarded header, not
+  `X-Real-IP`.
+- **nothing else can reach the container's port.** `docker-compose.yml` publishes `:8000`, so a client
+  that goes to the port directly is not behind your proxy, and whatever it puts in `X-Forwarded-For` is
+  believed — including the address a sign-in cap or an allow-list refusal is then aimed at. Note what
+  `$proxy_add_x_forwarded_for` does: it **appends** the real peer to whatever the client sent, so a
+  forged entry stays leftmost and appending does not clean it. Choosing which entry of a chain to
+  believe is #443's open question; until that lands, the safety here is the deployment shape — publish
+  the port only to the proxy, or bind the router to a network the proxy alone can reach.
+
+Measured on the live instance on 2026-12-13 with the switch on: the last 500 request rows carry **four
+distinct client addresses** — three hosts on one LAN/Tailscale subnet and one public address — while the
+responses carry `via: 1.1 Caddy`. Real callers are visible once it is on, and are not before.
+
+To check your own deployment, send one request through the proxy and read what the router kept:
+`GET /admin/api/v1/analytics/requests?limit=1` returns `client_ip`, and the request log's Client IP
+column shows the same value. Every row from different networks naming one address means the header is
+not arriving; every row naming your proxy's own address means the switch is off.
+
 ### Optional standalone TLS (`tls` profile)
 
 For a VPS with no front proxy, the `tls` profile adds nginx (80/443) + a certbot sidecar.

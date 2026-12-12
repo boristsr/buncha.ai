@@ -133,6 +133,19 @@ uv run python -m scripts.loadtest secprobe --base-url https://router.example.com
 `not-applicable` — and does not fail the run over it, because a plain-HTTP deployment has nothing to send it
 over.
 
+### The client address Coolify's proxy hides (#680)
+
+Coolify terminates TLS with its own Traefik, so the router's TCP peer is Traefik and every request row,
+dashboard address, allow-list decision and per-address sign-in cap is keyed on that one address. Traefik
+writes `X-Forwarded-For` on its own, so the fix is one switch on the Settings page — Security posture,
+**"Trust X-Forwarded-For"** (`trust_forwarded_for`) — and after it the request log names the real caller.
+
+Turn it on only while the container's port is unreachable except through Traefik: a client that reaches
+the port directly is not behind the proxy, and its own `X-Forwarded-For` becomes the address every
+address-based control believes. #443 is still open on which entry of a forwarded chain should be
+believed, so that deployment shape is the protection, not the header. Full text, including the nginx
+case: [`deployment.md` § The client address your front proxy hides](deployment.md).
+
 ## 4. Environment variables
 
 Do not type these into the Environment Variables page first. The compose you pasted declares them as

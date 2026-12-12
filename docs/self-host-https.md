@@ -124,6 +124,16 @@ The real test of the proxy path is not a `curl`. Register a server ([`tunnel-age
 connect one agent from another machine: a tunnel agent dials `wss://router.example.com/tunnel`, so its
 `welcome` line is proof that TLS, the WebSocket upgrade and the long-lived connection all survive nginx.
 
+### Who the request log says called (#680)
+
+The profile's nginx writes `X-Forwarded-For`, but the router believes it only when `trust_forwarded_for`
+is on (Settings → Security posture, "Trust X-Forwarded-For"), because believing it means a client that
+reaches the container's port without nginx can choose the address the sign-in caps and the allow list
+key on. With the switch off, every row in the request log names nginx's address; with it on, and the port
+reachable only through nginx, the rows name your callers. The chain-entry caveat (#443) and the
+verification command are in
+[`deployment.md` § The client address your front proxy hides](deployment.md).
+
 ## 5. Sizes worth knowing about
 
 The template sets `client_max_body_size 32m;`. The router itself accepts request bodies to
