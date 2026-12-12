@@ -409,6 +409,10 @@ partly covers — and it needs evidence rather than a family name, so llama.cpp 
 load state, get nothing inferred. Their family defaults point opposite ways anyway: llama.cpp keeps one
 model resident, oMLX keeps more than one up, and neither is worth acting on without an observation (#440). The verdict and the sentence behind it are shown on the server card and
 reported by `GET /admin/api/v1/servers/{id}` as `single_model_inferred` and `single_model_evidence`.
+That sentence is a snapshot of one fingerprint cycle, so the card prints the cycle's timestamp beside it
+(`single_model_inferred_at`) rather than rewriting an older row's observation when a family is
+reclassified — an already-fingerprinted server otherwise keeps stating a reason the router no longer
+holds until its next fingerprint (#806).
 Setting the flag by hand — the card's checkbox, a `PATCH`, an MCP call, or a config document that names
 the key — is final: no later fingerprint touches that server's flag, and lowering an inferred flag is
 ordinary editing. See `docs/admin-api.md` §4.4b for the rule per engine family.

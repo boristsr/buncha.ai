@@ -553,7 +553,7 @@
                         {% trans %}Single-model mode{% endtrans %}
                       </label>
                       <button type="button" class="tip"
-                              data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority. Saving with the box moved makes the value yours for good: the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed.{% endtrans %}"
+                              data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains, then admission follows the router's request-order priority. Saving with the box moved makes the value yours for good: the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed.{% endtrans %}"
                               title="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains. Moving this box retires the router's inference for good.{% endtrans %}">?</button>
                     </div>
                     {% if s.single_model_human_set_at %}
@@ -566,6 +566,14 @@
                           {% trans ev=s.single_model_evidence %}Nothing was inferred, so the flag is off: {{ ev }}.{% endtrans %}
                         {% endif %}
                       </p>
+                      {% if s.single_model_inferred_at %}
+                        {# #806: the sentence above is what one fingerprint cycle saw, and a family
+                           reclassification (#440 retracted "oMLX keeps one model resident") can leave
+                           it stating a reason the router no longer holds until the fingerprint runs
+                           again. The date is what tells those two apart from the card; rewriting the
+                           row would destroy the observation instead of dating it. #}
+                        <p class="hint">{% trans when=s.single_model_inferred_at.strftime('%Y-%m-%d %H:%M') %}Evidence taken at the fingerprint of {{ when }} UTC — the router re-reads the engine only when a fingerprint runs again.{% endtrans %}</p>
+                      {% endif %}
                     {% endif %}
                   {% else %}
                      {# #671: the box renders, greyed, so an admin reads the setting as a setting
@@ -581,7 +589,7 @@
                          {% trans %}Single-model mode{% endtrans %}
                        </label>
                        <button type="button" class="tip"
-                               data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority.{% endtrans %}"
+                               data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains, then admission follows the router's request-order priority.{% endtrans %}"
                                title="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains.{% endtrans %}">?</button>
                      </div>
                     <p class="hint">{% if s.single_model_mode %}{% trans %}Single-model mode: <strong>on</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Single-model mode: <strong>off</strong> — its owner's setting.{% endtrans %}{% endif %}</p>

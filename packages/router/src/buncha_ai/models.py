@@ -325,14 +325,15 @@ class Server(SQLModel, table=True):
     backoff_until: datetime | None = None
     node_type: NodeType = NodeType.auto
     max_concurrent: int = 1  # router-side admission cap (§6.2). Default 1 (#145): self-hosted
-    # single-model engines (llama.cpp / LM Studio / oMLX) thrash with >1 request in flight, so
+    # single-model engines thrash with >1 request in flight, so
     # the safe value is the accidental one on every create path (SSR form, ServerCreate, MCP).
     # Fully editable per server. **0 means unlimited** (#697): the router stops counting against
     # this row and admits whatever the engine answers for; a provider's own limit (deepseek's 2500
     # is the example the rule came from) stays the engine's fact and is not emulated here.
-    # Single-model mode (#98): some engines keep only ONE model resident (llama.cpp /
-    # LM Studio / oMLX); interleaving different models across this server's slots makes
-    # the engine unload a model mid-request. When True, concurrent requests on this
+    # Single-model mode (#98): some engines keep only ONE model resident — which families do is
+    # derived in `proxy/single_model.py`, and oMLX is not one of them (#440). Interleaving
+    # different models across this server's slots makes the engine unload a model mid-request.
+    # When True, concurrent requests on this
     # server may only target the same model — a request for another model queues until
     # the current model's requests have all drained, then admission follows the router's
     # request-order priority (routing/scheduler.py).

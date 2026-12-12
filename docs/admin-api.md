@@ -702,7 +702,9 @@ Whatever the cycle concludes is recorded:
 `GET /servers/{id}` reports `single_model_inferred` (true while the value is the router's rather
 than a human's) and `single_model_evidence`, a plain sentence naming what the verdict rested on —
 including when it left the flag off, so an absent verdict reads as a stated answer rather than a
-failed inference. The server card shows the same sentence, and turning the flag on writes an audit
+failed inference. The server card shows the same sentence, dated with the fingerprint cycle that wrote
+it (`single_model_inferred_at`) because a family reclassification can leave an already-written row
+stating a reason the router no longer holds (#806), and turning the flag on writes an audit
 row naming the actor as *the router* rather than an administrator.
 
 **A value a human set is final.** The SSR form, `PATCH`, the MCP tools and a config document that

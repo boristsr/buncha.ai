@@ -5397,15 +5397,13 @@ msgstr "单模型模式"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Run concurrent requests only for one model at a time (llama.cpp / LM Studio"
-" / oMLX); other models queue until the served model fully drains, then "
-"admission follows the router's request-order priority. Saving with the box "
-"moved makes the value yours for good: the router inferred it once, when it "
-"first fingerprinted this engine, and it never touches a flag you have "
-"changed."
+"Run concurrent requests only for one model at a time; other models queue "
+"until the served model fully drains, then admission follows the router's "
+"request-order priority. Saving with the box moved makes the value yours for"
+" good: the router inferred it once, when it first fingerprinted this "
+"engine, and it never touches a flag you have changed."
 msgstr ""
-"每次仅针对单个模型运行并发请求（llama.cpp / LM Studio / "
-"oMLX）；其余模型进入排队，直到当前模型跑完，随后根据路由的请求顺序优先级进行准入。勾选并保存后，该值将永久生效：路由在首次识别此引擎时已对其进行了推理，且永远不会触碰你修改过的标志。"
+"每次仅针对单个模型运行并发请求；其余模型进入排队，直到当前模型跑完，随后根据路由的请求顺序优先级进行准入。勾选并保存后，该值将永久生效：路由在首次识别此引擎时已对其进行了推理，且永远不会触碰你修改过的标志。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -5438,13 +5436,19 @@ msgid "Nothing was inferred, so the flag is off: %(ev)s."
 msgstr "未进行推理，因此该标志处于关闭状态：%(ev)s。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
 msgid ""
-"Run concurrent requests only for one model at a time (llama.cpp / LM Studio"
-" / oMLX); other models queue until the served model fully drains, then "
-"admission follows the router's request-order priority."
+"Evidence taken at the fingerprint of %(when)s UTC — the router re-reads the"
+" engine only when a fingerprint runs again."
+msgstr "证据取自 %(when)s UTC 的指纹识别 —— 路由只在再次运行指纹识别时重新读取引擎。"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Run concurrent requests only for one model at a time; other models queue "
+"until the served model fully drains, then admission follows the router's "
+"request-order priority."
 msgstr ""
-"一次仅能为单个模型运行并发请求（llama.cpp / LM Studio / "
-"oMLX）；其余模型进入排队，直到当前模型跑完，随后按照路由器的请求顺序优先级进行准入。"
+"一次仅能为单个模型运行并发请求；其余模型进入排队，直到当前模型跑完，随后按照路由器的请求顺序优先级进行准入。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
