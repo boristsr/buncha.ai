@@ -291,7 +291,7 @@ async def test_the_account_that_holds_the_pair_is_not_held_and_a_stranger_is() -
 
 async def test_the_ruled_cap_ends_the_owner_s_wait_and_the_row_names_it() -> None:
     """#632 end to end: the owner's wait against a stranger's claim stops at the ruled total, and the row
-    says so in both columns.
+    says so in all three of the columns that describe it — the bound, the ending, and whose machine it was.
 
     #570 ruled a **cap**, not an exemption, and sized it at 20 s from 24 h of this fleet. That figure is
     far above any wait this rig can produce, so the knob is shortened to 1 s — the mechanism under test is
