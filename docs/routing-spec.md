@@ -650,7 +650,16 @@ before the wait and `acquire_slot` re-parks the caller in that machine's queue w
 and a `ResidencyStand` whose `cap_at` is what is left of `conv_residency_hold_cap_s`; `_stand_head` keeps the
 place worth having while the hold is owed. `rehome_asks` bounds the correction to one re-admission per request,
 a `queue_full` on the re-entry is #314's hop to the next candidate, and a hop with no ask left logs
-`fleet_award_residency_unasked` rather than serving unasked in silence. Both waits sum into
+`fleet_award_residency_unasked` rather than serving unasked in silence. Since #783 the other silent route to
+a NULL names itself too: a residency planner fault logs `residency_planner_failed` — the stage the call was
+made from, the machine, the model, and the exception type — at each of the three places the walk calls the
+planner (`hold_before_dispatch`, the shadow's `decide`, and `note_dispatch`). The catch is unchanged and deliberate
+(#165: a residency decision must never break a request); what moved is that a fault is no longer readable as
+"the question was not asked", which is the reading that hid #783's 7,108 rows. Of the three, `note_dispatch`
+is the one whose failure changes behaviour rather than a column — skip it and the pair is not recorded as
+resident, so that conversation's next turn is asked about a machine with no resident. Whether any of them is
+what produced the live population is #783's open half, and needs a window of traffic on a build carrying this
+line. Both waits sum into
 `residency_wait_ms` and `queue_wait_ms`; the bound and decline columns describe the machine that answered last.
 Since #532 the row also names **the machine each ask was about**: `residency_asked_server_id` is the box the
 candidate walk queued against and priced its wait against, `residency_reask_server_id` the box the award granted

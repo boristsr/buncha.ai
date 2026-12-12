@@ -2749,8 +2749,11 @@ def check_residency_asked(rows: list[Row], meta: dict[int, dict[str, Any]]) -> C
     if never_asked:
         hints += [
             "the ruled paths to an unasked serve are the one hop with no re-ask left (it logs "
-            "`fleet_award_residency_unasked`) and a planner exception, which records nothing — both "
-            "name themselves in the log, so reconcile the counts before treating this as a regression",
+            "`fleet_award_residency_unasked`) and a residency planner fault (it logs "
+            "`residency_planner_failed`, #783) — both name themselves in the log, so reconcile the two "
+            "counts against this bucket before treating it as a regression. A build older than #783 "
+            "cannot produce the second line, so on such a build a remainder here is either the first "
+            "path or a ruled path this check does not yet know",
             "a row with a NULL first id and a set re-ask id is not in this bucket: a first hop onto a "
             "box with residency off is never asked, and its whole wait belongs to the re-ask box "
             "(`_defended_by`)",

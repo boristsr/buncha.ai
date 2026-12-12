@@ -3273,7 +3273,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         if conv is not None and ch.model is not None and get_settings().conv_shadow_enabled:
             try:
                 shadow = residency_planner.decide(ch.server.id, ch.model, conv)
-            except Exception:  # shadow telemetry is never allowed to break a request
+            except Exception as exc:  # shadow telemetry is never allowed to break a request
+                # #783: the fault left the four shadow columns NULL, which is also how "the shadow was
+                # off" reads, so nobody counting them can tell a fault for a switched-off instrument.
+                # Logged, and the request still proceeds untouched.
+                log.warning("residency_planner_failed", stage="shadow", server_id=ch.server.id,
+                            server=ch.server.name, model=ch.model, error=type(exc).__name__)
                 shadow = None
             if shadow is not None:
                 ctx.shadow_conv_eligible = shadow.eligible
@@ -3395,7 +3400,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # request context nor the database.
                     held_ms=spent_ms,
                 )
-            except Exception:  # never let a residency decision break a request
+            except Exception as exc:  # never let a residency decision break a request
+                # #783: the catch stays, the silence goes. `hold is None` writes neither residency id,
+                # neither decline reason, and no row field, so a fault reads to every consumer as what
+                # `routing/residency.py` reserves `None` for — "the question was not asked". On the live
+                # fleet that made 7,108 conversation rows on the one residency box indistinguishable from
+                # traffic residency never consulted, with nothing in the log to tell the two apart.
+                # Naming it is #66's discipline, the same one that produced
+                # `fleet_award_residency_unasked`: a NULL a reader cannot explain is a defect on its own.
+                # The exception's *message* is not logged — this catches anything, and the type name
+                # beside the machine and model is enough to find the line.
+                log.warning("residency_planner_failed", stage="hold", server_id=asked.server.id,
+                            server=asked.server.name, model=asked.model,
+                            ask="re-ask" if after_award else "first", error=type(exc).__name__)
                 hold = None
             if hold is not None:
                 # An answer was given, so the row records that it was — including the wait-free
@@ -3726,7 +3743,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     residency_planner.note_dispatch(
                         ch.server.id, ch.model, conv, account_id=principal.user_id,
                     )
-                except Exception:  # shadow telemetry is never allowed to break a request
+                except Exception as exc:  # shadow telemetry is never allowed to break a request
+                    # #783: the one fault of this family that changes behaviour rather than a column —
+                    # skipping the note means the pair is not recorded as resident, so the conversation's
+                    # next turn is asked about a machine that has no resident and is waved through. The
+                    # request must still answer; the omission must at least say so.
+                    log.warning("residency_planner_failed", stage="note", server_id=ch.server.id,
+                                server=ch.server.name, model=ch.model, error=type(exc).__name__)
                     pass
         except OpenAIAPIError as exc:
             if exc.code == "queue_full" and len(choices) > 1:
