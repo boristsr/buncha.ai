@@ -17,6 +17,7 @@ half:
 from __future__ import annotations
 
 import asyncio
+import time
 
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
@@ -43,10 +44,14 @@ def _app() -> FastAPI:
 
     @inner.get("/stream")
     async def stream():
+        # #798: the pauses are what the exchange is made of, so they decide how far the whole stream
+        # sits above any threshold this file judges it against. They were 80 ms against a 60 ms
+        # threshold — a 1.66x margin, and the first byte only had to reach 60 ms for the test to fail,
+        # which a busy machine can do. 250 ms puts the exchange at ~500 ms.
         async def chunks():
             for i in range(3):
                 if i:
-                    await asyncio.sleep(0.08)
+                    await asyncio.sleep(0.25)
                 yield b"chunk\n"
 
         return StreamingResponse(chunks(), media_type="text/plain")
@@ -62,6 +67,19 @@ def _app() -> FastAPI:
 
 def _slow_events(events: list[dict]) -> list[dict]:
     return [e for e in events if e.get("event") == "slow_response"]
+
+
+def _warmed(client: TestClient, events: list[dict]) -> None:
+    """#798: pay the portal's first-request cost before the request whose first byte is judged.
+
+    `with TestClient(app) as c` starts an event-loop portal, and the first request through it carries
+    that setup. The middleware's clock starts inside the request, so the setup lands in
+    `first_byte_ms` and a busy machine can push a ~10 ms handler over a 60 ms threshold. One throwaway
+    request moves that cost out of the measurement; the events captured with it are dropped, because
+    `/fast` is not part of what the caller asserts.
+    """
+    assert client.get("/fast").status_code == 200
+    del events[:]
 
 
 def test_a_response_past_the_threshold_is_logged_with_path_status_and_duration(monkeypatch):
@@ -95,14 +113,44 @@ def test_zero_turns_the_guard_off(monkeypatch):
 def test_a_stream_is_judged_at_its_first_byte_not_at_its_end(monkeypatch):
     """The first chunk goes out immediately; the pauses are between later chunks.
 
-    Timing the whole exchange would call this slow (~240 ms against a 60 ms threshold). Timing the
+    Timing the whole exchange would call this slow (~500 ms against a 250 ms threshold). Timing the
     first byte is the only reading that matches what the guard is for: a long stream is not a stall.
+
+    #798 widened this. The pauses used to be 80 ms against a 60 ms threshold, so the first byte only
+    had to reach 60 ms for the test to fail — which it did, once, in a full quick run on a machine
+    carrying other sessions' suites. The contrast is the same shape with more room: the exchange is
+    still several times the threshold, and the first byte has to be 250 ms late to fail.
     """
-    monkeypatch.setattr(get_settings(), "slow_response_log_ms", 60.0)
+    monkeypatch.setattr(get_settings(), "slow_response_log_ms", 250.0)
     with TestClient(_app()) as c, capture_logs() as events:
+        _warmed(c, events)
         assert c.get("/stream").status_code == 200
     logged = _slow_events(events)
     assert not logged, "a stream whose first byte is immediate is not a slow response"
+
+
+def test_a_streams_logged_duration_is_its_first_byte_not_the_whole_exchange(monkeypatch):
+    """#798: the same rule asserted with no threshold margin for load to eat.
+
+    Turning the guard effectively always-on makes it *report* the stream, so its number can be
+    compared with how long the exchange actually took. The pauses are most of that total, so a
+    middleware that timed the stream's end would report a figure close to it; a first-byte reading has
+    to sit well below half. No fixed millisecond figure appears in the assertion, so machine load
+    cannot flip this the way it flipped a 60 ms threshold.
+    """
+    monkeypatch.setattr(get_settings(), "slow_response_log_ms", 0.0001)
+    with TestClient(_app()) as c, capture_logs() as events:
+        _warmed(c, events)
+        started = time.perf_counter()
+        assert c.get("/stream").status_code == 200
+        total_ms = (time.perf_counter() - started) * 1000.0
+    logged = _slow_events(events)
+    assert logged, "an effectively zero threshold must report the stream"
+    first_byte_ms = logged[0]["first_byte_ms"]
+    assert first_byte_ms < total_ms * 0.5, (
+        f"first byte {first_byte_ms} ms against a {total_ms:.0f} ms exchange: "
+        "the guard is timing the stream, not its start"
+    )
 
 
 def test_the_proxy_surface_is_left_to_the_request_log(monkeypatch):
