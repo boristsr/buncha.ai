@@ -3002,6 +3002,15 @@ msgstr "Scuttled on"
 msgid "revoked"
 msgstr "scuttled"
 
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Other accounts' keys"
+msgstr "Keys o' other crews"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Owner"
+msgstr "The Captain"
+
 #: packages/router/src/buncha_ai/templates/keys_config.html
 msgid "Client Config"
 msgstr "Client's Log"
@@ -4339,10 +4348,6 @@ msgid ""
 "Who created the pool, and so who may edit it. A pool shared with you can be"
 " requested but not changed."
 msgstr "Who built the pool and who can steer it"
-
-#: packages/router/src/buncha_ai/templates/models.html
-msgid "Owner"
-msgstr "The Captain"
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "this account"
@@ -9256,4 +9261,31 @@ msgstr "· the owner be a ghost user"
 #~ "carried no credential, so there be "
 #~ "no identity to withhold and none to"
 #~ " show."
+
+#~ msgid ""
+#~ "You can administer these because you "
+#~ "are an administrator; they are not "
+#~ "yours. Revoking one stops that account's"
+#~ " clients at once, and only its "
+#~ "owner can mint a replacement."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "The account this key belongs to. "
+#~ "Keys are minted per account, so this"
+#~ " is who the key is for and "
+#~ "whose clients use it. An account "
+#~ "that was deleted still names itself "
+#~ "— #168's cascade renames it rather "
+#~ "than removing the row."
+#~ msgstr ""
+
+#~ msgid "Revoke %(name)s from %(owner)s?"
+#~ msgstr "Scuttle %(name)s, matey?"
+
+#~ msgid ""
+#~ "The account this key belonged to, "
+#~ "kept so a dead token's request rows"
+#~ " stay attributable to somebody."
+#~ msgstr ""
 

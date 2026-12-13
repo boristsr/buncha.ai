@@ -89,6 +89,34 @@
     </form>
   </details>
 
+  {# #821: `_list_keys` drops its `user_id` filter for an administrator, so the table under a
+     heading that said *Your keys* held every account's keys. That is not a labelling quibble — the
+     actions in a row are **Config** and **Revoke**, and an admin reading *Revoke* beside another
+     account's key can read it as an action on their own credential. So the admin's view is split
+     into the keys it owns and the keys it administers, each with its own heading, and the foreign
+     table names its owner per row (`#821`'s other half: a row you cannot attribute is a row you
+     cannot safely act on). A plain account's query already filters to its own rows, so it renders
+     exactly what it rendered before — one table under *Your keys*, no owner column, no second
+     heading. The split is by `user_id`, the column the query itself filtered on, so the two lists
+     cannot disagree with the rows the database handed over. #}
+  {% set all_keys = keys | list %}
+  {% if user.is_admin %}
+    {% set own_keys = all_keys | selectattr('user_id', 'eq', user.id) | list %}
+    {% set foreign_keys = all_keys | rejectattr('user_id', 'eq', user.id) | list %}
+  {% else %}
+    {% set own_keys = all_keys %}
+    {% set foreign_keys = [] %}
+  {% endif %}
+  {# #80: active and revoked keys are listed in separate sections, never mixed in one table. #}
+  {% set active_keys = own_keys | rejectattr('revoked_at') | list %}
+  {% set revoked_keys = own_keys | selectattr('revoked_at') | list %}
+  {% set lu = last_used if last_used else {} %}
+  {# The owner names come from one join (`admin/keys.py: owner_names_by_key`) rather than a second
+     round trip per row. A key whose account is gone still resolves — #168's cascade renames it to
+     `deleted-<id>-<hex>` rather than removing the row — so an empty cell would mean a bug, not a
+     state; the em dash is there for that case and nothing else. #}
+  {% set ko = key_owners if key_owners else {} %}
+
   <h2>{% trans %}Your keys{% endtrans %}</h2>
   <p class="filterbar">
     {% trans %}Show:{% endtrans %}
@@ -96,10 +124,6 @@
     <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/keys?deleted=active">{% trans %}Active{% endtrans %}</a>
     <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/keys?deleted=deleted">{% trans %}Revoked{% endtrans %}</a>
   </p>
-  {# #80: active and revoked keys are listed in separate sections, never mixed in one table. #}
-  {% set active_keys = keys | rejectattr('revoked_at') | list %}
-  {% set revoked_keys = keys | selectattr('revoked_at') | list %}
-  {% set lu = last_used if last_used else {} %}
 
   {% if active_keys %}
     <table class="data">
@@ -211,5 +235,109 @@
         {% endfor %}
       </tbody>
     </table>
+  {% endif %}
+
+  {# #821: the administrator's other half. Two reasons this is its own section rather than more
+     rows under *Your keys*:
+
+     1. **The heading was a false claim.** *Your keys* above `teir1 #11` reads as the admin's own
+        credential, and the row's *Config* / *Revoke* controls then look like actions on it.
+     2. **A row without an owner cannot be judged.** #710's Waiting box and the Revoke button are
+        both live on a foreign row, so the one thing an admin needs before pressing either is whose
+        key it is. The `Owner` column answers that with the account name, and the heading says the
+        table is not the reader's to claim.
+
+     Active and revoked stay in two tables here too — #80's rule is about the object, not the
+     section, and a revoked key of another account is still a revoked key of another account. #}
+  {% if foreign_keys %}
+    <h2>{% trans %}Other accounts' keys{% endtrans %}</h2>
+    {% set foreign_active = foreign_keys | rejectattr('revoked_at') | list %}
+    {% set foreign_revoked = foreign_keys | selectattr('revoked_at') | list %}
+    {% if foreign_active %}
+      <table class="data">
+        <thead>
+          <tr>
+            <th title="The account this key belongs to.">{% trans %}Owner{% endtrans %}</th>
+            <th title="The label the key's owner gave it.">{% trans %}Name{% endtrans %}</th>
+            <th title="The queue priority carried by requests that authenticate with this key.">{% trans %}Priority{% endtrans %}</th>
+            <th title="Whether this key can reach servers shared with it.">{% trans %}Private{% endtrans %}</th>
+            <th title="How many requests this key may hold waiting at once.">{% trans %}Waiting{% endtrans %}</th>
+            <th title="When the key was created, in UTC.">{% trans %}Created{% endtrans %}</th>
+            <th title="The last request that authenticated with this key.">{% trans %}Last used{% endtrans %}</th>
+            <th title="Whether the key still authenticates.">{% trans %}Status{% endtrans %}</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for k in foreign_active %}
+            <tr>
+              <td>{% if ko.get(k.id) %}{{ ko[k.id] }}{% else %}—{% endif %}</td>
+              <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
+              <td>{{ k.priority.value }}</td>
+              <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
+              <td>
+                {% if k.waiting_bound is none %}<span class="muted">{% trans %}inherits{% endtrans %}</span>
+                {% elif k.waiting_bound == 0 %}<span class="muted">{% trans %}unbounded{% endtrans %}</span>
+                {% else %}{{ k.waiting_bound }}{% endif %}
+                <form method="post" action="/keys/{{ k.id }}/bound" class="inline key-bound">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label class="sr-only" for="key-bound-{{ k.id }}">{% trans %}Waiting{% endtrans %}</label>
+                  <input id="key-bound-{{ k.id }}" type="number" name="waiting_bound" min="0" step="1"
+                         value="{{ '' if k.waiting_bound is none else k.waiting_bound }}"
+                         placeholder="{{ waiting_inherit }}">
+                  <button type="submit" class="link">{% trans %}Save{% endtrans %}</button>
+                </form>
+              </td>
+              <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+              <td>
+                {% if lu.get(k.id) %}<time class="ts" datetime="{{ lu[k.id] | iso_utc }}">{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}</time>
+                {% else %}<span class="muted">{% trans %}never{% endtrans %}</span>{% endif %}
+              </td>
+              <td><span class="status status-online">{% trans %}active{% endtrans %}</span></td>
+              <td>
+                <a href="/keys/{{ k.id }}/config">{% trans %}Config{% endtrans %}</a>
+                <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
+                      data-confirm="{% trans name=k.name %}Revoke {{ name }}?{% endtrans %}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="link danger">{% trans %}Revoke{% endtrans %}</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% elif deleted != 'deleted' %}
+      <p class="muted">{% trans %}No active keys.{% endtrans %}</p>
+    {% endif %}
+
+    {% if foreign_revoked %}
+      <h3>{% trans %}Revoked keys{% endtrans %}</h3>
+      <table class="data row-deleted">
+        <thead>
+          <tr>
+            <th title="The account this key belonged to.">{% trans %}Owner{% endtrans %}</th>
+            <th title="The label the key had.">{% trans %}Name{% endtrans %}</th>
+            <th title="The queue priority this key carried while it was live.">{% trans %}Priority{% endtrans %}</th>
+            <th title="Whether this key had been restricted to its owner's own servers.">{% trans %}Private{% endtrans %}</th>
+            <th title="When it was created, in UTC.">{% trans %}Created{% endtrans %}</th>
+            <th title="When it was revoked.">{% trans %}Revoked on{% endtrans %}</th>
+            <th title="Revoked: the token no longer authenticates anything.">{% trans %}Status{% endtrans %}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for k in foreign_revoked %}
+            <tr>
+              <td>{% if ko.get(k.id) %}{{ ko[k.id] }}{% else %}—{% endif %}</td>
+              <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
+              <td>{{ k.priority.value }}</td>
+              <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
+              <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+              <td><time class="ts" datetime="{{ k.revoked_at | iso_utc }}">{{ k.revoked_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+              <td><span class="status status-offline">{% trans %}revoked{% endtrans %}</span></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
   {% endif %}
 {% endblock %}

@@ -167,7 +167,7 @@ from .credential_revocation import invalidate_credentials, latest_revolutions
 from .digest import digest_text, human_ms
 from .display import status_display, status_note
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
-from .keys import last_used_by_key
+from .keys import last_used_by_key, owner_names_by_key
 from .login_guard import (
     charge_login_address,
     charge_signup_address,
@@ -3734,8 +3734,11 @@ async def keys_page(
     deleted = _norm_deleted(deleted)
     keys = await _list_keys(user, db, deleted=deleted)
     last_used = await last_used_by_key(db, [k.id for k in keys])
+    # #821: an admin's list holds every account's keys, so the page needs each row's owner to
+    # label the table. A plain account's list is already its own and this map is unused there.
+    owners = await owner_names_by_key(db, [k.id for k in keys])
     return render(request, "keys.html", user=user, keys=keys, new_key=None, deleted=deleted,
-                  last_used=last_used,
+                  last_used=last_used, key_owners=owners,
                   # #710: the Waiting box's placeholder is the number an empty box means, so the
                   # operator reads the inherited value instead of guessing it.
                   waiting_inherit=get_settings().queue_per_key_depth)
@@ -3797,7 +3800,11 @@ async def keys_create(
     keys = await _list_keys(user, db)
     last_used = await last_used_by_key(db, [k.id for k in keys])
     return render(request, "keys.html", user=user, keys=keys, new_key=raw, deleted="all",
-                  last_used=last_used)
+                  last_used=last_used,
+                  # #821: the re-render after a mint shows the same table as a plain GET does, so
+                  # it needs the owner map too — an admin who just minted sees their own key in the
+                  # right section rather than an unlabeled row.
+                  key_owners=await owner_names_by_key(db, [k.id for k in keys]))
 
 
 @router.post("/keys/{key_id}/revoke")

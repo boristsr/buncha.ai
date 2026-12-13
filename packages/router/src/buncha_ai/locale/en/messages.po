@@ -3001,6 +3001,15 @@ msgstr "Revoked on"
 msgid "revoked"
 msgstr "revoked"
 
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Other accounts' keys"
+msgstr "Other accounts' keys"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Owner"
+msgstr "Owner"
+
 #: packages/router/src/buncha_ai/templates/keys_config.html
 msgid "Client Config"
 msgstr "Client Config"
@@ -4340,10 +4349,6 @@ msgid ""
 msgstr ""
 "Who created the pool, and so who may edit it. A pool shared with you can be"
 " requested but not changed."
-
-#: packages/router/src/buncha_ai/templates/models.html
-msgid "Owner"
-msgstr "Owner"
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "this account"
@@ -9267,4 +9272,46 @@ msgstr "· owner deleted user"
 #~ "Nobody's account ran this: the request "
 #~ "carried no credential, so there is "
 #~ "no identity to show."
+
+#~ msgid ""
+#~ "You can administer these because you "
+#~ "are an administrator; they are not "
+#~ "yours. Revoking one stops that account's"
+#~ " clients at once, and only its "
+#~ "owner can mint a replacement."
+#~ msgstr ""
+#~ "You can administer these because you "
+#~ "are an administrator; they are not "
+#~ "yours. Revoking one stops that account's"
+#~ " clients at once, and only its "
+#~ "owner can mint a replacement."
+
+#~ msgid ""
+#~ "The account this key belongs to. "
+#~ "Keys are minted per account, so this"
+#~ " is who the key is for and "
+#~ "whose clients use it. An account "
+#~ "that was deleted still names itself "
+#~ "— #168's cascade renames it rather "
+#~ "than removing the row."
+#~ msgstr ""
+#~ "The account this key belongs to. "
+#~ "Keys are minted per account, so this"
+#~ " is who the key is for and "
+#~ "whose clients use it. An account "
+#~ "that was deleted still names itself "
+#~ "— #168's cascade renames it rather "
+#~ "than removing the row."
+
+#~ msgid "Revoke %(name)s from %(owner)s?"
+#~ msgstr "Revoke %(name)s from %(owner)s?"
+
+#~ msgid ""
+#~ "The account this key belonged to, "
+#~ "kept so a dead token's request rows"
+#~ " stay attributable to somebody."
+#~ msgstr ""
+#~ "The account this key belonged to, "
+#~ "kept so a dead token's request rows"
+#~ " stay attributable to somebody."
 

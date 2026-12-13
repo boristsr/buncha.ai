@@ -47,6 +47,28 @@ async def last_used_by_key(db: AsyncSession, key_ids: list[int]) -> dict[int, da
     return {kid: ts for kid, ts in rows if kid is not None}
 
 
+async def owner_names_by_key(db: AsyncSession, key_ids: list[int]) -> dict[int, str]:
+    """Username per key id, for the Keys page's owner column (#821).
+
+    An admin's `/keys` lists every account's keys — `_list_keys` drops its `user_id` filter for an
+    admin — so the page has to say *whose* key each row is or it cannot label the table honestly.
+    A plain account never reaches this: its query already filters to its own rows, and the page
+    keeps that view's own heading.
+
+    Read-only and derived, like `last_used_by_key` above: no stored column and no write on the
+    request path. Missing ids are absent rather than blank, so a key whose account was deleted
+    renders as the page's own "gone" wording instead of an empty cell.
+    """
+    if not key_ids:
+        return {}
+    rows = (await db.exec(
+        select(ClientKey.id, User.username)
+        .join(User, User.id == ClientKey.user_id)
+        .where(ClientKey.id.in_(key_ids))
+    )).all()
+    return {kid: name for kid, name in rows if kid is not None}
+
+
 def _to_out(record: ClientKey, last_used_at: datetime | None = None) -> KeyOut:
     return KeyOut(
         id=record.id, name=record.name, key_prefix=record.key_prefix,

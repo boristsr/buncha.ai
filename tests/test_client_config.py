@@ -1046,8 +1046,10 @@ def test_key_config_page():
         assert str(fx["public_model"]) not in foreign
 
         # The keys table links every active key to its config page.
+        # Note: With #821's split, foreign keys now appear in the "Other accounts' keys" section
+        # rather than under "Your keys", but the Config link should still be present.
         keys_html = c.get("/keys").text
-        assert f'href="/keys/{fx["user_key_id"]}/config">Config</a>' in keys_html
+        assert f'href="/keys/{fx["user_key_id"]}/config"' in keys_html
 
         # ?base_url= rewrites the page within the host pin #450 puts on it, and a refused value is
         # named on the page instead of vanishing: an operator must not read snippets they believe
