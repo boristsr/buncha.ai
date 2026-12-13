@@ -190,10 +190,11 @@
       <thead><tr>
         <th title="{% trans trimmed %}The model id as clients addressed it, so a virtual profile or an alias is counted under the name it was called by, not under the engine's own id.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
         <th title="{% trans trimmed %}Logged attempts in the window, failures included.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
+        <th title="{% trans trimmed %}The money this group's rows cost, from the stored per-model prices and the token counts the engines reported, by the same three-way rule the Cost (USD) stat above sums: cached input at the cached price when one is stored, the rest of the prompt at the base input price, completion at the output price. A model with no stored price contributes nothing, and so does a refusal the join cannot price.{% endtrans %}">{% trans %}Cost (USD){% endtrans %}</th>
       </tr></thead>
       <tbody>
         {% for row in by_model %}
-          <tr><td>{{ row.model }}</td><td>{{ row.count | nsep }}</td></tr>
+          <tr><td>{{ row.model }}</td><td>{{ row.count | nsep }}</td><td>{{ row.cost | money }}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -214,6 +215,7 @@
         <th title="{% trans trimmed %}Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here.{% endtrans %}">{% trans %}Uncached input{% endtrans %}</th>
         <th title="{% trans trimmed %}Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty.{% endtrans %}">{% trans %}Completion tokens{% endtrans %}</th>
         <th title="{% trans trimmed %}Prompt plus completion tokens. The cached input column is already a slice of the prompt total, so nothing is counted twice here.{% endtrans %}">{% trans %}Total tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}The money this group's rows cost, from the stored per-model prices and the token counts the engines reported, by the same three-way rule the Cost (USD) stat above sums: cached input at the cached price when one is stored, the rest of the prompt at the base input price, completion at the output price. A model with no stored price contributes nothing, and so does a refusal the join cannot price.{% endtrans %}">{% trans %}Cost (USD){% endtrans %}</th>
         <th title="{% trans trimmed %}Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait, which the Requests page lists per attempt.{% endtrans %}">{% trans %}Avg latency (ms){% endtrans %}</th>
       </tr></thead>
       <tbody>
@@ -228,6 +230,7 @@
             <td>{{ row.uncached_tokens | nsep }}</td>
             <td>{{ row.completion_tokens | nsep }}</td>
             <td>{{ row.total_tokens | nsep }}</td>
+            <td>{{ row.cost | money }}</td>
             <td>{{ row.avg_latency_ms | nsep }}</td>
           </tr>
         {% endfor %}
@@ -255,6 +258,7 @@
         <th title="{% trans trimmed %}Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here.{% endtrans %}">{% trans %}Uncached input{% endtrans %}</th>
         <th title="{% trans trimmed %}Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty.{% endtrans %}">{% trans %}Completion tokens{% endtrans %}</th>
         <th title="{% trans trimmed %}Prompt plus completion tokens. The cached slice is already inside the prompt total, so nothing is counted twice.{% endtrans %}">{% trans %}Total tokens{% endtrans %}</th>
+        <th title="{% trans trimmed %}The money this group's rows cost, from the stored per-model prices and the token counts the engines reported, by the same three-way rule the Cost (USD) stat above sums: cached input at the cached price when one is stored, the rest of the prompt at the base input price, completion at the output price. A model with no stored price contributes nothing, and so does a refusal the join cannot price.{% endtrans %}">{% trans %}Cost (USD){% endtrans %}</th>
         <th title="{% trans trimmed %}Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait.{% endtrans %}">{% trans %}Avg latency (ms){% endtrans %}</th>
       </tr></thead>
       <tbody>
@@ -273,6 +277,7 @@
             <td>{{ row.uncached_tokens | nsep }}</td>
             <td>{{ row.completion_tokens | nsep }}</td>
             <td>{{ row.total_tokens | nsep }}</td>
+            <td>{{ row.cost | money }}</td>
             <td>{{ row.avg_latency_ms | nsep }}</td>
           </tr>
         {% endfor %}

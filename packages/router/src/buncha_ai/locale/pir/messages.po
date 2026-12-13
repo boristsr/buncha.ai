@@ -1092,6 +1092,22 @@ msgid "Logged attempts in the window, failures included."
 msgstr "Attempts logged in the window, even the failures, arrr"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"The money this group's rows cost, from the stored per-model prices and the "
+"token counts the engines reported, by the same three-way rule the Cost "
+"(USD) stat above sums: cached input at the cached price when one is stored,"
+" the rest of the prompt at the base input price, completion at the output "
+"price. A model with no stored price contributes nothing, and so does a "
+"refusal the join cannot price."
+msgstr ""
+"The plunder this crew's rows demand, reckoned from the stored booty per "
+"hull and the token tallies the engines spat out, by the same three-way code"
+" the Cost (USD) stat above sums: cached input at the cached price when one "
+"be stored, the rest o' the prompt at the base input price, completion at "
+"the output price. A hull wi' no stored price adds naught to the chest, and "
+"likewise a refusal the crew cannot price."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid "No data."
 msgstr "Nay data to show"
 

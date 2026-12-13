@@ -919,6 +919,16 @@ msgid "Logged attempts in the window, failures included."
 msgstr "该窗口内的已记录尝试次数，包含失败次数。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"The money this group's rows cost, from the stored per-model prices and the "
+"token counts the engines reported, by the same three-way rule the Cost "
+"(USD) stat above sums: cached input at the cached price when one is stored,"
+" the rest of the prompt at the base input price, completion at the output "
+"price. A model with no stored price contributes nothing, and so does a "
+"refusal the join cannot price."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid "No data."
 msgstr "无数据。"
 

@@ -517,6 +517,44 @@ _FAULT_FLAG = case(
 _GAP_FLAG = case((_GAP_ROWS, 1), else_=0)
 
 
+def _cost_terms() -> tuple[ColumnElement[Any], ColumnElement[Any], ColumnElement[Any]]:
+    """#681's three per-token cost terms, stated once for every surface that prices a window.
+
+    The tile in `summary` and the per-group columns in the by-model / by-user / by-key breakdowns
+    (#819) price traffic by the same rule, so the rule lives here once: three copies of a three-term
+    expression is three places for a price change to land in one and not the others, and the tile and
+    the tables then disagree about the same window — which is the one agreement a report has to keep.
+
+    Cost = (cached x price_cached + max(0, prompt - cached) x price_in + completion x price_out) / 1M,
+    with the prompt billed at the cached price when the engine reported no separate cached price.
+    `max(a, b)` is the two-argument scalar form, which is the clamp #66's cache-blind rows need:
+    a row claiming 999 cached tokens against a 100-token prompt bills 0 uncached, not -899.
+    The prices arrive by outer join on (server_id, model_resolved) — a refusal has no server, an
+    unpriced model has no row to price against, and `coalesce` turns either into 0 for every one of
+    the three prices. Each term is per-token and carries the per-million divisor: dividing once over
+    the sum would also work, but stating it per term is what keeps a future reader from adding a
+    term in raw tokens and forgetting the divisor, which is exactly the error the first version of
+    this made (it measured 11400.0 dollars where the answer was 0.0114).
+    """
+    cost_cached_term = (
+        func.coalesce(RequestLog.cached_tokens, literal(0))
+        * func.coalesce(ServerModel.cost_cached_in_per_mtok, ServerModel.cost_in_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    cost_uncached_term = (
+        func.max(literal(0), func.coalesce(RequestLog.prompt_tokens, literal(0))
+                 - func.coalesce(RequestLog.cached_tokens, literal(0)))
+        * func.coalesce(ServerModel.cost_in_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    cost_out_term = (
+        func.coalesce(RequestLog.completion_tokens, literal(0))
+        * func.coalesce(ServerModel.cost_out_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    return cost_cached_term, cost_uncached_term, cost_out_term
+
+
 async def summary(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
 ) -> dict:
@@ -578,37 +616,10 @@ async def summary(
     #
     # A window is not small. This instance's 2026-11-04 ledger carried 140,742 rows in one hour (#338),
     # and the first version of this fetched all of them as tuples and looped in Python: two seconds of
-    # CPU and 140k tuples held to answer four numbers that are one aggregate. The prices arrive by
-    # outer join on (server_id, model_resolved), and the join does the scoping the loop used to do by
-    # hand — a refusal has no server, an unpriced model has no row to price against, and `coalesce`
-    # turns either into 0 for every one of the three prices.
-    #
-    # Cost = (cached x price_cached + max(0, prompt - cached) x price_in + completion x price_out) / 1M,
-    # with the prompt billed at the cached price when the engine reported no separate cached price.
-    # `max(a, b)` is the two-argument scalar form, which is the clamp #66's cache-blind rows need:
-    # a row claiming 999 cached tokens against a 100-token prompt bills 0 uncached, not -899.
-    # The two prices the three figures are built from, each stated once. `cost_cached_term` is the
-    # cached half of the prompt at whichever cached price applies; `cost_out_term` is the completion
-    # half. Both are per-token, so both carry the per-million divisor — dividing once over the sum
-    # would also work, but stating it per term is what keeps a future reader from adding a third term
-    # in raw tokens and forgetting the divisor, which is exactly the error the first version of this
-    # made (it measured 11400.0 dollars where the answer was 0.0114).
-    cost_cached_term = (
-        func.coalesce(RequestLog.cached_tokens, literal(0))
-        * func.coalesce(ServerModel.cost_cached_in_per_mtok, ServerModel.cost_in_per_mtok, literal(0))
-        / literal(1_000_000)
-    )
-    cost_uncached_term = (
-        func.max(literal(0), func.coalesce(RequestLog.prompt_tokens, literal(0))
-                 - func.coalesce(RequestLog.cached_tokens, literal(0)))
-        * func.coalesce(ServerModel.cost_in_per_mtok, literal(0))
-        / literal(1_000_000)
-    )
-    cost_out_term = (
-        func.coalesce(RequestLog.completion_tokens, literal(0))
-        * func.coalesce(ServerModel.cost_out_per_mtok, literal(0))
-        / literal(1_000_000)
-    )
+    # CPU and 140k tuples held to answer four numbers that are one aggregate. The three terms come from
+    # `_cost_terms()`, the one statement of the rule the breakdown tables price by (#819), so the tile
+    # and the tables cannot drift apart on the same window.
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()
     cost_row = (await db.exec(
         select(
             func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term), literal(0)),
@@ -782,17 +793,35 @@ async def usage_by_model(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
     limit: int = 20,
 ) -> list[dict]:
+    """Requests per model, and the money those requests cost (#819).
+
+    The cost column prices each row by the stored per-model prices through `_cost_terms()`, the
+    same join and the same rule the window tile uses, so adding the column down this table gives
+    the tile's figure for the window. A model with no stored price reads 0, like the tile reads it:
+    the join has nothing to price against, and 0 is that, not a claim the traffic was free.
+    """
     conds = _window([], since, user_id, until)
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()
     rows = (
         await db.exec(
-            select(RequestLog.model_requested, func.count())
+            select(
+                RequestLog.model_requested,
+                func.count(),
+                func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term),
+                              literal(0)),
+            ).select_from(RequestLog)
+            .outerjoin(ServerModel, (RequestLog.server_id == ServerModel.server_id)
+                       & (RequestLog.model_resolved == ServerModel.model_id))
             .where(*conds)
             .group_by(RequestLog.model_requested)
             .order_by(func.count().desc())
             .limit(limit)
         )
     ).all()
-    return [{"model": model, "count": int(cnt)} for model, cnt in rows]
+    return [
+        {"model": model, "count": int(cnt), "cost": round(float(cost or 0.0), 6)}
+        for model, cnt, cost in rows
+    ]
 
 
 async def usage_by_user(
@@ -818,6 +847,7 @@ async def usage_by_user(
     """
     conds = _window([], since, user_id, until)
     err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()  # #819
     # Both branches are SQL *expressions*; SQLModel types a mapped attribute as its value type,
     # so the plain-column arm needs narrowing to the column-element type the `case` arm has.
     uid_expr: ColumnElement[Any]
@@ -849,10 +879,18 @@ async def usage_by_user(
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
+                # #819: the money this account's rows cost, by the stored prices and the same
+                # three-way rule the window tile sums. Masked and anonymous rows price like any
+                # other: the figure is the group's spend, and #206 withholds the identity, not
+                # the load that identity caused.
+                func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term),
+                              literal(0)),
                 func.avg(RequestLog.latency_ms),
                 func.count(func.distinct(RequestLog.user_id)),
             )
             .outerjoin(User, RequestLog.user_id == User.id)
+            .outerjoin(ServerModel, (RequestLog.server_id == ServerModel.server_id)
+                       & (RequestLog.model_resolved == ServerModel.model_id))
             .where(*conds)
             .group_by(uid_expr, name_expr)
             .order_by(func.count().desc())
@@ -881,9 +919,11 @@ async def usage_by_user(
             "total_tokens": int((ptok or 0) + (ctok or 0)),
             "cached_tokens": int(cached or 0),
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
+            # #819: USD, rounded the way `summary` rounds the tile it agrees with.
+            "cost": round(float(cost or 0.0), 6),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for uid, username, cnt, errs, uns, ptok, ctok, cached, avg, accounts in rows
+        for uid, username, cnt, errs, uns, ptok, ctok, cached, cost, avg, accounts in rows
     ]
 
 
@@ -915,6 +955,7 @@ async def usage_by_key(
     """
     conds = _window([], since, user_id, until)
     err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()  # #819
     kid_expr: ColumnElement[Any]
     name_expr: ColumnElement[Any]
     owner_expr: ColumnElement[Any]
@@ -952,12 +993,19 @@ async def usage_by_key(
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
+                # #819: the money this key's rows cost, by the stored prices and the same three-way
+                # rule the window tile sums. A masked key prices like any other: #206 withholds the
+                # label, not the load the label's owner caused.
+                func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term),
+                              literal(0)),
                 func.avg(RequestLog.latency_ms),
                 func.count(func.distinct(RequestLog.key_id)),
                 User.username,
             )
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
             .outerjoin(User, ClientKey.user_id == User.id)
+            .outerjoin(ServerModel, (RequestLog.server_id == ServerModel.server_id)
+                       & (RequestLog.model_resolved == ServerModel.model_id))
             .where(*conds)
             .group_by(kid_expr, name_expr, owner_expr, User.username)
             .order_by(func.count().desc())
@@ -991,9 +1039,11 @@ async def usage_by_key(
             "total_tokens": int((ptok or 0) + (ctok or 0)),
             "cached_tokens": int(cached or 0),
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
+            # #819: USD, rounded the way `summary` rounds the tile it agrees with.
+            "cost": round(float(cost or 0.0), 6),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for kid, name, owner, cnt, errs, uns, ptok, ctok, cached, avg, keys, username in rows
+        for kid, name, owner, cnt, errs, uns, ptok, ctok, cached, cost, avg, keys, username in rows
     ]
 
 
