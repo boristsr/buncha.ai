@@ -88,6 +88,16 @@ VERDICTS: tuple[str, ...] = (
 _flip_until: dict[tuple[int, str], float] = {}
 _MAX_CLOCK_ENTRIES = 4_096
 
+# How many pin writes this window has refused since the process started (#643). The shadow has always
+# counted its own verdicts from the ledger; what no view could say was whether the limit stopped a pin
+# **moving**, because the completion path used to write the pin whatever the clock said. Counting here,
+# beside the clock that made each refusal, is what lets `GET /admin/api/v1/pins` answer "is
+# `pin_flip_cooldown_s` doing anything on this router" without a second source of truth (#643's
+# instrument half). It is a process figure, not a window one: `cooldown_report` reads verdicts out of
+# the ledger over a period, and this counts in-memory refusals since boot, which is why the two are
+# reported on different routes rather than in the same dict.
+_writes_held = 0
+
 
 @dataclass(frozen=True)
 class DisplacementDecision:
@@ -100,8 +110,16 @@ class DisplacementDecision:
 
 
 def reset() -> None:
-    """Drop all flip windows (test isolation, and a cheap operator reset of the limit)."""
+    """Drop all flip windows, and the count of writes they held (test isolation, and a cheap
+    operator reset of the limit).
+
+    The counter resets with the windows because they are the same instrument: `reset()` is what a
+    test or an operator reaches for to start the limit's evidence over, and a held-write total from
+    the previous run would read as this one's.
+    """
     _flip_until.clear()
+    global _writes_held
+    _writes_held = 0
 
 
 def cooldown_remaining_s(key_id: int | None, model: str, *,
@@ -191,3 +209,31 @@ def note(verdict: str | None, key_id: int | None, model: str, *,
     _flip_until[(key_id, model)] = now + window
     _prune(now)
     return window
+
+
+def note_pin_write_held() -> int:
+    """Book one pin write that a running window refused (#643).
+
+    Called from `routing/pins.py`'s write path, which is the only place that knows a write was
+    refused: the shadow's `cooldown` verdict says the planner would not move the client, and this
+    says the completion path did not either. They are the same ruling seen from two sides, and the
+    second side is the one an operator could not check before #643 — the ledger had the verdict and
+    the pin table had the pin, with nothing joining them.
+
+    Returns the running total so a caller can log both without a second read.
+    """
+    global _writes_held
+    _writes_held += 1
+    return _writes_held
+
+
+def pin_writes_held() -> int:
+    """Pin writes this process has held back, since it started or since `reset()`.
+
+    A process figure on purpose. `cooldown_report` answers the windowed question from the ledger's
+    verdict rows; this answers the live one — "has the limit bitten anything on this router since it
+    came up" — which no ledger row can say because a held write produces no row at all: the request
+    was served, and the only thing that happened was the pin not moving (#66: an instrument that
+    records nothing is not a measurement of nothing).
+    """
+    return _writes_held

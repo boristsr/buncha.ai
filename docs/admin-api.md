@@ -2253,13 +2253,15 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 ### Dispatch pins (#394) — admin only
 
 - `GET /pins` → `{ttl_s, live, pending, pins: [{key_id, model, server_id, expires_in_s}],
-  truncated}`. What the dispatch pin table holds right now. `live` is what routing would honour,
+  truncated, writes_held}`. What the dispatch pin table holds right now. `live` is what routing would honour,
   `pending` is pins whose row the background writer has not flushed yet (#396 — a queued pin still
   jumps a server, so a run checking its own contamination must see both counts), and `ttl_s` is the
   current `pin_ttl_s`: the wait that would clear a pin by itself. `expires_in_s` counts down the
   same window rather than carrying a deadline to diff against someone else's clock.
   - **Why it exists:** every successful dispatch pins `(key_id, requested-model)` to the server it
-    landed on, and a live pin splices that server to the **front** of the candidate list. A routing
+    landed on — unless that pair is inside its `pin_flip_cooldown_s` window, when the pin is left
+    where it is instead (#643) — and a live pin splices that server to the **front** of the candidate
+    list. A routing
     A/B whose two arms share one client key therefore has arm 2 inherit arm 1's server — the control
     arm silently repeats the experiment arm and reports the agreement as a finding. #394 measured
     exactly that live: two arms that had to choose different servers, both chose server 9, all six
@@ -2267,6 +2269,13 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
     so the contamination was only discoverable after the run, by someone who already knew to look.
   - `truncated` says the list is a head of `live` pins and more exist (200 listed); the counts are
     always the whole table.
+  - `writes_held` (#643) counts the pin writes this router refused because the pair's flip window was
+    still running. It is the acting half of `pin_flip_cooldown_s`, and the ledger cannot carry it: a
+    held write is not a refusal, the request was served normally, and the only event is a pin that did
+    not move. `GET /admin/api/v1/analytics/cooldowns` reports the shadow's verdicts over a window; this
+    is a count since the router came up, which is why the two live on different routes rather than in
+    one response. It does not reset with `POST /pins/clear` — clearing pins is not restarting the
+    measurement.
 - `POST /pins/clear` → `{cleared_live, cleared_pending, deleted_rows}`. Drops every pin from all
   three stores at once: routing's memory, the queue for the database, and the rows themselves.
   - All three, because two is not a clear: the rows survive a memory reset and `load` re-adopts
@@ -2788,7 +2797,9 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 - `GET /analytics/cooldowns?window=24h` — what the router's six cooldown windows are worth in the period
   (#718), so their values are chosen from evidence rather than from defaults. `pin_flip` re-prints the
   displacement shadow's arithmetic (`displaced`, `held_back`, `suppressed_rate` — that rate is
-  `pin_flip_cooldown_s`'s own utilisation). `swap` counts the `model_swap_cooldown` refusals and, for
+  `pin_flip_cooldown_s`'s own utilisation). The window's other half is not here and cannot be: pin
+  writes the window refused were served requests, so they left no row to count — `GET /pins` reports
+  them as `writes_held` (#643). `swap` counts the `model_swap_cooldown` refusals and, for
   each machine held back, the **ask-back**: the gap from the refusal until *that machine served that
   model again* (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`), with the window's own values
   beside it (`ping_pong_value_s`, `rate_window_s`, `max_swaps`) and `live_holds_now` for what is being

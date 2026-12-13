@@ -4,6 +4,14 @@ In-memory `(key_id, model) -> (server_id, expires_at)` for the hot path, persist
 `ConnectionPin` so pins survive a restart. Pins are a preference, never a hard
 constraint, and are invalidated immediately when a server goes offline.
 
+**The flip window is honoured on the write (#643).** `set` refuses to move a pin while
+`pin_flip_cooldown_s` is running for that `(key, model)`, so the setting bounds how often the client
+*is* flipped rather than how often the shadow *reports* one. The window belongs to
+`routing/displacement.py` (#352's shadow arms it); this table only asks it whether it is running, and
+counts the refusals there so `GET /admin/api/v1/pins` can say whether the limit has bitten. The cost
+the maintainer accepted is a pin that points at a machine the client is not currently served on — stale
+by design, bounded by `pin_ttl_s`, which the hold does not refresh.
+
 **The persist is deferred and coalesced (#396).** `set` writes memory and records the row; the
 `log_writer` background task upserts whatever has piled up on its next tick, and shutdown flushes
 the rest. `set` used to open its own session inside `_complete_success`, which made every completed
@@ -26,6 +34,7 @@ from sqlmodel import select
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectionPin, utcnow
+from . import displacement
 
 # How many pins the admin read lists (#394). The count is the diagnostic — "did my arm pin
 # anything" — and a run that finds 5,000 pins on a shared fleet is not reading them one by one,
@@ -128,8 +137,33 @@ class PinTable:
             for key, pin in self._pins.items()
         )
 
-    def set(self, key_id: int | None, model: str, server_id: int, ttl_s: int) -> None:
+    def set(self, key_id: int | None, model: str, server_id: int, ttl_s: int) -> bool:
         """Set/refresh a pin (TTL reset) in memory, and queue its row. No database work.
+
+        Returns True when the pin was written, False when it was **held where it is** (#643). The
+        answer matters to the caller only as a fact, not as a decision to make: the two completion
+        handlers call this after a served response and do nothing with it, because #643's ruling is
+        that the hold is the behaviour rather than something a request path negotiates.
+
+        **The flip window is honoured here (#643).** While `pin_flip_cooldown_s` is running for this
+        `(key, model)` — armed by #352's shadow on a `displaced` verdict, in `displacement.note` — a
+        response that completed on a machine **other than the one pinned** does not move the pin. The
+        setting's own copy says the pair is "left where they are" inside the window, and #352's rule
+        is that a flip is acceptable only "within some reasonable limit so the flip flopping doesn't
+        occur every few seconds"; until this the limit stopped the shadow from *reporting* a second
+        flip and let the completion path *make* one, so the knob could not be tuned to reduce the
+        churn it names. The maintainer ruled the write follows the clock (#643 Option A) and accepted
+        its cost: during the window the pin can point at a machine the client is not being served on,
+        stale by design, bounded by `pin_ttl_s` because nothing here refreshes it.
+
+        Two cases deliberately still write:
+
+        * the response came from the pinned machine — that is the pin working, a TTL refresh, not a
+          flip, and refusing it would let a healthy affinity expire on a busy client;
+        * there is no live pin at all — with nothing to keep, recording where the client actually is
+          restores affinity rather than moving it, and the window is not re-armed by a write. Only a
+          `displaced` verdict re-arms it (#352 item 3: a flip must not be re-armed while the client is
+          still being displaced), so a pair moves at most once per window either way.
 
         Synchronous and database-free on purpose (#396): this runs at the end of a dispatch, and it
         used to spend its own `INSERT` there. A file-backed SQLite deployment has one write slot, and
@@ -142,11 +176,24 @@ class PinTable:
         last one happened to reach.
         """
         if key_id is None:
-            return
+            return False
+        current = self._pins.get((key_id, model))
+        if (current is not None and current.server_id != server_id
+                and current.expires_at > time.time()
+                and displacement.cooldown_remaining_s(key_id, model) > 0.0):
+            held = displacement.note_pin_write_held()
+            get_logger("pins").debug(
+                "pin_flip_write_held", key_id=key_id, model=model,
+                kept_server_id=current.server_id, served_server_id=server_id,
+                remaining_s=round(displacement.cooldown_remaining_s(key_id, model), 1),
+                held_total=held,
+            )
+            return False
         self._pins[(key_id, model)] = _Pin(server_id, time.time() + ttl_s)
         # Last write wins on the queue's own key, which is the row's primary key: 500 completions of
         # one same-model batch coalesce into the one row that expresses them.
         self._pending[(key_id, model)] = _Row(server_id, utcnow() + timedelta(seconds=ttl_s))
+        return True
 
     async def flush_pending(self, chunk: int = 500) -> int:
         """Persist queued pin rows in batches of `chunk`. Returns the number of rows written.

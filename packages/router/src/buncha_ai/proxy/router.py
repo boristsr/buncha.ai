@@ -866,6 +866,11 @@ def _pin_state(ctx: _Ctx, ch: Choice) -> str:
     ``hit`` served by the already-pinned server, ``renewed`` had a pin but served
     elsewhere (expired / offline / saturated / failover), ``created`` no prior pin,
     ``sticky`` routed by previous_response_id rather than the pin table.
+
+    The value describes this **dispatch**, not what the completion path did to the pin: since #643 a
+    ``renewed`` row can be a request whose pin was deliberately left on the machine it did not use,
+    because that pair's flip window was still running. Counting pin movement is `writes_held` on
+    `GET /admin/api/v1/pins`, not this column.
     """
     if ctx.sticky:
         return "sticky"
@@ -1593,6 +1598,10 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
              latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
              cached_tokens=cached_tokens)
+    # #643: this is the flip #352's window exists to bound. `set` refuses it while the pair is
+    # cooling, so the setting limits how often the client is moved, not how often the shadow reports
+    # a move. Nothing here reads the answer: the hold is the behaviour, and its count is on
+    # `GET /admin/api/v1/pins`.
     pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
     if ctx.path in RESPONSES_FAMILY and isinstance(data, dict):
         rid = data.get("id")

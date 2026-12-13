@@ -814,6 +814,10 @@ class PinTableStatus(BaseModel):
     pending: int
     pins: list[PinEntryOut]
     truncated: bool  # more live pins than the read lists
+    # #643: pin writes this process refused because the pair's flip window was still running. A held
+    # write leaves no ledger row — the request was served and the only event is a pin that did not move
+    # — so this is the only place the acting half of `pin_flip_cooldown_s` is countable.
+    writes_held: int
 
 
 class PinsCleared(BaseModel):

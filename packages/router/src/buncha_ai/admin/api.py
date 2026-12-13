@@ -24,6 +24,7 @@ from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
 from ..engine_keys import active_key_id
 from ..models import AdminApiToken, InviteCode, InviteUse, User, utcnow
 from ..monitor.retention import compact_database, optimise_database, truncate_wal
+from ..routing.displacement import pin_writes_held
 from ..routing.pins import pin_table
 from ..schemas.admin import (
     DatabaseCompactOut,
@@ -552,6 +553,14 @@ async def pin_table_status(admin: User = Depends(require_admin)) -> PinTableStat
     `ttl_s` is the current `pin_ttl_s`: the wait that would clear a pin by itself. Read it rather
     than assuming 600 — it is a setting, and the answer to "do I mint a fresh key per arm or wait"
     depends on it.
+
+    `writes_held` (#643) counts the pin writes this process refused because a flip window was still
+    running on that pair. It answers the question the ledger cannot: `pin_flip_cooldown_s` reports its
+    verdicts from `RequestLog.flip_verdict`, but a held write is not a refusal and writes no row of its
+    own — the request was served, and the only event is a pin that stayed where it was. So the number
+    that says whether the limit is actually reducing churn, rather than merely describing it, is here
+    and nowhere else. It is a process figure, not a window: it counts since the router came up, and
+    `POST /pins/clear` does not reset it (clearing pins is not restarting the measurement).
     """
     from ..config import get_settings
 
@@ -563,6 +572,7 @@ async def pin_table_status(admin: User = Depends(require_admin)) -> PinTableStat
         pins=[PinEntryOut(key_id=p.key_id, model=p.model, server_id=p.server_id,
                           expires_in_s=p.expires_in_s) for p in preview.pins],
         truncated=preview.truncated,
+        writes_held=pin_writes_held(),
     )
 
 

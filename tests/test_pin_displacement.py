@@ -52,6 +52,7 @@ from buncha_ai.monitor.analytics import OTHER_KEY, OTHER_SERVER, flip_report
 from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.routing import displacement
 from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.pins import pin_table
 from buncha_ai.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
 from buncha_ai.security import hash_password
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS
@@ -513,6 +514,101 @@ def test_the_ledger_records_why_a_pinned_client_left_its_server_and_routing_is_u
         (None, None, None) for _ in off]
     assert off[0].server_id == out["server_b"]
     assert off[0].queue_wait_ms == 0
+
+
+# --------------------------------------------------------------------------- #643: the write honours the clock
+def test_the_pin_write_honours_the_flip_window_and_a_zero_window_does_not():
+    """#643 on the wire: a displaced client's pin is left where it was, and the same shape with the
+    limit off moves it.
+
+    This is the gap #643 was filed for, and it is only visible end to end. #352's shadow arms the
+    window at the dispatch boundary, and #122's gate has already sent the request to the idle peer —
+    so the question is what the *completion* does with the pin afterwards. Before this ticket it
+    followed the response, which is why `pin_flip_cooldown_s` could not be tuned to reduce the churn
+    its own copy names: the window bounded the verdict, not the movement.
+
+    The pin is read while the request holding A's slot is still in flight, because that request
+    finishes on A and refreshes the pin there — reading afterwards would show server A whether or not
+    the displaced request's completion had moved it to B, which is the whole thing under test.
+
+    The control is `pin_flip_cooldown_s = 0`, not a cleared clock: a displaced dispatch arms the
+    window it is then held by, so the only way to see the pre-#643 behaviour is to turn the limit off
+    (`0` arms nothing, which is what the setting's copy says it does).
+    """
+    async def _go() -> dict:
+        model = f"hold-{uuid.uuid4().hex[:8]}"
+        port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
+        engine_a = await _start(_make_engine(model, "A"), port_a)
+        engine_b = await _start(_make_engine(model, "B"), port_b)
+        router = await _start(app, router_port)
+        client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
+        loop = asyncio.get_running_loop()
+        waiters: list[tuple[ServerScheduler, QueueEntry]] = []
+        try:
+            admin_id = await _admin_id()
+            stranger_id = await _create_client_user(f"hold-client-{model[:8]}")
+            key, key_id = await _create_key(stranger_id, "hold-key")
+            server_a = await _create_server(admin_id, port_a, name="holda")
+            server_b = await _create_server(admin_id, port_b, name="holdb")
+            assert server_a < server_b
+            assert await _wait_models(server_a) and await _wait_models(server_b)
+
+            async def _displace() -> tuple[int | None, int]:
+                """Send the pinned client to B and report the pin its completion left, plus the holds.
+
+                Returns before the request holding A's slot finishes, for the reason above.
+                """
+                held_task = asyncio.create_task(_chat(client, key, model, "held", delay=1.2))
+                await asyncio.sleep(0.3)  # A is mid-engine on its only slot
+                waiter = await _hold_slot(server_a, 1, model, loop, outranking_user_id=stranger_id)
+                waiters.append((scheduler_registry.peek(server_a), waiter))
+                moved = await _chat(client, key, model, "x" * 4_000)
+                pinned, held = pin_table.get(key_id, model), displacement.pin_writes_held()
+                scheduler_registry.peek(server_a).cancel_waiter(waiter)
+                held_reply = await held_task
+                assert moved.status_code == 200 and moved.json()["served_by"] == "B", moved.text
+                assert held_reply.status_code == 200, held_reply.text
+                return pinned, held
+
+            displacement.reset()
+            with _settings(**KNOBS):
+                warm = await _chat(client, key, model, "warm")
+                assert warm.status_code == 200 and warm.json()["served_by"] == "A", warm.text
+                assert pin_table.get(key_id, model) == server_a  # the warm-up created it
+                cooled_pin, cooled_held = await _displace()
+
+            # The limit off, and the window the first run armed cleared: `0` stops new windows being
+            # armed, and `reset()` is the only way to drop one that is already running (it is what
+            # #352's tests and an operator treat as starting the limit's evidence over). Without it
+            # this run would be refused for the same reason the first one was, and the comparison
+            # would prove nothing. It also zeroes the held-write counter, so what the second run
+            # reports is its own.
+            displacement.reset()
+            with _settings(**{**KNOBS, "pin_flip_cooldown_s": 0.0}):
+                assert pin_table.get(key_id, model) == server_a, (
+                    "the pinned machine changed between runs, so the two runs are not comparable")
+                cleared_pin, cleared_held = await _displace()
+            return {
+                "server_a": server_a, "server_b": server_b,
+                "cooled_pin": cooled_pin, "cooled_held": cooled_held,
+                "cleared_pin": cleared_pin, "cleared_held": cleared_held,
+            }
+        finally:
+            for sched, waiter in waiters:
+                sched.cancel_waiter(waiter)
+            await client.aclose()
+            await _shutdown(engine_a, engine_b, router)
+            displacement.reset()
+
+    out = asyncio.run(_go())
+    assert out["cooled_pin"] == out["server_a"], (
+        "#643: the completion path followed the response and moved a cooling pair's pin")
+    assert out["cooled_held"] >= 1, (
+        "the pin stayed only because nothing tried to move it: the write never saw the window")
+    assert out["cleared_pin"] == out["server_b"], (
+        "with the limit off the pin should follow the traffic, which is the behaviour the hold replaces")
+    assert out["cleared_held"] == 0, (
+        "a refusal was counted on a run whose window was off — the counter is not what it says it is")
 
 
 # --------------------------------------------------------------------------- schema

@@ -37,6 +37,7 @@ from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
 from buncha_ai.models import ClientKey, ConnectionPin, ConnectMode, KeyPriority, Server, User
+from buncha_ai.routing import displacement
 from buncha_ai.routing.pins import PIN_PREVIEW_LIMIT, pin_table
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -138,6 +139,40 @@ def test_the_read_reports_a_pin_as_routing_holds_it_and_says_whether_the_row_has
         after = client.get("/admin/api/v1/pins", headers=headers).json()
         assert after["pending"] == 0, "the queue emptied and the read did not notice"
         assert _mine(after, key_id, model), "the pin was live before the flush and gone after it"
+
+
+def test_the_read_counts_the_writes_the_flip_window_refused():
+    """#643: the acting half of `pin_flip_cooldown_s` is countable nowhere else.
+
+    A held pin write leaves no ledger row — the request was served, and the only event is a pin that
+    did not move — so before this an operator raising the window could read the shadow's verdicts and
+    nothing about whether the limit changed any behaviour. The route is the natural home: it is already
+    the live read of this table, and the figure is a process one, exactly like `pending`.
+    """
+    key_id, server_id = asyncio.run(_seed_pair("held"))
+    model = f"pin-held-{uuid.uuid4().hex[:8]}"
+    with TestClient(router_app) as client:
+        headers = _admin_headers(client)
+        before = client.get("/admin/api/v1/pins", headers=headers).json()["writes_held"]
+        try:
+            ttl = get_settings().pin_ttl_s
+            pin_table.set(key_id, model, server_id, ttl)
+            displacement.note(displacement.VERDICT_DISPLACED, key_id, model)
+            assert pin_table.set(key_id, model, server_id + 1, ttl) is False
+
+            body = client.get("/admin/api/v1/pins", headers=headers).json()
+            assert body["writes_held"] == before + 1, (
+                f"a refused pin write was not counted: {before} -> {body['writes_held']}")
+            assert _mine(body, key_id, model)[0]["server_id"] == server_id, (
+                "the count moved but the pin did not stay")
+
+            # And a write that was allowed is not counted: otherwise this number would be "pin writes",
+            # which the ledger already reports, rather than the refusals it exists to count.
+            assert pin_table.set(key_id, model, server_id, ttl) is True
+            assert (client.get("/admin/api/v1/pins", headers=headers).json()["writes_held"]
+                    == before + 1)
+        finally:
+            displacement.reset()
 
 
 def test_an_expired_pin_is_not_reported_as_live():

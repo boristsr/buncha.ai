@@ -163,13 +163,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # this page drifts a handful of bytes and the headroom is quoted loosely.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 261 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
-    # #642 raised it 260 → 261 KB: its own tooltip came back into the catalogue. The commit wrote its
-    # per-key queue-depth sentence into `docs/settings.md`'s generated table by hand, so the table and
-    # `settings_catalog.py` diverged — the document said the refusal carries no `Retry-After` and names
-    # which depth spoke, and the Settings page said neither, because the page renders the catalogue.
-    # Putting the sentence where it belongs costs 778 bytes (265,543 → 266,321), most of it the tooltip
-    # text rendered twice per row. Nothing was shortened to fit: 261 KB = 267,264 leaves 943 bytes.
+    "/settings": 262 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    # #642's fixup raised it 260 → 261 KB: that commit wrote its per-key queue-depth sentence into this
+    # page's generated table by hand instead of the catalogue, so the document said the refusal carries no
+    # `Retry-After` and names which depth spoke while the Settings page said neither. Restoring the
+    # sentence to `settings_catalog.py` costs 778 bytes (265,543 → 266,321).
+    # #643 raised it 261 → 262 KB: the pin-flip window's help now says the window holds the pin too, and
+    # names the cost the maintainer's ruling accepted — inside the window the pin can name a machine the
+    # client is not being served on, until `pin_ttl_s` ages it out. 262 KB = 268,288 leaves ~1 KB.
     # Commit 2 (69772bc) rewrote the five cooldown help strings to say that a refusal is attributed
     # from `admission_note` and what the cooldown report reads per machine: +253 words of prose, each
     # rendered twice per row (`title` and `data-tip`, #543), taking the page 261,865 → 265,189 bytes.

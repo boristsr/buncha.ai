@@ -259,6 +259,22 @@ Affinity **overrides** the ranking rather than joining it:
   **direct** server that goes degraded or offline keeps its pins until they age out at
   `pin_ttl_s` (`600`), and pins are persisted (#396), so they survive a restart — which is what makes
   a routing A/B on one client key unreadable for ten minutes (#394).
+* **A pin is not moved while its pair is cooling** (#643). While `pin_flip_cooldown_s` (`90`) is
+  running for a `(key, model)` — armed by #352's shadow on a `displaced` verdict — a response that
+  completed on a **different** machine does not re-pin the pair to it: `routing/pins.py::set` asks
+  `displacement.cooldown_remaining_s` and holds. Until this the window stopped the shadow from
+  *reporting* a second flip while the completion path went on *making* one, so the knob bounded the
+  verdict and not the churn #352's rule named ("within some reasonable limit so the flip flopping
+  doesn't occur every few seconds"). The accepted cost is a pin that points at a machine the client is
+  not being served on during the window — stale by design, bounded by `pin_ttl_s` because the hold does
+  **not** refresh it, and read the way the pin rule above reads any stale pin: #122's capacity gate decides
+  whether it is worth honouring. A response that came back on the pinned machine is still a TTL
+  refresh (that is the pin working, not a flip), and a pair with no live pin is still pinned where the
+  client actually reached: with nothing to keep, recording the answer restores affinity rather than
+  moving it. Only a `displaced` verdict re-arms the window, so a pair moves at most once per window
+  either way (#352 item 3). `GET /admin/api/v1/pins` counts the refusals as `writes_held`, because a
+  held write produces no ledger row at all — the request was served, and the only event is a pin that
+  did not move (#66).
 
 After ranking, `proxy/router.py::_prefer_startable` re-groups the walk by **could this machine start
 the request this instant** (#314, #122's pin rule generalised to every candidate): a slot it may take,
@@ -1109,7 +1125,7 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `queue_bound` | #642: **which depth bound refused this caller** — `fleet` for `queue_global_depth`, `per_key` for #342's `queue_per_key_depth`. Both bounds answer the one `503 queue_full` class #393 comment 13464 ruled them to, so the class cannot say what was full, and the two answers want different fixes from different people: the fleet's line is capacity, one credential's share is that key's `waiting_bound` exception. Written from the exception the scheduler raised (`proxy/errors.QueueDepthRefusal`), never inferred from the refusal's wording. Refusal rows only: #314's hop writes no refusal row, so a served row that walked past a full machine names nothing here — the queue that was deeper at a moment nobody sampled is not a fact this router asserts (#66). Null means the row is not a depth refusal, including the three refusals that *waited* (a queued caller was admitted past both bounds), or a router older than this column. Not masked: a rule is not an identity (#206). `routing_digest`'s `queue_bounds` and `scripts/queue_guard.py`'s SPEC-R1 check read it, and #642 is why the per-key refusal publishes no `Retry-After` at all. |
 | `queue_wait_ms` | Time waiting for a slot: 0 on a non-blocking grab, >0 when queued. Since #531 it is the **sum** of the waits on a request the residency re-ask sent back through the queue after a fleet award — the caller really did wait twice, and reporting only the last wait would hide the latency it paid. |
 | `warm_gate_ms` | The warm handoff's window on that attempt (#211). Null when no gate ran, 0 when the engine was already resident. |
-| `pin_state` | `hit` / `created` / `renewed` / `sticky` (§6.4). |
+| `pin_state` | `hit` / `created` / `renewed` / `sticky` (§6.4). It describes the **dispatch**, not the pin write: since #643 a `renewed` row means the request had a pin and was served on another machine, and the pin may well have been left where it was because that pair's `pin_flip_cooldown_s` window was running. Analytics' "Re-pinned" stat is therefore a count of dispatches that left their pin, not of pins that moved — the writes the window refused are counted on `GET /admin/api/v1/pins` (`writes_held`), where a held write is all there is to count (#66: it produces no row of its own). |
 | `model_status` | The stored verdict only, never a synthesized `ready` (#227). |
 | `auth_source` | `key` or `anonymous` (#208) — a keyless row is *known* to have had no credential, unlike a row an older router wrote. |
 | `key_priority`, `request_priority` | §9. |
@@ -1743,7 +1759,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `conv_residency_credit_turns` | `1` | §12 — #439: how many re-prefills one hold is credited with |
 | `conv_prefill_ms_per_kchar` | `250` | §10/#12 — the price both shadows rebuild a prompt at, and what enforcement prices a hold against. #438 measured one global value cannot be right across a fleet |
 | `pin_flip_shadow_enabled` | `true` | §10 — #352's displacement verdict, record-only |
-| `pin_flip_cooldown_s` | `90` | §12 — the window that would refuse to move a client twice |
+| `pin_flip_cooldown_s` | `90` | §5 — #643: the window that refuses to move a client twice, and holds the pin where it is while it runs |
 | `chain_shadow_enabled` | `true` | §5/§10 — #355: what a chained turn's own body carried, record-only |
 | `chain_rehome_enabled` | `true` | §5/§10 — #355's acting half: a chained turn whose holder cannot serve it at all continues elsewhere when its body carries the conversation; off restores the hard route and its 503 |
 | `model_evict_shadow_enabled` | `true` | §10 — #344's eviction verdict, record-only |

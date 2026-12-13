@@ -108,7 +108,11 @@ KNOBS: tuple[dict[str, str], ...] = (
             "A pinned caller that was outranked inside the window is recorded as `cooldown` rather "
             "than moved, so the window's utilisation is `suppressed_rate` — cooldown over "
             "displaced-plus-cooldown. It is the only knob of the six whose evidence names the "
-            "decision and nothing else: the flip never happens, so there is no later cost to read."
+            "decision and nothing else: the flip never happens, so there is no later cost to read. "
+            "Since #643 the window also holds the pin itself, and that half is not in this row — a "
+            "held write is a served request with no ledger event of its own, so it is counted on "
+            "`GET /admin/api/v1/pins` as `writes_held`. Read the two together to tell a window that "
+            "reports from one that acts."
         ),
     },
     {
