@@ -104,6 +104,33 @@ are green across all three packages; keep them green before committing.
   suppressed, then 0). So the `ty` pin and these names move in one commit: either spelling is wrong for
   exactly one of the two versions (#453).
 
+**The same three gates run in CI** (`.github/workflows/checks.yml`, #599): ruff, mypy and ty on every push
+to a branch that ships, each step calling the Makefile target rather than a re-typed command, so a flag
+added to `make lint` locally is the flag CI runs next time. They run **on the mirror**: Gitea has no
+Actions runner, so a push to `origin devnext` reaches Gitea only and `make mirror` is what moves the ref
+that GitHub gates — the same property `images.yml` needs to publish an image at all (the `make mirror`
+paragraph above, and `docs/deployment.md` §5).
+
+**The lockfile is the pin, and two commands make that true.** The file holds no version number for any of
+the three tools — `pyproject.toml` sets floors, `uv.lock` resolves them, CI obeys the resolution — so a new
+ruff rule reaches the gate only through a commit that updates the lock, a change someone made on purpose.
+`uv sync --frozen` is the pin (install the lock, never re-resolve), and `uv lock --check` is what refuses a
+manifest that has drifted away from it. Both are needed, measured rather than assumed: a frozen install on
+a stale lock says `Checked 78 packages` and exits 0, and the gate steps are themselves `uv run`, which
+re-resolves a stale lock and rewrites `uv.lock` in the checkout. So the check runs first, the frozen
+install second, and both before the first gate; a commit that widens a floor without relocking gets a red
+run naming the lockfile as the reason. It is the same freeze the images build with
+(`uv sync --frozen --no-dev --no-editable`), so the lock is authoritative in both places.
+`tests/test_ci_gates.py` holds the arrangement — the three targets read off the Makefile so a rename on
+either side goes red, both pin commands required in that order before the first gate, no tool version in
+the file, no credential in it, and the suite absent (below).
+
+**The test suite is deliberately not in CI.** #599's ruling splits the ticket: the cheap gates now, the
+suite as a run-budget question of its own. `make test-quick` measured 2,429 tests in 423 s at the ticket's
+triage against seconds for the three gates, and part of that number is housekeeping (#354's unmarked slow
+tests are still in the quick set). Nothing is stopped from running the suite here either — `make check` is
+still the local gate, and the long set is still `make test-long`.
+
 ### Dependency refreshes
 
 `uv.lock` is what ships: both `Dockerfile.router` and `Dockerfile.agent` build with
