@@ -2540,6 +2540,68 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
 
 
 # --------------------------------------------------------------------------- dispatch
+def _route_label(request: Request) -> str:
+    """The template a request was matched to, for a row about a request that never got parsed.
+
+    Starlette puts the matched route in the scope, so this is the declared path with its
+    `{parameters}` still in it — `/v1/chat/completions`, `/v1/responses/{response_id}/cancel`. It is
+    the same label `_relay` has long used for the reason that it is the only name available and the
+    right one anyway: the concrete path is the caller's capability (a response id, a file id), so
+    putting it in `model_requested` would turn 10,000 calls into 10,000 rows in the by-model table.
+    Falls back to the concrete path only if no route matched, which is a 404 that never reaches here.
+    """
+    route = request.scope.get("route")
+    return getattr(route, "path_format", None) or getattr(route, "path", None) or request.url.path
+
+
+def _record_body_refusal(request: Request, principal: KeyPrincipal, *, start: float) -> None:
+    """One null-server row for a body the router refused to hold (#751).
+
+    The request-side ceiling used to be pure control flow: `_read_body` raised 413, `main.py`'s
+    handler rendered the envelope, and nothing recorded that the operator's own bound had fired. The
+    answer-side ceiling (`max_response_body_bytes`, #266) has written a row since the day it shipped,
+    and `docs/api.md` presents the two caps as one pair. So the same operator could count how often an
+    engine's answer outgrew the buffer and could not count how often a client's upload outgrew theirs —
+    no Requests-page row, no refusal count, no by-model row, and an oversized-upload client invisible.
+
+    #751's ruling puts the request cap beside the answer cap, and it is a narrow ruling on purpose.
+    The ledger's family rule is that a caller-side 4xx writes nothing — `model_not_found` does not
+    log (#133), `response_not_found` does not (#670) — because of what #338 measured: one throwaway key
+    produced **140,742 rows in one hour** from a loop the router kept refusing, and that hour is still
+    24 % of a live fleet's ledger, costing the Analytics page 274 ms per load against 0.1 ms on a quiet
+    day. The distinction the maintainer drew is between the caller being wrong about the fleet's
+    contents, which is unlimited and cheap to fake, and the router's own memory protection firing,
+    which is a fact about this box worth losing otherwise. `queue_full` is the precedent: a router-side
+    protection that writes one row per refusal, and the request cap joins that family, not the 4xx
+    family. The rejected option was every 4xx class at once, which reopens the storm shape wholesale.
+
+    The shape is the dispatch door's refusal shape and follows the same rulings as
+    `_record_sticky_refusal`: `server_id` stays NULL because nothing was routed, so per-server views
+    exclude the row while every fleet window and the errors-by-class table include it (#133); `status`
+    is the caller's answer, 413, not the ledger's `0` for "nothing came back"; `error_class` is the
+    refusal's own `code`, which is the word the client's envelope already carries (#432's rule);
+    `auth_source` names keyless traffic rather than leaving it blank (#208), which matters here because
+    the keyless cap is the one that fires on the public door. `model_requested` is the route template,
+    because the body was refused unread — the model name is genuinely not known, and the endpoint the
+    caller addressed is the next truest thing (#66: never a guessed identity). `latency_ms` measures
+    what this function spent, which on a chunked upload is the read up to the ceiling: honest, since
+    that is the work the cap was there to bound.
+    """
+    enqueue_log({
+        "ts": utcnow(),  # stamped at the refusal, like every other refusal (#155, #133)
+        "key_id": principal.key_id, "user_id": principal.user_id, "server_id": None,  # #133
+        "auth_source": _logged_auth_source(principal),  # #208: keyless traffic is named, not blank
+        "model_requested": _route_label(request),
+        "model_resolved": None, "virtual_profile": None,
+        "status": 413, "error_class": "request_too_large",
+        "latency_ms": int((time.monotonic() - start) * 1000), "ttft_ms": None,
+        "key_priority": principal.priority, "request_priority": None,
+        "streamed": False,  # the refusal is a JSON envelope on every transport; nothing was streamed
+        "client_ip": principal.client_ip, "queue_wait_ms": None,
+        "pin_state": None, "model_status": None,
+    })
+
+
 def _body_too_large(limit: int, *, anonymous: bool) -> OpenAIAPIError:
     """The refusal for a body over the ceiling that applies to *this* request.
 
@@ -2590,13 +2652,24 @@ async def _read_body(request: Request, principal: KeyPrincipal) -> bytes:
     The limit is the caller's, not a constant (#208): a request admitted with no credential is
     held to the tighter of the two caps, and the refusal is raised here — before eligibility,
     queue admission and any engine call — so an oversized keyless body costs the fleet nothing.
+
+    Both refusals write a row before they raise (#751), so the ceiling the operator set is a thing
+    they can count. Every `/v1` route that takes a body reads it through this one function — the chat,
+    completions, embeddings, responses and compaction doors, the capability endpoints (images, audio,
+    moderations), the Anthropic door and its token-count route, and the Responses-API state relay's
+    *cancel* (#258) — which is why one call here is the whole surface. The realtime socket's per-frame
+    refusal stays a rowless refusal: it fires inside a session that is already logged, and a client can
+    produce it without limit per frame, which is the shape #338 says not to write.
     """
+    start = time.monotonic()
     limit, by_keyless_cap = _body_limit(principal)
     announced = request.headers.get("content-length")
     if announced and announced.isdigit() and int(announced) > limit:
+        _record_body_refusal(request, principal, start=start)
         raise _body_too_large(limit, anonymous=by_keyless_cap)
     raw = await request.body()
     if len(raw) > limit:
+        _record_body_refusal(request, principal, start=start)
         raise _body_too_large(limit, anonymous=by_keyless_cap)
     return raw
 

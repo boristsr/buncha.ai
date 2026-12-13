@@ -1145,8 +1145,8 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 * **Admission's answer**: `model_unavailable`, `owner_disabled`, `capability_not_supported`,
   `endpoint_not_supported`, `model_not_found`, `model_warming`, `model_load_failed`,
   `model_swap_cooldown`, `queue_full`, `queue_timeout`, `server_offline`, `sticky_target_unavailable`,
-  `server_misconfigured`, `rate_limit_exceeded`, `response_too_large`, and realtime's
-  `realtime_session_limit_exceeded` / `realtime_queue_full`. Two conditions in this list are named
+  `server_misconfigured`, `rate_limit_exceeded`, `response_too_large`, `request_too_large` (#751), and
+  realtime's `realtime_session_limit_exceeded` / `realtime_queue_full`. Two conditions in this list are named
   differently by the two doors that meet them, and the difference is the door, not a contradiction: an
   unreadable engine key is `decrypt_failed` on the attempt row a candidate walk writes for the machine it
   could not configure, and `server_misconfigured` on the state door's refusal row, where there is no
@@ -1156,6 +1156,18 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 * **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt, #361 inside the warm gate's wait,
   #404 extended to every gate wait that spent wall time rather than only the failed probe).
 * **The router's own work**: `prewarm_load` (#334).
+
+Only one caller-side 4xx in this vocabulary reaches the ledger: **`request_too_large`** (#751). The rule
+for the family is silence — `model_not_found` and the state door's `response_not_found` write no row
+(#133, #670), because a caller can produce those without limit and #338 measured what a storm of refusal
+rows costs a live fleet (140,742 rows in one hour, still 24 % of that instance's ledger). `max_request_body_bytes`
+is different in kind: it is the router's own memory protection firing, a fact about this box, and its
+answer-side twin `response_too_large` has recorded its refusals since #266 shipped while the two caps are
+presented as one pair. So an oversized body now writes one null-server row per refusal, on both of the
+cap's paths — the announced `Content-Length` and the read-then-refused chunked upload — with
+`model_requested` the route the caller addressed rather than a model, since the body was refused unread
+(#66: never a guessed identity). The realtime socket's per-frame refusal is deliberately not in that
+shape: it fires inside a session that is already logged, and a client can produce one per frame.
 
 Analytics reads those groups as three exclusions, each for a different reason:
 

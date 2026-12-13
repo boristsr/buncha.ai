@@ -11,6 +11,14 @@ chain that already exists: the refusals it makes about a chain it holds — `sti
 `server_misconfigured`, `upstream_error` — write the same null-server row, keyed to the route template
 rather than to a model, while its 404 about an id the caller does not have still logs nothing.
 
+#751 rules the last corner of that boundary. The ledger's family rule is that a caller-side 4xx writes
+nothing, because of what #338 measured; but `max_request_body_bytes` is not the caller being wrong about
+the fleet, it is the router's own memory protection firing, and its answer-side twin has written a row
+since it shipped. So the request cap now writes one null-server row per refusal, `413
+request_too_large`, keyed to the route template the way #670's are. `model_not_found` and
+`response_not_found` still log nothing, and the ruling keeps them that way on purpose: they are the
+refusals a caller can produce without limit.
+
 Each test asserts the client-visible answer and its row together, so a loadtest report's
 `by_status` histogram reconciles row-for-row with the requestlog; the last two tests pin the
 analytics split: refusals count in window aggregates, in `errors_by_class` (unscoped), and in
@@ -33,6 +41,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
+from sqlalchemy import func
 from sqlmodel import select
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
@@ -260,7 +269,8 @@ async def _relay_rows(key_id: int, route: str) -> list[RequestLog]:
     Every row `GET`/`DELETE /v1/responses/{id}` writes names the *route template* in
     `model_requested`, not a model — that is the point of it — so the template is the same string in
     every test in this file and cannot isolate one test's rows the way a uid-suffixed model does.
-    The key can, and each test mints its own.
+    The key can, and each test mints its own. #751's body-cap rows are keyed the same way for the same
+    reason: an oversized body is refused unread, so the only name it has is the route it was sent to.
     """
     await flush_logs()
     factory = get_session_factory()
@@ -269,6 +279,16 @@ async def _relay_rows(key_id: int, route: str) -> list[RequestLog]:
             select(RequestLog).where(RequestLog.model_requested == route,
                                      RequestLog.key_id == key_id)
         )).all())
+
+
+async def _last_log_id() -> int:
+    """The highest ledger id written so far — the baseline for a test whose rows have no key to
+    filter on, because a keyless request has no key id and the DB this file writes to outlives a test.
+    """
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return int((await session.exec(select(func.max(RequestLog.id)))).one() or 0)
 
 
 async def _chat(client: httpx.AsyncClient, key: str, model: str) -> httpx.Response:
@@ -713,6 +733,130 @@ async def test_a_chain_with_an_unreadable_engine_key_logs_server_misconfigured()
     rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
     assert _shape(rows) == [(500, "server_misconfigured", False)], _shape(rows)
     assert rows[0].model_resolved == model
+
+
+# ------------------------------------------------------------- the request-side ceiling (#751)
+async def _chunked_body(chunks: int, size: int):
+    """An async body with no `Content-Length`, so the cap is caught by the post-read check.
+
+    The announced-`Content-Length` refusal never reads the body, so it cannot show the other half of
+    `_read_body`; a chunked upload is the case where the router has already taken bytes into memory
+    when it decides they were too many. Both refusals have to write, or the count depends on whether
+    the client happened to announce its size.
+    """
+    for _ in range(chunks):
+        yield b"x" * size
+
+
+async def test_an_oversized_body_logs_one_null_server_row():
+    """#751's ruling: the request-side ceiling writes a row, on both of its refusal paths.
+
+    The answer-side ceiling (`max_response_body_bytes`, #266) has recorded its refusals since it
+    shipped, and `docs/api.md` presents the two caps as one pair — so an operator could count how often
+    an engine's answer outgrew the buffer and could not count how often a client's upload outgrew the
+    ceiling they themselves set. This is the request cap joining the `queue_full` family: a router-side
+    protection, one null-server row per refusal.
+
+    `model_requested` is the route template, because the body was refused unread and the model name is
+    genuinely not known — the same convention the Responses-API state door uses, and why these rows are
+    found by key rather than by model.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"oversize-{uid}"
+    router_port = _free_port()
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key_row(admin_id)
+        with _settings(max_request_body_bytes=4096):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+                big = await client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={"model": model, "messages": [{"role": "user", "content": "x" * 8_000}]},
+                )
+                assert big.status_code == 413, big.text
+                assert big.json()["error"]["code"] == "request_too_large"
+
+                chunked = await client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    content=_chunked_body(4, 2_048),
+                )
+                assert chunked.status_code == 413, chunked.text
+                assert chunked.json()["error"]["code"] == "request_too_large"
+
+                # The bound must not become a door that cannot be walked through: a body under it is
+                # still routed, and routing this one fails on a dead engine, not on size.
+                small = await client.post(
+                    "/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                assert small.status_code == 404, small.text
+    finally:
+        await _shutdown(router)
+
+    rows = await _relay_rows(key_id, "/v1/chat/completions")
+    assert _shape(rows) == [(413, "request_too_large", False),
+                            (413, "request_too_large", False)], _shape(rows)
+    for row in rows:
+        assert row.server_id is None, "a refusal the router made about a body names no machine (#133)"
+        assert row.model_resolved is None and row.virtual_profile is None
+        assert row.status == 413, "the caller was answered, so this is not a status-0 row"
+        assert row.error_class == "request_too_large", "the same word the envelope carries (#432)"
+        assert row.auth_source == "key" and row.key_id == key_id
+        assert row.user_id == await _admin_id()
+        assert row.queue_wait_ms is None, "refused before the queue existed"
+        assert row.streamed is False
+        assert row.pin_state is None and row.model_status is None
+        assert row.client_ip is not None, "the address is what makes an oversized-upload client visible"
+
+
+async def test_an_oversized_keyless_body_writes_its_row_as_keyless():
+    """The public door's ceiling writes too, and says so: `auth_source = anonymous`, no key id.
+
+    #208's keyless cap is the one request-size limit that differs by caller, so it is the refusal an
+    operator most needs to count — a stranger pushing 1 MiB bodies at an open door. The row's shape is
+    the credentialed one except for attribution, which follows the request: no key, no key id, and
+    `auth_source` stating positively that there was no credential rather than leaving it blank (#208).
+
+    The switch is opened with its address cap on purpose: `anonymous_access_allowed` reads the pair, so
+    a test that reaches the admitted state has satisfied the rule rather than edited one checkbox — and
+    this suite boots with that cap at 0, which is what turned the request into a 401 before it was set.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"keyless-size-{uid}"
+    baseline = await _last_log_id()
+    router_port = _free_port()
+    router = await _start(router_app, router_port)
+    try:
+        with _settings(allow_anonymous_access=True, rate_limit_per_ip_unauth_per_min=60,
+                       anonymous_max_request_body_bytes=4096):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+                big = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "x" * 8_000}]},
+                )
+                assert big.status_code == 413, big.text
+                assert "without a client key" in big.json()["error"]["message"]
+    finally:
+        await _shutdown(router)
+
+    # Keyed by row id rather than by `key_id IS NULL`: this file's DB outlives one test, and a
+    # keyless row for the same route from another module would otherwise read as a second refusal
+    # here. The route is also this test's, but the id is exact.
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = list((await session.exec(
+            select(RequestLog).where(RequestLog.id > baseline,
+                                     RequestLog.model_requested == "/v1/chat/completions")
+        )).all())
+    assert _shape(rows) == [(413, "request_too_large", False)], _shape(rows)
+    assert rows[0].auth_source == "anonymous"
+    assert rows[0].key_id is None and rows[0].user_id is None, "no credential, so nothing to attribute"
+    assert rows[0].key_priority is None, "a keyless request has no key priority to record (#208)"
 
 
 # --------------------------------------------------------------------------- realtime refusals
