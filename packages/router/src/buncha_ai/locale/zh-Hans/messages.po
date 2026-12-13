@@ -2185,7 +2185,7 @@ msgstr "24 小时总计 Tokens"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Last hour"
-msgstr ""
+msgstr "最近 1 小时"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid ""
