@@ -52,6 +52,8 @@ from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app as router_app
 from buncha_ai.models import (
+    QUEUE_BOUND_FLEET,
+    QUEUE_BOUND_PER_KEY,
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -387,6 +389,9 @@ async def test_queue_full_refusal_row_with_queue_wait():
                 r1, r2 = await asyncio.gather(_chat(client, key, model), _second())
         assert (r1.status_code, r2.status_code) == (200, 503), (r1.text, r2.text)
         assert r2.json()["error"]["code"] == "queue_full"
+        # #642: the fleet bound is the one the hint is honest about, and the row says which bound spoke.
+        assert "retry-after" in {k.lower() for k in r2.headers}, (
+            "#362's drain estimate belongs on a fleet-depth refusal")
         sched = scheduler_registry.peek(server_id)
         assert sched is not None and sched.queued == 0  # refused before enqueueing
     finally:
@@ -399,6 +404,65 @@ async def test_queue_full_refusal_row_with_queue_wait():
     refusal = next(r for r in rows if r.server_id is None)
     assert refusal.model_resolved == model and refusal.user_id == await _admin_id()
     assert refusal.queue_wait_ms is not None and refusal.queue_wait_ms >= 0
+    assert refusal.queue_bound == QUEUE_BOUND_FLEET, (
+        "#642: this refusal came from `queue_global_depth`, and the row has to be able to say so — "
+        "the class alone cannot tell a fleet at its depth from one credential holding its share")
+
+
+async def test_a_per_key_refusal_answers_without_a_hint_and_names_its_bound():
+    """#642 over the proxy: the hammering key is refused with no clock, and its row says why.
+
+    One machine, one slot, `queue_per_key_depth=1`, three asks from the same key: the first holds the
+    slot, the second joins the line, the third is refused at the door by its **own share** while the
+    fleet's 256 places are nearly empty. That is #338's shape — one credential filling the router's
+    patience — and the answer it receives keeps the shared `queue_full` code (#393 comment 13464) but
+    carries **no `Retry-After`**: this caller is not behind a drain, so the number the fleet bound
+    publishes would point the "sleep the hint you were given" discipline at a queue that is not the
+    one blocking it. The remedy is that key's `waiting_bound`, and the row's `queue_bound` is what says
+    so to the operator, which is the whole reason `routing_digest` can separate this storm from a fleet
+    at its depth.
+
+    The control is the second request: it was admitted **past** both bounds and waited, so its row
+    names no bound. A column written on that row would claim a rule that never spoke (#66).
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"perkey642-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=0.8), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_server(admin_id, engine_port, name=f"perkey642-srv-{uid}", max_concurrent=1)
+        with _settings(queue_per_key_depth=1):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+                first = asyncio.create_task(_chat(client, key, model))
+                await asyncio.sleep(0.15)
+                second = asyncio.create_task(_chat(client, key, model))  # joins the line
+                await asyncio.sleep(0.15)
+                third = await _chat(client, key, model)                  # refused at the door
+                served, waited = await first, await second
+        assert (served.status_code, waited.status_code) == (200, 200), (served.text, waited.text)
+        assert third.status_code == 503, third.text
+        assert third.json()["error"]["code"] == "queue_full", (
+            f"the per-key refusal must answer the caller's existing code: {third.text}")
+        assert "retry-after" not in {k.lower() for k in third.headers}, (
+            "#642: a refusal of this caller's own share publishes no wait — waiting does not free a "
+            f"share it is not entitled to. Headers were {dict(third.headers)}")
+    finally:
+        await _shutdown(engine, router)
+
+    rows = sorted(await _log_rows(model), key=lambda r: r.id or 0)
+    assert _shape(rows) == [(503, "queue_full", False), (200, None, True), (200, None, True)], _shape(rows)
+    refusal = next(r for r in rows if r.server_id is None)
+    assert refusal.queue_bound == QUEUE_BOUND_PER_KEY, (
+        "the row is the only place the two bounds are told apart, since the class is shared by ruling")
+    assert refusal.queue_wait_ms is not None and refusal.queue_wait_ms < 50, (
+        "refused at the door: this caller never joined the line, so its wait is the microseconds of "
+        "asking, not a queue time")
+    assert all(r.queue_bound is None for r in rows if r.server_id is not None), (
+        "#66: a request admitted past both bounds was not refused by either, so naming one would be "
+        "an invented answer")
 
 
 async def test_refusal_rows_carry_the_requests_transport():

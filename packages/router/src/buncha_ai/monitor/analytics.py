@@ -27,6 +27,10 @@ from ..models import (
     CALLER_GONE_CLASSES,
     ENGINE_PATIENCE_CLASSES,
     NO_MACHINE_SERVER_ID,
+    QUEUE_BOUND_FLEET,
+    QUEUE_BOUND_PER_KEY,
+    QUEUE_BOUNDS,
+    QUEUE_FULL_CLASS,
     ROUTER_ANSWER_CLASSES,
     ROUTER_OWNED_CLASSES,
     ClientKey,
@@ -2327,7 +2331,7 @@ async def routing_digest(
 ) -> dict[str, Any]:
     """One window read the way the queue work needs reading: totals, waits, loads, verdicts, per machine.
 
-    The seven sections exist because #393, #381, #411 and #404 each ask a different question of the same
+    The sections exist because #393, #381, #411 and #404 each ask a different question of the same
     rows, and until now every one of them was answered by hand-written SQL over the ledger — which
     nobody can do to a container.
 
@@ -2338,6 +2342,11 @@ async def routing_digest(
     * `refusals` / `engine_errors` — the failure classes, split where they were answered: the
       null-server rows are the router's admission decisions and say something about capacity, the
       server-attributed ones are an engine's answers and say something about a machine.
+    * `queue_bounds` — #642, one step further into the same null-server rows: which depth bound answered
+      the `queue_full` refusals, the fleet's line (`fleet`) or one credential's share of it (`per_key`),
+      with `unrecorded` for rows a router wrote before it recorded the difference. `refusals` cannot say
+      this, because #393 comment 13464 ruled both bounds to that one class — and "lift this key's
+      `waiting_bound`" and "add capacity" are not the same instruction to an operator.
     * `queue_wait` / `load_windows` — the two windows the ledger already times (#211), as quantiles and
       policy-aligned buckets. These are #411's calibration input and #393's depth-bound input at once.
     * `verdicts` — the four shadows that write columns and are shown nowhere in aggregate today:
@@ -2452,6 +2461,33 @@ async def routing_digest(
 
     out["refusals"] = await _classes(refusals=True)
     out["engine_errors"] = await _classes(refusals=False)
+
+    # --- #642: of the `queue_full` refusals, **which bound spoke**. Both bounds answer the one class
+    # #393 comment 13464 ruled them to, so the class alone cannot say what was full, and the two answers
+    # are nothing alike: the fleet's line at `queue_global_depth` means the fleet is out of slots and the
+    # remedy is capacity, while #342's `queue_per_key_depth` means one credential holds its own share and
+    # the remedy is that key's `waiting_bound` exception. A window refusing 90 % on one hammering key read
+    # in this digest exactly like a fleet at 256, which is the misdiagnosis the ticket was filed for.
+    #
+    # `unrecorded` is the third figure and it is not a number to fold into either bound: a `queue_full`
+    # row written before this build recorded nothing, so the honest reading is "this window mixes a router
+    # that could not say" (#66). A window with no depth refusals at all answers three zeros, which is a
+    # measurement rather than a gap.
+    async def _depth_bounds() -> dict[str, int]:
+        found = (
+            await db.exec(
+                select(RequestLog.queue_bound, func.count())
+                .where(*conds, _REFUSAL_ROWS, RequestLog.error_class == QUEUE_FULL_CLASS)
+                .group_by(RequestLog.queue_bound)
+            )
+        ).all()
+        split = {QUEUE_BOUND_FLEET: 0, QUEUE_BOUND_PER_KEY: 0, "unrecorded": 0}
+        for bound, count in found:
+            key = bound if bound in QUEUE_BOUNDS else "unrecorded"
+            split[key] += int(count or 0)
+        return split
+
+    out["queue_bounds"] = await _depth_bounds()
 
     # --- the two windows the ledger already times (#211): the queue and the warm gate. Quantiles are
     # over served rows (`_SERVED_ROWS`, #614), because a refusal's wait is a fixed ceiling rather than a
@@ -3149,6 +3185,11 @@ def _request_row(
         # foreign row they are somebody else's fleet. Null where nothing was hopped past, and on every
         # row written before #609 (#66: the two are not separable from the row).
         "queue_full_skipped_ids": None if pinned_masked else log.queue_full_skipped_ids,
+        # #642: which depth bound refused this caller, on the refusal row it produced. Not masked: the
+        # value names a rule (`fleet` / `per_key`), not a machine and not an identity, so a grantee
+        # reading their own refused row learns something about this router's queue and nothing about
+        # anybody else. Null on a served row and on every row written before #642.
+        "queue_bound": log.queue_bound,
         # #352: the displacement shadow's verdict for this attempt, the machine its pin pointed
         # at, and what rebuilding its prompt there would cost. The verdict and its price are
         # facts about the router's own decision, like `error_class`, so they survive masking;

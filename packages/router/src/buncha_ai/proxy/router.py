@@ -64,6 +64,9 @@ from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     AUTH_SOURCE_KEY,
     CLIENT_CANCELLED,
+    QUEUE_BOUND_FLEET,
+    QUEUE_BOUND_PER_KEY,
+    QUEUE_FULL_CLASS,
     ROUTER_ESTIMATE,
     UPSTREAM_TIMEOUT,
     KeyPriority,
@@ -143,7 +146,7 @@ from .eligibility import (
     resolve_candidates_full,
     route_absent_servers,
 )
-from .errors import ChainHolderUnavailable, OpenAIAPIError, fmt_cap
+from .errors import ChainHolderUnavailable, OpenAIAPIError, QueueDepthRefusal, fmt_cap
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
@@ -1171,6 +1174,7 @@ def _record_refusal(
     backlog_shadow: BacklogShadow | None = None, chain_shadow: ChainShadow | None = None,
     chain_rehome: ChainRehome | None = None,
     displacement: QueueDisplacement | None = None,
+    queue_bound: str | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -1235,6 +1239,15 @@ def _record_refusal(
     without joining the line neither took a place nor had one taken from it. The row that ends a wait is
     the one a livelock is read from: `queue_times_displaced` rising on refused rows is the pattern the
     ruling asked to be visible rather than inferred.
+
+    `queue_bound` (#642) says **which depth bound refused this caller** — `fleet` for
+    `queue_global_depth`, `per_key` for #342's `queue_per_key_depth` — and it exists because both bounds
+    answer with the one `queue_full` class #393 comment 13464 ruled them to. Without it a fleet refusing
+    on one hammering credential and a fleet at its depth are the same row, and the operator reads the
+    first as a capacity problem. It is written from the exception the scheduler raised, never inferred
+    from the message wording, so the two refuse paths cannot drift from the column. Every refusal that is
+    not a depth refusal passes None, including the three that ended a wait: a caller that queued was
+    admitted past both bounds, so naming one would invent a rule that never spoke (#66).
     """
     enqueue_log({
         "ts": utcnow(),
@@ -1251,6 +1264,9 @@ def _record_refusal(
         "request_priority": _logged_request_priority(principal, request_priority),
         "streamed": streamed, "client_ip": principal.client_ip,
         "queue_wait_ms": queue_wait_ms,
+        # #642: which depth bound spoke, on the row it produced. NULL on every other refusal — see the
+        # argument in the docstring above, which is also why this is a column rather than a second class.
+        "queue_bound": queue_bound,
         # #513: the same three facts the served row carries, because the refusal that ended a wait is the
         # row a livelock is read from — a caller pushed back repeatedly and finally timed out is exactly
         # the case the ruling asks to be visible, and it has no served row to carry them.
@@ -3222,6 +3238,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # the router actually measured on those machines instead of the `1` it used to invent. Names stay
     # private (#206); a hint is a duration, which says nothing about which server is loaded.
     queue_full_hints: list[int] = []
+    # #642: which depth bound spoke at each candidate that refused admission. Both bounds answer the
+    # caller's one `queue_full` code, so the walk has to remember the difference itself: the terminal
+    # refusal below repeats the soonest hint it saw, and #642 rules that a refusal raised by the
+    # caller's own share publishes no hint at all. Collecting a fleet-drain number for a per-key refusal
+    # is exactly the defect at the raise site, repeated one level up.
+    queue_full_bounds: list[str] = []
     # #322: #169's disconnect watch continues **over the attempt**, not only through the queue, so a
     # caller that hangs up stops holding its slot and its engine's time instead of running on to
     # `upstream_read_timeout` — #321 measured 93 % of one machine's engine time going to clients who
@@ -3863,6 +3885,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                 server=ch.server.name, model=ch.model, error=type(exc).__name__)
                     pass
         except OpenAIAPIError as exc:
+            # #642: the two depth bounds answer with one code, and the raise site is the only place that
+            # knows which one spoke. Read it once here so both ways this refusal can leave the walk —
+            # hopped to the next candidate, or terminal on the last one — carry it to the row.
+            depth_bound = exc.bound if isinstance(exc, QueueDepthRefusal) else None
             if exc.code == "queue_full" and len(choices) > 1:
                 # #314: a full queue is a hop, not an answer. Nothing was spent — no slot taken,
                 # no wait paid — so the walk moves to the next candidate instead of ending the
@@ -3878,13 +3904,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # they always were — the request has nowhere to go, or nobody is left to answer.
                 queue_full_skipped.append(ch.server.name)
                 trace.exclude(ch.server.id, QUEUE_FULL)  # #341: every full machine, not one blamed
+                if depth_bound is not None:
+                    queue_full_bounds.append(depth_bound)
                 full_sched = scheduler_registry.peek(ch.server.id)
-                if full_sched is not None:
-                    # SPEC-R1 (#393 comment 14939): the bound that refused is the fleet's line (or one
-                    # credential's share of it), never this candidate's own queue — so the depth counted
-                    # for the hint is `global_queued()`. Reading the candidate's `queued` here answered
-                    # the floor whenever a caller was refused on a box whose line happened to be empty
-                    # while 255 waited elsewhere, which is #362's defect wearing the retirement's coat.
+                # #642: only the fleet bound contributes a hint. A candidate that refused this caller's
+                # own share has nothing to drain on its behalf, so a number gathered here would be
+                # repeated by the terminal refusal below as though the fleet's line were the wait — the
+                # same dishonesty the raise site stopped publishing, one level up.
+                #
+                # SPEC-R1 (#393 comment 14939): the bound that refused is the fleet's line (or one
+                # credential's share of it), never this candidate's own queue — so the depth counted
+                # for the hint is `global_queued()`. Reading the candidate's `queued` here answered
+                # the floor whenever a caller was refused on a box whose line happened to be empty
+                # while 255 waited elsewhere, which is #362's defect wearing the retirement's coat.
+                if full_sched is not None and depth_bound != QUEUE_BOUND_PER_KEY:
                     queue_full_hints.append(queue_full_retry_after(
                         full_sched, depth_ahead=scheduler_registry.global_queued()))
                 continue
@@ -3910,6 +3943,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
                 identity=identity, streamed=stream,
                 admission_note=_admission_note_of(ctx.trace),
+                # #642: which depth bound refused, when this refusal was one of the two. Every other
+                # terminal refusal here (`queue_timeout`, `server_offline`, `client_cancelled`) waited,
+                # so it was not answered at a depth door and passes None: the column is about the bound
+                # that spoke, and no bound spoke on those rows.
+                queue_bound=depth_bound,
                 # #352: this wait is the thing a flip would have removed, so the verdict about the
                 # pinned machine belongs on the row that paid for staying. The two machines can be
                 # different — the walk may have waited on a peer while the pin named another — and
@@ -4449,10 +4487,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # `queue_wait_ms` stays 0 — that is the difference between this and `queue_timeout`.
         _record_refusal(
             ctx.principal, ctx.requested, ctx.virtual_profile, status=503,
-            error_class="queue_full",
+            error_class=QUEUE_FULL_CLASS,
             model_resolved=resolved if requested is not None else None,
             request_priority=ctx.request_priority, streamed=stream,
             admission_note=_admission_note_of(ctx.trace),
+            # #642: the bound this folded answer refused on. A walk that met only the per-key bound says
+            # `per_key`, which is the digest's whole point — every candidate declining this caller's own
+            # share is one credential, not a fleet at its depth. A walk that met the fleet bound anywhere
+            # says `fleet`, including the mixed case: the per-key check runs first at every candidate, so
+            # the fleet bound can only have spoken on a later hop whose line had already freed, and that
+            # is the bound the caller's wait actually depends on. Nothing is claimed when no candidate
+            # raised a depth refusal at all (#66).
+            queue_bound=(QUEUE_BOUND_FLEET if QUEUE_BOUND_FLEET in queue_full_bounds
+                         else QUEUE_BOUND_PER_KEY if queue_full_bounds else None),
         )
         # Which machines were full is for the operator's log, not the caller: #206 withholds a
         # shared server's load, and this list is exactly that.
@@ -4464,11 +4511,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         )
         raise OpenAIAPIError(
             503, "Every server that could take this request has a full queue; try again shortly",
-            "rate_limit_error", code="queue_full",
+            "rate_limit_error", code=QUEUE_FULL_CLASS,
             # #362: the soonest any of the full candidates may open, from the drains the router
             # measured on them — `min` because "a slot may be free" is the earliest of them, and a
             # candidate with no served sample yet contributes the 1-second floor rather than a guess.
-            headers={"retry-after": str(min(queue_full_hints, default=1))},
+            #
+            # #642: no hint when the walk collected none, which is the case a per-key refusal leaves.
+            # The floor used to be `1` here even on an empty list, so a caller refused by its own share
+            # was told to come back in a second by a refusal whose remedy is not a wait at all — and
+            # #338's discipline is that clients obey hints. Absence is the answer the ruling chose: this
+            # refusal is about the caller's share of the line, and nothing about it was measured.
+            headers=({"retry-after": str(min(queue_full_hints))} if queue_full_hints else None),
         )
     if missing_endpoint:
         if path == _COUNT_TOKENS and payload is not None:

@@ -362,6 +362,17 @@ def digest_text(
         for row in digest["refusals"]:
             lines.append(f"  {row['error_class']:<22} {_count(row['count']):>10}  {row['statuses']:<6}"
                          f"  {row['models']} model(s)  last {_stamp(row['last_ts'])}")
+        # #642: which depth rule answered the `queue_full` rows above. One class answers both bounds
+        # (#393 comment 13464), so a line naming them is the difference between "add capacity" and
+        # "lift that key's `waiting_bound`" — and it is printed whenever either bound spoke, including
+        # the rows a router wrote before it recorded the difference, which are neither answer.
+        bounds = digest.get("queue_bounds") or {}
+        if bounds.get("fleet") or bounds.get("per_key") or bounds.get("unrecorded"):
+            said = (f"fleet depth {_count(bounds.get('fleet'))}"
+                    f"   this key's share {_count(bounds.get('per_key'))}")
+            if bounds.get("unrecorded"):
+                said += f"   not recorded {_count(bounds['unrecorded'])}"
+            lines.append(f"  {'queue_full by bound':<22} {said}")
     if digest["engine_errors"]:
         lines.append("")
         lines.append("ENGINE ERRORS - an engine was asked and answered badly")

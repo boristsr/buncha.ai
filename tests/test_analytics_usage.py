@@ -15,12 +15,16 @@ from sqlalchemy import and_
 from sqlmodel import select
 
 from buncha_ai import models
+from buncha_ai.admin.digest import digest_text
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import (
     CLIENT_CANCELLED,
     PREWARM_LOAD,
+    QUEUE_BOUND_FLEET,
+    QUEUE_BOUND_PER_KEY,
+    QUEUE_FULL_CLASS,
     ROUTER_ESTIMATE,
     UPSTREAM_TIMEOUT,
     ClientKey,
@@ -1455,3 +1459,108 @@ def test_a_router_estimate_row_is_not_served_and_not_a_fault():
     classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
     est = next(x for x in classes if x["error_class"] == ROUTER_ESTIMATE)
     assert est["count"] == 1 and str(est["statuses"]) == "200", est
+
+
+# --------------------------------------------------------------------------- #642: which bound refused
+def _seed_depth_bounds() -> dict:
+    """Five refusals of one class, three of them raised by two different rules.
+
+    The population is deliberate: `fleet` once, `per_key` twice, a `queue_full` row whose router did not
+    record the bound, a refusal of another class that must not enter the split at all, and one served row
+    whose machine answered normally. Those five rows are what the digest has to sort into three figures —
+    and the reason #642 exists: on #338's storm, 140,275 refusals from one throwaway key read in every
+    aggregate exactly like a fleet at `queue_global_depth`, and the remedy they call for is nothing alike.
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner = f"bounds-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add(u)
+            await session.commit()
+            await session.refresh(u)
+            owner_id = u.id
+            assert owner_id is not None
+
+            srv = Server(owner_id=owner_id, name=f"bounds-{tag}", connect_mode=ConnectMode.tunnel,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            key = ClientKey(user_id=owner_id, name=f"bounds-key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-bd")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+
+            model = f"bounds-{tag}"
+
+            def _refusal(bound: str | None, *, error_class: str = QUEUE_FULL_CLASS) -> RequestLog:
+                return RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=None, user_id=owner_id,
+                    key_id=key.id, server_id=None, status=503, error_class=error_class,
+                    queue_wait_ms=0, queue_bound=bound, auth_source="key",
+                )
+
+            session.add_all([
+                _refusal(QUEUE_BOUND_FLEET),
+                _refusal(QUEUE_BOUND_PER_KEY),
+                _refusal(QUEUE_BOUND_PER_KEY),
+                _refusal(None),                       # a router that did not record which
+                _refusal(None, error_class="model_unavailable"),   # not a depth refusal at all
+                RequestLog(ts=utcnow(), model_requested=model, model_resolved=model,
+                           user_id=owner_id, key_id=key.id, server_id=srv.id, status=200,
+                           latency_ms=500, queue_wait_ms=40, queue_bound=None, auth_source="key"),
+            ])
+            await session.commit()
+            info.update(server_id=srv.id, model=model, owner_id=owner_id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_the_digest_says_which_depth_bound_refused():
+    """#642: one refusal class, two rules, and a digest that can no longer blend them.
+
+    `refusals` counts `queue_full` as one line because #393 comment 13464 ruled both bounds to that class;
+    the fix is not a second class but the split this section reads off `RequestLog.queue_bound`. A window
+    that is one hammering credential must not be readable as a fleet out of slots, and `unrecorded` is its
+    own figure rather than folded into either bound, because a row written before #642 recorded nothing
+    and #66 forbids turning that into an answer (#338's whole fleet would otherwise be charged to the
+    bound that happened to be first in the code).
+    """
+    info = _seed_depth_bounds()
+    since = utcnow() - timedelta(hours=1)
+    uid = info["owner_id"]
+
+    digest = _run(lambda db: analytics.routing_digest(db, since=since, user_id=uid,
+                                                     server_limit=100, model_limit=100))
+    assert digest["queue_bounds"] == {"fleet": 1, "per_key": 2, "unrecorded": 1}, digest["queue_bounds"]
+    # The split is inside the refusal population, not a new population: 5 null-server rows, 4 of them
+    # `queue_full`, and the fifth (`model_unavailable`) names no bound and enters no figure here.
+    assert digest["totals"]["refusals"] == 5, digest["totals"]
+    qf = next(x for x in digest["refusals"] if x["error_class"] == QUEUE_FULL_CLASS)
+    assert qf["count"] == 4, digest["refusals"]
+    assert sum(digest["queue_bounds"].values()) == qf["count"], (
+        "every queue_full row is in exactly one of the three figures, and none is dropped")
+
+    # The operator's text: the split is worth nothing if it only reaches the JSON.
+    text = digest_text(digest, period="in the last hour", switches={})
+    assert "queue_full by bound" in text, text
+    assert "fleet depth 1" in text and "this key's share 2" in text, text
+    assert "not recorded 1" in text, text
+
+    # The listing carries the same fact per row, unmasked: a rule is not an identity (#206).
+    rows = _run(lambda db: analytics.recent_requests(db, since=since, user_id=uid, limit=50))
+    bounds = [r["queue_bound"] for r in rows]
+    assert bounds.count(QUEUE_BOUND_PER_KEY) == 2 and bounds.count(QUEUE_BOUND_FLEET) == 1, bounds
+    served = next(r for r in rows if r["status"] == 200)
+    assert served["queue_bound"] is None, (
+        "a request admitted past both bounds was refused by neither (#66)")

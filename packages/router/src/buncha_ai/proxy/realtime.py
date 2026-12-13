@@ -75,7 +75,7 @@ from ..tunnel.transport import TunnelHeadTimeout
 from .admission import GAP_MEMORY, AdmissionTrace
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import resolve_candidates_full
-from .errors import OpenAIAPIError, fmt_cap, stream_failure_message
+from .errors import OpenAIAPIError, QueueDepthRefusal, fmt_cap, stream_failure_message
 from .ratelimit import (
     check_authenticated_ip_rate,
     check_key_rate,
@@ -611,6 +611,10 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
                 streamed=True,
                 admission_note=_admission_note_of(ctx.trace),
+                # #642: the same fact the HTTP walk records. A realtime turn refused at a depth door is
+                # one credential's share of the line or the fleet's, and this door has no failover hop
+                # to lose that in — the turn is terminal, so the row is the only place it survives.
+                queue_bound=(exc.bound if isinstance(exc, QueueDepthRefusal) else None),
             )
             await _send_error(session, exc)
             return True

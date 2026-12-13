@@ -36,8 +36,10 @@ What is pinned here, in the order the risk sits:
 * **A keyless caller (#208) is not bounded.** The ticket left that case out rather than deciding it,
   and bounding it by address would guess about a shared NAT. The code answers "not counted"; this
   asserts the answer is the one on purpose, not an accident of `key_id` being absent.
-* **The refusal is the queue-full refusal it already had**, with #362's drain hint, because three
-  bounds answering one way is what #393 comment 13464 ruled. No new refusal class.
+* **The refusal is the queue-full refusal it already had** — no new class, per #393 comment 13464 — but
+  since **#642** it carries **no `Retry-After`**, because a caller refused by its own share of the line is
+  not behind a drain and the fleet's estimate points the #338 discipline at the wrong clock. Which bound
+  spoke is written on the row (`RequestLog.queue_bound`), and the fleet bound keeps its hint.
 * **The exception is the router's to hand out.** Minting and `PATCH` are admin-only: a bound an account
   can lift for its own keys protects nobody. `PATCH` also flushes the auth cache, because the bound is
   read from the cached principal and a lift that waited out the 60 s TTL would look like it did not land.
@@ -62,8 +64,8 @@ from buncha_ai.auth.keys import authenticate_client_key
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
-from buncha_ai.models import ClientKey, User
-from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.models import QUEUE_BOUND_FLEET, QUEUE_BOUND_PER_KEY, ClientKey, User
+from buncha_ai.proxy.errors import QueueDepthRefusal
 from buncha_ai.routing.scheduler import (
     acquire_slot,
     key_waiting_bound,
@@ -304,12 +306,20 @@ async def test_a_keyless_caller_is_not_bounded():
             slot.release()
 
 
-async def test_the_bound_refusal_is_the_queue_full_refusal_with_its_drain_hint():
-    """Three bounds, one refusal (#393 comment 13464): the per-key cap answers as `queue_full` does.
+async def test_the_two_bounds_refuse_with_one_code_and_only_the_fleet_bound_hints():
+    """#642 on the two depth bounds: one refusal class, and a hint only where a drain exists.
 
-    A new refusal class would have made the ledger's refusal histogram lie about what happened, so the
-    only difference is the message. #362's `Retry-After` is the wait ahead of this caller's line, and a
-    hint shorter than that only trains the client to ignore it.
+    The class stays shared — #393 comment 13464 ruled that a third refusal code would make the ledger's
+    refusal histogram lie about what happened — so what #642 changes is the *hint* and the *row*. A
+    caller refused by its own `queue_per_key_depth` share is not behind the fleet's work: that work
+    empties whether or not this arrival waits, so #362's estimate on this path was a number about a
+    clock that is not blocking the caller, and #338's discipline is that clients sleep the hint they were
+    given. The absence is the honest answer, and the remedy is that key's `waiting_bound`, not a wait.
+
+    The fleet bound is the control: there the waiters ahead really do drain at a measured rate, so the
+    hint stays. The two refusals are told apart on the row by `queue_bound`, which is what
+    `routing_digest`'s `queue_bounds` and `scripts/queue_guard.py` read; this test pins the exception that
+    feeds it, so a later change to either raise site reddens here rather than in a report.
     """
     uid = _uid()
     admin = await admin_id()
@@ -324,15 +334,18 @@ async def test_the_bound_refusal_is_the_queue_full_refusal_with_its_drain_hint()
                                             key_id=53, tag="first-in-line"))
             await wait_scheduler(server.id, lambda s: s.queued == 1, message="waiter parked")
 
-            with pytest.raises(OpenAIAPIError) as caught:
+            with pytest.raises(QueueDepthRefusal) as caught:
                 await acquire_slot(server, admin, rank=5, model="m", key_id=53)
             exc = caught.value
             assert exc.status == 503, (exc.status, exc.message)
             assert exc.code == "queue_full", (
                 f"the per-key refusal invented its own class: {exc.code!r}")
-            assert exc.headers and "retry-after" in exc.headers, (
-                "#362's hint is missing from the per-key refusal")
-            assert int(exc.headers["retry-after"]) >= 1
+            assert exc.bound == QUEUE_BOUND_PER_KEY, (
+                "the raise site is the only place that knows which bound spoke, and the ledger column "
+                "is written from this value")
+            assert not exc.headers, (
+                "#642: no `Retry-After` on a refusal of this caller's own share — waiting does not free "
+                f"a share it is not entitled to, so a number here is a lie. Read {exc.headers!r}")
             assert "this key" in exc.message, (
                 "the refusal should say whose line is full, since the code does not: " + exc.message)
 
@@ -342,6 +355,19 @@ async def test_the_bound_refusal_is_the_queue_full_refusal_with_its_drain_hint()
             sched = scheduler_registry.peek(server.id)
             assert sched is not None
             assert sched.queued == 1 and scheduler_registry.global_queued() == 1
+
+        # The fleet bound on the same box, with the per-key bound off and #513's displacement off so the
+        # flat refusal is what answers: the hint is still there, because this caller *is* behind work that
+        # drains.
+        with patched_settings(queue_per_key_depth=0, queue_global_depth=0,
+                              queue_displacement_enabled=False, queue_wait_timeout_s=5.0):
+            with pytest.raises(QueueDepthRefusal) as caught:
+                await acquire_slot(server, admin, rank=5, model="m", key_id=77)
+            fleet = caught.value
+            assert fleet.code == "queue_full" and fleet.bound == QUEUE_BOUND_FLEET, fleet.message
+            assert fleet.headers and int(fleet.headers["retry-after"]) >= 1, (
+                "#362's hint belongs on the fleet bound: the waiters ahead of this caller drain at a "
+                f"rate the router has measured. Read {fleet.headers!r}")
     finally:
         await drop_waiters(*parked)
         for slot in held:

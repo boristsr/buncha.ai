@@ -705,6 +705,30 @@ ROUTER_ESTIMATE = "router_estimate"
 ROUTER_ANSWER_CLASSES = frozenset({ROUTER_ESTIMATE})
 
 
+# The class §6's depth bounds answer with. Spelled once because two rules share it: the fleet's line at
+# `queue_global_depth` and #342's per-credential share at `queue_per_key_depth` both refuse `503` under
+# this code, and #393 comment 13464 ruled that a third refusal class would make the ledger's refusal
+# histogram lie about what happened. What distinguishes them is `RequestLog.queue_bound` (#642), not
+# this string. It is named apart from `proxy/admission.QUEUE_FULL`, which is the *reason* a host was
+# excluded on the way to a refusal: same word, two questions, the same discipline that keeps
+# `CLIENT_CANCELLED` (the class) and `admission.CANCELLED` (the reason) from sharing a name (#322/#341).
+QUEUE_FULL_CLASS = "queue_full"
+
+# Which of those two bounds refused the caller (#642), written on the refusal's own row. The ruling is
+# that a hint is only honest on the fleet's line: `fleet` means the line ahead of this caller drains at a
+# measurable rate, so #362's `Retry-After` rides the refusal. `per_key` means this credential already
+# holds its own share of the line, and no drain frees a share — waiting cannot help a caller refused by
+# its own bound, so that refusal carries no hint at all rather than the fleet's number pointed at the
+# wrong clock. The row says which spoke because a fleet refusing 90 % on one hammering key reads, in the
+# class alone, identical to a fleet at its depth: the first is one credential's exception to lift
+# (`ClientKey.waiting_bound`), the second is capacity to add. NULL means this row is not a depth refusal,
+# or a router that did not record which bound spoke (#66: absent is not "neither", and the digest says
+# so rather than folding the two).
+QUEUE_BOUND_FLEET = "fleet"
+QUEUE_BOUND_PER_KEY = "per_key"
+QUEUE_BOUNDS = frozenset({QUEUE_BOUND_FLEET, QUEUE_BOUND_PER_KEY})
+
+
 class RequestLog(SQLModel, table=True):
     """One row per admitted or refused attempt: metadata about a request, never its text (#704).
 
@@ -1134,6 +1158,23 @@ class RequestLog(SQLModel, table=True):
     queue_displacements: int | None = None
     queue_times_displaced: int | None = None
     queue_pushed_by_rank: int | None = None
+    # Which depth bound refused this caller (#642), on the row the refusal produced: `fleet` for
+    # `queue_global_depth`, `per_key` for #342's `queue_per_key_depth`. Both bounds answer with
+    # `error_class = queue_full`, because #393 comment 13464 ruled the refusal class down to the one the
+    # caller already knew, so the class cannot say **what was full** — and the two answers need different
+    # remedies from different people. Before this column a fleet refusing 90 % on one hammering key read
+    # in Analytics exactly like a fleet at its depth, and the operator's read of it ("add capacity") was
+    # the wrong half of the fix (#642's finding).
+    #
+    # Only the refusal rows carry it. The hop (#314) writes no refusal row when a later candidate takes
+    # the request, so a served row that walked past a full machine has nothing to name here — its hop is
+    # `queue_full_skipped_ids` below, and the bound that spoke at the machine it skipped stays unrecorded
+    # rather than inferred from which queue was deeper at a moment nobody sampled (#66).
+    #
+    # NULL means either that this row is not a depth refusal, or that the router writing it did not
+    # record which bound spoke. Those two are not separable from the row, and neither is a value to
+    # invent; `routing_digest` reports them as a third figure rather than folding them into `fleet`.
+    queue_bound: str | None = Field(default=None, max_length=16)
     # #314's hop, on the row the hop produced (#609). A full queue is a hop, not an answer: the walk moves
     # to the next candidate having spent nothing at the box that refused — no slot, no wait — and the
     # request is usually served there. Until this column the *saved* request was indistinguishable from one

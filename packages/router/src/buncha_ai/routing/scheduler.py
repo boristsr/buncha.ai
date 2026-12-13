@@ -66,8 +66,14 @@ from typing import Any
 
 from ..config import get_settings
 from ..logging_config import get_logger
-from ..models import CLIENT_CANCELLED, Server
-from ..proxy.errors import OpenAIAPIError
+from ..models import (
+    CLIENT_CANCELLED,
+    QUEUE_BOUND_FLEET,
+    QUEUE_BOUND_PER_KEY,
+    QUEUE_FULL_CLASS,
+    Server,
+)
+from ..proxy.errors import OpenAIAPIError, QueueDepthRefusal
 from .metrics import metrics_registry
 from .priority import ladder_band
 from .shared_backlog import (
@@ -1754,9 +1760,13 @@ def queue_full_retry_after(sched: ServerScheduler, depth_ahead: int | None = Non
     retirement the bounds that say no are the fleet's line and one credential's share of it, so a
     caller refused on a machine whose own queue happens to be empty is still behind everybody else:
     reading one box's depth there answered `Retry-After: 1` while the fleet's 255 waited ahead, which
-    is the precise dishonesty #362 was written to end. Callers pass the bound that fired —
-    `global_queued()` for the fleet bound, `key_waiting()` for the per-key one. Left as `None`, the
-    depth stays this machine's own, which is what a caller asking about *this box* wants.
+    is the precise dishonesty #362 was written to end. Callers pass `global_queued()` for the fleet
+    bound, which is the only bound that publishes a hint now: #642 rules that the per-key refusal
+    answers with none, because a caller refused by its own share is not behind a drain at all — this
+    function's own arithmetic is about a line that is not the one blocking it. The per-key depth is
+    still read, and still belongs on the row, as `RequestLog.queue_bound` (#642).
+    Left as `None`, the depth stays this machine's own, which is what a caller asking about *this box*
+    wants.
 
     A server that has served nothing yet has nothing to say, so the answer stays 1 — the floor, and
     never less than what this refusal answered before (#66: an unmeasured value is not guessed).
@@ -1974,6 +1984,9 @@ async def acquire_slot(
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
     `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
+    The two depth refusals are `QueueDepthRefusal` (#642), naming the bound that spoke: the fleet's line
+    publishes #362's drain estimate, and #342's per-credential share publishes none, because a caller
+    refused by its own bound is not waiting on anything this estimate measures.
     """
     settings = get_settings()
     sched = scheduler_registry.get(server)
@@ -1985,13 +1998,22 @@ async def acquire_slot(
     # rare; the per-key one is what stops one credential making it common).
     bound = key_waiting_bound(waiting_bound)
     if bound > 0 and scheduler_registry.key_waiting(key_id) >= bound:
-        raise OpenAIAPIError(
-            503, "Too many requests waiting for this key; try again shortly",
-            "rate_limit_error", code="queue_full",
-            # Same hint as the other depth refusals (#362): the wait ahead is the drain of the work in
-            # front of this caller's line, and a hint shorter than that only trains the client to ignore it.
-            headers={"retry-after": str(queue_full_retry_after(
-                sched, depth_ahead=scheduler_registry.key_waiting(key_id)))},
+        # #642: this refusal carries **no `Retry-After`**, and the reason is the ruling's own. The hint
+        # this site used to publish was #362's drain estimate, and a drain is a fact about the fleet's
+        # line. A caller refused here is not behind that line — it is behind *its own* share of it, at
+        # `queue_per_key_depth`, and no amount of waiting by this arrival frees a share it is not
+        # entitled to. Sending a number anyway points the #338 discipline ("sleep the hint you were
+        # given") at a clock that is not the one blocking this caller, which is how a refused client
+        # learns to ignore hints in general. The absence is the honest answer: this refusal is about the
+        # caller's share, and the remedy is that key's `waiting_bound` exception, not a wait.
+        #
+        # The message says whose line is full, because the code cannot: #393 comment 13464 ruled the
+        # refusal class down to the one `queue_full` answer a client already knows, so the bound is
+        # recorded on the row instead (`RequestLog.queue_bound`), and the fleet bound below is the only
+        # path that still publishes a drain estimate.
+        raise QueueDepthRefusal(
+            503, "Too many requests waiting for this key; retry once some of them finish",
+            "rate_limit_error", code=QUEUE_FULL_CLASS, bound=QUEUE_BOUND_PER_KEY,
         )
     # SPEC-R1 (#393 comment 14939): the fleet bound is the only depth bound left. The per-machine
     # cap it used to share this line with is retired — see the note beside `headroom()`.
@@ -2010,13 +2032,15 @@ async def acquire_slot(
     if scheduler_registry.global_queued() >= settings.queue_global_depth:
         victim = sched._displace_for(rank, user_id) if settings.queue_displacement_enabled else None
         if victim is None:
-            raise OpenAIAPIError(
+            raise QueueDepthRefusal(
                 503, "Server queue is full; try again shortly",
-                "rate_limit_error", code="queue_full",
+                "rate_limit_error", code=QUEUE_FULL_CLASS, bound=QUEUE_BOUND_FLEET,
                 # #362: the hint is the drain ahead of this caller, not a constant. A queue at its cap is
                 # precisely the situation where 1 second cannot be true — and since SPEC-R1 the cap that
                 # was reached may be the fleet's rather than this box's, so the depth counted here is the
-                # fleet's line, not this machine's share of it.
+                # fleet's line, not this machine's share of it. This is the one bound the hint is honest
+                # about (#642): the work ahead of this caller really does drain at a measurable rate,
+                # which is what the per-key refusal above cannot say about its own bound.
                 headers={"retry-after": str(queue_full_retry_after(
                     sched, depth_ahead=scheduler_registry.global_queued()))},
             )

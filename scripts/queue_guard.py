@@ -258,6 +258,13 @@ class Row:
     # decision of its size the ledger could not count: the request a hop saved wrote a row identical to one
     # that never tried the full machine.
     queue_full_skipped_ids: str | None = None
+    # #642: which depth bound refused this caller — `fleet` for `queue_global_depth`, `per_key` for
+    # #342's `queue_per_key_depth`. Read with the same default as the optional columns above: a router
+    # older than #642 answers None, which means "this build recorded nothing", not "the fleet bound
+    # spoke". The guard needs it because SPEC-R1's ruling says refusals should be rare, and the two
+    # bounds refusing the same class answer two different questions — one credential holding its share
+    # of the line is not the fleet at its depth, and the operator's fix is nothing alike.
+    queue_bound: str | None = None
     # #446: what bounded a residency hold, and how many others were standing for the same pair. Read
     # with defaults like the optional columns above — a router older than #446 answers None, which means
     # "this build recorded nothing", not "nothing bounded it". `residency_wait_bound` is what turns a
@@ -434,6 +441,8 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 # #609: the machines a hop walked past. The ledger is again the only reader that sees
                 # them on a served row — the listing view masks them on another account's row (#206).
                 queue_full_skipped_ids=log.queue_full_skipped_ids,
+                # #642: which depth bound refused, on the refusal row it produced.
+                queue_bound=log.queue_bound,
                 # The router's own housekeeping is not traffic: a pre-warm load would otherwise look
                 # like a caller that paid a load and waited for nothing.
                 router_work=log.error_class == "prewarm_load",
@@ -559,6 +568,10 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     # rows only — which is why the hop count is read from the ledger path when the guard
                     # can reach it.
                     queue_full_skipped_ids=item.get("queue_full_skipped_ids"),
+                    # #642: read like the rest — a missing key means this build recorded nothing, which
+                    # is not the same reading as "the fleet's bound spoke". The bound names no machine and
+                    # no identity, so unlike the hop list above it is not masked on another account's row.
+                    queue_bound=item.get("queue_bound"),
                     # #610's three, read like the rest: a missing key means "this build, or this engine,
                     # reported nothing", which `_work_reading` says plainly instead of counting the
                     # machine's work as zero.
@@ -1104,10 +1117,21 @@ def check_refusals(rows: list[Row]) -> Check:
     noted = sum(1 for r in refusals if r.admission_note and "queue_full" in r.admission_note)
     exposure = _model_exposure(depth_refusals)
     deepest = _deepest_pair(rows)
+    # #642: the two bounds behind that one class, now readable on the row. `queue_full` alone cannot say
+    # whether the fleet is out of slots or one credential is holding its own share of the line, and the
+    # operator's fix differs completely — so the guard reports the split rather than the merged count,
+    # with `unrecorded` kept visible because a window that mixes builds is a measurement about the
+    # instrument, not about the fleet (#66).
+    fleet_bound = sum(1 for r in depth_refusals if r.queue_bound == "fleet")
+    key_bound = sum(1 for r in depth_refusals if r.queue_bound == "per_key")
+    bound_unrecorded = len(depth_refusals) - fleet_bound - key_bound
     metrics = {
         "refusals": len(refusals),
         "by_error_class": by_class,
         "queue_full_at_a_depth_bound": len(depth_refusals),
+        "queue_full_fleet_bound": fleet_bound,
+        "queue_full_per_key_bound": key_bound,
+        "queue_full_bound_unrecorded": bound_unrecorded,
         "queue_full_share": _share(len(depth_refusals), len(refusals)),
         "queue_timeout": len(timeout_refusals),
         "rows_naming_a_depth_refusal": noted,
@@ -1125,12 +1149,21 @@ def check_refusals(rows: list[Row]) -> Check:
         spec="SPEC-R1", title="only an admitted bound refuses",
         ruling="the fleet depth and the per-key depth are the knobs; a machine's own queue depth is "
                "not a fleet-wide refusal rule (#386 ruling 6, built #393 comment 14939).",
-        how="refusals by error_class: `queue_full` is the fleet or per-key depth answering, "
-            "`queue_timeout` is the patience bound answering",
+        how="refusals by error_class: `queue_full` is a depth bound answering and `RequestLog.queue_bound` "
+            "says which one (`fleet` / `per_key`, #642), `queue_timeout` is the patience bound answering",
         verdict=MATCH,
         summary=(f"{len(refusals)} refusals, {len(depth_refusals)} at a depth bound and "
                  f"{len(timeout_refusals)} at the patience bound; the per-machine cap that once "
                  f"answered here is retired"
+                 # #642: which of the two surviving bounds answered, on the same line the operator
+                 # already reads. Before this the depth number was one figure for two rules, so a window
+                 # refusing on one hammering key read as a fleet out of slots — and the remedy printed
+                 # next to it ("add capacity") was the wrong one.
+                 + (f"; of those depth refusals, {fleet_bound} were the fleet's own line and "
+                    f"{key_bound} one credential's share of it"
+                    + (f" ({bound_unrecorded} written by a router that did not record which)"
+                       if bound_unrecorded else "")
+                    if fleet_bound or key_bound else "")
                  # #641: and then the question the two surviving bounds do not answer. Said on the same
                  # line the operator already reads, because an instrument nobody sees is the same as no
                  # instrument, and this one exists to make #641's ruling an easy call rather than a

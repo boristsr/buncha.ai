@@ -109,6 +109,34 @@ class ChainHolderUnavailable(OpenAIAPIError):
         self.cause = cause
 
 
+class QueueDepthRefusal(OpenAIAPIError):
+    """A `503 queue_full` raised by one of the two depth bounds, naming which one spoke (#642).
+
+    Both bounds answer with the caller's existing code — #393 comment 13464 ruled the class down to the
+    one refusal a client knows — so the code cannot say **what was full**, and the two answers want
+    different remedies from different people: the fleet's line needs capacity, #342's per-credential
+    share needs that key's `waiting_bound` lifted. The raise site already knows which `if` fired, so the
+    bound rides here rather than being re-derived from a status code nobody can read it from.
+
+    It also carries the ruling about the hint, which is why it is a subclass rather than one more
+    `headers` argument at a call site: a caller refused by *its own* share is not waiting on a drain, so
+    `Retry-After` is absent on that path (#642), while the fleet bound keeps #362's estimate. `headers`
+    is what makes that visible on the wire — `None` renders no header at all — and `bound` is what makes
+    it visible afterwards on the ledger row (`RequestLog.queue_bound`), which the routing walk passes to
+    `_record_refusal` rather than guessing from the message wording.
+
+    `bound` is `models.QUEUE_BOUND_FLEET` or `models.QUEUE_BOUND_PER_KEY`. Nothing outside the two depth
+    checks raises this: #314's hop reads `exc.code`, not this type, so a hop stays a hop, and the
+    realtime door's per-frame refusal inherits the header decision from the scheduler unchanged.
+    """
+
+    def __init__(self, status: int, message: str, err_type: str, *, bound: str,
+                 code: str | None = None, param: str | None = None,
+                 headers: dict[str, str] | None = None) -> None:
+        super().__init__(status, message, err_type, code=code, param=param, headers=headers)
+        self.bound = bound
+
+
 def stream_failure_message(exc: BaseException) -> str:
     """What a **caller** is told when a stream died after its response had begun (#613, #650).
 

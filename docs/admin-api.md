@@ -2480,6 +2480,12 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   account's row like `flip_pinned_server_id` (#206): the machines it names are not that row's server. What
   it cannot say travels with it: `queue_wait_ms` on the same row is the wait at the machine that **took**
   the request, so the failed admission at the other one has no price on the row.
+  A **depth refusal** carries `queue_bound` instead (#642): `fleet` when `queue_global_depth` answered and
+  `per_key` when #342's `queue_per_key_depth` did. Both raise the one `queue_full` class, so without this
+  field a fleet refusing on one hammering credential is indistinguishable from a fleet out of slots — and
+  the first is lifted with that key's `waiting_bound` exception while the second needs capacity. It is not
+  masked: the value names a rule, not a machine or an account (#206). Null on every other row, including
+  the refusals that *waited* (a queued caller was admitted past both bounds) and rows written before #642.
   Keyless traffic (#208) is a third kind, not a masked one: `anonymous: true`, `masked: false`,
   `user_id`/`key_id` null and `account_count`/`key_count` `0`. An owner must see it — it ran on
   their engine — and a masked row would claim an account exists when no credential was presented.
@@ -2934,6 +2940,15 @@ that is not on a page is a figure nobody has.
   **every** waiting row and splits each bucket into the ones an engine answered and the ones the router
   refused without a server (#133): the ones the wait bought a **slot** for is `count − refused`, which is
   the split #393's increment 1 is sized against, and it includes the attempts that got in and then failed.
+- `queue_full` is **split by which depth bound spoke** (#642), under the REFUSALS block: `fleet depth` for
+  refusals raised at `queue_global_depth`, `this key's share` for those raised at #342's
+  `queue_per_key_depth`, and `not recorded` for rows written by a router that could not say. The refusal
+  class cannot make this split because #393 comment 13464 ruled both bounds to the one code a caller
+  already knows, and the merged figure read as capacity whatever caused it: #338's storm of 140,275
+  refusals from one throwaway key looked, in this digest, exactly like a fleet at its depth — the wrong
+  diagnosis, since that fix is one key's `waiting_bound` exception rather than a new machine. `not
+  recorded` is never folded into either bound (#66), and a window with no depth refusals prints nothing
+  here at all.
 - `GET /requests/{log_id}` is the digest's counterpart for a single row: everything the router recorded
   about one attempt — the shadow verdicts, the full `admission_note`, the conversation identity, the
   per-stage timings. The ledger's row id is the Requests page's first column and links to it.
