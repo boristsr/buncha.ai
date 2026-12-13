@@ -597,30 +597,36 @@ def test_a_strangers_request_is_not_named_on_the_dashboard():
     identity withheld, while this page lists the viewer's own account only — so there is no stranger
     row to mask and no name to withhold. An administrator, who reads every account (#194), sees both.
     """
-    uname = f"dashpriv-{uuid.uuid4().hex[:8]}"
-    uid = _ensure_user(uname, "pw-dashpriv-123")
-    own = f"dashpriv-own-{uuid.uuid4().hex[:8]}"
-    stranger = f"dashpriv-other-{uuid.uuid4().hex[:8]}"
-    stranger_name = f"dashpriv-acct-{uuid.uuid4().hex[:8]}"
+    # Names this test also asserts on. The page prints every one of them, so a token the test looks
+    # for must not be a substring of a name it generates: the first version of this test seeded models
+    # named `priv-a` and `priv-b` under usernames spelled `dashpriv-<hex>`, and a username whose random
+    # suffix happened to start with `b` contained `priv-b` — the privacy assertion then tripped on the
+    # viewer's own name, about one run in sixteen (#841). Model names here carry a dash and a word the
+    # name generator can never spell.
+    uname = f"dashown-{uuid.uuid4().hex[:8]}"
+    uid = _ensure_user(uname, "pw-dashown-123")
+    own = f"dashown-key-{uuid.uuid4().hex[:8]}"
+    stranger = f"dashother-key-{uuid.uuid4().hex[:8]}"
+    stranger_name = f"dashother-acct-{uuid.uuid4().hex[:8]}"
     own_id = _seed_key(uid, own)
-    s_uid = _ensure_user(stranger_name, "pw-dashpriv-other")
+    s_uid = _ensure_user(stranger_name, "pw-dashother")
     s_id = _seed_key(s_uid, stranger)
     # The server belongs to the viewer, so the stranger's row is their load: it is on the ledger,
     # on the request log, and deliberately nowhere on this page.
-    sid = _seed_server(uid, "dashpriv-srv")
+    sid = _seed_server(uid, "dashown-srv")
     floor = _anchor()
     _seed_logs([
-        {"user_id": uid, "key_id": own_id, "server_id": sid, "model_requested": "priv-a",
+        {"user_id": uid, "key_id": own_id, "server_id": sid, "model_requested": "own-model",
          "ts": floor, "status": 200, "latency_ms": 20.0},
-        {"user_id": s_uid, "key_id": s_id, "server_id": sid, "model_requested": "priv-b",
+        {"user_id": s_uid, "key_id": s_id, "server_id": sid, "model_requested": "other-model",
          "ts": floor + timedelta(seconds=1), "status": 200, "latency_ms": 20.0},
     ])
     with TestClient(app) as c:
-        _login_as(c, uname, "pw-dashpriv-123")
+        _login_as(c, uname, "pw-dashown-123")
         body = c.get("/").text
     table = _recent_table(body)
-    assert "priv-a" in table and own in table and uname in table
-    assert "priv-b" not in table, "a stranger's attempt appeared as the viewer's"
+    assert "own-model" in table and own in table and uname in table
+    assert "other-model" not in table, "a stranger's attempt appeared as the viewer's"
     assert stranger not in table and stranger_name not in table
     assert "another user" not in table, "the page masked a row its scope should not have listed"
 
