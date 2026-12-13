@@ -22,11 +22,12 @@ Three guarantees, each the same one the deterministic generator was built to giv
   left alone; a fuzzy one is Babel's guess about moved English and is re-authored from the id.
   `--reauthor` is for a catalog whose author is this tool end to end.
 * **Nothing ships that a model should not have been trusted with.** Each answer is checked *without a
-  model*: every `%(name)s`, every tag and entity back byte-identical and in the same order, every
-  number kept, no markup invented, the technical terms this locale must not translate still present, a
-  label not grown into a paragraph. A failure is fed back and retried; a failure that survives the
-  retries leaves the entry as it was and is reported. A re-worded interpolation is a broken page, and
-  an entry that renders English is a locale switch that does not work.
+  model*: every tag and entity back byte-identical and in the same order, every `%(name)s` back with
+  its name — free to sit where the target language reads best (#560's ruling), every number kept, no
+  markup invented, the technical terms this locale must not translate still present, a label not grown
+  into a paragraph. A failure is fed back and retried; a failure that survives the retries leaves the
+  entry as it was and is reported. A re-worded interpolation is a broken page, and an entry that
+  renders English is a locale switch that does not work.
 * **Nothing renders the English unchanged.** #388 made that the acceptance test for the whole locale,
   and it is the rule that survives here while the decoration rule around it did not: the maintainer's
   review of the first model output was *"No vessels in the fleet is fine. Yer Keys would be fine"*,
@@ -118,16 +119,25 @@ TEMPERATURES = (0.85, 1.05, 1.25)
 # * entities, which are part of the sentence: `&#8220;` is the quote a tooltip is quoting, not markup
 #   to tidy away.
 # * gettext interpolation, numeric specs included, and the doubled `%` a literal percent is written as
-#   — `saves %(pct)s%%` is one id in which neither mark may move.
+#   — `saves %(pct)s%%` is one id in which neither mark may be *lost*; where each may *sit* is #560's
+#   split below (the interpolation is order-free, the `%%` is not).
 # * every other tag with its attributes, which is what keeps `<a href="…">` and its `</a>` around the
 #   words the model reorders.
+# A named interpolation, spelled once so the lift and the kind-split cannot drift apart. #560's ruling
+# (comment 23240) splits the span contract by what a span *is*, and this is the shape that separates
+# the two kinds: the name travels with its value, so these are order-free, while tags, entities and
+# `<code>` elements carry meaning by where they sit and keep the English order. A `<code>` element or
+# a tag that *contains* a `%(...)` — an `href`, say — is not one: the whole span is what comes back,
+# and `fullmatch` says so.
+_NAMED_INTERP = r"%\([A-Za-z_][A-Za-z0-9_]*\)[-+ #0]*\d*(?:\.\d+)?[sdifo]"
 _PROTECTED = re.compile(
     r"<code[^>]*>.*?</code>"
     r"|&[a-zA-Z]+;|&#\d+;"
-    r"|%\([A-Za-z_][A-Za-z0-9_]*\)[-+ #0]*\d*(?:\.\d+)?[sdifo]"
+    r"|" + _NAMED_INTERP +
     r"|%%"
     r"|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?>"
 )
+_NAMED_SPAN = re.compile(_NAMED_INTERP)
 _PLACEHOLDER_RE = re.compile(r"\[\[P(\d+)\]\]")
 
 # A line of the model's answer: `1. text`, `1) text`, `1: text`, `[1] text`, optionally bulleted. The
@@ -756,9 +766,11 @@ def check_pair(
     the copy for keep-terms had only one direction in it — which is how twelve entries, `Tokens` among
     them, sat in a catalog at 100 % claiming `Tok/s` for a count. One implementation cannot do that.
 
-    ``source`` and ``translated`` are compared as bytes, so a protected span whose *contents* moved —
-    `<code>fastest</code>` rendered under a column that means cheapest — is a failure here even though
-    the tag count and order are perfect.
+    ``source`` and ``translated`` are compared as bytes, per kind since #560's ruling: the markup kind
+    — tags, entities, `<code>` elements — byte-identical and in the English order, so a protected span
+    whose *contents* moved (`<code>fastest</code>` rendered under a column that means cheapest) is a
+    failure here even though the tag count is perfect; the named kind — `%(...)s` — as a multiset,
+    because the name travels with its value and its position cannot hold the wrong thing.
 
     ``msgid`` is the entry's message id, and the judge needs it for two rules. The ids a brief declares
     as measurement headers may be answered as "the English, plus flavour", and no other entry may. And the
@@ -778,15 +790,35 @@ def check_pair(
         hard.append("the answer is empty")
     expected_spans = _PROTECTED.findall(source)
     written_spans = _PROTECTED.findall(translated)
-    if expected_spans != written_spans:
+    # #560's ruling (comment 23240) splits the span contract by what the span *is*. A named
+    # placeholder's name travels with its value, so its position in the answer is not load-bearing —
+    # it cannot end up holding the wrong thing — and Chinese frequently says the window before the
+    # count; those spans are compared as a multiset. A tag, an entity or a `<code>` element carries
+    # meaning by where it sits — `<code>fastest</code>` under the column that means *cheapest* is a
+    # page that lies — so those keep the byte-identical, English-order contract. What the old
+    # one-sentence rule was defending does not exist for named spans; what remains for both kinds is
+    # that every span the line had comes back exactly as many times as it had it, and none it did
+    # not have.
+    expected_named = [one for one in expected_spans if _NAMED_SPAN.fullmatch(one)]
+    written_named = [one for one in written_spans if _NAMED_SPAN.fullmatch(one)]
+    if Counter(expected_named) != Counter(written_named):
+        lost = Counter(expected_named) - Counter(written_named)
+        added = Counter(written_named) - Counter(expected_named)
+        if lost:
+            hard.append(f"named spans lost: {', '.join(sorted(lost))}")
+        if added:
+            hard.append(f"named placeholders the line never had: {', '.join(sorted(added))}")
+    expected_ordered = [one for one in expected_spans if not _NAMED_SPAN.fullmatch(one)]
+    written_ordered = [one for one in written_spans if not _NAMED_SPAN.fullmatch(one)]
+    if expected_ordered != written_ordered:
         # Order and count are a markup contract, not a preference: `<a href="…">` belongs to its
         # `</a>`, and a `<code>` moved between two code spans tells a reader to submit something the
         # router will refuse.
-        if sorted(written_spans) == sorted(expected_spans):
+        if sorted(written_ordered) == sorted(expected_ordered):
             hard.append("protected spans moved out of order")
         else:
-            lost = Counter(expected_spans) - Counter(written_spans)
-            added = Counter(written_spans) - Counter(expected_spans)
+            lost = Counter(expected_ordered) - Counter(written_ordered)
+            added = Counter(written_ordered) - Counter(expected_ordered)
             if lost:
                 hard.append(f"protected spans lost: {', '.join(sorted(lost))}")
             if added:
@@ -1062,11 +1094,14 @@ def system_prompt(brief: briefs.Brief) -> str:
         f"{kept}{flourish}{names}{glossary}"
         "- A line may carry `[[Pn]]` markers. Each one stands for text that is not yours — a value the "
         "program fills in, a literal inside `<code>`, an HTML tag, an entity. Every marker in a line "
-        "must appear in your answer for that line exactly once, **in the same order the English line "
-        "has them** — the words you choose may sit anywhere around them, but one marker may not change "
-        "places with another, because the check reads the answer as bytes — and never invent one. Carry "
-        "the **marker**, never the text behind it: writing `<strong>` or `%(count)s` yourself puts "
-        "markup on the page that the program cannot place, and it is refused.\n"
+        "must appear in your answer for that line exactly once, and never invent one. Where a marker "
+        "may sit depends on what it stands for: a marker for a value the program fills in — a "
+        "`%(name)s`-shaped placeholder — may sit wherever your language reads best, because the name "
+        "travels with its value and its position carries nothing; a marker for a tag, an entity or a "
+        "`<code>` literal keeps the position the English line has it, because those spans carry "
+        "meaning by where they sit and the check reads the answer as bytes. Carry the **marker**, "
+        "never the text behind it: writing `<strong>` or `%(count)s` yourself puts markup on the page "
+        "that the program cannot place, and it is refused.\n"
         "- Say exactly what the English says: add no facts, features, limits or claims, drop nothing, keep "
         "every number. A number the English spells out is still that number written as digits — a count is "
         "written in digits in most of the languages here — and inventing one the English never stated, in "

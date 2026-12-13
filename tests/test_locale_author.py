@@ -196,26 +196,55 @@ def test_an_answer_that_copies_the_marker_legend_back_loses_the_legend():
 
 
 def test_the_ask_states_the_marker_order_the_check_enforces():
-    """The system prompt told the model to put markers "wherever it reads best"; the check refused that.
+    """The ask and the check are one contract, and since #560 that contract has two kinds.
 
-    The two halves of one contract were saying opposite things, and the failure landed on the real
-    language: `Needs %(need)s … in the last %(hours)s h` reads naturally in Chinese with the window first,
-    so the answer that *best* translates the sentence is the answer `check_pair` refuses. A model cannot
-    hit a rule it was never told, and the refusal wording ("protected spans moved out of order") is not
-    something a completion can act on when it was invited to place the marker freely. The recorded contract
-    stands — the spans come back in the order the English has them — so the ask is what had to change.
-    Whether a *named* placeholder like `%(hours)s` may be reordered at all is a policy question with more
-    than one answer, and it is a ticket of its own rather than a loosened check.
+    #558 ended the first contradiction: the prompt told the model to put markers "wherever it reads
+    best" while the check refused any move, and the refusal landed on the natural Chinese word order
+    of `Needs %(need)s … in the last %(hours)s h`. #560's ruling (comment 23240) then split the
+    contract by what the span *is*: a named placeholder's name travels with its value, so its position
+    carries nothing and the answer may say the window before the count — the corpus units that carry
+    more than one named placeholder translate naturally instead of staying English. A tag, an entity
+    or a `<code>` element carries meaning by where it sits — `<code>fastest</code>` under the column
+    that means *cheapest* is a page that lies — so those keep the byte-order contract. The prompt
+    states the order the check enforces for each kind, and this test pins both halves: the ask grants
+    what the judge accepts, and refuses what the judge refuses.
     """
     for brief in (PIRATE, briefs.brief_for(i18n.ZH_HANS_LOCALE)):
         prompt = author.system_prompt(brief)
-        assert "same order" in prompt, f"{brief.locale} was asked for markers without the order rule"
-    # The rule the prompt now states is the one the check applies, in both directions.
+        assert "may sit wherever" in prompt, \
+            f"{brief.locale} was not told a named marker may move"
+        assert "the position the English line has it" in prompt, \
+            f"{brief.locale} was not told markup markers keep the English position"
+    # The named kind is order-free: the window-first answer #558's docstring called the natural
+    # translation of this very line, and the ruling buys it.
     window = "Needs %(need)s served in the last %(hours)s h."
-    assert not author.validate(_line(window), "先要 [[P0]] 个请求，最近 [[P1]] h。", ZH).reasons
+    assert not author.validate(_line(window), "最近 [[P1]] h 先要 [[P0]] 个请求。", ZH).reasons
+    # The markup kind keeps the order: the same line's markers with a tag among them, tag moved.
     assert "protected spans moved out of order" in author.validate(
-        _line(window), "最近 [[P1]] h 先要 [[P0]] 个请求。", ZH
+        _line("Show <em>%(count)s</em> in %(hours)s h"),
+        "显示 [[P2]][[P0]][[P1]] 在 [[P3]] h", ZH,
     ).reasons
+
+
+def test_a_named_span_may_trade_places_but_may_not_disappear():
+    """#560's ruling makes position free and presence the invariant: every name, exactly as many times.
+
+    The old contract defended a non-risk — a named placeholder cannot hold the wrong value, because
+    the name travels with it — while refusing the natural word order of the first real language. What
+    remains for the named kind is the multiset: the names the line had, the count the line had them
+    at, and none the line did not have. A repeated name is the case the count keeps honest:
+    `%(count)d fault / %(count)d faults` hands the line two, and an answer carrying one has dropped a
+    value the page needs.
+    """
+    window = "Needs %(need)s served in the last %(hours)s h."
+    reasons = author.check_pair(window, "最近 %(hours)s h 先要服务。", ZH).reasons
+    assert any("named spans lost" in one and "%(need)s" in one for one in reasons), reasons
+    reasons = author.check_pair(window, "最近 %(hours)s h 先要 %(need)s，还有 %(extra)s。", ZH).reasons
+    assert any("never had" in one and "%(extra)s" in one for one in reasons), reasons
+    plural = "%(count)d fault / %(count)d faults"
+    assert not author.check_pair(plural, "共 %(count)d 个故障 / %(count)d 个故障", ZH).reasons
+    assert any("named spans lost" in one for one in
+               author.check_pair(plural, "共 %(count)d 个故障", ZH).reasons)
 
 
 def test_the_ask_states_the_quoting_rule_the_check_enforces():
@@ -269,9 +298,11 @@ def test_echoing_the_literal_instead_of_the_marker_is_refused():
 def test_a_translation_that_swapped_two_protected_spans_is_refused():
     """`restore` happily puts markers anywhere, so this check is what keeps two values from trading places.
 
-    The contract is the **order of the non-prose spans**, not which words sit inside a tag: the model may
-    re-link whichever words it likes, but `<code>fastest</code>` printing under the column that means
-    cheapest is a page that lies.
+    Since #560's split this is the **markup kind**'s contract: tags, entities and `<code>` elements
+    keep the order of the non-prose spans, because `<code>fastest</code>` printing under the column
+    that means cheapest is a page that lies. The model may re-link whichever words it likes. The
+    named kind — `%(name)s` — is the test above: it may trade places, because the name travels with
+    its value and its position carries nothing.
     """
     source = "From <code>fastest</code> to <code>cheapest</code>"
     reasons = _refused(source, "[[P1]] to [[P0]]")

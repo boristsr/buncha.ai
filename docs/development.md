@@ -725,8 +725,14 @@ this:
 3. **Batched ask** — 16 entries per call (a 2,200-character budget gives the corpus's 1,381-character
    tooltip a call of its own), at `temperature 0.85`; the brief's voice is the system prompt and the
    protected spans are spelled out in a legend, so a marker is not a mystery glyph.
-4. **Deterministic check** of each answer, without a model: every span back byte-identical and in the
-   same order, no span invented and none whose *contents* moved, and no span quoted twice — the corpus
+4. **Deterministic check** of each answer, without a model: the span contract is per kind (#560's
+   ruling, comment 23240 — a deliberate, recorded reversal of the one-sentence contract). Tags,
+   entities and `<code>` elements come back byte-identical and in the English order, because they
+   carry meaning by where they sit — a `<code>fastest</code>` under the column that means *cheapest*
+   is a page that lies. Named placeholders (`%(name)s`) come back with every name the line had and
+   no name it did not, free to move: the name travels with its value, so its position cannot hold
+   the wrong thing, and the first real language says the window before the count. No span invented
+   and none whose *contents* moved, and no span quoted twice — the corpus
    quotes a name with `&#8220;…&#8221;` entities whose *contents* are prose, so an answer may restate them,
    but wrapping the span in 「」 as well prints 「“无此路由”」, and 19 of #558's accepted entries did that in
    one nesting order or the other (`&#8220;「窗口」&#8221;`). A bracket around a name the English does not
@@ -752,14 +758,18 @@ this:
    `Brief.abbreviations` is the one exception, because the difference is real and only a person can state
    it — `tokens per second` may become `Tok/s`, `Tokens` may not, so each keep term that is short for
    something carries that phrase.
-   The ask and the check state the **same** contract: the spans come back in the order the English has
-   them. They used to state opposite ones — the system prompt invited the model to put each marker
-   "wherever it reads best" while `check_pair` refused any move — and the first `zh-Hans` run (#558) lost
-   16 entries to that contradiction, because Chinese naturally fronts the window in
-   `在最近 %(hours)s h 内先要有 %(need)s 个…`. `test_the_ask_states_the_marker_order_the_check_enforces`
-   pins both halves. Whether a *named* placeholder may move at all — 167 corpus ids carry two or more
-   protected spans, 71 of them hold the same named placeholder in more than one place — is a policy
-   question with more than one defensible answer, so it is #560's rather than a loosened check.
+   The ask and the check state the **same** contract, and since #560's ruling (comment 23240) that
+   contract has two kinds: tags, entities and `<code>` elements come back in the order the English
+   has them, because they carry meaning by where they sit, while named placeholders come back with
+   every name the line had — free to move, because the name travels with its value and its position
+   cannot hold the wrong thing. They used to state opposite ones — the system prompt invited the model
+   to put each marker "wherever it reads best" while `check_pair` refused any move — and the first
+   `zh-Hans` run (#558) lost 16 entries to that contradiction, because Chinese naturally fronts the
+   window in `在最近 %(hours)s h 内先要有 %(need)s 个…`. #558 fixed the ask to match the check; #560
+   then ruled the check itself on the same contradiction: 44 corpus ids carry more than one named
+   placeholder, and keeping them English to defend an invariant that does not exist for named spans
+   is the shortcut the ruling refuses. `test_the_ask_states_the_marker_order_the_check_enforces`
+   pins both halves — the prompt grants what the judge accepts and refuses what it refuses.
 5. **Retry with the reason** up to three rounds, re-asking only the lines that failed. A plural entry's
    two forms are checked *together* too, because that is the only way to see the two failures the per-
    line checks cannot: both forms answering one sentence, and one sentence wearing two flourishes
