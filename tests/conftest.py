@@ -67,6 +67,10 @@ os.environ["BUNCHA_AI_LOGIN_IP_LIMIT_PER_MIN"] = "0"
 # Same again for the sign-up cap (#290): it is the same process-local bucket on the same single test
 # address, and most of the suite's signup tests create several accounts in one module.
 os.environ["BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN"] = "0"
+# And for the sign-up budget for the whole deployment (#452), which needs this more than the two above:
+# it is keyed on nothing, so the suite's own account creation is exactly what would spend it — one
+# budget across every test module instead of one per address. Its tests set it explicitly.
+os.environ["BUNCHA_AI_SIGNUP_GLOBAL_LIMIT_PER_MIN"] = "0"
 
 os.makedirs(DATA_DIR, exist_ok=True)
 # One pytest session per data directory (#148): the wipe below and the per-module re-creation target

@@ -245,15 +245,16 @@ the last admin." — #684 asked whether demotion was the loophole, and it is not
 These are open tickets, not shipped behaviour — read them before trusting the model above to hold
 under attack:
 
-- **Username enumeration through the sign-up form (#290, still open)** — both unauthenticated surfaces
-  are now bounded: sign-in by the failed-sign-in guard (#244: `admin/login_guard.py`, per-username delay,
-  per-address attempt cap, Users-page visibility and reset, `login_storm` notification) and sign-up by a
-  per-address submission cap with its own figure and a `signup_storm` event (#290), both in
-  `docs/security.md` §4. What stays undecided is the form still answering differently for a username that
-  already exists: the login error stays generic either way, and since #261 the login path costs the same
-  whether or not the username exists, so enumeration comes from sign-up rather than login. Answering
-  identically costs a genuine applicant a vaguer message when they typo their own name, so it is a
-  decision rather than a fix.
+- **Username enumeration through the sign-up form (#290 → decided on #452)** — both unauthenticated surfaces
+  are bounded: sign-in by the failed-sign-in guard (#244: `admin/login_guard.py`, per-username delay,
+  per-address attempt cap, Users-page visibility and reset, `login_storm` notification) and sign-up twice
+  over, by a per-address submission cap with its own figure and a `signup_storm` event (#290) and by a
+  submission budget for the whole router with a `signup_global_storm` event (#452), both in
+  `docs/security.md` §4. The form **keeps** answering differently for a username that already exists: the
+  maintainer ruled on 2026-12-13 that the message an applicant needs is worth more than the enumeration
+  risk, since on a deployment that approves accounts by hand a stranger cannot reach an active account
+  with it. What the ruling did change is the reach of that answer — the budget is the control, and it is
+  keyed on the deployment precisely so that changing source address does not widen it.
 - **#247 — shipped.** Two secrets that each do one job (`session_secret` signs cookies,
   `engine_secret` encrypts stored upstream keys), stored keys carry the key id that wrote them, an
   accepted-previous list plus a re-encrypt drain make rotation a procedure, and a session epoch signs

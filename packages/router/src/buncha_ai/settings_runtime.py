@@ -281,6 +281,14 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # one human applying does not need 60 sign-ups a minute. Read per request, so tightening it
     # during a spam run takes effect on the next submission. 0 turns it off.
     "signup_ip_limit_per_min": (int, 0, 100_000),
+    # #452: the deployment-wide half of the same throttle. The per-address figure above is the first
+    # line; this is the one an attacker cannot move by changing source address, so both bounds are
+    # runtime-editable — during a harvest run an operator has to be able to close the form without a
+    # restart. The cap is the ceiling of the doubling wait the over-budget attempts are told to wait
+    # for, so it is a duration rather than a rate. 0 stops the wait growing: over-budget attempts are
+    # still refused, with the bucket's own refill estimate as `Retry-After` (#290's shape).
+    "signup_global_limit_per_min": (int, 0, 100_000),
+    "signup_backoff_max_s": (int, 0, 3600),
     # Agent-command knobs: these only shape the generated docker command, so editing them
     # live is safe (they take effect on the next command generated). public_url empty → None.
     "public_url": (str, None, None),

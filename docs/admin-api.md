@@ -2076,9 +2076,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 116 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 118 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **116 of the 140 settings fields**, and
+  **118 of the 142 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2180,7 +2180,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   Several events have no switch of their own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
   `notify_enabled` switch and the per-minute storm guard are what can suppress it, and
   `signup_ip_limit_per_min=0` stops it at the source — a throttle that cannot silence its own warning
-  while it is still refusing traffic. Neither is `config_posture_changed` (#279): the move it reports
+  while it is still refusing traffic. Nor is `signup_global_storm` (#452), the same argument for the
+  deployment-wide sign-up budget beside it: `signup_global_limit_per_min=0` is the only off. Neither is `config_posture_changed` (#279): the move it reports
   is one the operator forced, so no per-event switch could honestly silence it — `notify_enabled=false`
   is the only way to stop it, and that stops every event. The same holds for the account-act events,
   `credentials_invalidated_by_admin` (#288), `account_disabled` and `account_enabled` (#292), and

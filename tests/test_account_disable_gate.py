@@ -1092,8 +1092,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # behaviour an operator has to ask for — deleting has always been the job, and this is the half of it
     # that was missing — but it does move something an operator can watch, so it is a field and not a
     # shadow. `0` means the router never rewrites the file itself.
-    # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (140, 116)
+    # #452's sign-up budget takes it to (142, 118): two runtime fields on the sign-in card, the
+    # submission budget for the whole router and the cap on the wait it announces. #292 itself still
+    # adds nothing configurable.
+    assert (fields, runtime) == (142, 118)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

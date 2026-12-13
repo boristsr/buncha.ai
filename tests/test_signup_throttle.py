@@ -15,8 +15,11 @@ never punished, a refused submission creating nothing, invalid submissions still
 bound on stored refusals so a flood cannot grow the guard, `0` turning it off, the knob being
 runtime-editable and grouped on the Settings page, and the docs that state the rules.
 
-Username enumeration through the form is **not** fixed here — it is recorded on #290 as an open
-question, and one test below pins the current answer so a future change has to be deliberate.
+Username enumeration through the form is **not** answered here in the sense of making the response
+identical: the maintainer ruled on 2026-12-13 (#452) that the per-field message stays, and that the
+throttle in front of it is what bounds the question's reach. One test below pins that message, so
+changing it has to be a deliberate edit here, and `tests/test_signup_global_budget.py` covers the
+budget half of that ruling.
 """
 from __future__ import annotations
 
@@ -486,10 +489,11 @@ def test_a_saturated_count_is_reported_as_a_floor(monkeypatch):
 def test_the_form_still_answers_for_a_taken_username():
     """Pins the *known open* question on #290, not a decided behaviour.
 
-    Enumeration through sign-up stays undecided: answering identically would cost a genuine applicant
-    a vaguer message when they typo their own name. This assertion exists so that changing it is a
-    deliberate edit here, with the ticket's reasoning, rather than a silent divergence from the login
-    path's generic answer (#261).
+    Enumeration through sign-up is answered by the throttle, not by the wording: #452's ruling on
+    2026-12-13 keeps this message, because on a deployment that approves accounts by hand — the default
+    — a stranger cannot reach an active account with it. This assertion exists so that changing it is a
+    deliberate edit here, with the ruling's reasoning, rather than a silent divergence from the login
+    path's generic answer (#261), and so that the budget added beside it reads as the control.
     """
     username = "taken-" + uuid.uuid4().hex[:8]
     with _settings(signup_auto_approve=True):  # creates an account, so the name really is taken
@@ -508,7 +512,7 @@ def test_the_documented_rules_match_the_code():
 
     security = (root / "docs" / "security.md").read_text()
     section = security.split(
-        "### Sign-up submissions are capped per address (#290)"
+        "### Sign-up submissions are throttled twice (#290, #452)"
     )[1].split("### The MCP port")[0]
     prose = " ".join(section.split())  # the guide is wrapped, so compare it unwrapped
     row = next(line for line in section.splitlines() if line.startswith("| `signup_ip_limit_per_min`"))
@@ -519,7 +523,7 @@ def test_the_documented_rules_match_the_code():
     assert "never the submitted username, email or invite code" in prose
     assert "no per-event switch" in prose
     assert "absent from the Users page" in prose
-    assert "Username enumeration through sign-up" in security  # the open question, in §4 too
+    assert "Username enumeration through sign-up" in security  # the ruled answer, in §4 too
 
     deployment = (root / "docs" / "deployment.md").read_text()
     env_row = next(line for line in deployment.splitlines()
@@ -548,8 +552,10 @@ def test_the_documented_rules_match_the_code():
     # AND of the window and the floor now, so the cap ends nothing, and like the two retirements before it
     # a stored row is read at boot and logged rather than kept as a setting — which is what
     # `test_docs_currency.py` derives). #716's `db_vacuum_interval_s` returns the pair to (140, 116):
-    # one runtime field on the retention card, the cadence the database file is rewritten on.
-    assert "Of the 140 settings fields, 116 are runtime-editable" in deployment
+    # one runtime field on the retention card, the cadence the database file is rewritten on — and
+    # #452's sign-up budget with its delay cap to (142, 118): two runtime fields on the sign-in card,
+    # the card #290's per-address figure already sits on, and neither of them a posture control.
+    assert "Of the 142 settings fields, 118 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api
@@ -557,7 +563,8 @@ def test_the_documented_rules_match_the_code():
 
     auth = (root / "docs" / "authentication.md").read_text()
     open_section = auth.split("## 7. What is not decided yet")[1]
-    assert "Username enumeration through the sign-up form (#290, still open)" in open_section
+    assert "Username enumeration through the sign-up form (#290 → decided on #452)" in open_section
+    assert "still open)" not in open_section  # #452 answered the one item here that said so
     assert "whether sign-up gets the same treatment" not in open_section  # it does now
 
     env = (root / ".env.example").read_text()

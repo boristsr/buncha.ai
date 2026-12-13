@@ -62,7 +62,7 @@ an instance that had not been renamed yet booted on the values its operator tune
 defaults. #584 deleted that bridge once the swap had been proven on the live deployments; a leftover
 old-prefixed name is now ignored like any other unknown one.
 
-Of the 140 settings fields, 116 are runtime-editable — settable on the Settings page or through
+Of the 142 settings fields, 118 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -82,12 +82,12 @@ outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-0
 process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
 template edit visible without a restart during development.
 
-The Settings page shows all 116 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 118 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
 pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence
 and the database compact interval (#716),
 `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more (#251) —
-inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 116 stay
+inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 118 stay
 runtime-editable, stay
 listed by `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below,
 whether
@@ -153,6 +153,8 @@ Key variables:
 | `BUNCHA_AI_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
 | `BUNCHA_AI_LOGIN_FAIL_THRESHOLD` / `_WINDOW_S` / `_BACKOFF_MAX_S` / `_IP_LIMIT_PER_MIN` | `3` / `900` / `60` / `60` | Failed-sign-in guard on the admin panel (#244), all runtime-editable. Failures against one username inside the window make further attempts wait, one second **doubling** per extra failure up to the cap; the last figure caps attempts per minute from one source address. Never a lockout — the delay ages out, a correct sign-in clears it, and an admin clears a username on the Users page. `0` disables the delay or the address cap. Details in `docs/security.md` §4. |
 | `BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN` | `6` | Sign-up submissions accepted per minute from one source address (#290), runtime-editable. Sign-up needs no credential and can create account rows or approval requests, so the bound is per address: no identity exists yet to count against. Charged before the form is validated, because that validation — a mail-server lookup, two uniqueness queries, a password hash — is the work being bounded; a submission that succeeds gets its token back, so several applicants behind one office exit are not punished. Over the cap the form answers `429` with `Retry-After`. `0` turns it off, which also stops the `signup_storm` event. Details in `docs/security.md` §4. |
+| `BUNCHA_AI_SIGNUP_GLOBAL_LIMIT_PER_MIN` | `30` | Sign-up submissions accepted per minute **across the whole router**, whichever address they arrive from (#452), runtime-editable. The per-address figure above is the first line of the sign-up throttle; this is the second, and the one a run cannot move by changing source address, because nothing about it is keyed on an address. Past it every submission is refused with `429`, and the `Retry-After` it is told **doubles** per refused attempt up to the cap below, so a name-harvesting run pays the ceiling every time. `0` turns this half off and leaves the per-address cap in place. Details in `docs/security.md` §4. |
+| `BUNCHA_AI_SIGNUP_BACKOFF_MAX_S` | `60` | The ceiling on that doubling wait (#452), runtime-editable. `0` keeps the refusals and stops them growing: over-budget attempts are still refused, with the wait a full budget already implies. |
 
 ### Which families the listener answers on (#349)
 

@@ -908,13 +908,17 @@ username with failures in the current window, its count, what the next attempt w
 it, because a guard that reports which usernames it hit is an enumeration oracle.
 
 **What is not covered.** Username enumeration through sign-up: the form still answers differently for a
-name that already exists, and #290 records that as an open question rather than assuming it away —
-making the answer identical costs a genuine applicant a vaguer message when they typo their own name.
+name that already exists. That answer is ruled rather than open (#452): the message an applicant needs
+is worth more than the enumeration risk, because on a deployment that approves accounts by hand — the
+default, per #451 — a stranger cannot reach "active account" with it, and where registration is open it
+is a name-existence oracle and nothing more. What the ticket changed is the **reach** of that oracle:
+the throttle in front of it is the control, and the deployment-wide budget in the section below is the
+half of it a run cannot move by changing source address.
 The admin REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. `/profile/password`
 verifies the current password, but only for a request that already holds a session, so it is not an
 unauthenticated guessing surface.
 
-### Sign-up submissions are capped per address (#290)
+### Sign-up submissions are throttled twice (#290, #452)
 
 Sign-up is the router's other unauthenticated surface, and unlike sign-in it is a **write** path: with
 `allow_public_signup` on, an accepted submission creates an account row immediately, and with it off it
@@ -927,6 +931,8 @@ fill the Users page with approval requests or, with `signup_auto_approve`, the u
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `signup_ip_limit_per_min` | `6` | Sign-up submissions per minute from one source address. `0` turns the cap off — and with it the `signup_storm` event below. |
+| `signup_global_limit_per_min` | `30` | Sign-up submissions per minute across the whole router, from every address together. `0` turns this half off — and with it the `signup_global_storm` event below — leaving the per-address cap in place. |
+| `signup_backoff_max_s` | `60` | The ceiling on the wait an over-budget submission is told to wait for. `0` keeps the refusals and stops them growing. |
 
 The bound is on the **address**, not the username, because no identity exists yet to count against. It
 reuses the sign-in guard's token bucket (`admin/login_guard.py`) rather than being a second limiter, with
@@ -956,6 +962,46 @@ details. Unlike `login_storm` it has **no per-event switch** — `signup_ip_limi
 off, so a guard that is refusing traffic cannot be made to stop saying so. It is deliberately absent from
 the Users page: sign-in failures are listed per username because an admin can clear them, while refusing
 to say which addresses were turned away keeps the panel from becoming a map of who got through.
+
+### The second line is the whole router's (#452)
+
+A per-address figure is the right shape for an office and the wrong shape for a run. Whoever is asking
+the form "does this username exist?" does not need one address: with `X-Forwarded-For` believed they get
+a fresh bucket per header value, and without that, source address per socket — either way, a cap of 6
+per address is worth 6 per second and more. So the same guard carries a second bound keyed on nothing:
+`signup_global_limit_per_min` submissions accepted per minute **across the deployment**, whatever address
+they arrive from, and past it every submission is refused with `429` whose `Retry-After` **doubles** per
+over-budget attempt — one second, two, four, up to `signup_backoff_max_s` — and then ages out as the
+budget refills. Rotating addresses buys nothing here because nothing is rotating: that is the whole
+reason this half exists beside the first, and why #443's header rule and this budget are one plan
+rather than two tickets.
+
+Three properties of how it is built are worth naming, because each is a choice an operator may want to
+reason about:
+
+- **The wait is announced, never served.** #244's per-username backoff holds the request open, which is
+  right for a guess against one username and wrong here: a deployment-wide hold applies to every
+  over-budget submission, so a flood at the form becomes a flood of open connections at the router. The
+  brake is therefore the budget itself — the answers per minute stop rising — and `Retry-After` is the
+  politeness for clients that have it. The per-address cap above already answered `429` for the same
+  reason.
+- **Every submission costs, including the accepted one** — and that is where this half deliberately
+  differs from the per-address rule above. An address gets its token back on success so a genuine office
+  is never squeezed for its own applicants' successes; the deployment gets nothing back, because an
+  accepted submission is the *expensive* kind (an argon2 hash, a row, a notification), and a run built
+  only of valid forms — the shape that fills the Users page with approval requests — would then never
+  spend the brake at all. So onboarding a dozen people in a minute costs twelve of the budget, and the
+  figure is set where a real onboarding run fits comfortably inside a minute's worth.
+- **It is the same guard's state**, so it is process-local like everything else here: N workers means N
+  budgets, and the single-process note above is what makes the figure real.
+
+**A spent budget is reported, without who spent it.** The router logs `signup_global_capped` with the
+budget and the over-budget count, naming the address that happened to notice it, and emits
+`signup_global_storm` on the notification bus once per ten minutes — its own event rather than
+`signup_storm`, because the finding is the opposite: an address being refused says *this caller*, while
+this says *the form is being harvested from somewhere*, and the run that trips it is expected to be
+spread over addresses. Neither event carries a submitted field: no username, no email, no invite code.
+Like `signup_storm` it has no per-event switch; `signup_global_limit_per_min=0` is the only off.
 
 **The MCP port is a third surface and now has its own credential (#272).** `buncha-ai-mcp` presents
 `BUNCHA_AI_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
@@ -1763,7 +1809,9 @@ setting therefore cannot be added to the code and quietly missed here, or left h
 | `ip_allowlist` | `[]` | live | Which source addresses may call `/v1` at all. Empty means every address, which is the ordinary deployment and not a hardening choice. | §8 |
 | `allow_public_signup` | `true` | live | Whether anyone may create an account. Off leaves accounts to an administrator. Beside `allow_private_engine_urls` on, it is also what lets a stranger ask the router what answers inside the private network, and the Settings page says so on the card while both are open (#451). | §4, §6 |
 | `signup_auto_approve` | `false` | live | Whether a new account may sign in immediately or waits for approval. Off is the approval the private-address default leans on (#451), so turning it on removes the last human check on who may register a server. | §4, §6 |
-| `signup_ip_limit_per_min` | `6` | live | Sign-up submissions per minute from one address — the only identity a signup has. `0` turns it off. | §4 |
+| `signup_ip_limit_per_min` | `6` | live | Sign-up submissions per minute from one address — the only identity a signup has, and the reason it is not enough on its own. `0` turns it off. | §4 |
+| `signup_global_limit_per_min` | `30` | live | Sign-up submissions per minute across the whole router, from every address together. The half a run cannot widen by changing source address, and therefore the bound on how often the form can be asked which names exist. `0` turns it off. | §4 |
+| `signup_backoff_max_s` | `60` | live | The longest wait an over-budget sign-up submission is told to wait for, once per attempt and doubling. `0` keeps the refusals and stops them growing. | §4 |
 | `login_fail_threshold` | `3` | live | Failed sign-ins against one username, inside the window below, that start slowing further attempts. A correct sign-in clears the count. | §4 |
 | `login_fail_window_s` | `900` | live | How far back failed sign-ins are counted, so a penalty ages out instead of becoming a lockout. | §4 |
 | `login_backoff_max_s` | `60` | live | The longest one sign-in attempt is held. `0` turns the delay off; the address cap below still applies. | §4 |

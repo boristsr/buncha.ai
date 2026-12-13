@@ -171,6 +171,7 @@ from .keys import last_used_by_key, owner_names_by_key
 from .login_guard import (
     charge_login_address,
     charge_signup_address,
+    charge_signup_global,
     clear_sign_in_failures,
     record_sign_in_failure,
     record_sign_in_success,
@@ -747,8 +748,9 @@ async def login_submit(
     whether the username exists, so the guard adds no enumeration signal. The credential check is
     constant-cost on the same route (#261) — a name with no row is verified against a decoy hash,
     so the response time does not answer "does this username exist" either. Sign-up has its own
-    per-address cap now (#290), reusing this module's bucket; what stays open there is answering
-    identically for a username that already exists, which #290 records rather than assumes.
+    per-address cap now (#290), reusing this module's bucket, plus a submission budget for the whole
+    deployment (#452); answering identically for a username that already exists was ruled against on
+    #452, so that answer stays and the throttle in front of it is the control.
     """
     # #448: the body bound runs first, ahead of the CSRF check and the address bucket, because the bytes
     # are what the guard is protecting against and this route has no session in front of it.
@@ -914,7 +916,7 @@ async def signup_submit(
     request: Request,
     db: AsyncSession = Depends(session_scope),
 ):
-    """Sign-up, bounded per source address (#290).
+    """Sign-up, bounded per source address and again for the whole deployment (#290, #452).
 
     Sign-up is the router's remaining unauthenticated write path: it needs no credential and, with
     `allow_public_signup` on, creates account rows immediately — or approval requests when it is off.
@@ -927,9 +929,12 @@ async def signup_submit(
     `429` with `Retry-After`, which is a wait and not a lockout (#244's rule: the guard must never
     make the surface unusable for a real applicant).
 
-    What this does **not** do is answer identically for a username that already exists. Making the
-    form indistinguishable is a separate change with a UX cost — an applicant who typos their own name
-    would get a vaguer error — so it stays an open question on #290 rather than being assumed here.
+    What this does **not** do is answer identically for a username that already exists. That answer is
+    now ruled, not open: the form keeps naming which field collided, and the throttle in front of it is
+    what bounds how often the question can be asked (#452's ruling — the per-field message is worth
+    more to an applicant than the enumeration risk is, because on a deployment that approves accounts
+    by hand a stranger cannot reach an active account with it, and the deployment-wide budget below is
+    what a name-harvesting run actually pays). Both halves are charged before any of it is answered.
     """
     # #448: like `/login`, this is an unauthenticated write path, and the bound runs before the address
     # bucket is charged — a submission refused for size did no work, so it costs no token (#290's rule is
@@ -957,12 +962,24 @@ async def signup_submit(
     # came from a proxy the operator listed (#443).
     ip = client_ip(request, trusted_proxies=settings.trusted_proxy_cidrs)
     retry_after = charge_signup_address(ip)
+    refused_by_address_cap = retry_after is not None
+    if retry_after is None:
+        # The deployment's own budget next (#452), and only when the address still had a token: an
+        # address the cap above has just refused is already braked, and letting its retries spend the
+        # shared budget too would let one noisy office lock the form for every other applicant. This
+        # half is what a run that rotates source address cannot step around, because nothing about it
+        # is keyed on an address — including when the header named a stranger (#443).
+        retry_after = charge_signup_global(ip)
     if retry_after is not None:
-        # Only the username is redisplayed: the answer is about the address, not about what was
-        # typed, and echoing back an invite code nobody is allowed to keep guessing is noise.
+        # Only the username is redisplayed: the answer is about how often the form is being submitted,
+        # not about what was typed, and echoing back an invite code nobody is allowed to keep guessing
+        # is noise. The two wordings differ on purpose — the second does not blame this caller's
+        # address, because its address is not the problem (#452).
+        reason = ("Too many sign-up attempts from this address." if refused_by_address_cap
+                  else "Too many sign-up attempts right now.")
         response = render(
             request, "signup.html",
-            errors=[f"Too many sign-up attempts from this address. Try again in {retry_after} seconds."],
+            errors=[f"{reason} Try again in {retry_after} seconds."],
             field_errors={}, username=username, email="", code="",
             erase_consequence=SELF_DELETE_CONSEQUENCE,
             allow_public_signup=allow_public, signup_auto_approve=auto_approve,
@@ -1040,7 +1057,9 @@ async def signup_submit(
         db.add(PendingSignup(username=username, email=email, password_hash=await hash_password_async(password)))
         await db.commit()
         # The request did what the form asked for, so the address gets its token back (#290): a
-        # parked request is a real applicant, and the next one must not be squeezed for it.
+        # parked request is a real applicant, and the next one must not be squeezed for it. The
+        # deployment's budget is not refunded (#452) — creating the request is the work that budget
+        # prices, and the run that floods the Users page with pending requests is the one it exists for.
         refund_signup_address(ip)
         # Notification bus (#110): a signup parked for admin approval is a bus event.
         emit(UserRegistrationPending(username=username))
@@ -1064,6 +1083,8 @@ async def signup_submit(
         await db.commit()
 
     refund_signup_address(ip)  # the account exists, so the submission was not spam (#290)
+    # No global refund beside that (#452): the router's budget pays for the work this submission did —
+    # hash, row, notification — and an accepted one did the most of it.
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(response, user.id, await current_epoch(db))
     set_csrf_cookie(response, get_csrf_token(request))

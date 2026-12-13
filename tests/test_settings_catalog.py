@@ -121,8 +121,8 @@ def test_the_catalogue_covers_every_settings_field():
         "a settings field has no meaning line: add it to the catalogue, or the reference omits a "
         "field it claims to name"
     )
-    assert len(fields) == 140 and len(RUNTIME_SETTINGS) == 116, (
-        "the 140-field / 116-runtime-editable signposts in the guides need restating (#106; #293 "
+    assert len(fields) == 142 and len(RUNTIME_SETTINGS) == 118, (
+        "the 142-field / 118-runtime-editable signposts in the guides need restating (#106; #293 "
         "added the vault's window and its own boot secret, #322 the dispatched cancel switch, #325 "
         "Gotify's URL and app token, #333 the model-swap cooldown's two windows and its cap, #352 "
         "the pin-displacement shadow's switch and its window, #353 the interface language, #344 "
@@ -139,7 +139,8 @@ def test_the_catalogue_covers_every_settings_field():
         "chain-reconstructability shadow, "
         "one field defaulting on because its ruling's evidence has to come from a live fleet, and "
         "#475 the start-vs-wait shadow's kill switch, on by default for the same reason, and #716 the "
-        "cadence the database file is rewritten on)"
+        "cadence the database file is rewritten on, and #452 the sign-up budget for the whole "
+        "deployment with the cap on the wait it announces)"
     )
     for key in fields - set(RUNTIME_SETTINGS):
         assert settings_catalog.SETTING_MEANINGS[key], key

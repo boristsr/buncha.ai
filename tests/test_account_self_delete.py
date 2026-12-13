@@ -727,8 +727,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # logged as `setting_retired`, the way #494 treats the award switch, but it is not a setting.
     # #716's `db_vacuum_interval_s` takes it back to (140, 116): one runtime field, the cadence the
     # database file is rewritten on so that pruned rows return their space to the filesystem.
-    # #294 still adds nothing here.
-    assert (fields, runtime) == (140, 116)
+    # #452's sign-up budget with its delay cap takes it to (142, 118) — two runtime fields on the
+    # sign-in card, neither to do with accounts being deleted. #294 still adds nothing here.
+    assert (fields, runtime) == (142, 118)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

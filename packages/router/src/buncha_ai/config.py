@@ -359,6 +359,17 @@ class Settings(BaseSettings):
     # `Retry-After` — a wait, not a lockout, like #244. 0 turns it off. Process-local like the
     # login guard, so `docs/deployment.md` keeps the service at one replica.
     signup_ip_limit_per_min: int = 6
+    # The same throttle's second half (#452): a budget for the whole deployment, because a per-address
+    # figure is worth one request per second to anyone who can change source address. The form answers
+    # which username or email already exists (#452's ruling keeps that answer deliberately — on a
+    # deployment that approves accounts by hand a stranger cannot reach an active account with it), so
+    # the reach of that oracle is what this bounds: `signup_global_limit_per_min` accepted submissions
+    # per minute across every address together, then each further submission answered 429 only after a
+    # delay that **doubles** per over-budget attempt, capped at `signup_backoff_max_s`. Source rotation
+    # buys nothing here precisely because nothing is keyed on the address. 0 on either figure turns that
+    # half off. Read per request; process-local, like the rest of the guard.
+    signup_global_limit_per_min: int = 30
+    signup_backoff_max_s: int = 60
 
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256

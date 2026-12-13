@@ -172,7 +172,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 208 KB = 212,992 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 264 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    "/settings": 268 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    # #452 raised it 264 → 268 KB: the sign-up guard gained its second line — `signup_global_limit_per_min`
+    # and `signup_backoff_max_s` — and each renders a label plus a help sentence twice (#543's `title` and
+    # `data-tip`). Measured on this fixture: 273,423 bytes, against 269,963 as #443 recorded it (+3,460).
+    # The help has to say what the budget is *for* — that it is keyed on no address, so changing address
+    # does not widen it, and that the wait doubles — because that is the whole reason it sits beside the
+    # per-address figure instead of replacing it. 268 KB = 274,432 leaves ~1 KB, so this stays the
+    # tightest budget here. Nothing was shortened to fit.
     # #443 raised it 263 → 264 KB: the third posture key stopped being a switch. `trusted_proxy_cidrs`
     # renders a textarea instead of a checkbox, and its help has to say the two rules the ruling ruled —
     # the peer must be listed, and the chain is then read from the right — plus what an empty list means

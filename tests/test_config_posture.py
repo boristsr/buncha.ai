@@ -560,7 +560,8 @@ def test_the_page_groups_the_three_keys_and_states_the_rule_once():
     guards = settings_catalog.ROUTING_GROUPS[-1]
     assert guards[1] == "Sign-in & sign-up guards"
     assert set(guards[3]) == {"login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
-                              "login_ip_limit_per_min", "signup_ip_limit_per_min"}
+                              "login_ip_limit_per_min", "signup_ip_limit_per_min",
+                              "signup_global_limit_per_min", "signup_backoff_max_s"}
 
 
 def test_a_key_running_without_its_protection_is_tagged_and_a_hardened_one_is_not():

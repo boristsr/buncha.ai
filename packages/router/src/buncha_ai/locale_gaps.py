@@ -136,7 +136,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 21_290,
+        Gap("setting help prose", ("button.tip",), 21_650,
             "the 115 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -158,12 +158,17 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "tuning the number has to be told about rather than infer. Measured 21,281 after #443: "
             "`trust_forwarded_for`'s one-line switch became `trusted_proxy_cidrs`, an address list "
             "whose help has to say what a listed peer buys and what an unlisted one does not, "
-            "because a wrong entry means the request log names one address again."),
+            "because a wrong entry means the request log names one address again. Measured 21,645 after "
+            "#452: the sign-up guard gained its deployment-wide half, so two help strings were added — the "
+            "budget, whose help has to say it is keyed on no address (otherwise an operator reads "
+            "another rate limit and wonders why the first one did not hold), and the wait cap beside it."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
-                                             "div.muted"), 950,
-            "section names and descriptions assembled with the setting list in `admin/web.py` (#543)"),
+                                             "div.muted"), 956,
+            "section names and descriptions assembled with the setting list in `admin/web.py` (#543; "
+            "#452 added the clause saying what the whole router will accept for the sign-up form, on "
+            "the card that now carries that budget)"),
     ),
     "users.html": (
         Gap("account form hints", ("input[title]", "small.hint"), 35,
