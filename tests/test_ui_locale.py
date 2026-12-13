@@ -1422,7 +1422,10 @@ def test_the_loss_guard_reads_a_shorter_answer_and_not_the_six_lookalikes() -> N
         "Same": "Same, matey",
         "Blank": "",
     })  # `Gone` is simply absent from `after`: the English stopped rendering.
-    assert [msgid for msgid, _ in translation_loss(before, after)] == ["Emptied", "Shrank"]
+    assert list(translation_loss(before, after)) == [
+        ("Emptied", "form 0 lost its translation"),
+        ("Shrank", f"form 0 shrank {len('A long answer, matey')} → {len('Shorter')} characters"),
+    ]
 
     was = Catalog(locale=i18n.PSEUDO_LOCALE)
     was.add(("one model", "%(n)s models"), ("one model, matey", "many models, matey"))

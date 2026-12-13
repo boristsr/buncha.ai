@@ -554,7 +554,7 @@ measured number rather than a claim.
 | `scripts/locale/extract.py` | The corpus walk: what the templates actually ask for |
 | `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations, writes the header's `POT-Creation-Date` as a constant rather than a clock so two branches cannot conflict on it (#789), and **refuses to write at all** when the merge would replace a non-empty `msgstr` with a shorter or empty one — naming the entries, and reporting `N entries lost translation` even once a person has confirmed the re-authoring with `--allow-loss` (#647) |
 | `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
-| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). Every entry it writes carries `# authored-by: scripts/locale/author.py`, the marker #565's provenance rules read to tell the tool's own entries from a person's. It writes the same header date `sync` writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
+| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). Every entry it writes carries `# authored-by: scripts/locale/author.py`, the marker #565's provenance rules read to tell the tool's own entries from a person's — and the same marker the loss guard reads: an answer that would shorten an entry the tool did not author is refused, `--allow-loss` overriding that per run (#647). It writes the same header date `sync` writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
 | `scripts/locale/page_gaps.py` | The guard that reads the **served page** instead of the catalog: every Latin word on a rendered page, tagged with the *Kept shapes* rule that permits it, and the page's declared gaps checked against it (#546) |
 | `packages/router/src/buncha_ai/locale_gaps.py` | The declaration table on the product side: which regions of which page still print English, how many words each may, and why — the same table `base.html` renders the reader's notice from (#546) |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
@@ -581,6 +581,16 @@ was four clauses of explanation somebody had already paid for"), so it names the
 `N entries lost translation`: the line the refusal replaced is the line the confirmed run owes you. A
 newly `fuzzy` entry is reported the same way and never refused — that flag is Babel correctly saying the
 English moved, and the page falls back to English until someone confirms the form.
+
+**The author reads the same rule, and what differs is what it does about it.** Re-wording is the
+author's job, so it refuses one entry rather than a whole run: `sync.shortened` is imported, not
+re-derived — the ruling's point is that the two tools must not answer "is this run taking translation
+away?" in two directions — and an answer that would shorten an entry carrying
+`# authored-by: scripts/locale/author.py` stands, because that sentence is the tool's to re-write. An
+answer that would shorten one without the marker is refused like any other failed answer, the entry
+keeps its text, and `--allow-loss` is the person's yes for the run. Both cases reach the summary's
+`N entries lost translation`, which is the line the ruling asks for even once the re-authoring was
+confirmed.
 
 **Adding a language is three edits, and no render change:** one entry in `i18n.SUPPORTED_LOCALES`, a
 `locale/<lang>/messages.po` (the sync creates the directory untranslated, so it starts at 0 % and rises

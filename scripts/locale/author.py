@@ -71,7 +71,7 @@ from . import extract as extract_mod
 # #789 made `POT-Creation-Date` a constant for exactly one reason — a field two branches cannot agree
 # on is a conflict with no content in it — and an `author` run undid it, because the catalog it holds
 # was just updated from a freshly extracted template and Babel copies that template's clock.
-from .sync import CATALOG_CREATION_DATE
+from .sync import CATALOG_CREATION_DATE, forms_of, shortened
 
 REPO = Path(__file__).resolve().parents[2]
 # The translation cache. `.cache` is git-ignored, which is the right home for build state that is not a
@@ -1795,6 +1795,12 @@ class Report:
     flagged: int = 0
     translated: int = 0
     refused: list[Refusal] = field(default_factory=list)
+    # Entries this run rewrote **shorter** than they were (#647). Allowed, and counted: the tool may
+    # re-word the sentences it marked as its own, and a flavour pass that comes back with two clauses
+    # where there were four is the rewrite it was asked for. What is not allowed is doing that to a
+    # sentence nobody marked, which is why the count exists — a run whose `loss` line is long is a run
+    # whose brief needs reading, and the number is the only place that shows it.
+    shrank: int = 0
     # Completions the run actually asked for, retries included, not the number of batches: a batch that
     # needed two goes is two calls to the endpoint, and that is the number a loaded fleet is measured on.
     calls: int = 0
@@ -1835,12 +1841,17 @@ class Report:
         # the scan surfaced rather than replaced.
         ruled = f", {self.from_guide} from docs/terminology.md" if self.from_guide else ""
         flagged = f", {self.flagged} flagged stale for a person to fix" if self.flagged else ""
+        # #647's line, and it is printed whether or not a person confirmed the re-authoring: the reader
+        # who passed --allow-loss is exactly the reader who wants to know what it took.
+        loss = (f", {self.shrank} entr{'y' if self.shrank == 1 else 'ies'} lost translation"
+                if self.shrank else "")
         carried = (self.total - self.settled - self.from_guide - self.from_cache
                    - self.translated - self.flagged)
         print(
             f"{self.locale}: {self.total} ids, {self.settled} settled and left alone{ruled}, "
             f"{self.from_cache} from the cache, {self.translated} translated in {self.calls} call(s)"
             + flagged
+            + loss
             + (f", {carried} refused and kept what they had" if carried else "")
         )
         print(f"        {self._clock()}")
@@ -1893,6 +1904,7 @@ def author_catalog(
     client: httpx.Client | None = None,
     write: bool = True,
     report_path: Path | None = None,
+    allow_loss: bool = False,
 ) -> Report:
     """Translate one locale's catalog, write it, and say exactly what was refused."""
     brief = briefs.brief_for(locale)
@@ -1931,10 +1943,11 @@ def author_catalog(
     )
     for unit, answer in ruled:
         # A ruling is a person's wording the tool transcribes, so it carries no marker (#565).
-        _apply(catalog, unit, answer, mark_authored=False)
-        report.from_guide += 1
-        if len(report.preview) < Report.PREVIEW_LINES:
-            report.preview.append((unit.forms[0], answer[0]))
+        if _write_entry(catalog, unit, answer, report=report, mark_authored=False,
+                        allow_loss=allow_loss):
+            report.from_guide += 1
+            if len(report.preview) < Report.PREVIEW_LINES:
+                report.preview.append((unit.forms[0], answer[0]))
 
     cache = load_cache(locale, model=model, brief=brief)
     todo: list[Unit] = []
@@ -1946,8 +1959,9 @@ def author_catalog(
             and cached.get("src") == list(unit.forms)
             and all(isinstance(one, str) and one.strip() for one in cached_out)
         ):
-            _apply(catalog, unit, [str(one) for one in cached_out])
-            report.from_cache += 1
+            if _write_entry(catalog, unit, [str(one) for one in cached_out],
+                            report=report, allow_loss=allow_loss):
+                report.from_cache += 1
         else:
             todo.append(unit)
 
@@ -1983,11 +1997,15 @@ def author_catalog(
                 forms = [text for _index, _line, text in triples]
                 if len(forms) == len(unit.forms) and all(form and form.strip() for form in forms):
                     written = [str(form) for form in forms]
-                    _apply(catalog, unit, written)
-                    cache[unit.key] = {"src": list(unit.forms), "out": written}
-                    report.translated += 1
-                    if len(report.preview) < Report.PREVIEW_LINES:
-                        report.preview.append((unit.forms[0], written[0]))
+                    if _write_entry(catalog, unit, written, report=report, allow_loss=allow_loss):
+                        cache[unit.key] = {"src": list(unit.forms), "out": written}
+                        report.translated += 1
+                        if len(report.preview) < Report.PREVIEW_LINES:
+                            report.preview.append((unit.forms[0], written[0]))
+                    # else: every check passed and the entry still may not change, because the shorter
+                    # answer belongs to somebody else's sentence. It is not cached either: the cache
+                    # holds what this run shipped, and caching what it refused would make a later run
+                    # apply an answer the run that made it would have refused.
                 else:
                     why = tuple(
                         reason
@@ -2040,6 +2058,61 @@ def author_catalog(
     # figure a reader compares against "how long did that take" is the whole of it.
     report.elapsed_s = time.monotonic() - started
     return report
+
+
+def _write_entry(
+    catalog: Catalog,
+    unit: Unit,
+    forms: Sequence[str],
+    *,
+    report: Report,
+    mark_authored: bool = True,
+    allow_loss: bool = False,
+) -> bool:
+    """Write one entry, unless writing it would take translation away from a sentence that is not the tool's.
+
+    The rule is `sync.shortened` — the one the merge refuses a whole run on — imported rather than
+    re-derived, because #647's ruling names the two tools answering "is this run taking translation
+    away?" differently as the thing to prevent. What each of them *does* about a loss differs, and the
+    reason is provenance (#565), not a second rule:
+
+    * an entry carrying :data:`AUTHOR_MARKER` is this tool's own sentence, and re-wording it is the job.
+      The loss is counted, printed, and stands;
+    * an entry without the mark is somebody's. The candidate is refused like any other failed answer,
+      the stored text is left exactly as it was, and the run exits non-zero. `--allow-loss` is what a
+      person says once they have read the entry and decided the shorter answer is the point; the count
+      prints either way, because the reader who confirmed a re-authoring is the reader who wants to
+      know what it cost.
+
+    The ruled answers from `docs/terminology.md` fall in the second class on purpose: they are written
+    unmarked, because a ruling is a person's wording that the tool transcribes. A guide row that would
+    shorten a shipped sentence is a contradiction between the guide and the catalog for a person to
+    read, not something to write quietly.
+
+    Returns whether the entry was written, so each caller keeps its own counter honest.
+    """
+    stored = catalog.get(unit.msgid)
+    if stored is not None:
+        was = forms_of(stored)
+        # Different form counts are a shape change, not a shrink: a catalog moving to or from a
+        # one-form locale (#539) rewrites every plural entry without taking anything from it.
+        if len(was) == len(forms) and (detail := shortened(was, forms)) is not None:
+            if allow_loss or _is_tool_authored(stored):
+                report.shrank += 1
+                print(f"loss    {unit.forms[0][:70]!r}: {detail}"
+                      + ("" if allow_loss else " — this tool wrote it, so a rewrite may shorten it"))
+                _apply(catalog, unit, forms, mark_authored=mark_authored)
+                return True
+            report.refused.append(Refusal(
+                unit.key,
+                (f"the rewrite takes translation away ({detail}) and this entry is not the tool's to "
+                 "re-word; its own text was left in place — pass --allow-loss if the shorter answer "
+                 "is the point",),
+                tuple(forms),
+            ))
+            return False
+    _apply(catalog, unit, forms, mark_authored=mark_authored)
+    return True
 
 
 def _apply(catalog: Catalog, unit: Unit, forms: Sequence[str], *,
@@ -2135,6 +2208,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reauthor", action="store_true",
                         help="re-author every entry this tool authored, not only the stale ones "
                              "(#565: an entry without the author marker is a person's, and is left alone)")
+    parser.add_argument("--allow-loss", action="store_true",
+                        help="let a rewrite shorten an entry this tool did not author; without it such "
+                             "an answer is refused and the entry keeps its text (#647)")
     parser.add_argument("--dry-run", action="store_true",
                         help="translate and report, but write neither catalog nor cache")
     parser.add_argument("--report", default=None, metavar="PATH",
@@ -2175,6 +2251,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             write=not args.dry_run,
             report_path=Path(args.report) if args.report else None,
+            allow_loss=args.allow_loss,
         )
     except AuthorError as exc:
         print(f"author: {exc}", file=sys.stderr)

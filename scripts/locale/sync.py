@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from itertools import zip_longest
 from pathlib import Path
@@ -207,7 +207,7 @@ def silently_english(catalog: Catalog, *, name_ids: Iterable[str] = ()) -> tuple
     return tuple(sorted(silent))
 
 
-def _forms(message: Message) -> tuple[str, ...]:
+def forms_of(message: Message) -> tuple[str, ...]:
     """The strings one entry answers with, one per plural form, blanks kept as blanks."""
     value = message.string
     if isinstance(value, (tuple, list)):
@@ -215,47 +215,71 @@ def _forms(message: Message) -> tuple[str, ...]:
     return ("" if value is None else str(value),)
 
 
+def _by_key(catalog: Catalog) -> dict[tuple[str, str | None], Message]:
+    """A catalog's entries keyed by what a translation is keyed by: its id text and its context.
+
+    A plural pair keys on its singular form, which is what a report can name and what `read_po` reads
+    back; the entry itself is kept, so a caller that has to act on one — put its text back, ask whether
+    it was ever served — does not have to look it up twice.
+    """
+    entries: dict[tuple[str, str | None], Message] = {}
+    for message in catalog:
+        if message.id:
+            entries[(_msgid(message.id), message.context)] = message
+    return entries
+
+
 def _answers(catalog: Catalog) -> dict[tuple[str, str | None], tuple[str, ...]]:
-    """Every entry's answer in a catalog, keyed by what a translation is keyed by."""
-    return {(_msgid(message.id), message.context): _forms(message)
-            for message in catalog if message.id}
+    """Every entry's answer in a catalog."""
+    return {key: forms_of(message) for key, message in _by_key(catalog).items()}
+
+
+def shortened(was: Sequence[str], now: Sequence[str]) -> str | None:
+    """Why one entry's `now` forms say **less** than its `was` forms, or None when they do not.
+
+    The one rule behind #647, shared by the two tools that can take translation away. Two shapes count,
+    and both were measured in the ticket: an entry whose non-empty `msgstr` becomes **empty**, and one
+    that becomes **shorter** — which is how a 4-clause residency note came back from a run as a 2-clause
+    one in `pir` and `zh-Hans` with nothing but a healthy coverage percentage beside it. Length is the
+    test rather than "is this the same sentence", because the loss this guards is a rewrite that dropped
+    clauses: what it leaves behind is a well-formed shorter translation, and no equality check against
+    the English can see it.
+
+    Counted per plural form: a pair that keeps its singular and empties its plural is a hole in a
+    sentence, not a shorter answer. Returns the wording a report prints, naming the form.
+    """
+    for index, (before_form, after_form) in enumerate(
+            zip_longest(was, now, fillvalue="")):
+        if not before_form or after_form == before_form:
+            continue
+        if not after_form:
+            return f"form {index} lost its translation"
+        if len(after_form) < len(before_form):
+            return f"form {index} shrank {len(before_form)} → {len(after_form)} characters"
+    return None
 
 
 def translation_loss(before: Catalog, after: Catalog) -> tuple[tuple[str, str], ...]:
-    """Entries that answered with text in `before` and answer with **less** in `after` (#647).
+    """Every entry in a catalog that answered with text in `before` and answers with **less** now.
 
-    Two shapes count, and both were measured: an entry whose non-empty `msgstr` becomes **empty**, and
-    one that becomes **shorter** — which is how a 4-clause residency note came back from a sync as a
-    2-clause one in `pir` and `zh-Hans` with nothing but a percentage line to show for it. Length is the
-    test rather than "is this the same sentence", because the loss this guards is a re-authoring that
-    dropped clauses: what it leaves behind is a well-formed shorter translation, and no equality check
-    can see that.
+    One question, one function: `sync` refuses a merge on this, and `scripts/locale/author.py` guards
+    each of its own writes with the per-entry `shortened` beside it, so the two tools cannot answer
+    "did this run take translation away?" differently (#647's ruling).
 
     An id `after` no longer carries is **not** a loss and is not reported here: Babel moves it to the
     catalog's obsolete set with its text, and `_check`'s drift report is where "the English stopped
     rendering" belongs. A translation that stays the same length but reorders words is not a loss
     either — a rewrite that keeps everything is what re-authoring is for.
 
-    Returns `(msgid, what happened)` pairs, sorted, for the run to name.
+    Sorted by the name a person would search the catalog for: a plural id is named by its singular form.
     """
     now = _answers(after)
-    loss: list[tuple[str, str]] = []
-    for (msgid, _context), was in _answers(before).items():
-        is_now = now.get((msgid, _context))
-        if is_now is None:
-            continue
-        for index, (before_form, after_form) in enumerate(
-                zip_longest(was, is_now, fillvalue="")):
-            if not before_form or after_form == before_form:
-                continue
-            if not after_form:
-                loss.append((msgid, f"form {index} lost its translation"))
-                break
-            if len(after_form) < len(before_form):
-                loss.append((msgid, f"form {index} shrank "
-                                    f"{len(before_form)} → {len(after_form)} characters"))
-                break
-    return tuple(sorted(loss))
+    return tuple(sorted(
+        (msgid, detail)
+        for (msgid, context), was in _answers(before).items()
+        if (is_now := now.get((msgid, context))) is not None
+        if (detail := shortened(was, is_now)) is not None
+    ))
 
 
 def awaiting_confirmation(before: Catalog, after: Catalog) -> tuple[str, ...]:
@@ -266,10 +290,7 @@ def awaiting_confirmation(before: Catalog, after: Catalog) -> tuple[str, ...]:
     error, so this is reported rather than gated. It is reported at all because the flag is silent in
     the coverage number it does not change and loud in the page it turns back to English.
     """
-    served = {}
-    for message in before:
-        if message.id:
-            served[(_msgid(message.id), message.context)] = i18n.is_translated(message)
+    served = {key: i18n.is_translated(message) for key, message in _by_key(before).items()}
     return tuple(sorted(
         _msgid(message.id)
         for message in after if message.id and "fuzzy" in message.flags

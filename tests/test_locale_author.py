@@ -1763,6 +1763,142 @@ def test_a_ruled_answer_is_written_without_the_tool_s_marker(locale_dir, monkeyp
     )
 
 
+LONG = "Ye Olde Servers, all hands on deck and all hands below"
+SHORT = "Ye Olde Servers"
+
+
+def _one_entry(*, marked: bool, stored: str = LONG) -> Catalog:
+    """A one-entry catalog as it sits in a file, with or without the author marker on its sentence."""
+    catalog = Catalog(locale=i18n.PSEUDO_LOCALE)
+    comments = [author.AUTHOR_MARKER] if marked else []
+    catalog.add("Servers", stored, user_comments=comments)
+    return catalog
+
+
+def _unit() -> author.Unit:
+    return author.Unit(msgid="Servers", forms=("Servers",))
+
+
+def _report() -> author.Report:
+    return author.Report(locale=i18n.PSEUDO_LOCALE, model="gemma-test", total=1, settled=0)
+
+
+def test_the_author_may_shorten_its_own_sentence_and_nobody_else_s(capsys) -> None:
+    """#647: the rule is the merge's; what the author does about it turns on who wrote the entry.
+
+    `sync` refuses a whole run when a merge would shorten an entry, because a merge has no business
+    re-wording anything. The author's business *is* re-wording, so it refuses one entry and only when
+    that entry is not its own: an entry carrying the marker is a sentence this tool wrote and a flavour
+    pass is meant to replace, an entry without it is a person's. The tool cannot tell "a person edited
+    my sentence" from "my sentence", so the marker is the whole of the distinction and the rule is
+    written on the side that keeps a person's wording.
+    """
+    report = _report()
+    assert author._write_entry(_one_entry(marked=True), _unit(), [SHORT], report=report) is True
+    assert report.shrank == 1 and not report.refused
+    assert "loss" in capsys.readouterr().out, "a shrink that stands is still said out loud"
+
+    mine = _one_entry(marked=False)
+    report = _report()
+    assert author._write_entry(mine, _unit(), [SHORT], report=report) is False
+    assert mine.get("Servers").string == LONG, "the person's sentence stands exactly as it was"
+    assert report.shrank == 0, "a loss the guard refused is not counted as a loss the run took"
+    assert [one.msgid for one in report.refused] == ["Servers"]
+    assert "--allow-loss" in report.refused[0].reasons[0], (
+        "a refusal that does not name the way past itself leaves a person guessing"
+    )
+
+    # A person's judgement, given once for a whole run: the shorter answer lands, and the count is the
+    # line the reader who passed the flag is owed.
+    theirs = _one_entry(marked=False)
+    report = _report()
+    assert author._write_entry(theirs, _unit(), [SHORT], report=report, allow_loss=True) is True
+    assert theirs.get("Servers").string == SHORT
+    assert report.shrank == 1 and not report.refused
+
+    same = _one_entry(marked=False)
+    report = _report()
+    assert author._write_entry(same, _unit(), [LONG], report=report) is True
+    assert report.shrank == 0, "the same sentence twice is not a loss"
+    assert not report.refused
+
+    blank = _one_entry(marked=False, stored="")
+    report = _report()
+    assert author._write_entry(blank, _unit(), [SHORT], report=report) is True
+    assert report.shrank == 0, "a blank getting its first answer is the whole point of a run"
+
+
+def test_a_move_to_one_plural_form_is_not_read_as_a_loss() -> None:
+    """#539's shape change, exempted on purpose: fewer forms is not less translation.
+
+    A locale that moves to `nplurals=1` rewrites every plural entry with one string where there were
+    two. Comparing form-for-form would report that as taking translation away from every entry in the
+    catalog, and a guard that cries wolf in the one run where it is wrong is a guard that gets a
+    `--allow-loss` on the next run too.
+    """
+    pair = Catalog(locale=i18n.PSEUDO_LOCALE)
+    pair.add(("1 server", "%(n)s servers"), ("1 hull", "%(n)s hulls, matey"))
+    report = _report()
+    unit = author.Unit(msgid=("1 server", "%(n)s servers"), forms=("1 server", "%(n)s servers"))
+    assert author._write_entry(pair, unit, ["1 hull, matey"], report=report) is True
+    assert report.shrank == 0 and not report.refused
+
+
+def test_the_author_and_the_merge_refuse_exactly_the_same_shortening() -> None:
+    """The two tools asked about one pair of texts, and the answer they give is the same answer.
+
+    #647's ruling is that the guard lives in `scripts/locale/sync.py` so the merge and the author
+    cannot answer "is this run taking translation away?" differently. Testing that claim needs one pair
+    of texts put in front of both, which is what this does: a shorter answer, an emptied one, a longer
+    one, the same one, and a plural that lost its second form. The merge names it or does not; the
+    author refuses it or does not; the two columns are the same column.
+    """
+    cases = [
+        (LONG, SHORT, True),
+        (LONG, "", True),
+        (SHORT, LONG, False),
+        (LONG, LONG, False),
+        (LONG, LONG + ", and one more clause", False),
+        ("", SHORT, False),
+    ]
+    for stored, candidate, expect_loss in cases:
+        before = _one_entry(marked=False, stored=stored)
+        after = _one_entry(marked=False, stored=candidate)
+        merge = bool(sync.translation_loss(before, after))
+        report = _report()
+        written = author._write_entry(_one_entry(marked=False, stored=stored), _unit(),
+                                      [candidate], report=report)
+        assert merge == expect_loss, (stored, candidate)
+        assert (not written) == expect_loss, (stored, candidate, report.refused)
+
+
+def test_a_run_says_what_its_flavour_pass_took_away(locale_dir, monkeypatch, capsys) -> None:
+    """The loss line in a real run, and the same line after `--allow-loss`.
+
+    The ruling's second point: the count is printed even once somebody has confirmed the re-authoring,
+    because the person who confirmed it is the one who wants to know what it cost. A flavour pass over
+    a tool-authored entry is the reachable case — the author does not ask for a person's sentence — so
+    that is the run this pins: the shorter answer lands, and the summary names it as lost translation
+    rather than leaving it inside the coverage percentage it does not move.
+    """
+    path = i18n.catalog_path(i18n.PSEUDO_LOCALE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    seed = Catalog(locale=i18n.PSEUDO_LOCALE)
+    seed.add("Servers", LONG, user_comments=[author.AUTHOR_MARKER])
+    with path.open("wb") as handle:
+        write_po(handle, seed)
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot("Servers"))
+    endpoint = _Endpoint(["1. Ye Olde Servers"])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint, reauthor=True,
+    )
+    assert report.translated == 1 and not report.refused
+    assert _catalog(i18n.PSEUDO_LOCALE).get("Servers").string == SHORT
+    report.show()
+    assert "1 entry lost translation" in capsys.readouterr().out
+
+
 def test_the_clock_line_reads_as_a_duration_and_a_rate():
     """The two things a reader compares: how long, and what came out of that time.
 
