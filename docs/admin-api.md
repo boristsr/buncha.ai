@@ -2949,6 +2949,24 @@ that is not on a page is a figure nobody has.
   an administrator.
 - The text is **ASCII**, one line per figure, durations in human units (`33s`, `6.7m`), because the
   intended transport is a chat window with an agent in it: copied out of a `<pre>`, pasted, read.
+- **Its percentiles are read on their own read-only connection** (#603, ruled 2026-12-13 option 2).
+  SQLite has no percentile function, so each one is a read by `OFFSET` from the sorted column, and no
+  millisecond column on the ledger is indexed — so every percentile sorts the whole window. Measured on
+  the live ledger (441,712 rows): 242 ms for one read, and the 30-day digest answers in 8.9 s. Those reads
+  now run on a **read-only SQLite connection in a worker thread** (`monitor/ledger_reader`) rather than
+  holding one of the router's pooled connections for the length of the window, where they would queue
+  behind whatever else that connection was asked to do. The statement handed to the thread is the
+  statement the Analytics page's session runs, compiled for SQLite: one definition of each figure, two
+  executors, and `tests/test_digest_offloop_agreement.py` is the guard the ruling carries — it proves the
+  two return the same numbers for every population the digest reads, and for the whole digest. The
+  quantiles stay exact, because the move changed where the sort runs and not what it computes; the
+  connection cannot write (`mode=ro`), and a database that is not a plain file — an in-memory one, or
+  none on disk yet — keeps using the session path. What the move did **not** buy, measured on a
+  120,000-row ledger with eight concurrent readers running while the digest computed: wall time, or room
+  on the event loop. `aiosqlite` already executes each statement on its connection's own thread and
+  Python's `sqlite3` releases the GIL inside `sqlite3_step`, so ~1,700 small companion reads completed
+  during a digest before the move and the same number after it, and about 1.1 s of a digest's 2.7 s is
+  Python shaping rows on the loop thread either way (#603's comment records both measurements).
 - `not measured` and `0` are different sentences here. Each shadow section prints how many rows it
   actually **judged** (`evaluated`) and the switch state beside it, because "the eviction shadow found
   nothing" and "the eviction shadow is off" are the same zero and different facts — and #397's acting

@@ -9,6 +9,7 @@ SQLite datetime storage format.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any, cast
@@ -73,6 +74,7 @@ from ..routing.shared_backlog import (
 )
 from ..routing.warm_wait import VERDICTS as WARM_WAIT_VERDICTS
 from ..routing.warmth import swap_counters as _swap_counters
+from .ledger_reader import LedgerReader, ledger_reader
 
 # A second `Server` binding for the #352 shadow reads. A displacement row names two machines — the
 # one that served the request and the one the pin pointed at, which is the machine left under-used
@@ -2239,9 +2241,36 @@ _REFUSAL_ROWS = RequestLog.server_id.is_(None)
 _ABORTED_ROWS = RequestLog.error_class.in_(tuple(sorted(CALLER_GONE_CLASSES)))
 
 
+async def _fetch(
+    reader: LedgerReader | None, db: AsyncSession, statements: Sequence[Any],
+) -> list[list[tuple[Any, ...]]]:
+    """Run statements off the event loop when a reader is available, otherwise through the session.
+
+    Both branches return one list of tuples per statement, so the figures built from them are shaped
+    once however the reads ran (#603). The session branch stays on sqlmodel's `exec` — the house method
+    for every read in this module — and normalizes what it returns, see below.
+
+    A reader that could not open its connection returns `None` and the statements go to the session,
+    logged — see `ledger_reader.fetch_all` for why degrading beats failing here.
+    """
+    if reader is not None:
+        read = await reader.fetch_all(statements)
+        if read is not None:
+            return read
+    out: list[list[tuple[Any, ...]]] = []
+    for statement in statements:
+        rows = (await db.exec(statement)).all()
+        # sqlmodel returns scalars for a single-column select (its `select()` builds `SelectOfScalar`)
+        # and SQLAlchemy `Row`s for a multi-column one; a raw cursor returns a tuple for both, so the
+        # scalar case is lifted here rather than shaping the figures two ways downstream. Every statement
+        # this helper runs projects numbers, so a `Sequence` row is a `Row` and never a string.
+        out.append([tuple(row) if isinstance(row, Sequence) else (row,) for row in rows])
+    return out
+
+
 async def _distribution(
     db: AsyncSession, column: Any, conds: list, *, extra: list | None = None,
-    quantiles: tuple[float, ...] = (0.5, 0.9, 0.99),
+    quantiles: tuple[float, ...] = (0.5, 0.9, 0.99), reader: LedgerReader | None = None,
 ) -> dict[str, Any]:
     """Count, mean, max and exact quantiles of one millisecond column, all computed by SQLite.
 
@@ -2259,8 +2288,23 @@ async def _distribution(
     grows with **rows in the window**, which is what a storm day is made of (#338: 140,742 rows in an
     hour). What *was* wrong here is the sentence that used to claim "a handful of index scans" — a claim
     the schema cannot support, and the reason this function's cost was invisible to the next reader.
-    Which fix the sort gets — index the columns, estimate from `_histogram`'s buckets, or bound the
-    population — is #603's ruling; this comment only states what the code does today.
+
+    **Where the sort runs now (#603).** The ruling of 2026-12-13 (option 2) is neither an index nor an
+    estimate from `_histogram`'s buckets: a `reader` runs these statements on a **read-only SQLite
+    connection in a worker thread** (`monitor/ledger_reader`), so a digest no longer holds one of the
+    router's pooled connections, and its seconds of sorting cannot queue behind the router's own
+    statements on that connection. The statement handed to the thread is the statement the session would
+    have been given, compiled for SQLite — one definition of each number, two executors — and the
+    quantiles stay exact, because the move changes where the sort runs and not what it computes.
+    `tests/test_digest_offloop_agreement.py` is the guard the ruling carries with it.
+
+    What the move did **not** buy is worth stating, because #603's premise was a stalled loop and that is
+    not what a measurement shows (120,000-row ledger, 72 h window, eight concurrent readers running while
+    the digest computed): 2.7 s wall either way, ~1,700 companion reads completed during each, and the
+    same ~1.1 s of loop-thread CPU in both paths. The session path was never holding the loop — aiosqlite
+    executes each statement on its connection's own thread and Python's sqlite3 releases the GIL inside
+    `sqlite3_step`. The loop cost that remains is Python shaping rows, not the sort. Without a `reader`,
+    or when the file cannot be opened read-only, the sorts run on the session as they did before.
 
     `extra` narrows the population beyond the shared window and scope (served-only, refusal-only), and
     `rows` reports the population the figures were computed over, so a caller can tell a window in which
@@ -2269,24 +2313,32 @@ async def _distribution(
     where = [*conds, column.is_not(None)]
     if extra:
         where.extend(extra)
-    row = (await db.exec(select(func.count(), func.avg(column), func.max(column)).where(*where))).one()
+    aggregate = (await _fetch(reader, db, [
+        select(func.count(), func.avg(column), func.max(column)).where(*where),
+    ]))[0]
+    row = aggregate[0] if aggregate else (0, None, None)
     n = int(row[0] or 0)
     out: dict[str, Any] = {
         "rows": n,
         "avg_ms": round(row[1], 1) if row[1] is not None else None,
         "max_ms": int(row[2]) if row[2] is not None else None,
     }
+    # `round()` with one argument already returns an int, so the outer `int()` #421 flagged was
+    # restating a fact the expression above it guarantees. One dispatch for the whole set: on the
+    # reader these reads share one snapshot, so `p50` cannot be taken from a population larger than the
+    # `rows` above it.
+    picks = [(f"p{round(q * 100)}_ms", min(n - 1, max(0, round(q * (n - 1)))))
+             for q in quantiles] if n else []
+    found = await _fetch(reader, db, [
+        select(column).where(*where).order_by(column).limit(1).offset(index)
+        for _, index in picks
+    ]) if picks else []
+    for (key, _), rows in zip(picks, found, strict=True):
+        out[key] = int(rows[0][0]) if rows else None
     for q in quantiles:
-        # `round()` with one argument already returns an int, so the outer `int()` #421 flagged was
-        # restating a fact the expression above it guarantees.
-        key = f"p{round(q * 100)}_ms"
-        value = None
-        if n:
-            index = min(n - 1, max(0, round(q * (n - 1))))
-            value = (
-                await db.exec(select(column).where(*where).order_by(column).limit(1).offset(index))
-            ).one_or_none()
-        out[key] = int(value) if value is not None else None
+        # An empty population still names its quantiles, as `None` and not as a missing key: the digest
+        # prints these lines whatever the window holds, and a key that vanished would read as a page bug.
+        out.setdefault(f"p{round(q * 100)}_ms", None)
     return out
 
 
@@ -2391,8 +2443,18 @@ async def routing_digest(
 
     Scoped exactly like the other reads: an admin sees the fleet, anyone else sees their own traffic
     plus traffic on servers they own. Identities never enter a digest at all — these are counts.
+
+    Its quantile reads are the one part of this page that does not run on the event loop (#603, ruled
+    2026-12-13): each exact percentile sorts the whole window, and a 30-day window over a storm's ledger
+    is seconds of loop the router needs for inference. See `_distribution` for the two executors and the
+    test that keeps them agreeing; every other read here is a single pass over the window and stays on
+    the session.
     """
     conds = _window([], since, user_id, until)
+    # One reader for the whole digest, so every percentile of one page sees the same database file. It is
+    # a path plus a compile step, not a held connection (`monitor/ledger_reader`), and it is `None` for an
+    # in-memory database — which is why the digest has two executors rather than a hard requirement.
+    reader = ledger_reader()
 
     def _flag(cond: ColumnElement[Any]) -> ColumnElement[Any]:
         """One predicate as a summed 1/0, so a dozen counts cost one pass over the window.
@@ -2532,11 +2594,12 @@ async def routing_digest(
     # nothing that waited here is hidden, only re-labelled.
     quantiles = (0.5, 0.9, 0.99)
     out["queue_wait"] = {
-        "all": await _distribution(db, RequestLog.queue_wait_ms, conds, quantiles=quantiles),
+        "all": await _distribution(db, RequestLog.queue_wait_ms, conds, quantiles=quantiles,
+                                   reader=reader),
         "served": await _distribution(db, RequestLog.queue_wait_ms, conds,
-                                      extra=[_SERVED_ROWS], quantiles=quantiles),
+                                      extra=[_SERVED_ROWS], quantiles=quantiles, reader=reader),
         "refused": await _distribution(db, RequestLog.queue_wait_ms, conds,
-                                       extra=[_REFUSAL_ROWS], quantiles=()),
+                                       extra=[_REFUSAL_ROWS], quantiles=(), reader=reader),
         "buckets": await _histogram(db, RequestLog.queue_wait_ms, _WAIT_BUCKETS, conds),
     }
     out["load_windows"] = {
@@ -2545,10 +2608,10 @@ async def routing_digest(
         # rows is 92 % zeros — `p50_ms` of 0, which is true and useless. #411 calibrates a swap, so the
         # quantiles and the buckets it reads are over the rows that actually paid one.
         "gated": await _distribution(db, RequestLog.warm_gate_ms, conds,
-                                     extra=[_SERVED_ROWS], quantiles=()),
+                                     extra=[_SERVED_ROWS], quantiles=(), reader=reader),
         "loads": await _distribution(db, RequestLog.warm_gate_ms, conds,
                                      extra=[_SERVED_ROWS, RequestLog.warm_gate_ms > 0],
-                                     quantiles=quantiles),
+                                     quantiles=quantiles, reader=reader),
         "buckets": await _histogram(db, RequestLog.warm_gate_ms, _LOAD_BUCKETS, conds,
                                     extra=[_SERVED_ROWS, RequestLog.warm_gate_ms > 0], split=False),
     }
@@ -2653,11 +2716,12 @@ async def routing_digest(
     lease["rotation_age"] = await _distribution(
         db, RequestLog.shadow_lease_age_ms, conds,
         extra=[RequestLog.shadow_lease_verdict == VERDICT_ROTATION],
+        reader=reader,
     )
     lease["hold_left"] = await _distribution(
-        db, RequestLog.shadow_lease_hold_ms, conds, extra=[held], quantiles=())
+        db, RequestLog.shadow_lease_hold_ms, conds, extra=[held], quantiles=(), reader=reader)
     lease["wait_spent"] = await _distribution(
-        db, RequestLog.shadow_lease_wait_ms, conds, extra=[held], quantiles=())
+        db, RequestLog.shadow_lease_wait_ms, conds, extra=[held], quantiles=(), reader=reader)
     # Both sides of the trade in one pass: what a hold costs the caller it delays, and what it saves the
     # cohort it protects, as callers and as accrued seconds. Held and granted sit in the same row because
     # the interesting finding is their *ratio* — a fleet where holds buy far more waiting than they cost

@@ -1277,7 +1277,14 @@ classes kept apart, the queue-wait and warm-gate windows as quantiles plus bucke
 lines, every shadow's `evaluated` count with its verdicts and #397's startability cross-tab, and the
 same figures per machine and per name. It renders as one plain-text block — `/digest` in the UI,
 `/digest.txt` for a script — because the reader is usually a chat window with an agent in it. Nothing
-in it changes a routing decision: it is the measurement the queue work is sized from. The one-request
+in it changes a routing decision: it is the measurement the queue work is sized from. Its exact
+percentiles are the one part of it that does not read through the router's own connection pool (#603):
+each percentile is an `OFFSET` read from a sorted column, and no millisecond column is indexed, so it
+sorts the whole window — 8.9 s for a 30-day window over the live ledger. Those reads go to a read-only
+SQLite connection in a worker thread, over the same statement the Analytics page's session runs, and
+`tests/test_digest_offloop_agreement.py` keeps the two executors saying one number. The loop was never
+the thing they held: `aiosqlite` runs each statement on its connection's own thread, which is why #603's
+comment carries the measurement that says so. The one-request
 detail page (`/requests/{log_id}`) is its counterpart for a single strange row, and it shows the shadow
 verdicts a listing has never had room for.
 
