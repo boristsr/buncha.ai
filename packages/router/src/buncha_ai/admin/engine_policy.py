@@ -268,7 +268,7 @@ async def reconcile_engine_urls(*, actor_name: str = "the router") -> GuardRepor
     # out, and this quarantine. Done after the session closes: the row has landed, and a queue action for
     # a write that did not commit would be the #284 mistake in a new place.
     for row in report.stopped:
-        take_out_of_service(row.server_id, reason="private-engine guard (#277)")
+        take_out_of_service(row.server_id, reason="private-engine guard")
     for row in report.released:
         return_to_service(row.server_id)
     return report
@@ -379,7 +379,7 @@ async def enforce_engine_addresses() -> AddressGuardReport:
     # used, so its waiters and its residency end now rather than waiting out a queue the router has
     # decided cannot be served. Only stopped rows are touched: this pass never re-enables (#194).
     for row in report.stopped:
-        take_out_of_service(row.server_id, reason="engine address check (#289)")
+        take_out_of_service(row.server_id, reason="engine address check")
     if report.stopped:
         log.info(
             "engine_address_guard_reconciled",

@@ -813,7 +813,7 @@ async def update_server(
         else:
             take_out_of_service(
                 server_id,
-                reason="operator switch" if server.owner_id == user.id else "administrator (#194)")
+                reason="operator switch" if server.owner_id == user.id else "administrator")
 
     if payload.share_user_ids is not None:
         await db.exec(delete(ServerUser).where(ServerUser.server_id == server_id))
@@ -1002,7 +1002,7 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     if not enabled and was_enabled:
         take_out_of_service(
             server.id,
-            reason="operator switch" if server.owner_id == user.id else "administrator (#194)")
+            reason="operator switch" if server.owner_id == user.id else "administrator")
     elif enabled and not was_enabled:
         return_to_service(server.id)
     # #328: an enable is a save, so it re-asks the engine the questions *Refresh models* asks. A row

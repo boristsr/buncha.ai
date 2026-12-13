@@ -3593,7 +3593,7 @@ async def servers_set_enabled(
     if not want_enabled and was_enabled:
         take_out_of_service(
             server.id,
-            reason="panel switch" if server.owner_id == user.id else "administrator (#194)")
+            reason="panel switch" if server.owner_id == user.id else "administrator")
     elif want_enabled and not was_enabled:
         return_to_service(server.id)
     # #328: an enable is a save like any other, so it re-asks the engine the same questions

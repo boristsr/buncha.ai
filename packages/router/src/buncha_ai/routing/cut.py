@@ -55,8 +55,8 @@ class ServiceCut:
 def take_out_of_service(server_id: int, *, reason: str) -> ServiceCut:
     """Stop using machine `server_id` now, and say what that ended (#406).
 
-    `reason` names the mechanism for the log line — `operator switch`, `administrator (#194)`,
-    `private-engine guard (#277)`, `engine address check (#289)` — because a disabled card has three
+    `reason` names the mechanism for the log line — `operator switch`, `administrator`,
+    `private-engine guard`, `engine address check` — because a disabled card has three
     ways to get disabled and three different fixes (#348's badge says which, and this says it again for
     whoever is reading the log rather than the panel).
 

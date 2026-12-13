@@ -240,7 +240,7 @@ def test_a_second_machine_out_of_service_is_not_somewhere_else():
         take_out_of_service(901, reason="operator switch")
         assert first.future.done() is False, "902 is still a live machine at the first switch"
 
-        take_out_of_service(902, reason="administrator (#194)")
+        take_out_of_service(902, reason="administrator")
         assert first.cancelled is True and first.future.exception() is not None, (
             "an out-of-service machine cannot be the promise that keeps somebody waiting"
         )
@@ -309,10 +309,10 @@ def test_the_door_reports_what_it_ended_and_why():
         _machine(901)
         _park(901, allowed=frozenset({901}))
         with capture_logs() as logs:
-            take_out_of_service(901, reason="engine address check (#289)")
+            take_out_of_service(901, reason="engine address check")
         line = next(e for e in logs if e["event"] == "server_out_of_service")
         assert line["server_id"] == 901
-        assert line["reason"] == "engine address check (#289)"
+        assert line["reason"] == "engine address check"
         assert line["released"] == 1 and line["kept"] == 0
         assert "#406" in line["rule"]
         scheduler_registry.clear()
@@ -508,7 +508,7 @@ def test_an_admin_taking_a_foreign_server_out_cuts_it():
         with capture_logs() as logs:
             assert c.post(f"/admin/api/v1/servers/{sid}/disable").status_code == 200
         line = next(e for e in logs if e["event"] == "server_out_of_service")
-        assert line["reason"] == "administrator (#194)"
+        assert line["reason"] == "administrator"
         assert line["released"] == 1
         assert entry.cancelled is True
         scheduler_registry.clear()
