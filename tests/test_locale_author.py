@@ -1899,6 +1899,166 @@ def test_a_run_says_what_its_flavour_pass_took_away(locale_dir, monkeypatch, cap
     assert "1 entry lost translation" in capsys.readouterr().out
 
 
+# --- the second model (#647's adversarial loop) -----------------------------------------------------
+
+def _reviewer(*answers: str) -> tuple[author.Verifier, _Endpoint]:
+    """A second model with its own endpoint, which is the point of the role."""
+    endpoint = _Endpoint(list(answers))
+    return author.Verifier(base_url="http://reviewer", api_key="sk-lr-x", model="qwen-test",
+                           timeout=5.0, client=endpoint), endpoint
+
+
+# `Keys appear here after the server answers.` is the corpus this half of the file uses, because it is
+# the shape #647 measured: a clause a deterministic check has no rule about. Both of these answers pass
+# every byte, span, and register check in this module, and one of them stopped translating the *when*.
+SENTENCE = "Keys appear here after the server answers."
+FULL = "Yer keys be shown here once the server answers."
+CLIPPED = "Yer keys be shown."
+
+
+def test_the_reviewer_s_objection_goes_back_to_the_author_as_feedback(locale_dir, monkeypatch) -> None:
+    """Author → verify → guard, in the order the ruling names, with the objection in the middle.
+
+    The reviewer is called *inside* the retry loop rather than after it, and that placement is the whole
+    design: the author is told what the reader found missing and answers again at a hotter temperature.
+    Overrule after the attempts are spent and the entry is simply lost; overrule in the loop and the two
+    models have the conversation the ruling asked for.
+
+    The answer the reviewer overrules here passed every check in this file, which is the reason it exists:
+    `CLIPPED` drops the clause that says *when* the keys appear, and no rule about bytes, spans, or the
+    brief's register can see that a sentence now answers a different question.
+    """
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot(SENTENCE))
+    writer = _Endpoint([f"1. {CLIPPED}", f"1. {FULL}"])
+    reader, reader_ep = _reviewer("1. it drops when the keys appear", "1. OK")
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=writer, verifier=reader,
+    )
+    assert report.translated == 1 and not report.refused
+    assert _catalog(i18n.PSEUDO_LOCALE).get(SENTENCE).string == FULL
+    retry = writer.requests[1]["body"]["messages"][1]["content"]
+    assert "the reviewer: it drops when the keys appear" in retry, "the author was not told what to answer"
+    # The pair it was shown, not the markers alone: a reviewer that cannot see the English has nothing to
+    # compare the answer against, and would refuse the shape rather than the meaning.
+    shown = reader_ep.requests[0]["body"]["messages"][1]["content"]
+    assert SENTENCE in shown and CLIPPED in shown
+    assert (reader.calls, report.verified, report.overruled) == (2, 2, 1)
+    assert report.verifier == "qwen-test" and report.verifier_calls == 2
+    assert report.calls == 2, "the author's own calls are not the reviewer's"
+
+
+def test_a_translation_the_reviewer_overrules_lands_fuzzy_not_translated(locale_dir, monkeypatch) -> None:
+    """The ruling's fifth point: a verifier is a *check*, so its refusal repairs the #565 way.
+
+    The entry keeps the text it had and gains `fuzzy`, which is what stops it reading as settled work to
+    a person and to the next run. Provenance then decides what happens next exactly as it does for a
+    deterministic check's refusal — a marked entry is asked again, a person's is theirs to fix — because
+    "settled means translated and passing" did not change meaning when a second judge joined, only who is
+    doing the passing.
+
+    The same bytes are not put in front of the reviewer twice: the author answered three times with one
+    sentence, and the verdict from the first reading is re-applied to the second and third. That is the
+    difference between a loop that costs one review per entry and one that costs three for a text nobody
+    changed.
+    """
+    path = i18n.catalog_path(i18n.PSEUDO_LOCALE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    seed = Catalog(locale=i18n.PSEUDO_LOCALE)
+    seed.add(SENTENCE, FULL, user_comments=[author.AUTHOR_MARKER], flags=["fuzzy"])
+    with path.open("wb") as handle:
+        write_po(handle, seed)
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot(SENTENCE))
+    writer = _Endpoint([f"1. {CLIPPED}"] * author.ATTEMPTS)
+    reader, _ = _reviewer("1. the answer stops saying when")
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=writer, verifier=reader,
+    )
+    assert report.translated == 0 and len(report.refused) == 1
+    assert "the reviewer" in report.refused[0].reasons[0], report.refused[0].reasons
+    assert report.shrank == 0, "nothing was written, so the run took no translation away"
+    entry = _catalog(i18n.PSEUDO_LOCALE).get(SENTENCE)
+    assert entry.string == FULL, "an overruled answer does not replace the stored form"
+    assert entry.fuzzy, "and the form stops reading as settled work"
+    assert len(writer.requests) == author.ATTEMPTS
+    assert reader.calls == 1, "the same bytes are read once; the verdict is what is re-applied"
+
+
+def test_the_reviewer_may_not_be_the_model_that_wrote(locale_dir) -> None:
+    """One model checking its own output is not an argument, so the run refuses to hold one.
+
+    The named point of the second model is that it is not the first: #647's clause-dropping shape is the
+    thing a single model cannot see about itself. A `--verify-model` that resolves to the writing model —
+    `auto` against the same endpoint is the usual way to get there — would set up exactly the loop the
+    ruling was asked for and then silently measure agreement instead of meaning.
+    """
+    reader = author.Verifier(base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+                             timeout=5.0, client=_Endpoint([]))
+    with pytest.raises(author.AuthorError, match="the model that is writing"):
+        author.author_catalog(
+            i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+            batch=16, timeout=5.0, client=_Endpoint([]), verifier=reader,
+        )
+
+
+def test_a_reviewer_that_skips_a_line_is_not_a_reviewer_that_approves() -> None:
+    """Alignment is verified rather than assumed, and a yes is read narrowly.
+
+    Anything that is not a plain yes counts as a complaint, which fails toward the entry being re-asked
+    rather than toward shipping a sentence a reviewer mumbled about. The target-language yeses are in
+    there because a reviewer answering in the language it is reading is the normal case, not a fault.
+    """
+    assert author.parse_verdicts("1. OK\n2. dropped the warning", 2) == {2: "dropped the warning"}
+    assert author.parse_verdicts("1. OK\n2. 没问题", 2) == {}
+    assert author.parse_verdicts("1. no issues\n2. fine", 2) == {}
+    assert author.parse_verdicts("1. OK but the register is off\n2. OK", 2) == {
+        1: "OK but the register is off"
+    }
+    with pytest.raises(author.AuthorError, match="left out"):
+        author.parse_verdicts("1. OK", 2)
+    with pytest.raises(author.AuthorError, match="twice"):
+        author.parse_verdicts("1. OK\n1. still OK", 2)
+    with pytest.raises(author.AuthorError, match="of a 2-line review"):
+        author.parse_verdicts("1. OK\n2. OK\n3. OK", 2)
+
+
+def test_an_answer_the_reviewer_never_read_is_not_a_cache_hit(locale_dir, monkeypatch, capsys) -> None:
+    """A reviewer changes what the cache may be used for, not only what a run costs.
+
+    The gate is per entry, so switching the reviewer on costs the entries still to be written rather
+    than the hundred already vetted by it — and it is a gate on *use* rather than a second cache file,
+    so a run without a reviewer keeps working the way it always did. What it cannot do is write an answer
+    out of the cache that no reviewer has read, because that would ship the exact thing the reviewer is
+    for.
+    """
+    author.save_cache(
+        i18n.PSEUDO_LOCALE,
+        {"Servers": {"src": ["Servers"], "out": ["Ye Olde Servers"]}},
+        model="gemma-test", brief=PIRATE,
+    )
+    assert list(author.load_cache(i18n.PSEUDO_LOCALE, model="gemma-test", brief=PIRATE)) == ["Servers"]
+    assert author.load_cache(i18n.PSEUDO_LOCALE, model="gemma-test", brief=PIRATE,
+                             verified_by="qwen-test") == {}
+    assert "never been read" in capsys.readouterr().out
+    assert list(author.load_cache(i18n.PSEUDO_LOCALE, model="gemma-test", brief=PIRATE,
+                                 verified_by="qwen-test").keys()) == []
+
+    # And in a run: the entry the reviewer never saw is asked for again, and the answer that lands
+    # records who read it.
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot("Servers"))
+    writer = _Endpoint(["1. Ye Olde Servers"])
+    reader, _ = _reviewer("1. OK")
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=writer, verifier=reader,
+    )
+    assert len(writer.requests) == 1, "an unreviewed cache hit was written straight out of the cache"
+    assert report.from_cache == 0 and report.translated == 1
+    cached = json.loads((author.CACHE_DIR / f"{i18n.PSEUDO_LOCALE}.json").read_text(encoding="utf-8"))
+    assert cached["entries"]["Servers"]["verified"] == "qwen-test"
+
+
 def test_the_clock_line_reads_as_a_duration_and_a_rate():
     """The two things a reader compares: how long, and what came out of that time.
 

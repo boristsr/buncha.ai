@@ -41,7 +41,9 @@ The model is `scripts/docwriter/gemma.py`'s — the same endpoint, the same key 
 non-prose is lifted into `[[Pn]]` before the model sees a string and put back after, so a model cannot
 re-punctuate an interpolation. Batched, because 1,124 entries at one call each is a slow afternoon and
 five strings answer in under a second once the model is warm. Cached, because a run of that length
-*will* be interrupted, and an interrupted run that restarts from nothing is a run nobody finishes.
+*will* be interrupted, and an interrupted run that restarts from nothing is a run nobody finishes. Read
+by a second model when `--verify-model` names one (#647), which is the only part of this that asks a
+model what it thinks of another model's work rather than checking the work itself.
 """
 from __future__ import annotations
 
@@ -118,6 +120,12 @@ ATTEMPTS = 3
 # besides the feedback line, and it is what breaks that loop on the handful of long sentences where it
 # happens.
 TEMPERATURES = (0.85, 1.05, 1.25)
+
+# What the reviewer is sampled at, below the author's coolest. The author is being asked to invent a
+# sentence in a voice; the reviewer is being asked to compare two sentences it can see, and a high
+# temperature turns a comparison into another performance — including, measured on the first runs that
+# had one, a reviewer that starts writing its own favourite translation instead of a verdict.
+REVIEW_TEMPERATURE = 0.2
 
 # What is not prose in a UI message id, and must come back byte-for-byte. Ordered, first match wins:
 #
@@ -1315,6 +1323,180 @@ def _candidate(line: Line, answer: str) -> str:
         return answer
 
 
+# --- the second model (#647's adversarial loop) ---------------------------------------------------
+#
+# Everything above this line is a *check*: bytes, numbers, spans, the guide's rulings. It is thorough and
+# it is blind to one thing — whether the sentence the model wrote **means** the sentence the English
+# wrote. A translation that quietly loses a clause passes every check in this file, because nothing about
+# the missing clause was ever stated as a rule: that is the shape #647 measured arriving in two shipped
+# catalogs with a healthy percentage beside it, and the ticket's ruling names the answer.
+#
+# > A translation by gemma, then a verification by a different model.
+#
+# So an answer that clears the checks is put in front of a **different** model, which is asked one
+# question: may a user read this? Its reason comes back into the same retry loop, which is what makes the
+# pair adversarial rather than decorated — the author gets told what the reader found missing and answers
+# again at a hotter temperature, and the entry that convinces nobody is refused rather than shipped.
+#
+# What the reviewer is *not* asked about is style. Two models given the same brief will always prefer
+# different wording, and a reviewer told to prefer is a run that refuses its own catalog to the last
+# attempt. It refuses for meaning: a clause lost, a claim added, a line that answers a different
+# question, English left standing, a plural that is not a plural.
+
+_REVIEW_BLOCK = "{index}. EN  {english}\n   TR  {translated}{note}"
+
+# What counts as a reviewer saying nothing is wrong. Read the other way round — anything that is not a
+# plain yes is a complaint — so a model that answers in prose, in the target language, or with a
+# half-hearted "OK but" costs a retry rather than writing a translation nobody read. Failing closed is
+# the right direction here: the entry stays out of the catalog and the reason is printed.
+_REVIEW_OK = frozenset({
+    "ok", "okay", "fine", "passed", "pass", "correct", "accurate", "right", "yes", "good",
+    "no issue", "no issues", "no problem", "no problems", "looks good", "looks fine", "as is",
+    "✓", "✔", "是", "没问题",
+})
+
+
+def parse_verdicts(content: str, expected: int) -> dict[int, str]:
+    """The reviewer's answer as ``{line: what it objects to}``, for every line it objects to.
+
+    Alignment is verified rather than assumed, exactly as :func:`parse_answer` verifies it, and for a
+    worse reason: an answer list that skipped a line means the translations after that line were judged
+    against their neighbours, so an unchecked entry looks vetted. A missing or repeated number is
+    therefore an error, not a line that happened to please the reviewer.
+    """
+    verdicts: dict[int, str] = {}
+    for raw in content.splitlines():
+        match = _ANSWER_LINE.match(raw)
+        if not match:
+            continue
+        index = int(match.group(1))
+        if not 1 <= index <= expected:
+            raise AuthorError(
+                f"the reviewer answered line {index} of a {expected}-line review, so its answers "
+                "do not line up with the pairs it was given"
+            )
+        if index in verdicts:
+            raise AuthorError(f"the reviewer answered line {index} twice")
+        said = match.group(2).strip().strip(".*!。").casefold()
+        if said in _REVIEW_OK:
+            verdicts[index] = ""
+        else:
+            verdicts[index] = match.group(2).strip() or "refused without saying why"
+    got = len(verdicts)
+    if got != expected:
+        raise AuthorError(
+            f"the reviewer answered {got} of {expected} lines, so this review cannot be trusted "
+            "for the lines it left out"
+        )
+    return {index: why for index, why in sorted(verdicts.items()) if why}
+
+
+class Verifier:
+    """The second model, and what it cost to ask.
+
+    Carries its own endpoint because the point of the role is that it is **not** the author's: one
+    model checking its own output is the loop #647 says cannot see its own clause-dropping. It is a
+    mutable object rather than a bag of arguments so that a run's cost (`calls`, `checked`,
+    `overruled`) survives the trip through :func:`author_lines`, whose four-value return every caller
+    and test already unpacks.
+    """
+
+    def __init__(self, *, base_url: str, api_key: str, model: str, timeout: float,
+                 client: httpx.Client | None = None) -> None:
+        self.base_url = base_url
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+        self.client = client
+        self.calls = 0
+        self.checked = 0
+        self.overruled = 0
+
+    def review(self, blocks: Sequence[str], *, brief: briefs.Brief) -> dict[int, str]:
+        """Ask the second model about each rendered pair; ``{index: reason}`` for the ones it refuses.
+
+        ``blocks`` are pre-rendered by :func:`_review_block` so the reviewer reads the same annotation
+        the author was given — which plural form a line is, and what a marker stood for — and cannot
+        refuse an entry for a shape the brief itself asked for.
+        """
+        self.calls += 1
+        try:
+            answer = gemma.complete(
+                "",
+                base_url=self.base_url,
+                api_key=self.api_key,
+                model=self.model,
+                context=f"Reviewing interface copy for {brief.language}.",
+                timeout=self.timeout,
+                client=self.client,
+                system=_reviewer_prompt(brief),
+                # A verdict is one short line per pair; the cap is that, plus room for a reason.
+                max_tokens=min(gemma.DOCUMENT_MAX_TOKENS, 80 * len(blocks) + 120),
+                user_prompt=_review_ask(blocks, brief),
+                temperature=REVIEW_TEMPERATURE,
+            )
+        except gemma.RewriteError as exc:
+            raise AuthorError(f"the reviewer did not answer: {exc}") from exc
+        verdicts = parse_verdicts(answer, len(blocks))
+        self.checked += len(blocks)
+        self.overruled += len(verdicts)
+        return verdicts
+
+
+def _review_block(index: int, line: Line, translated: str) -> str:
+    """One pair as the reviewer reads it: English, answer, and the annotation the author was given."""
+    notes: list[str] = []
+    if line.guarded.spans:
+        notes.append("the text these markers stand for: " + ", ".join(
+            f"{PLACEHOLDER.format(index=span_index)} = {span}"
+            for span_index, span in enumerate(line.guarded.spans)
+        ))
+    if line.forms > 1:
+        notes.append(
+            "this is form {} of {}, the wording the page prints when the count is {}".format(
+                line.form + 1, line.forms, "ONE thing" if line.form == 0 else "more than one",
+            )
+        )
+    return _REVIEW_BLOCK.format(
+        index=index, english=line.raw, translated=translated,
+        note=("\n   NOTE " + "; ".join(notes)) if notes else "",
+    )
+
+
+def _reviewer_prompt(brief: briefs.Brief) -> str:
+    return (
+        f"You review machine translations of an admin interface into {brief.language}. You did not "
+        "write them and you are not being asked to improve them: you are being asked whether a user may "
+        "read this answer instead of the English.\n\n"
+        "For each numbered pair answer **one line**, with the same numbering:\n"
+        "  n. OK\n"
+        "  n. <what is wrong, in a few words>\n"
+        "There is no third shape. Answer every line: the check is the pair of them, and a line you did "
+        "not answer is a line nobody read.\n\n"
+        "Refuse a pair for one of these, and only these:\n"
+        "- The answer leaves something the English says out: a clause, a qualifier, a warning, a number. "
+        "Say which.\n"
+        "- The answer says something the English does not: a fact, a feature, a limit, a figure. Say "
+        "which.\n"
+        "- The answer answers a different question than the English asks, or labels something the "
+        "English does not label.\n"
+        "- The answer is the English, or the English with one word changed, rather than a translation.\n"
+        f"- For a pair marked as a plural form, the two forms do not actually differ in {brief.language} "
+        "the way the English pair does.\n\n"
+        "Do **not** refuse wording you would merely write differently. A bolder word, a shorter "
+        "sentence, another flavour, a marker moved where the target language reads better: those are "
+        "translations, and refusing them turns a catalog into a retry loop. Style is the author's job; "
+        "meaning is yours.\n"
+    )
+
+
+def _review_ask(blocks: Sequence[str], brief: briefs.Brief) -> str:
+    return (
+        f"Review these {len(blocks)} pairs — EN is the English source, TR is the {brief.language} "
+        "answer about to be published. One numbered verdict per pair.\n\n" + "\n".join(blocks)
+    )
+
+
 def author_lines(
     lines: Sequence[Line],
     *,
@@ -1325,6 +1507,7 @@ def author_lines(
     timeout: float,
     client: httpx.Client | None = None,
     attempts: int = ATTEMPTS,
+    verifier: Verifier | None = None,
 ) -> tuple[list[str | None], list[tuple[str, ...]], list[str | None], int]:
     """Translate a batch and check every answer.
 
@@ -1337,10 +1520,19 @@ def author_lines(
     None where the endpoint never answered (a 503, a timeout): no text was written, so none is claimed.
     That fourth number is what the run reports as its cost: a batch that failed once and settled on the
     retry is two calls, and a reader budgeting against a loaded endpoint has to see the two, not the batch.
+
+    Pass `verifier` and every answer the checks accept is put in front of a **second model** before it
+    counts as accepted (#647's ruling: author → verify → guard). Its reason goes into the same `reasons`
+    the deterministic checks write, so the retry, the rising temperature and the report all treat a
+    reviewer's refusal as a refusal — which is the whole value of putting it there rather than after the
+    loop: the author gets to answer the objection instead of being overruled after its attempts are spent.
+    The verifier's own calls are not in that fourth number; they are on the :class:`Verifier`, because a
+    reader budgeting two models has to see the two separately.
     """
     accepted: list[str | None] = [None] * len(lines)
     reasons: dict[int, tuple[str, ...]] = {}
     tried: dict[int, str] = {}
+    seen: dict[int, tuple[str, str | None]] = {}
     asked = 0
     for _attempt in range(attempts):
         pending = [index for index, text in enumerate(accepted) if text is None]
@@ -1373,6 +1565,8 @@ def author_lines(
             else:
                 reasons[index] = verdict.reasons
         _drop_mismatched_plurals(lines, accepted, reasons)
+        if verifier is not None:
+            _review_accepted(verifier, brief, lines, accepted, reasons, seen)
     # The reasons a line gathered on the way to being accepted are not a property of the result: a caller
     # reading them would report a refusal for an entry that is in the catalog. The text follows the same
     # rule — a line that is in the catalog has nothing for a report to say about it.
@@ -1382,6 +1576,66 @@ def author_lines(
             [tried.get(index) if accepted[index] is None else None
              for index in range(len(lines))],
             asked)
+
+
+def _review_accepted(
+    verifier: Verifier,
+    brief: briefs.Brief,
+    lines: Sequence[Line],
+    accepted: list[str | None],
+    reasons: dict[int, tuple[str, ...]],
+    seen: dict[int, tuple[str, str | None]],
+) -> None:
+    """Put every answer the checks just accepted in front of the second model, and un-accept what it refuses.
+
+    Called once per attempt, after the deterministic checks and after the plural rule has had its say: the
+    reviewer is the last reader, and asking it about a text the loop is about to throw away spends a call
+    on nothing.
+
+    A line is read once per **text**, which is why `seen` remembers the string and the verdict beside it
+    rather than the index. Two reasons, one of them money:
+
+    * a text the reviewer overruled stays overruled. If the author answers again with the same sentence —
+       which is what a model that has run out of ideas does — the verdict is re-applied without asking,
+       rather than paying for a second opinion on bytes it already rejected;
+    * a text the reviewer vetted and the plural rule then un-accepted must not come back vetted, because
+       the entry the run would write is a different one from the pair that was read.
+
+    A reviewer that cannot be parsed is not a reviewer that approves. Its lines go back to pending with
+    its failure as the reason, which spends one of the batch's asks and ends, if it keeps happening, in a
+    refusal that says so on the report.
+    """
+    fresh: list[int] = []
+    for index, text in enumerate(accepted):
+        if text is None:
+            continue
+        was, why = seen.get(index, ("", None))
+        if was == text:
+            if why:
+                accepted[index] = None
+                reasons[index] = (f"the reviewer: {why}",)
+            continue
+        fresh.append(index)
+    if not fresh:
+        return
+    blocks = [
+        _review_block(number, lines[index], str(accepted[index]))
+        for number, index in enumerate(fresh, 1)
+    ]
+    try:
+        verdicts = verifier.review(blocks, brief=brief)
+    except AuthorError as exc:
+        for index in fresh:
+            accepted[index] = None
+            reasons[index] = (str(exc),)
+            seen.pop(index, None)
+        return
+    for number, index in enumerate(fresh, 1):
+        why = verdicts.get(number, "")
+        seen[index] = (str(accepted[index]), why or None)
+        if why:
+            accepted[index] = None
+            reasons[index] = (f"the reviewer: {why}",)
 
 
 def plural_mismatch(sources: Sequence[str], texts: Sequence[str]) -> str | None:
@@ -1511,8 +1765,18 @@ def _still_accepted(key: str, entry: dict[str, object], brief: briefs.Brief) -> 
                for one, other in zip(english, written, strict=True))
 
 
-def load_cache(locale: str, *, model: str, brief: briefs.Brief) -> dict[str, dict[str, object]]:
-    """Cached translations, minus anything not answering *this* brief or passing *this* judge."""
+def load_cache(locale: str, *, model: str, brief: briefs.Brief,
+               verified_by: str | None = None) -> dict[str, dict[str, object]]:
+    """Cached translations, minus anything not answering *this* brief or passing *this* judge.
+
+    ``verified_by`` is the second model's name (#647), and it gates the cache the same way the author's
+    model does: an answer that has never been read by the reviewer is not a vetted answer, so a run that
+    is running with a reviewer applies nothing the reviewer has not seen. It is per entry rather than
+    per file so that turning the reviewer on costs the entries still to be written and not the hundred
+    that were already vetted by it, and it is deliberately not folded into `Brief.fingerprint` — the
+    fingerprint is what a *translation* turns on, which is why `Brief.name_ids` and the guide binding sit
+    outside it too.
+    """
     path = cache_path(locale)
     if not path.exists():
         return {}
@@ -1543,6 +1807,16 @@ def load_cache(locale: str, *, model: str, brief: briefs.Brief) -> dict[str, dic
             f"cache   {path}: {before - len(entries)} of {before} answers the current checks refuse, so "
             "they are asked again"
         )
+    if verified_by is not None:
+        before = len(entries)
+        for key in [one for one, value in entries.items()
+                    if not (isinstance(value, dict) and value.get("verified") == verified_by)]:
+            del entries[key]
+        if before - len(entries):
+            print(
+                f"cache   {path}: {before - len(entries)} of {before} answers have never been read by "
+                f"{verified_by!r}, so they are asked again rather than written unreviewed"
+            )
     return entries
 
 
@@ -1795,6 +2069,13 @@ class Report:
     flagged: int = 0
     translated: int = 0
     refused: list[Refusal] = field(default_factory=list)
+    # The second model's name, or empty when this run had none (#647). Counted and printed apart from
+    # `calls` because two models reading the same corpus are two costs, and a reader watching a loaded
+    # router has to be able to tell which one is busy.
+    verifier: str = ""
+    verified: int = 0
+    overruled: int = 0
+    verifier_calls: int = 0
     # Entries this run rewrote **shorter** than they were (#647). Allowed, and counted: the tool may
     # re-word the sentences it marked as its own, and a flavour pass that comes back with two clauses
     # where there were four is the rewrite it was asked for. What is not allowed is doing that to a
@@ -1854,6 +2135,11 @@ class Report:
             + loss
             + (f", {carried} refused and kept what they had" if carried else "")
         )
+        if self.verifier:
+            # Two models reading one corpus are two costs, and a reader watching a loaded endpoint has
+            # to be able to tell which one is busy (#647).
+            print(f"        reviewed by {self.verifier}: {self.verified} answers read, "
+                  f"{self.overruled} overruled, {self.verifier_calls} call(s)")
         print(f"        {self._clock()}")
         for english, translated in self.preview:
             print(f"     {english[:48]!r} → {translated[:90]!r}")
@@ -1904,6 +2190,7 @@ def author_catalog(
     client: httpx.Client | None = None,
     write: bool = True,
     report_path: Path | None = None,
+    verifier: Verifier | None = None,
     allow_loss: bool = False,
 ) -> Report:
     """Translate one locale's catalog, write it, and say exactly what was refused."""
@@ -1913,6 +2200,12 @@ def author_catalog(
             f"{locale} has no style brief, so nobody has said what its copy is meant to sound like. "
             f"Write one in scripts/locale/briefs.py, or translate the catalog by hand: a model with no "
             f"brief invents a register, which is worse than English."
+        )
+    if verifier is not None and verifier.model == model:
+        raise AuthorError(
+            f"the reviewer is {model!r}, the model that is writing: an adversarial loop between one "
+            "model and itself checks whether it agrees with itself, which is not an argument. Name a "
+            "different one with --verify-model, or drop the flag and run without a reviewer."
         )
     catalog = _merged(locale, extract_mod.extract(), brief)
     # #565's stale scan runs before the ask, and not under `--reauthor`: a flavour pass re-authors what
@@ -1949,7 +2242,11 @@ def author_catalog(
             if len(report.preview) < Report.PREVIEW_LINES:
                 report.preview.append((unit.forms[0], answer[0]))
 
-    cache = load_cache(locale, model=model, brief=brief)
+    # A reviewer changes what the cache may be used for, not merely what a run costs: an answer it has
+    # never read is not a vetted answer, so a run that is running with one starts from nothing for those
+    # entries rather than writing text nobody outside the author has looked at.
+    cache = load_cache(locale, model=model, brief=brief,
+                       verified_by=verifier.model if verifier else None)
     todo: list[Unit] = []
     for unit in units:
         cached = cache.get(unit.key)
@@ -1977,7 +2274,7 @@ def author_catalog(
         for lines in pack(todo, count=batch, chars=chars):
             accepted, reasons, tried, asked = author_lines(
                 lines, brief=brief, base_url=base_url, api_key=api_key, model=model,
-                timeout=timeout, client=client,
+                timeout=timeout, client=client, verifier=verifier,
             )
             report.calls += asked
             by_unit: dict[str, list[tuple[int, Line, str | None]]] = {}
@@ -1998,7 +2295,13 @@ def author_catalog(
                 if len(forms) == len(unit.forms) and all(form and form.strip() for form in forms):
                     written = [str(form) for form in forms]
                     if _write_entry(catalog, unit, written, report=report, allow_loss=allow_loss):
-                        cache[unit.key] = {"src": list(unit.forms), "out": written}
+                        # `verified` records who read what is being written, so the next run can tell a
+                        # vetted cache entry from one the reviewer never saw (#647). None is honest
+                        # about there being no reviewer, and a run that adds one re-asks these.
+                        cache[unit.key] = {
+                            "src": list(unit.forms), "out": written,
+                            "verified": verifier.model if verifier else None,
+                        }
                         report.translated += 1
                         if len(report.preview) < Report.PREVIEW_LINES:
                             report.preview.append((unit.forms[0], written[0]))
@@ -2037,6 +2340,11 @@ def author_catalog(
     finally:
         if report_file is not None:
             report_file.close()
+
+    report.verified = verifier.checked if verifier else 0
+    report.overruled = verifier.overruled if verifier else 0
+    report.verifier_calls = verifier.calls if verifier else 0
+    report.verifier = verifier.model if verifier else ""
 
     if write:
         path = i18n.catalog_path(locale)
@@ -2208,6 +2516,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reauthor", action="store_true",
                         help="re-author every entry this tool authored, not only the stale ones "
                              "(#565: an entry without the author marker is a person's, and is left alone)")
+    parser.add_argument("--verify-model", default=_setting("LOCALE_AUTHOR_VERIFY_MODEL"),
+                        metavar="MODEL",
+                        help="a second model that reads every answer the checks accepted and "
+                             "refuses the ones whose meaning drifted (#647). Must not be the writing "
+                             "model: one model checking its own output is not an argument. 'auto' "
+                             "resolves against --verify-base-url, so pointing it at the same endpoint "
+                             "as the author is a refusal, not a shorter path")
+    parser.add_argument("--verify-base-url",
+                        default=_setting("LOCALE_AUTHOR_VERIFY_BASE_URL"),
+                        help="the endpoint for --verify-model (default: the author's)")
     parser.add_argument("--allow-loss", action="store_true",
                         help="let a rewrite shorten an entry this tool did not author; without it such "
                              "an answer is refused and the entry keeps its text (#647)")
@@ -2238,6 +2556,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"        {args.batch} entries per call, timeout {args.timeout:g}s, "
           f"{'no write' if args.dry_run else 'writing the catalog'}")
 
+    verifier = None
+    if args.verify_model:
+        verify_base = args.verify_base_url or args.base_url
+        verify_key = _setting("LOCALE_AUTHOR_VERIFY_API_KEY") or api_key
+        try:
+            verify_model = gemma.resolve_model(verify_base, verify_key, args.verify_model, args.timeout)
+        except gemma.RewriteError as exc:
+            print(f"author: {exc}", file=sys.stderr)
+            return 1
+        verifier = Verifier(base_url=verify_base, api_key=verify_key, model=verify_model,
+                            timeout=args.timeout)
+        print(f"        reviewed by {verify_model} from {gemma.api_origin(verify_base)}, "
+              "which did not write any of it")
+
     try:
         report = author_catalog(
             args.locale,
@@ -2251,6 +2583,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             write=not args.dry_run,
             report_path=Path(args.report) if args.report else None,
+            verifier=verifier,
             allow_loss=args.allow_loss,
         )
     except AuthorError as exc:

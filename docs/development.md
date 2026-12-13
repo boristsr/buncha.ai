@@ -554,7 +554,9 @@ measured number rather than a claim.
 | `scripts/locale/extract.py` | The corpus walk: what the templates actually ask for |
 | `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations, writes the header's `POT-Creation-Date` as a constant rather than a clock so two branches cannot conflict on it (#789), and **refuses to write at all** when the merge would replace a non-empty `msgstr` with a shorter or empty one — naming the entries, and reporting `N entries lost translation` even once a person has confirmed the re-authoring with `--allow-loss` (#647) |
 | `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
-| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). Every entry it writes carries `# authored-by: scripts/locale/author.py`, the marker #565's provenance rules read to tell the tool's own entries from a person's — and the same marker the loss guard reads: an answer that would shorten an entry the tool did not author is refused, `--allow-loss` overriding that per run (#647). It writes the same header date `sync` writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
+| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). Every entry it writes carries `# authored-by: scripts/locale/author.py`, the marker #565's provenance rules read to tell the tool's own entries from a person's — and the same marker the loss guard reads: an answer that would shorten an entry the tool did not author is refused, `--allow-loss` overriding that per run (#647). `--verify-model` hands every answer the checks accepted to
+a second, different model before it counts as accepted (#647). It writes the same header date `sync`
+writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
 | `scripts/locale/page_gaps.py` | The guard that reads the **served page** instead of the catalog: every Latin word on a rendered page, tagged with the *Kept shapes* rule that permits it, and the page's declared gaps checked against it (#546) |
 | `packages/router/src/buncha_ai/locale_gaps.py` | The declaration table on the product side: which regions of which page still print English, how many words each may, and why — the same table `base.html` renders the reader's notice from (#546) |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
@@ -591,6 +593,21 @@ answer that would shorten one without the marker is refused like any other faile
 keeps its text, and `--allow-loss` is the person's yes for the run. Both cases reach the summary's
 `N entries lost translation`, which is the line the ruling asks for even once the re-authoring was
 confirmed.
+
+**The second model, when there is one (#647).** `--verify-model` names a model that did **not** write the
+translation, and every answer the checks accepted is put in front of it before it counts as accepted: one
+numbered verdict per pair, and a verdict that is not a plain yes is a complaint sent back into the same
+retry, so the author answers the objection at a hotter temperature rather than being overruled after its
+attempts are spent. What the reviewer is asked is whether a user may read this answer instead of the
+English — a clause dropped, a claim added, a line that answers a different question, English left standing
+— and explicitly not whether it would have phrased it another way, because a reviewer told to prefer is a
+run that refuses its own catalog to the last attempt. Its refusal is a *check's* refusal, so the entry
+lands `fuzzy` and #565's provenance rule decides whether the next run re-authors it: two judges, one rule
+about what "settled" means. It is opt-in because it is a second cost on a second model, and it refuses to
+run when the two names resolve to the same model — one model checking its own output is not an argument.
+`--verify-base-url` points it somewhere else, `LOCALE_AUTHOR_VERIFY_MODEL` and
+`LOCALE_AUTHOR_VERIFY_API_KEY` are the environment's versions, and `--report` plus the summary line say
+what the reviewer read, overruled, and cost.
 
 **Adding a language is three edits, and no render change:** one entry in `i18n.SUPPORTED_LOCALES`, a
 `locale/<lang>/messages.po` (the sync creates the directory untranslated, so it starts at 0 % and rises
