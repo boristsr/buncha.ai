@@ -18,9 +18,11 @@ stays out of it.
 
 Three guarantees, each the same one the deterministic generator was built to give, re-formed for a model:
 
-* **A person's finished entry is never overwritten.** An entry with a `msgstr` and no `fuzzy` flag is
-  left alone; a fuzzy one is Babel's guess about moved English and is re-authored from the id.
-  `--reauthor` is for a catalog whose author is this tool end to end.
+* **A person's finished entry is never overwritten.** #565 made this provenance-aware: the tool stamps
+  `# authored-by: scripts/locale/author.py` on every entry it writes, and the marker — not the `fuzzy`
+  flag — is what decides who may re-author an entry. The tool's own entry is asked again when today's
+  checks refuse it or `--reauthor` says flavour pass; a person's entry is flagged `fuzzy` when a rule
+  change makes its answer stale, and its text is left for them to fix.
 * **Nothing ships that a model should not have been trusted with.** Each answer is checked *without a
   model*: every tag and entity back byte-identical and in the same order, every `%(name)s` back with
   its name — free to sit where the target language reads best (#560's ruling), every number kept, no
@@ -92,6 +94,13 @@ CACHE_DIR = REPO / ".cache" / "locale-author"
 # reads only `source` and `translated`, and answers written in a Latin script cannot trigger it, so the
 # shipped Pirate catalog is untouched by it either way.
 RULES_VERSION = "498.4"
+
+# #565's provenance record: the comment this tool stamps on every entry it writes, and the only gate on
+# who may re-author one. It lives in `user_comments`, not `auto_comments`, because `Catalog.update` — the
+# merge every run starts from — preserves `user_comments` and drops `auto_comments` on entries it already
+# holds, and a mark that did not survive the merge would be no mark at all. Absence is the other half of
+# the rule: an entry without this comment is a person's, and the tool flags it but never replaces it.
+AUTHOR_MARKER = "authored-by: scripts/locale/author.py"
 
 DEFAULT_BATCH = 16
 # A batch's worth of source characters. The corpus's longest id is 1,381 characters, and sixteen of
@@ -1543,17 +1552,128 @@ def save_cache(locale: str, entries: dict[str, dict[str, object]], *, model: str
     )
 
 
-def units_to_author(
-    catalog: Catalog, *, reauthor: bool, only: str | Sequence[str] | None
-) -> list[Unit]:
-    """Every entry this run is to author: the unsettled ones, the fuzzy ones, and all of them with ``reauthor``.
+def _is_tool_authored(message: Message) -> bool:
+    """Whether :data:`AUTHOR_MARKER` says this tool wrote the entry (#565).
 
-    An entry with a `msgstr` and no `fuzzy` flag is settled — a person's finished work — and is left
-    alone. That rule is #353's and it still binds: re-running after a page is wrapped must not destroy
-    a translation somebody else wrote. A fuzzy entry is Babel's guess that the English moved and it
-    carried an older translation across, so re-authoring it is the point. `reauthor` is for a catalog
-    this tool owns end to end, which is what lets a change of *flavour* reach the committed file instead
-    of only the strings added after it (#388).
+    The marker is the only provenance gate there is. A `fuzzy` flag records Babel's guess about moved
+    English — or the scan's flag that a person's answer went stale — not a person's consent, so it
+    cannot be what decides authorship.
+    """
+    return any(AUTHOR_MARKER in comment for comment in message.user_comments)
+
+
+def _stamp_author(message: Message) -> None:
+    """Add the marker to an entry this tool just wrote. Idempotent, and additive."""
+    if not _is_tool_authored(message):
+        message.user_comments = [*message.user_comments, AUTHOR_MARKER]
+
+
+def _written(message: Message) -> bool:
+    """Whether every stored form has text — `i18n.is_translated`'s test, minus the `fuzzy` half.
+
+    The test is on the forms and not on the container, for the reason #539 documented: Babel hands an
+    untranslated plural entry the string `("", "")`, and a tuple of two empty strings is truthy.
+    """
+    string = message.string
+    if string is None:
+        return False
+    forms = string if isinstance(string, tuple) else (string,)
+    return bool(forms) and all(form and str(form).strip() for form in forms)
+
+
+def _stored_forms(message: Message) -> tuple[str, ...]:
+    """The stored msgstr as one tuple of forms, blank forms dropped; empty when nothing is written."""
+    string = message.string
+    if string is None:
+        return ()
+    forms = string if isinstance(string, tuple) else (string,)
+    return tuple(str(form) for form in forms if form and str(form).strip())
+
+
+def _answer_passes(message: Message, forms: Sequence[str], brief: briefs.Brief) -> bool:
+    """Whether the entry's stored answer passes today's `check_pair`, judged form by form (#565).
+
+    "Settled" after #565 means *translated and passing*: an entry whose stored form a later rule change
+    refuses is not settled work, and the gap it left was measured — 19 `zh-Hans` answers the quote rule
+    refused sat in the catalog through two later runs. English and stored forms pair by index — a
+    one-form locale asks the singular only, and the entry it wrote carries one stored form to match —
+    and a pair of different lengths is a malformed entry, which fails like any other.
+    """
+    sources = tuple(str(form) for form in forms)
+    stored = _stored_forms(message)
+    if len(stored) != len(sources):
+        return False
+    if plural_mismatch(sources, stored):
+        return False
+    key = str(sources[0])
+    return all(
+        not check_pair(source, target, brief, msgid=key).reasons
+        for source, target in zip(sources, stored, strict=True)
+    )
+
+
+def flag_stale_answers(catalog: Catalog, *, brief: briefs.Brief,
+                       only: str | Sequence[str] | None) -> int:
+    """Flag the settled entries today's checks refuse, and return how many were flagged (#565).
+
+    The other half of the provenance rule. An entry this tool did not write is a person's, and a run
+    never replaces it — but a rule change can make its answer stale, and a stale answer that keeps
+    reading as settled work is the gap #565 measured. The flag is what surfaces it: the entry stops
+    counting as settled, to a person and to the next run, and its text stays for someone to fix by
+    hand. Blank, already-fuzzy and marked entries are not the scan's: the marked ones are the run's to
+    re-ask, and a blank entry has no stale answer to flag.
+
+    ``only`` narrows the scan the way it narrows the ask, so a refusal list can be walked in one pass.
+    """
+    needles = tuple(one.lower() for one in ((only,) if isinstance(only, str) else only or ()))
+    forms_of = catalog.num_plurals
+    flagged = 0
+    for message in catalog:
+        if not message.id:
+            continue
+        raw = message.id
+        forms: tuple[str, ...] = tuple(
+            str(part) for part in (raw if isinstance(raw, tuple) else (raw,))
+        )
+        if forms_of == 1:
+            forms = forms[:1]
+        key = forms[0]
+        if needles and not any(one in key.lower() for one in needles):
+            continue
+        if _is_tool_authored(message) or message.fuzzy or not _written(message):
+            continue
+        if _answer_passes(message, forms, brief):
+            continue
+        message.flags.add("fuzzy")
+        flagged += 1
+    return flagged
+
+
+def units_to_author(
+    catalog: Catalog, *, brief: briefs.Brief, reauthor: bool, only: str | Sequence[str] | None
+) -> list[Unit]:
+    """Every entry this run is to author, chosen by provenance (#565).
+
+    The marker says who wrote the entry and today's checks say whether the tool's own still stands:
+
+    * **Blank** — nobody has written this entry, marked or not, and the run authors it.
+    * **Fuzzy and marked** — the tool's own guess carried across moved English; re-authored.
+    * **Fuzzy and unmarked** — a person's entry, and the flag is theirs to confirm. The run leaves it
+      for them, which is a deliberate change from re-authoring every fuzzy entry: that overwrote a
+      person's work on the strength of a flag Babel set, not a person (#565 decision 3).
+    * **Settled and marked** — asked again only when today's `check_pair` refuses the stored form.
+      "Settled" means *translated and passing* (#565 decision 1). A marked entry that still passes is
+      left alone.
+    * **Settled and unmarked** — a person's finished work, never asked for. :func:`flag_stale_answers`
+      flags the stale ones; the text stays theirs to fix.
+
+    ``reauthor`` is the flavour pass (#388), and it re-authors the marked entries and only those: a
+    person's entry — the landing page's hero sentence among them — survives the pass untouched and
+    unmarked, because overwriting it would stamp the tool's marker on a sentence a person wrote and
+    mis-record provenance in the one file that carries it.
+
+    ``brief`` is the style brief whose checks judge a stored answer; it is required because "still
+    passing" is only meaningful against a particular judge.
 
     ``only`` narrows the run to ids containing the text, and takes a list as well as one string: a check
     that named the entries it refused can hand them straight back in one pass. Matching one id per pass
@@ -1572,15 +1692,37 @@ def units_to_author(
     for message in catalog:
         if not message.id:
             continue
-        forms = message.id if isinstance(message.id, tuple) else (message.id,)
-        if forms_of == 1:
+        # Babel types a message id as `str | tuple[str, ...] | list[str]`; a catalog key is really a
+        # string or a two-form tuple, so narrow once here and every use below reads clean.
+        raw = message.id
+        if isinstance(raw, tuple):
+            msgid: str | tuple[str, str] = (str(raw[0]), str(raw[1]))
+        else:
+            msgid = str(raw)
+        forms: tuple[str, ...] = (msgid,) if isinstance(msgid, str) else msgid
+        if forms_of == 1 and len(forms) > 1:
             forms = forms[:1]
-        key = str(forms[0])
+        key = forms[0]
         if needles and not any(one in key.lower() for one in needles):
             continue
-        if i18n.is_translated(message) and not reauthor:
+        if reauthor:
+            # The flavour pass re-authors what the tool wrote, and only that (#565): an unmarked entry
+            # is a person's, settled or blank, and the pass leaves it alone.
+            if _is_tool_authored(message):
+                units.append(Unit(msgid=msgid, forms=forms))
             continue
-        units.append(Unit(msgid=message.id, forms=tuple(str(form) for form in forms)))
+        marked = _is_tool_authored(message)
+        if not _written(message):
+            # Blank: nobody has written this entry, marked or not, and the run authors it.
+            units.append(Unit(msgid=msgid, forms=forms))
+        elif message.fuzzy and marked:
+            # The tool's own fuzzy guess about moved English: re-author it.
+            units.append(Unit(msgid=msgid, forms=forms))
+        elif marked and not _answer_passes(message, forms, brief):
+            # The tool's own settled entry, and today's checks refuse the stored form: ask again.
+            units.append(Unit(msgid=msgid, forms=forms))
+        # Everything else is a person's: settled and passing, settled and stale (the scan flags it),
+        # or fuzzy (Babel's or the scan's note). Theirs to confirm, not ours to overwrite.
     return units
 
 
@@ -1633,6 +1775,10 @@ class Report:
     # word for word. Counted apart because a reader comparing two runs needs to know that a rising
     # translated count is not always the model doing more work.
     from_guide: int = 0
+    # Settled entries the stale scan flagged for a person (#565): unmarked, and today's checks refuse
+    # their stored answer. Counted apart from `settled` because a flagged entry is no longer settled
+    # work, and apart from `refused` because nothing was asked of the endpoint about them.
+    flagged: int = 0
     translated: int = 0
     refused: list[Refusal] = field(default_factory=list)
     # Completions the run actually asked for, retries included, not the number of batches: a batch that
@@ -1667,16 +1813,20 @@ class Report:
         return f"wall clock {clock}; {self.translated} authored at {self.translated * 60 / self.elapsed_s:.1f}/min of model time"
 
     def show(self) -> None:
-        # `total` counts every id; `settled`, `from_guide`, `from_cache` and `translated` are what this run
-        # did *not* have to author. What is left over was neither: the model refused it and the entry kept
-        # the text it already had. Coverage cannot see that — a catalog carrying an older run's translation
-        # still reports 100 % — so the run's own summary says it, and a refused entry is never a
-        # silent pass.
+        # `total` counts every id; `settled`, `from_guide`, `from_cache`, `translated` and `flagged`
+        # are what this run did *not* have to author. What is left over was neither: the model refused
+        # it and the entry kept the text it already had. Coverage cannot see that — a catalog carrying
+        # an older run's translation still reports 100 % — so the run's own summary says it, and a
+        # refused entry is never a silent pass. The flagged clause is #565's: a person's stale answer
+        # the scan surfaced rather than replaced.
         ruled = f", {self.from_guide} from docs/terminology.md" if self.from_guide else ""
-        carried = self.total - self.settled - self.from_guide - self.from_cache - self.translated
+        flagged = f", {self.flagged} flagged stale for a person to fix" if self.flagged else ""
+        carried = (self.total - self.settled - self.from_guide - self.from_cache
+                   - self.translated - self.flagged)
         print(
             f"{self.locale}: {self.total} ids, {self.settled} settled and left alone{ruled}, "
             f"{self.from_cache} from the cache, {self.translated} translated in {self.calls} call(s)"
+            + flagged
             + (f", {carried} refused and kept what they had" if carried else "")
         )
         print(f"        {self._clock()}")
@@ -1739,7 +1889,13 @@ def author_catalog(
             f"brief invents a register, which is worse than English."
         )
     catalog = _merged(locale, extract_mod.extract(), brief)
-    units = units_to_author(catalog, reauthor=reauthor, only=only)
+    # #565's stale scan runs before the ask, and not under `--reauthor`: a flavour pass re-authors what
+    # the tool wrote, and the scan's flags are the normal run's rhythm of care for a person's entries.
+    flagged = 0 if reauthor else flag_stale_answers(catalog, brief=brief, only=only)
+    if flagged:
+        print(f"scan    {flagged} settled entr{'y' if flagged == 1 else 'ies'} a person wrote "
+              "that today's checks refuse; flagged fuzzy, text left for them")
+    units = units_to_author(catalog, brief=brief, reauthor=reauthor, only=only)
     total = len([message for message in catalog if message.id])
     if limit is not None:
         units = units[:limit]
@@ -1757,10 +1913,11 @@ def author_catalog(
     started = time.monotonic()
     report = Report(
         locale=locale, model=model, total=total,
-        settled=total - len(units) - len(ruled), refused=[],
+        settled=total - len(units) - len(ruled) - flagged, refused=[], flagged=flagged,
     )
     for unit, answer in ruled:
-        _apply(catalog, unit, answer)
+        # A ruling is a person's wording the tool transcribes, so it carries no marker (#565).
+        _apply(catalog, unit, answer, mark_authored=False)
         report.from_guide += 1
         if len(report.preview) < Report.PREVIEW_LINES:
             report.preview.append((unit.forms[0], answer[0]))
@@ -1831,6 +1988,13 @@ def author_catalog(
                         for one in ((tried[index],) if tried[index] else ())
                     )
                     report.refused.append(Refusal(key, why or ("no answer passed the checks",), said))
+                    # #565 decision 2: a refusal repairs with fuzzy, not replacement. The entry keeps
+                    # the text it already had, and the flag goes on so the form stops reading as settled
+                    # work — to a person and to the next run. A blank entry stays blank: there is no
+                    # stored text to keep and no settled claim to flag.
+                    stored = catalog.get(unit.msgid)
+                    if stored is not None and _written(stored):
+                        stored.flags.add("fuzzy")
             if report_file is not None:
                 report_file.flush()
             if write:
@@ -1864,8 +2028,16 @@ def author_catalog(
     return report
 
 
-def _apply(catalog: Catalog, unit: Unit, forms: Sequence[str]) -> None:
-    """Write one entry's forms into the catalog, and stop it claiming to await a person's confirmation."""
+def _apply(catalog: Catalog, unit: Unit, forms: Sequence[str], *,
+           mark_authored: bool = True) -> None:
+    """Write one entry's forms into the catalog, and stop it claiming to await a person's confirmation.
+
+    ``mark_authored`` stamps :data:`AUTHOR_MARKER` on what was written (#565): the marker is how the
+    next run tells the tool's own entry from a person's, and an entry the tool wrote without the mark
+    would be read as a person's and left stale. The ruled path passes False — a *Ruled entries* row is
+    a person's ruling in `docs/terminology.md` that the tool transcribes, not authors, and claiming it
+    would mis-record provenance in the one file that carries it.
+    """
     message: Message | None = catalog.get(unit.msgid)
     if message is None:
         raise AuthorError(f"{unit.msgid!r} vanished from the catalog mid-run")
@@ -1875,6 +2047,8 @@ def _apply(catalog: Catalog, unit: Unit, forms: Sequence[str]) -> None:
     # *character* as `msgstr[0]` — a one-form locale would ship `个` where the answer was 个模型. A
     # singular id is the only place a plain string is right.
     message.string = tuple(forms) if isinstance(unit.msgid, tuple) else forms[0]
+    if mark_authored:
+        _stamp_author(message)
 
 
 def _merged(locale: str, pot: Catalog, brief: briefs.Brief) -> Catalog:
@@ -1945,7 +2119,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="author only entries whose id contains this text; repeat the flag for more")
     parser.add_argument("--limit", type=int, default=None, help="author at most this many entries")
     parser.add_argument("--reauthor", action="store_true",
-                        help="re-translate every entry, not only the unsettled ones")
+                        help="re-author every entry this tool authored, not only the stale ones "
+                             "(#565: an entry without the author marker is a person's, and is left alone)")
     parser.add_argument("--dry-run", action="store_true",
                         help="translate and report, but write neither catalog nor cache")
     parser.add_argument("--report", default=None, metavar="PATH",

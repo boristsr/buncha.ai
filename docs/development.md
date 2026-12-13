@@ -554,7 +554,7 @@ measured number rather than a claim.
 | `scripts/locale/extract.py` | The corpus walk: what the templates actually ask for |
 | `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations, and writes the header's `POT-Creation-Date` as a constant rather than a clock so two branches cannot conflict on it (#789) |
 | `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
-| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). It writes the same header date `sync` writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
+| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). Every entry it writes carries `# authored-by: scripts/locale/author.py`, the marker #565's provenance rules read to tell the tool's own entries from a person's. It writes the same header date `sync` writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
 | `scripts/locale/page_gaps.py` | The guard that reads the **served page** instead of the catalog: every Latin word on a rendered page, tagged with the *Kept shapes* rule that permits it, and the page's declared gaps checked against it (#546) |
 | `packages/router/src/buncha_ai/locale_gaps.py` | The declaration table on the product side: which regions of which page still print English, how many words each may, and why — the same table `base.html` renders the reader's notice from (#546) |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
@@ -703,7 +703,7 @@ locale's voice is data: `Brief` in `briefs.py`.
 
 ```bash
 uv run python -m scripts.locale.author --locale pir            # fill what is blank
-uv run python -m scripts.locale.author --locale pir --reauthor # re-translate everything
+uv run python -m scripts.locale.author --locale pir --reauthor # re-author what the tool authored
 uv run python -m scripts.locale.author --only "Tok/s"          # re-run one refusal
 uv run python -m scripts.locale.author --only "Tok/s" --only "Latest 100 requests."   # several
 ```
@@ -713,7 +713,13 @@ The model is the docwriter's: `scripts/docwriter/gemma.py`, the same endpoint, t
 this:
 
 1. **Corpus** from `extract.py`, exactly as `sync` sees it, merged with the locale's existing catalog.
-   An id the guide's *Ruled entries* table already answers word for word is written from the table here,
+   What the run asks for is chosen by provenance (#565): the blank entries, and the entries the tool
+   marked `# authored-by: scripts/locale/author.py` that today's checks refuse — "settled" means
+   *translated and passing*, so an answer a new rule refuses is asked again instead of surviving the
+   next two runs. A person's settled entry is never asked for, and before the ask the scan flags the
+   person's settled entries whose stored answer today's checks now refuse, so a rule change surfaces
+   them instead of letting them read as settled work. An id the guide's *Ruled entries* table already
+   answers word for word is written from the table here,
    before any ask: `check_pair` refuses every other wording for that id anyway, and asking is how
    `ready` → 就绪 came back blank on four runs running while the row that settles it sat in the guide
    (#558). The ruling still goes through the step-4 checks before it is written, and a ruling they refuse
@@ -774,7 +780,8 @@ this:
    two forms are checked *together* too, because that is the only way to see the two failures the per-
    line checks cannot: both forms answering one sentence, and one sentence wearing two flourishes
    (`… models …, yarrr` / `… models …, arrr` passes every per-line check and still prints `1 models`). A
-   failure that survives the retries **leaves the entry as it was and is reported**, and the command
+   failure that survives the retries **leaves the entry as it was and is reported** — the text stays,
+   and a stored form gains the `fuzzy` flag so it stops reading as settled work (#565) — and the command
    exits non-zero: a locale missing one string is a smaller bug than a page with a re-worded
    interpolation on it. The report names **what the model wrote** beside the reason — in the log
    (`refused '<id>': <why>` then `wrote '<candidate>'`) and in the `--report` table's `refused_wrote`
@@ -791,10 +798,12 @@ this:
    #388's exemption-list failure in a different file. `RULES_VERSION` stays as the cheap wholesale gate
    for a change the stored pair alone does not describe.
 
-`--reauthor` is the switch #388 introduced and it still means the same thing: without it, a change of
-flavour could never reach a committed catalog, because every entry in it is "settled". Without the
-switch, an entry a person settled is never overwritten — that rule is #353's and it binds for a locale
-whose translator is a person.
+`--reauthor` is the switch #388 introduced, and #565 narrowed it to what it always protected: without
+it, a change of flavour could never reach a committed catalog, because every entry in it is "settled".
+With it, every entry **this tool authored** — the ones carrying the `# authored-by:` marker — is
+re-authored, and only those. An entry a person settled is never overwritten: that rule is #353's and it
+binds for a locale whose translator is a person, and the hero sentence below survives the pass
+untouched because it carries no marker.
 
 **Two permissions a brief declares by id, and only by id.** A flavour locale's cheapest wrong answer is
 the English it was given with a decoration word bolted on the end — `Error rate, matey` refuses nothing
@@ -845,11 +854,12 @@ line usually reproduces the same copy. Moving the sampler is the one other thing
 
 **One entry in the Pirate catalog was not written by the model.** The landing page's hero sentence came
 back as the English with `arrr` on it, or as the English with its `<strong>` markers dropped, on nine asks
-in a row. `--reauthor` cannot be allowed to lose an entry, and the catalog's own rule (#353) is that a
-`msgstr` with no `fuzzy` flag is somebody's settled work, so it was written by hand once and is marked in
-the file with a comment saying exactly that. `test_the_one_line_a_person_wrote_says_so_beside_itself`
-keeps the mark in place: a catalog whose header tells a reader not to hand-edit has to be one where every
-entry can say who wrote it.
+in a row. `--reauthor` cannot be allowed to lose an entry, so it was written by hand once and is marked in
+the file with a comment saying exactly that. #565 made that absence load-bearing: the entry carries no
+`# authored-by:` marker, so a `--reauthor` pass reads it as a person's and leaves it alone, and
+`test_the_one_line_a_person_wrote_says_so_beside_itself` keeps the comment in place — a catalog whose
+header tells a reader not to hand-edit has to be one where every entry can say who wrote it, whether the
+answer is "by hand" or the tool's own marker.
 
 Out of scope in #353, and each its own follow-up: the remaining templates (**#391**, now shipped: all
 20 carry `{% trans %}`/`_()`, measured 0 of 20 holding none — the pages a signed-out visitor sees are

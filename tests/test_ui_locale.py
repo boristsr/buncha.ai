@@ -1275,16 +1275,20 @@ def test_the_one_line_a_person_wrote_says_so_beside_itself():
 
     The landing page's hero sentence is the exception: nine asks returned it as the English with `arrr`
     on it or as the English with the `<strong>` markers dropped, so it was written by hand once and kept
-    — which the catalog's own rule (#353) honours, because an entry with a `msgstr` and no `fuzzy` flag
-    is somebody's settled work. The note beside the entry is what makes that visible to a reader, and
-    this test is what stops a silent hand-edit from borrowing the cover.
+    — which the catalog's own rule (#353) honours. The note beside the entry is what makes that visible
+    to a reader, and this test is what stops a silent hand-edit from borrowing the cover. #565 gave the
+    tool's own entries the same treatment from the other side: an entry it wrote carries
+    `author.AUTHOR_MARKER` instead of a "by hand" note, and the entry the tool could not translate
+    carries its own refusal note — every commented entry has to say one of those, so the comment can
+    never become decoration.
     """
     with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
         catalog = read_po(handle, locale=i18n.PSEUDO_LOCALE)
     commented = [(str(message.id), " ".join(message.user_comments)) for message in catalog
                  if message.id and message.user_comments]
     assert commented, "a catalog with no note about who wrote what cannot be reviewed"
-    unexplained = [one for one in commented if "by hand" not in one[1]]
+    unexplained = [one for one in commented
+                   if "by hand" not in one[1] and author.AUTHOR_MARKER not in one[1]]
     assert unexplained == [], f"entries carry comments that do not say who wrote them: {unexplained[:3]}"
     assert any("author refused" in one[1] for one in commented), (
         "the line the author could not translate is not marked as its own case: "

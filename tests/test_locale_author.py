@@ -1319,21 +1319,102 @@ def test_a_cached_answer_the_current_checks_refuse_is_asked_again(locale_dir):
 
 
 def test_a_settled_entry_is_left_alone_and_a_fuzzy_one_is_authored_again(locale_dir):
-    """Re-running after new strings must not destroy a translation somebody else wrote (#353)."""
+    """Re-running after new strings must not destroy a translation somebody else wrote (#353).
+
+    #565 made the rule provenance-aware. The marker says whether this tool or a person wrote an entry,
+    and only the tool's own is re-authored: a settled one whose stored answer today's checks still pass
+    is left alone, and so is anything unmarked, because a person's entry is theirs to confirm. The
+    fuzzy flag on a person's entry is *their* note to act on, not the tool's licence to overwrite — the
+    fuzzy entries this rule now leaves are the cost of that, and it is the ruling's (#565, comment
+    23262 decision 3), not a regression.
+    """
     existing = Catalog(locale=i18n.PSEUDO_LOCALE)
-    existing.add("Servers", "Ye Olde Servers")  # settled
-    existing.add("Keys", "Yer keys", flags=["fuzzy"])  # Babel's guess about moved English
-    existing.add("Dashboard")  # nobody has written this
-    units = author.units_to_author(existing, reauthor=False, only=None)
-    assert [unit.key for unit in units] == ["Keys", "Dashboard"]
-    assert [unit.key for unit in author.units_to_author(existing, reauthor=True, only=None)] == [
-        "Servers",
-        "Keys",
-        "Dashboard",
-    ]
+    existing.add("Servers", "Ye Olde Servers")  # settled, unmarked: a person's, left alone
+    existing.add("Keys", "Yer keys", flags=["fuzzy"])  # fuzzy, unmarked: a person's, left for them
+    existing.add("Dashboard")  # blank: nobody has written this
+    existing.add("Models", "Aye, models", flags=["fuzzy"],
+                 user_comments=[author.AUTHOR_MARKER])  # the tool's own fuzzy guess: re-authored
+    units = author.units_to_author(existing, brief=PIRATE, reauthor=False, only=None)
+    assert [unit.key for unit in units] == ["Dashboard", "Models"]
+    assert [unit.key for unit in author.units_to_author(existing, brief=PIRATE, reauthor=True, only=None)] == [
+        "Models",
+    ], "--reauthor re-authors what the tool marked, and only that"
     assert not (locale_dir / i18n.PSEUDO_LOCALE).exists(), (
         "choosing what to author is not a write; the author had no business touching the catalog"
     )
+
+
+def test_a_settled_entry_the_tool_wrote_is_asked_again_when_today_s_checks_refuse_it():
+    """#565's measured gap: a tool-authored answer a new check now refuses must not survive the run.
+
+    19 `zh-Hans` answers the quote rule refused sat in the catalog through two later runs and twelve
+    minutes of model time, because `units_to_author` skipped every entry with a `msgstr` and the stored
+    form was never re-judged. "Settled" now means *translated and passing*: an entry the tool wrote
+    whose stored form fails today's `check_pair` is selected, so the next run asks for it.
+    """
+    existing = Catalog(locale=i18n.PSEUDO_LOCALE)
+    existing.add("Servers", "Servers", user_comments=[author.AUTHOR_MARKER])  # marked, settled, copy-through fails
+    assert not author.check_pair("Servers", "Servers", PIRATE, msgid="Servers").ok, (
+        "the stored pair must be a failure for this test to mean anything"
+    )
+    units = author.units_to_author(existing, brief=PIRATE, reauthor=False, only=None)
+    assert [unit.key for unit in units] == ["Servers"]
+
+
+def test_a_fuzzy_entry_nobody_marked_is_left_for_its_person():
+    """Babel carried a person's translation across moved English; the fuzzy flag is theirs to confirm.
+
+    Before #565 every fuzzy entry was re-authored, which overwrote a person's work on the strength of a
+    flag Babel set, not a person. The marker is the gate now: unmarked and fuzzy is a person's entry,
+    and the run leaves it for them.
+    """
+    existing = Catalog(locale=i18n.PSEUDO_LOCALE)
+    existing.add("Keys", "Yer keys", flags=["fuzzy"])
+    assert author.units_to_author(existing, brief=PIRATE, reauthor=False, only=None) == []
+
+
+def test_reauthor_re_authors_only_what_the_tool_marked():
+    """`--reauthor` is the flavour pass (#388), and it may not touch what a person wrote.
+
+    The landing page's hero sentence is unmarked by hand, so a `--reauthor` run passes over it.
+    Selecting everything — the old reading — would overwrite it and stamp the tool's marker on a
+    sentence a person wrote, mis-claiming its provenance in the one file that records it.
+    """
+    existing = Catalog(locale=i18n.PSEUDO_LOCALE)
+    existing.add("Servers", "Ye Olde Servers", user_comments=[author.AUTHOR_MARKER])
+    existing.add("Dashboard", "Ahoy Dashboard")  # unmarked: a person's, survives the pass
+    units = author.units_to_author(existing, brief=PIRATE, reauthor=True, only=None)
+    assert [unit.key for unit in units] == ["Servers"]
+
+
+def test_the_scan_flags_a_person_s_stale_answer_and_only_that():
+    """The scan is the other half of #565: flag what the run will not ask for.
+
+    A settled, unmarked entry whose stored answer today's checks refuse is a person's work that has gone
+    stale under a rule change. The run does not replace it — it flags it fuzzy and leaves it — so it
+    stops counting as settled and a person sees it. Blank, already-fuzzy, marked and passing entries are
+    not the scan's.
+    """
+    catalog = Catalog(locale=i18n.PSEUDO_LOCALE)
+    catalog.add("Servers", "Servers")  # unmarked, settled, failing -> flagged
+    catalog.add("Keys", "Yer keys")  # unmarked, settled, passing -> untouched
+    catalog.add("Dashboard")  # blank -> untouched
+    catalog.add("Model", "A model, arrr", flags=["fuzzy"])  # already fuzzy -> untouched
+    catalog.add("Logout", "Logout", user_comments=[author.AUTHOR_MARKER])  # marked + failing: the run asks, the scan does not flag
+    assert author.flag_stale_answers(catalog, brief=PIRATE, only=None) == 1
+    assert catalog.get("Servers").fuzzy
+    assert not catalog.get("Keys").fuzzy
+    assert not catalog.get("Dashboard").fuzzy
+    assert catalog.get("Model").fuzzy, "was already fuzzy; the scan did not touch it"
+    assert not catalog.get("Logout").fuzzy, "a marked entry is the run's to re-ask, not the scan's to flag"
+
+    # `only` narrows the scan the way it narrows the ask.
+    narrowed = Catalog(locale=i18n.PSEUDO_LOCALE)
+    narrowed.add("Servers", "Servers")
+    narrowed.add("Server keys", "Server keys")
+    assert author.flag_stale_answers(narrowed, brief=PIRATE, only="keys") == 1
+    assert not narrowed.get("Servers").fuzzy
+    assert narrowed.get("Server keys").fuzzy
 
 
 def test_a_new_plural_is_on_the_todo_list_even_though_babel_fills_it():
@@ -1348,7 +1429,7 @@ def test_a_new_plural_is_on_the_todo_list_even_though_babel_fills_it():
     merged.update(_pot(("last %(n)s hour", "last %(n)s hours")))
     fresh = merged.get(("last %(n)s hour", "last %(n)s hours"))
     assert fresh.string == ("", ""), "Babel changed the shape this guard is written against"
-    assert [unit.forms for unit in author.units_to_author(merged, reauthor=False, only=None)] == [
+    assert [unit.forms for unit in author.units_to_author(merged, brief=PIRATE, reauthor=False, only=None)] == [
         ("last %(n)s hour", "last %(n)s hours")
     ]
 
@@ -1366,7 +1447,7 @@ def test_a_locale_with_one_plural_form_is_asked_once_per_plural_site() -> None:
     merged.update(_pot(("last %(n)s hour", "last %(n)s hours"), "Server"))
     assert merged.num_plurals == 1
 
-    units = author.units_to_author(merged, reauthor=False, only=None)
+    units = author.units_to_author(merged, brief=PIRATE, reauthor=False, only=None)
     assert [unit.forms for unit in units] == [("last %(n)s hour",), ("Server",)]
     # One line per unit, so the batch's numbering is the answer's numbering.
     assert len(author.pack(units, count=16, chars=6000)[0]) == 2
@@ -1374,7 +1455,7 @@ def test_a_locale_with_one_plural_form_is_asked_once_per_plural_site() -> None:
     # Pirate is two-form and keeps both halves of the ask; this is a locale rule, not a shortcut.
     pirate = Catalog(locale=i18n.PSEUDO_LOCALE)
     pirate.update(_pot(("last %(n)s hour", "last %(n)s hours")))
-    assert [unit.forms for unit in author.units_to_author(pirate, reauthor=False, only=None)] == [
+    assert [unit.forms for unit in author.units_to_author(pirate, brief=PIRATE, reauthor=False, only=None)] == [
         ("last %(n)s hour", "last %(n)s hours")
     ]
 
@@ -1415,16 +1496,16 @@ def test_only_the_entries_asked_for_are_considered(locale_dir):
     several entries, and a guard's output should go back to the author in one pass rather than one.
     """
     existing = Catalog(locale=i18n.PSEUDO_LOCALE)
-    existing.add("Servers")
-    existing.add("Server keys")
-    existing.add("Latest 100 requests.")
-    assert [unit.key for unit in author.units_to_author(existing, reauthor=True, only="keys")] == [
+    existing.add("Servers", "Ye Olde Servers", user_comments=[author.AUTHOR_MARKER])
+    existing.add("Server keys", "Yer keys", user_comments=[author.AUTHOR_MARKER])
+    existing.add("Latest 100 requests.", "Latest 100 requests, arrr", user_comments=[author.AUTHOR_MARKER])
+    assert [unit.key for unit in author.units_to_author(existing, brief=PIRATE, reauthor=True, only="keys")] == [
         "Server keys"
     ]
-    asked = author.units_to_author(existing, reauthor=True, only=["Server keys", "Latest 100"])
+    asked = author.units_to_author(existing, brief=PIRATE, reauthor=True, only=["Server keys", "Latest 100"])
     assert [unit.key for unit in asked] == ["Server keys", "Latest 100 requests."]
     # An empty filter is no filter: every entry is on the list, in the catalog's own order.
-    assert [unit.key for unit in author.units_to_author(existing, reauthor=True, only=[])] == [
+    assert [unit.key for unit in author.units_to_author(existing, brief=PIRATE, reauthor=True, only=[])] == [
         "Servers",
         "Server keys",
         "Latest 100 requests.",
@@ -1525,6 +1606,120 @@ def test_a_refusal_with_no_answer_says_that_instead_of_quoting_nothing(locale_di
     refusal = author.Refusal("Servers", ("the endpoint refused: 503 queue_full",))
     assert "(nothing: the endpoint did not answer)" in refusal.describe()
     assert refusal.tried == (), "no candidate is invented for a line the model never wrote"
+
+
+def test_what_the_tool_wrote_is_marked_and_the_mark_survives_the_next_run(locale_dir, monkeypatch):
+    """#565's provenance record: the tool stamps what it writes, and the stamp outlives the merge.
+
+    The marker is a `#` translator comment, not an auto-comment, because `Catalog.update` — the merge
+    every run starts from — preserves `user_comments` and drops `auto_comments` on entries it already
+    holds. A mark that did not survive the merge would be no mark at all, and the next run would read
+    the tool's own entry as a person's and leave a stale answer standing.
+    """
+    endpoint = _Endpoint(["1. Ye Olde Servers\n2. Yer keys\n3. 1 hull\n4. [[P0]] hulls"])
+    author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    plural = ("1 server", "%(n)s servers")
+    first = _catalog(i18n.PSEUDO_LOCALE)
+    for mid in ("Servers", "Keys", plural):
+        assert author.AUTHOR_MARKER in first.get(mid).user_comments, (
+            f"{mid!r} was written by the tool and carries no mark"
+        )
+
+    # A second run over the catalog the first wrote: the new id is asked, the marked ones are not, and
+    # their marks are still there afterwards.
+    monkeypatch.setattr(
+        author.extract_mod, "extract",
+        lambda: _pot("Servers", "Keys", ("1 server", "%(n)s servers"), "Dashboard"),
+    )
+    second = _Endpoint(["1. Ahoy Dashboard"])
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=second,
+    )
+    assert report.translated == 1, "only the new id should have been asked"
+    again = _catalog(i18n.PSEUDO_LOCALE)
+    for mid in ("Servers", "Keys", plural, "Dashboard"):
+        assert author.AUTHOR_MARKER in again.get(mid).user_comments, (
+            f"{mid!r} lost its mark across the merge"
+        )
+
+
+def test_a_refused_answer_keeps_the_stored_form_and_flags_it(locale_dir, monkeypatch):
+    """A refusal repairs with fuzzy, not replacement (#565 decision 2): the text stays, the flag goes on.
+
+    An entry the run asked for and could not answer keeps what it already had, so a catalog can hold a
+    form today's checks refuse. Flagging it is what stops that form from reading as settled work — to a
+    person and to the next run — while the text itself is left for someone to fix by hand.
+    """
+    path = i18n.catalog_path(i18n.PSEUDO_LOCALE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    seed = Catalog(locale=i18n.PSEUDO_LOCALE)
+    seed.add("Servers", "Servers", user_comments=[author.AUTHOR_MARKER])  # the tool's own, now failing
+    with path.open("wb") as handle:
+        write_po(handle, seed)
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot("Servers"))
+    endpoint = _Endpoint(["1. Servers", "1. Servers", "1. Servers"])  # refuses, three times
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert report.translated == 0 and len(report.refused) == 1
+    assert len(endpoint.requests) == 3, "the marked, failing entry should have been asked"
+    entry = _catalog(i18n.PSEUDO_LOCALE).get("Servers")
+    assert entry.string == "Servers", "a refused answer does not replace the stored form"
+    assert entry.fuzzy, "but the stored form is now flagged, not settled"
+
+
+def test_a_run_flags_a_person_s_stale_entry_instead_of_asking(locale_dir, monkeypatch):
+    """The scan half of #565, in a real run: flag the person's stale answer, ask nothing.
+
+    A settled, unmarked entry whose stored form today's checks refuse is a person's work gone stale.
+    The run flags it fuzzy and leaves the text for them — it does not ask the model to replace it, and
+    it does not silently overwrite it either.
+    """
+    path = i18n.catalog_path(i18n.PSEUDO_LOCALE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    seed = Catalog(locale=i18n.PSEUDO_LOCALE)
+    seed.add("Servers", "Servers")  # a person's, and the copy-through fails today's checks
+    with path.open("wb") as handle:
+        write_po(handle, seed)
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot("Servers"))
+    endpoint = _Endpoint([])  # prepared to answer nothing: the run must not ask
+    report = author.author_catalog(
+        i18n.PSEUDO_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    assert endpoint.requests == [], "a person's entry is flagged, not re-authored"
+    assert report.flagged == 1 and report.translated == 0
+    entry = _catalog(i18n.PSEUDO_LOCALE).get("Servers")
+    assert entry.fuzzy and entry.string == "Servers", "flagged, text kept"
+
+
+def test_a_ruled_answer_is_written_without_the_tool_s_marker(locale_dir, monkeypatch):
+    """The guide's wording is a person's ruling, so the entry it writes is not claimed as the tool's.
+
+    The marker says "this tool wrote this wording". A *Ruled entries* row is a person's ruling in
+    `docs/terminology.md`, and the author carries it into the catalog arithmetically (#558) — the tool
+    transcribed it, it did not author it — so it carries no marker, and the next run's provenance rules
+    read it as a person's entry to leave alone.
+    """
+    monkeypatch.setattr(author.extract_mod, "extract", lambda: _pot("Model", "ready"))
+    endpoint = _Endpoint(["1. 模型"])  # only "Model" is asked; "ready" is ruled
+    author.author_catalog(
+        i18n.ZH_HANS_LOCALE, base_url="http://endpoint", api_key="sk-lr-x", model="gemma-test",
+        batch=16, timeout=5.0, client=endpoint,
+    )
+    catalog = _catalog(i18n.ZH_HANS_LOCALE)
+    assert catalog.get("ready").string == "就绪"
+    assert author.AUTHOR_MARKER not in catalog.get("ready").user_comments, (
+        "a ruled answer is a person's wording; the tool must not claim it"
+    )
+    assert author.AUTHOR_MARKER in catalog.get("Model").user_comments, (
+        "the model's own answer is the one that carries the mark"
+    )
 
 
 def test_the_clock_line_reads_as_a_duration_and_a_rate():
