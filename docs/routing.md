@@ -107,8 +107,11 @@ part of the behaviour: a host ruled out by an earlier rule never reaches a later
    use at all. The list this rule produces is the envelope every later step selects from, including
    the expansion of a virtual profile: a pool's entries choose *which models* are asked for inside the
    envelope, never which machines join it, so a private key naming a pool of somebody else's models is
-   refused rather than routed (#712, §11). #691's blacklist, when it lands, filters inside the same
-   envelope rather than widening or replacing it.
+   refused rather than routed (#712, §11). #691's blacklist filters inside the same envelope rather
+   than widening or replacing it: the caller's own opt-out — one server, or one account's whole
+   fleet, present and future — is evaluated after the private-key confinement, so the two compose
+   rather than compete, and a server that is both unshared and blacklisted is recorded as
+   `not_shared` because the envelope's answer comes first.
 2. **Liveness**, in this order: **owner parked** (#292 — a deactivated or tombstoned account's servers
    serve nothing, whatever the row looks like), then **manually disabled** (#33), then the tunnel
    connection **and** the degraded mark (#121, #556: the mark disqualifies a tunnel server too, because

@@ -26,6 +26,7 @@ from ..models import (
     ServerUser,
     ShareScope,
     User,
+    UserBlacklist,
     VirtualProfile,
 )
 from ..names import split_prefixed
@@ -33,6 +34,7 @@ from ..routing.last_used import last_used_registry
 from ..tunnel.registry import registry
 from .admission import (
     AVAILABILITY,
+    BLACKLISTED,
     CAPABILITY,
     NOT_ADVERTISED,
     NOT_SHARED,
@@ -273,7 +275,7 @@ async def authorized_servers(
     db: AsyncSession, principal: KeyPrincipal, *, require_live: bool = True,
     trace: AdmissionTrace | None = None,
 ) -> list[Server]:
-    """Servers a key may use: share scope × privacy mode (§6.5).
+    """Servers a key may use: share scope × privacy mode (§6.5) × the caller's blacklist (#691).
 
     `require_live=False` also returns authorized servers that are currently unavailable (offline /
     degraded / disabled). The offline-backoff path (#32) uses that to tell a model that is merely
@@ -290,6 +292,13 @@ async def authorized_servers(
     whole state, which is why reactivating the account brings back exactly the servers its owner
     had enabled and leaves the ones they switched off alone. ``require_live=False`` keeps such a
     server in the list on purpose: the refusal path has to be able to say *why* nothing routed.
+
+    #691: the caller's blacklist filters inside this envelope, never around it. A named server and
+    every server of a blacklisted owner drop out of what *this caller* may use — an opt-out, so it
+    can only narrow, and an owner's own servers are no exception ("independent of who owns them").
+    An anonymous caller has no account and no list; the evaluation order is the private key first,
+    then the blacklist, so a server that is both unshared and blacklisted is recorded as
+    ``not_shared`` — the envelope's answer comes first (docs/routing.md §4).
 
     ``trace`` (#341) is the request's admission note: a server this key may not use, one whose owner
     is parked, and one that is offline or switched off are recorded as excluded, which is the half of
@@ -322,6 +331,27 @@ async def authorized_servers(
                 )
             ).all()
         }
+    # #691: the caller's own opt-out — one indexed read of their blacklist rows, keyed on the
+    # caller for the same reason #395 keys the grant read: no `IN (...)` list a large fleet could
+    # grow past, one statement shape whatever the mix. A row names one server or one owner, whose
+    # whole fleet is covered — present and future servers alike, which is why the owner row names
+    # the account and not a list of machines. Anonymous callers have no account and no list, the
+    # same #208 "nothing is guessed at" rule as every grant above; the router's own pre-warm has
+    # no caller and never consults the table.
+    excluded_servers: set[int] = set()
+    excluded_owners: set[int] = set()
+    if not principal.is_anonymous and principal.user_id is not None:
+        for server_id, owner_id in (
+            await db.exec(
+                select(UserBlacklist.server_id, UserBlacklist.owner_id).where(
+                    UserBlacklist.user_id == principal.user_id
+                )
+            )
+        ).all():
+            if server_id is not None:
+                excluded_servers.add(server_id)
+            if owner_id is not None:
+                excluded_owners.add(owner_id)
     out: list[Server] = []
     for server in servers:
         live = owner_is_active(server, inactive)
@@ -355,6 +385,16 @@ async def authorized_servers(
         ):
             if trace is not None:
                 trace.exclude(server.id, NOT_SHARED)
+            continue
+        # #691: the caller's blacklist filters *inside* the envelope — share scope and privacy
+        # mode have decided who may serve this request, and the blacklist decides who this caller
+        # will not send traffic to, independent of who owns the machine. The ruling (ticket #691,
+        # comment 23293) puts it after the private-key and share checks so the two compose rather
+        # than compete: a server that is both unshared and blacklisted reads `not_shared`, because
+        # the envelope's answer comes first.
+        if server.id in excluded_servers or server.owner_id in excluded_owners:
+            if trace is not None:
+                trace.exclude(server.id, BLACKLISTED)
             continue
         # share_scope == all → any active user's key qualifies.
         out.append(server)

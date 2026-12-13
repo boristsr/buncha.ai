@@ -21,6 +21,7 @@ from sqlalchemy.exc import TimeoutError as DBPoolTimeoutError
 from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
 from .admin import analytics as admin_analytics
 from .admin import api as admin_api
+from .admin import blacklist as admin_blacklist
 from .admin import keys as admin_keys
 from .admin import model_capabilities as admin_model_capabilities
 from .admin import model_capacity as admin_model_capacity
@@ -438,6 +439,7 @@ def create_app() -> FastAPI:
     app.include_router(proxy_realtime.router)  # /v1/realtime WebSocket turn path (#100)
     app.include_router(admin_api.router)
     app.include_router(admin_keys.router)
+    app.include_router(admin_blacklist.router)  # routing blacklist self-service (#691)
     app.include_router(admin_servers.router)
     app.include_router(admin_models.router)  # discovered-model catalog (#62)
     app.include_router(admin_model_capacity.router)  # per-model concurrency capacity (#83)

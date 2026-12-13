@@ -1451,6 +1451,10 @@ answers on the key's next call rather than after the lookup cache ages out.
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
 `GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list)
 
+**Routing blacklist** (#691) — `GET /admin/api/v1/blacklist`, `POST /admin/api/v1/blacklist`
+(exactly one of `server_id` / `owner_id`; an owner row covers that account's present and future
+servers), `DELETE /admin/api/v1/blacklist/{entry_id}` — all three the caller's own rows only.
+
 **Admin API tokens** — `GET /admin/api/v1/tokens`, `POST /admin/api/v1/tokens`,
 `DELETE /admin/api/v1/tokens/{token_id}`
 
@@ -1581,6 +1585,29 @@ answers `restore_skipped` — see §6a)
   `A-Za-z0-9_-` become hyphens, runs collapse, and the ends are trimmed). A blank `server_name` yields the
   bare `buncha-ai`, and nothing rewrites a config someone already pasted in: `model_provider = "llm-router"`
   in an existing `~/.codex/config.toml` keeps working, because no wire contract moved.
+
+### Routing blacklist (`/blacklist`) — one's own opt-out (#691)
+- `GET /blacklist` — the caller's own exclusions, oldest first: `[{id, kind(server|owner), server_id,
+  server_name, owner_id, owner_name}]`. Only these; the list is private state, and there is no route
+  that reads another account's.
+- `POST /blacklist` `{server_id}` **or** `{owner_id}` — exactly one, `422` otherwise. Adds one
+  exclusion and answers `201` with the resolved entry. `owner_id` excludes that account's whole
+  fleet, **present and future servers alike**: the row names the owner, not a list of machines, so a
+  server minted after the blacklist is covered without anyone extending it (the ruling, comment
+  23293). The target must exist and not be tombstoned (`404`); a duplicate answers `409`; an
+  account cannot blacklist **itself** as an owner (`422` — the exclusion exists to keep *another*
+  account's fleet out). Blacklisting one of your own servers is allowed: the ruling says "independent
+  of who owns them".
+- `DELETE /blacklist/{entry_id}` — removes one of the caller's own exclusions (`204`). An entry that
+  is not this account's answers `404`, as does an unknown id.
+- **Evaluation** is `proxy/eligibility.py::authorized_servers`, inside the share-scope envelope and
+  after the private-key confinement: private key first (your own servers only), then blacklist (minus
+  the servers and owners you excluded), so the two compose rather than compete (§6.5, docs/routing.md
+  §4). A refusal note names the rule as `blacklisted`. The blacklist is an eligibility filter, not a
+  sharing grant: it never widens who may serve whom — #141, #570 and #208 are untouched — and it
+  binds the account's own requests only, so an anonymous caller (which has no account and no list)
+  is unaffected. Page equivalent: the **Routing blacklist** card on the Profile page, which adds and
+  removes by name (resolved case-insensitively among live rows, #677's fold).
 
 ### Virtual profiles (`/virtual`)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.

@@ -392,6 +392,39 @@ class ServerUser(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", primary_key=True)
 
 
+class UserBlacklist(SQLModel, table=True):
+    """#691: a user's routing opt-out — one row per exclusion, of one server or of one owner.
+
+    The ruling (ticket #691, comment 23293) shaped the ask in two halves, and this table holds
+    both: `server_id` set excludes that one machine "independent of who owns it"; `owner_id` set
+    excludes an account's whole fleet, **present and future servers alike** — the row names the
+    owner, not a list of machines, so a server alice mints next month is covered by the blacklist
+    on alice without anyone remembering to extend it. Exactly one of the two columns is set on a
+    row; the partial unique indexes are the race-proof backstop behind the handler's checks
+    (#142's pattern), and the handler is what answers `409` instead of letting an `IntegrityError`
+    surface.
+
+    Evaluated in `proxy/eligibility.py::authorized_servers` inside the share-scope envelope —
+    private key first, then blacklist, so the two compose rather than compete (docs/routing.md
+    §4). Nothing else reads this table: it is an eligibility filter, not a sharing grant, and it
+    never widens who may serve — only narrows who this one caller will send traffic to.
+    """
+    __table_args__ = (
+        Index(
+            "uq_userblacklist_server", "user_id", "server_id", unique=True,
+            sqlite_where=text("server_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_userblacklist_owner", "user_id", "owner_id", unique=True,
+            sqlite_where=text("owner_id IS NOT NULL"),
+        ),
+    )
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id")
+    server_id: int | None = Field(default=None, foreign_key="server.id")
+    owner_id: int | None = Field(default=None, foreign_key="user.id")
+
+
 class ServerModel(SQLModel, table=True):
     __table_args__ = (Index("ix_servermodel_server_model", "server_id", "model_id"),)
     id: int | None = Field(default=None, primary_key=True)

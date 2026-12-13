@@ -335,6 +335,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/models.html
+#: packages/router/src/buncha_ai/templates/profile.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Server"
@@ -1554,7 +1555,7 @@ msgid ""
 "is the engine&#8217;s own answer, `known-by-version` the shipped support "
 "matrix), `gap_memory`, `load_failed`, `swap_cooldown`, `availability`, "
 "`protocol`, `not_advertised`, `offline`, `owner_parked`, `not_shared`, "
-"`queue_full`, `warming`, `queue_timeout`, `server_offline`, "
+"`blacklisted`, `queue_full`, `warming`, `queue_timeout`, `server_offline`, "
 "`client_cancelled`. A long list is cut with `(+N more)`. An em dash means "
 "the rows recorded nothing &#8212; rows written before the router kept this "
 "record, or an admission that excluded no host."
@@ -1565,7 +1566,7 @@ msgstr ""
 "is the engine&#8217;s own answer, `known-by-version` the shipped support "
 "matrix), `gap_memory`, `load_failed`, `swap_cooldown`, `availability`, "
 "`protocol`, `not_advertised`, `offline`, `owner_parked`, `not_shared`, "
-"`queue_full`, `warming`, `queue_timeout`, `server_offline`, "
+"`blacklisted`, `queue_full`, `warming`, `queue_timeout`, `server_offline`, "
 "`client_cancelled`. A long list is cut with `(+N more)`. An em dash means "
 "the rows recorded nothing &#8212; rows written before the router kept this "
 "record, or an admission that excluded no host."
@@ -2825,6 +2826,7 @@ msgid "Create a key"
 msgstr "Create a key"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/profile.html
 #: packages/router/src/buncha_ai/templates/servers.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 #: packages/router/src/buncha_ai/templates/users.html
@@ -4424,6 +4426,92 @@ msgid "Save leaderboard choice"
 msgstr "Save leaderboard choice"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+msgid "Routing blacklist"
+msgstr "Routing blacklist"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"Servers and accounts your own requests never route through. This is your "
+"opt-out: it narrows only what <em>you</em> may use, and never changes who "
+"may serve whom — sharing is decided by the server's owner, not by this "
+"list."
+msgstr ""
+"Servers and accounts your own requests never route through. This is your "
+"opt-out: it narrows only what <em>you</em> may use, and never changes who "
+"may serve whom — sharing is decided by the server's owner, not by this "
+"list."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Kind"
+msgstr "Kind"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "What it excludes"
+msgstr "What it excludes"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Remove"
+msgstr "Remove"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Account"
+msgstr "Account"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "That one machine, whoever owns it."
+msgstr "That one machine, whoever owns it."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "That account's whole fleet — present and future servers alike."
+msgstr "That account's whole fleet — present and future servers alike."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"Nothing is blacklisted: your requests may route through any server\n"
+"      your keys are allowed to use."
+msgstr ""
+"Nothing is blacklisted: your requests may route through any server\n"
+"      your keys are allowed to use."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Blacklist one server"
+msgstr "Blacklist one server"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "server name"
+msgstr "server name"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"That machine drops out of your candidate list, whoever owns it — including "
+"machines you own yourself."
+msgstr ""
+"That machine drops out of your candidate list, whoever owns it — including "
+"machines you own yourself."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Add to blacklist"
+msgstr "Add to blacklist"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Blacklist an account's whole fleet"
+msgstr "Blacklist an account's whole fleet"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "account name"
+msgstr "account name"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"Every server that account owns drops out of your candidate list — and so "
+"does every server it mints later. The exclusion names the account, not a "
+"list of machines, so nothing has to be extended."
+msgstr ""
+"Every server that account owns drops out of your candidate list — and so "
+"does every server it mints later. The exclusion names the account, not a "
+"list of machines, so nothing has to be extended."
+
+#: packages/router/src/buncha_ai/templates/profile.html
 msgid "Change password"
 msgstr "Change password"
 
@@ -5604,6 +5692,7 @@ msgid ""
 "nothing advertises that model id. `offline` &#8212; degraded, disconnected "
 "or switched off. `owner_parked` &#8212; its owner&#8217;s account is "
 "deactivated. `not_shared` &#8212; this key is not granted that server. "
+"`blacklisted` &#8212; the caller&#8217;s routing blacklist rules it out. "
 "`queue_full` &#8212; at its cap and its queue. `warming` &#8212; held out "
 "by the warm gate. `queue_timeout` &#8212; the wait on that host ran out. "
 "`server_offline` &#8212; it died while this request waited on it. "
@@ -5625,6 +5714,7 @@ msgstr ""
 "nothing advertises that model id. `offline` &#8212; degraded, disconnected "
 "or switched off. `owner_parked` &#8212; its owner&#8217;s account is "
 "deactivated. `not_shared` &#8212; this key is not granted that server. "
+"`blacklisted` &#8212; the caller&#8217;s routing blacklist rules it out. "
 "`queue_full` &#8212; at its cap and its queue. `warming` &#8212; held out "
 "by the warm gate. `queue_timeout` &#8212; the wait on that host ran out. "
 "`server_offline` &#8212; it died while this request waited on it. "

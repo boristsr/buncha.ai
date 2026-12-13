@@ -299,6 +299,7 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/models.html
+#: packages/router/src/buncha_ai/templates/profile.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Server"
@@ -1288,6 +1289,7 @@ msgid "Refused requests"
 msgstr "被拒绝的请求"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#, fuzzy
 msgid ""
 "Which hosts admission ruled out on the way to this refusal, as "
 "`server_id:reason` pairs, ordered so an identical admission reads the same "
@@ -1295,7 +1297,7 @@ msgid ""
 "is the engine&#8217;s own answer, `known-by-version` the shipped support "
 "matrix), `gap_memory`, `load_failed`, `swap_cooldown`, `availability`, "
 "`protocol`, `not_advertised`, `offline`, `owner_parked`, `not_shared`, "
-"`queue_full`, `warming`, `queue_timeout`, `server_offline`, "
+"`blacklisted`, `queue_full`, `warming`, `queue_timeout`, `server_offline`, "
 "`client_cancelled`. A long list is cut with `(+N more)`. An em dash means "
 "the rows recorded nothing &#8212; rows written before the router kept this "
 "record, or an admission that excluded no host."
@@ -2391,6 +2393,7 @@ msgid "Create a key"
 msgstr "创建密钥"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/profile.html
 #: packages/router/src/buncha_ai/templates/servers.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 #: packages/router/src/buncha_ai/templates/users.html
@@ -3752,6 +3755,89 @@ msgid "Save leaderboard choice"
 msgstr "保存排行榜选择"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Routing blacklist"
+msgstr "路由摘要"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"Servers and accounts your own requests never route through. This is your "
+"opt-out: it narrows only what <em>you</em> may use, and never changes who "
+"may serve whom — sharing is decided by the server's owner, not by this "
+"list."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Kind"
+msgstr "输入"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "What it excludes"
+msgstr "功能简介"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Remove"
+msgstr "撤销"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Account"
+msgstr "账户"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "That one machine, whoever owns it."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "That account's whole fleet — present and future servers alike."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"Nothing is blacklisted: your requests may route through any server\n"
+"      your keys are allowed to use."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Blacklist one server"
+msgstr "返回服务器"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "server name"
+msgstr "用户名"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"That machine drops out of your candidate list, whoever owns it — including "
+"machines you own yourself."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Add to blacklist"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Blacklist an account's whole fleet"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "account name"
+msgstr "账户"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"Every server that account owns drops out of your candidate list — and so "
+"does every server it mints later. The exclusion names the account, not a "
+"list of machines, so nothing has to be extended."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
 msgid "Change password"
 msgstr "修改密码"
 
@@ -4754,6 +4840,7 @@ msgid ""
 "nothing advertises that model id. `offline` &#8212; degraded, disconnected "
 "or switched off. `owner_parked` &#8212; its owner&#8217;s account is "
 "deactivated. `not_shared` &#8212; this key is not granted that server. "
+"`blacklisted` &#8212; the caller&#8217;s routing blacklist rules it out. "
 "`queue_full` &#8212; at its cap and its queue. `warming` &#8212; held out "
 "by the warm gate. `queue_timeout` &#8212; the wait on that host ran out. "
 "`server_offline` &#8212; it died while this request waited on it. "
@@ -7824,4 +7911,44 @@ msgstr "· 所有者已删除的用户"
 #~ " from every board — its user row,"
 #~ " its servers and its keys together."
 #~ msgstr "在 <a href=\"/profile\">档案页面</a>选择退出的账户会在所有看板中被隐藏 —— 包括其用户行、服务器和密钥。"
+
+#~ msgid ""
+#~ "Which hosts admission ruled out on "
+#~ "the way to this refusal, as "
+#~ "`server_id:reason`. `capability(flags)` &#8212; the"
+#~ " host answered false to a capability"
+#~ " this request needs. `route(source)` &#8212;"
+#~ " a trusted verdict rules this surface"
+#~ " out on that host: `origin-answer` "
+#~ "is the engine&#8217;s own answer, "
+#~ "`known-by-version` the shipped support "
+#~ "matrix at its exact family and "
+#~ "version. `gap_memory` &#8212; this router "
+#~ "already knows that host has no such"
+#~ " route. `load_failed` &#8212; its last "
+#~ "load failed and the window is still"
+#~ " running. `swap_cooldown` &#8212; serving it"
+#~ " would mean a swap the cooldown "
+#~ "forbids. `availability` &#8212; the "
+#~ "server&#8217;s availability mode blocks that "
+#~ "model. `protocol` &#8212; that server&#8217;s"
+#~ " wires do not speak this door&#8217;s"
+#~ " dialect. `not_advertised` &#8212; nothing "
+#~ "advertises that model id. `offline` "
+#~ "&#8212; degraded, disconnected or switched "
+#~ "off. `owner_parked` &#8212; its owner&#8217;s"
+#~ " account is deactivated. `not_shared` &#8212;"
+#~ " this key is not granted that "
+#~ "server. `queue_full` &#8212; at its cap"
+#~ " and its queue. `warming` &#8212; held"
+#~ " out by the warm gate. `queue_timeout`"
+#~ " &#8212; the wait on that host "
+#~ "ran out. `server_offline` &#8212; it died"
+#~ " while this request waited on it. "
+#~ "`client_cancelled` &#8212; the caller hung "
+#~ "up. A long list is cut with "
+#~ "`(+N more)`. No note means nothing "
+#~ "was ruled out, or the row is "
+#~ "older than this record."
+#~ msgstr ""
 

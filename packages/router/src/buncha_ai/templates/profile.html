@@ -63,6 +63,73 @@
       page does, and this flag decides only whether a row is ranked.{% endtrans %}</small>
     <button type="submit">{% trans %}Save leaderboard choice{% endtrans %}</button>
   </form>
+  <h2 id="blacklist">{% trans %}Routing blacklist{% endtrans %}</h2>
+  {# #691: the account's own opt-out — which servers and whose whole fleet its requests never
+     route through. The page states what the list is and is not in one line each, because the
+     control changes *routing* rather than presentation: an account adding a name here should be
+     able to predict from the page that the machine drops out of its candidate list, and that the
+     list never changes who else may be served. #}
+  <p>{% trans trimmed %}Servers and accounts your own requests never route through. This is your
+    opt-out: it narrows only what <em>you</em> may use, and never changes who may serve whom —
+    sharing is decided by the server's owner, not by this list.{% endtrans %}</p>
+  {% if blacklist %}
+    <table>
+      <thead>
+        <tr>
+          <th>{% trans %}Kind{% endtrans %}</th>
+          <th>{% trans %}Name{% endtrans %}</th>
+          <th>{% trans %}What it excludes{% endtrans %}</th>
+          <th>{% trans %}Remove{% endtrans %}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for entry in blacklist %}
+          <tr>
+            <td>
+              {% if entry.kind == "server" %}{% trans %}Server{% endtrans %}{% else %}{% trans %}Account{% endtrans %}{% endif %}
+            </td>
+            <td>{{ entry.name }}</td>
+            <td>
+              {% if entry.kind == "server" %}
+                {% trans %}That one machine, whoever owns it.{% endtrans %}
+              {% else %}
+                {% trans %}That account's whole fleet — present and future servers alike.{% endtrans %}
+              {% endif %}
+            </td>
+            <td>
+              <form method="post" action="/profile/blacklist/remove">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="entry_id" value="{{ entry.id }}">
+                <button type="submit">{% trans %}Remove{% endtrans %}</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="hint">{% trans %}Nothing is blacklisted: your requests may route through any server
+      your keys are allowed to use.{% endtrans %}</p>
+  {% endif %}
+  <form method="post" action="/profile/blacklist" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="blacklist-server">{% trans %}Blacklist one server{% endtrans %}
+      <input id="blacklist-server" type="text" name="server" placeholder="{% trans %}server name{% endtrans %}" required>
+    </label>
+    <small class="hint">{% trans trimmed %}That machine drops out of your candidate list, whoever
+      owns it — including machines you own yourself.{% endtrans %}</small>
+    <button type="submit">{% trans %}Add to blacklist{% endtrans %}</button>
+  </form>
+  <form method="post" action="/profile/blacklist" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="blacklist-owner">{% trans %}Blacklist an account's whole fleet{% endtrans %}
+      <input id="blacklist-owner" type="text" name="owner" placeholder="{% trans %}account name{% endtrans %}" required>
+    </label>
+    <small class="hint">{% trans trimmed %}Every server that account owns drops out of your candidate
+      list — and so does every server it mints later. The exclusion names the account, not a list of
+      machines, so nothing has to be extended.{% endtrans %}</small>
+    <button type="submit">{% trans %}Add to blacklist{% endtrans %}</button>
+  </form>
   <h2>{% trans %}Change password{% endtrans %}</h2>
   {% if revoked %}
     {# #288: an administrator can stop this account's bearer credentials without its owner doing

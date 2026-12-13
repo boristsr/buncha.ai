@@ -49,6 +49,7 @@ NOT_ADVERTISED = "not_advertised"  # no row for that model id: nothing advertise
 OFFLINE = "offline"  # #32/#33: degraded, disconnected, or switched off by hand
 OWNER_PARKED = "owner_parked"  # #292: its owner's account is deactivated or tombstoned
 NOT_SHARED = "not_shared"  # §6.5/#141/#208: this key is not granted that server
+BLACKLISTED = "blacklisted"  # #691: this caller's routing opt-out rules the server out, whoever owns it
 QUEUE_FULL = "queue_full"  # #314: the host was at its cap and its queue
 WARMING = "warming"  # #103: held out by the warm gate — loading, or its probe just failed
 QUEUE_TIMEOUT = "queue_timeout"  # 504: the wait on that host ran out
@@ -63,7 +64,7 @@ CANCELLED = "client_cancelled"
 # declined it". Within a reason, server ids ascending.
 _ORDER: tuple[str, ...] = (
     CAPABILITY, ROUTE, GAP_MEMORY, LOAD_FAILED, SWAP_COOLDOWN, AVAILABILITY, PROTOCOL,
-    NOT_ADVERTISED, OFFLINE, OWNER_PARKED, NOT_SHARED, QUEUE_FULL, WARMING,
+    NOT_ADVERTISED, OFFLINE, OWNER_PARKED, NOT_SHARED, BLACKLISTED, QUEUE_FULL, WARMING,
     QUEUE_TIMEOUT, SERVER_OFFLINE, CANCELLED,
 )
 _RANK = {reason: i for i, reason in enumerate(_ORDER)}

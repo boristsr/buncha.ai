@@ -720,6 +720,31 @@ class KeyCreated(KeyOut):
     key: str  # full secret, shown once
 
 
+# --------------------------------------------------------------------------- routing blacklist (#691)
+class BlacklistCreate(BaseModel):
+    """One exclusion, of one server or of one owner — exactly one of the two, per the ruling.
+
+    Both are ids, because the admin API is id-based throughout; the Profile page resolves the
+    names a human types into these. `owner_id` excludes that account's whole fleet, present and
+    future servers alike — the row names the owner, not a list of machines, so a server minted
+    after the blacklist is covered without anyone extending it (#691 ruling, comment 23293).
+    """
+
+    server_id: RowIdBody | None = None
+    owner_id: RowIdBody | None = None
+
+
+class BlacklistEntryOut(BaseModel):
+    """One of the caller's own exclusions, with the target's name resolved for display."""
+
+    id: int
+    kind: str  # "server" | "owner" — which of the two columns the row carries
+    server_id: int | None = None
+    server_name: str | None = None
+    owner_id: int | None = None
+    owner_name: str | None = None
+
+
 class SettingsOut(BaseModel):
     effective: dict[str, Any]  # current value of every runtime-editable key
     overrides: dict[str, Any]  # only the keys persisted in the Setting table

@@ -46,7 +46,8 @@ SWAP_CLASSES = ("model_swap_cooldown",)
 LOAD_CLASSES = ("model_load_failed", "model_warming")
 FLIP_COOLDOWN = "cooldown"
 # The `admission_note` reason codes that mean *this* window did the excluding. A refusal whose note
-# blames other rules (`offline`, `not_shared`) says nothing about a cooldown and must not count.
+# blames other rules (`offline`, `not_shared`, `blacklisted`) says nothing about a cooldown and must
+# not count.
 SWAP_REASONS = (SWAP_COOLDOWN,)
 LOAD_REASONS = (LOAD_FAILED, WARMING)
 # The two knobs whose evidence is this process's counters rather than the ledger (#718 commit 3):

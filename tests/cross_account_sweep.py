@@ -85,6 +85,10 @@ SWEEP: list[dict] = [
      "owner": 204, "stranger": (403, "not_mine"), "body": None},
     {"method": "DELETE", "path": "/admin/api/v1/keys/{key_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None},
+    # #691's routing blacklist: one row per caller's own exclusion. The list is private state —
+    # a stranger sees 404 for an entry that is not theirs, exactly as for a missing one.
+    {"method": "DELETE", "path": "/admin/api/v1/blacklist/{entry_id}", "kind": "rest",
+     "owner": 204, "stranger": (404, "not_found"), "body": None},
     {"method": "DELETE", "path": "/admin/api/v1/tokens/{token_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None},
     {"method": "DELETE", "path": "/admin/api/v1/servers/{server_id}", "kind": "rest",

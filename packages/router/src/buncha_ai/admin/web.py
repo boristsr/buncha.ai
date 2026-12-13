@@ -78,6 +78,7 @@ from ..models import (
     ServerUser,
     ShareScope,
     User,
+    UserBlacklist,
     VirtualProfile,
     VirtualStrategy,
     utcnow,
@@ -153,6 +154,7 @@ from ..settings_runtime import (
     get_runtime_overrides,
     reset_runtime_settings,
 )
+from ..storage_range import SQLITE_INT_MAX, SQLITE_INT_MIN
 from ..tunnel.registry import registry
 from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
 from .body_guard import (
@@ -1070,6 +1072,39 @@ async def signup_submit(
 
 
 # --------------------------------------------------------------------------- profile
+async def _blacklist_view(db: AsyncSession, user: User) -> dict[str, Any]:
+    """#691: the caller's routing blacklist, for the profile page's one render shape.
+
+    One read of the account's own rows, target names resolved beside them: the page shows a name,
+    never a bare id, and a tombstoned target still resolves (server and user rows are tombstoned,
+    not deleted, so the name survives for the entry to be read and removed by).
+    """
+    rows = (
+        await db.exec(
+            select(UserBlacklist)
+            .where(UserBlacklist.user_id == user.id)
+            .order_by(UserBlacklist.id)
+        )
+    ).all()
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        if row.server_id is not None:
+            server = await db.get(Server, row.server_id)
+            entries.append({
+                "id": row.id,
+                "kind": "server",
+                "name": server.name if server is not None else f"server #{row.server_id}",
+            })
+        else:
+            owner = await db.get(User, row.owner_id)
+            entries.append({
+                "id": row.id,
+                "kind": "owner",
+                "name": owner.username if owner is not None else f"user #{row.owner_id}",
+            })
+    return {"blacklist": entries}
+
+
 @router.get("/profile")
 async def profile(request: Request, user: User | None = Depends(get_current_user),
                   db: AsyncSession = Depends(session_scope)):
@@ -1088,7 +1123,8 @@ async def profile(request: Request, user: User | None = Depends(get_current_user
                   erase_consequence=SELF_DELETE_CONSEQUENCE,
                   erase_refusal=LAST_ADMIN_SELF_REFUSAL,
                   locale_options=i18n.locale_options(),
-                  default_locale=get_settings().ui_locale)
+                  default_locale=get_settings().ui_locale,
+                  **await _blacklist_view(db, user))
 
 
 @router.post("/profile/locale")
@@ -1128,7 +1164,8 @@ async def profile_locale(
                       erase_consequence=SELF_DELETE_CONSEQUENCE,
                       erase_refusal=LAST_ADMIN_SELF_REFUSAL,
                       locale_options=i18n.locale_options(),
-                      default_locale=get_settings().ui_locale)
+                      default_locale=get_settings().ui_locale,
+                      **await _blacklist_view(db, user))
 
     user.locale = stored
     db.add(user)
@@ -1191,7 +1228,8 @@ async def profile_password(
                       erase_consequence=SELF_DELETE_CONSEQUENCE,
                       erase_refusal=LAST_ADMIN_SELF_REFUSAL,
                       locale_options=i18n.locale_options(),
-                      default_locale=get_settings().ui_locale)
+                      default_locale=get_settings().ui_locale,
+                      **await _blacklist_view(db, user))
 
     user.password_hash = await hash_password_async(new_raw)
     # #276: the change is also the revocation. Every browser that signed in before this moment is
@@ -2183,6 +2221,164 @@ async def profile_leaderboard(
     else:
         message = "You are back on the leaderboard."
     return await _redirect(request, "/profile#leaderboard", category="success", message=message)
+
+
+@router.post("/profile/blacklist")
+async def profile_blacklist_add(
+    request: Request,
+    # Two forms, one endpoint: the server form posts only `server`, the owner form only `owner`,
+    # so a normal submission carries exactly one. A crafted post that carries neither or both is
+    # refused in words rather than guessed at — the same door the REST API's schema answers.
+    server: str = Form(default=""),
+    owner: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Add one routing-blacklist exclusion by name (#691).
+
+    Names are resolved the way every name on this router is resolved: case-insensitively, among
+    live rows only (#677's fold). An unknown or tombstoned name is refused on the page rather
+    than stored as a row that could never act, and blacklisting one's own account as an owner is
+    refused for the reason the REST route states: the exclusion exists to keep *another* account's
+    fleet out, and a self-row would take the account's own traffic down with no sentence to
+    explain it.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+
+    errors: list[str] = []
+    server_wanted = server.strip()
+    owner_wanted = owner.strip()
+    row: UserBlacklist | None = None
+    added_name = ""
+    if bool(server_wanted) == bool(owner_wanted):
+        errors.append(
+            "Name one server or one account to blacklist — the two forms are separate, and this "
+            "submission carried neither or both."
+        )
+    elif server_wanted:
+        match = (
+            await db.exec(
+                select(Server).where(
+                    func.lower(Server.name) == fold_name(server_wanted),
+                    Server.deleted_at.is_(None),
+                )
+            )
+        ).first()
+        if match is None:
+            errors.append(f"No live server is named \"{server_wanted}\".")
+        elif (
+            await db.exec(
+                select(UserBlacklist).where(
+                    UserBlacklist.user_id == user.id,
+                    UserBlacklist.server_id == match.id,
+                )
+            )
+        ).first() is not None:
+            errors.append(f"Server \"{match.name}\" is already blacklisted.")
+        else:
+            row = UserBlacklist(user_id=user.id, server_id=match.id)
+            added_name = match.name
+    else:
+        match = (
+            await db.exec(
+                select(User).where(
+                    func.lower(User.username) == fold_name(owner_wanted),
+                    User.deleted_at.is_(None),
+                )
+            )
+        ).first()
+        if match is None:
+            errors.append(f"No live account is named \"{owner_wanted}\".")
+        elif match.id == user.id:
+            errors.append(
+                "You cannot blacklist your own account as an owner — the exclusion exists to keep "
+                "another account's servers out of your routing. To keep your own servers out of "
+                "your own rotation, blacklist them one by one."
+            )
+        elif (
+            await db.exec(
+                select(UserBlacklist).where(
+                    UserBlacklist.user_id == user.id,
+                    UserBlacklist.owner_id == match.id,
+                )
+            )
+        ).first() is not None:
+            errors.append(f"Account \"{match.username}\" is already blacklisted.")
+        else:
+            row = UserBlacklist(user_id=user.id, owner_id=match.id)
+            added_name = match.username
+
+    if errors:
+        return render(request, "profile.html", user=user, errors=errors, status_code=422,
+                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
+                      can_erase=await _has_other_admin(db, user),
+                      erase_consequence=SELF_DELETE_CONSEQUENCE,
+                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
+                      locale_options=i18n.locale_options(),
+                      default_locale=get_settings().ui_locale,
+                      **await _blacklist_view(db, user))
+
+    db.add(row)
+    await db.commit()
+    if row.server_id is not None:
+        message = f"Server \"{added_name}\" is blacklisted: your requests will never route through it."
+    else:
+        message = (
+            f"All of {added_name}'s servers are blacklisted, present and future: your requests "
+            "will never route through them."
+        )
+    return await _redirect(request, "/profile#blacklist", category="success", message=message)
+
+
+@router.post("/profile/blacklist/remove")
+async def profile_blacklist_remove(
+    request: Request,
+    # Read as text, not bound as `int` (#778/#745's rule for numeric form fields): as a bare
+    # `Form(...)` the framework's parse answered a malformed value with JSON where the page came
+    # from, and a value the storage cannot hold reached the row lookup. Parsed here, the same
+    # sentence answers every way an id can fail to name one of this account's entries — which is
+    # what an id that cannot be parsed, or cannot be stored, is.
+    entry_id: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Remove one of this account's own exclusions; an entry that is not theirs is refused with a flash.
+
+    The list is private state: an id naming another account's entry — or no entry at all — is the
+    same "not found" here as on the REST route, and the page says so rather than rendering a list
+    the account cannot act on.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+
+    row: UserBlacklist | None = None
+    try:
+        wanted = int(entry_id.strip())
+    except ValueError:
+        wanted = None
+    if wanted is not None and SQLITE_INT_MIN <= wanted <= SQLITE_INT_MAX:
+        row = await db.get(UserBlacklist, wanted)
+    if row is None or row.user_id != user.id:
+        return render(request, "profile.html", user=user,
+                      errors=["That blacklist entry is not yours, or it no longer exists."],
+                      status_code=422,
+                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
+                      can_erase=await _has_other_admin(db, user),
+                      erase_consequence=SELF_DELETE_CONSEQUENCE,
+                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
+                      locale_options=i18n.locale_options(),
+                      default_locale=get_settings().ui_locale,
+                      **await _blacklist_view(db, user))
+
+    await db.delete(row)
+    await db.commit()
+    return await _redirect(request, "/profile#blacklist", category="success",
+                           message="Blacklist entry removed: those servers are routable again.")
 
 
 # --------------------------------------------------------------------------- request log (§11)

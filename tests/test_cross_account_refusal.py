@@ -42,6 +42,7 @@ from buncha_ai.models import (
     ServerModel,
     ServerStatus,
     User,
+    UserBlacklist,
     VirtualProfile,
     VirtualStrategy,
     utcnow,
@@ -71,6 +72,7 @@ PARAMS: dict[str, str] = {
     "{pending_id}": "pending",
     "{code}": "invite",
     "{key}": "setting_key",
+    "{entry_id}": "blacklist_entry",
 }
 
 
@@ -162,6 +164,10 @@ def _fixture() -> dict[str, object]:
                                  requested_at=utcnow()))
             s.add(InviteCode(code=f"invite{tag}", created_by=owner_id,
                                  expires_at=utcnow() + timedelta(days=1), created_at=utcnow()))
+            # #691's routing blacklist: one entry owned by the fixture account. The sweep's
+            # owner deletes it (204), the stranger sees 404 — private state, no different from
+            # a missing row.
+            s.add(UserBlacklist(user_id=owner_id, server_id=server.id))
             await s.commit()
             key = (await s.exec(select(ClientKey).where(ClientKey.name == f"key{tag}"))).first()
             token = (await s.exec(select(AdminApiToken).where(AdminApiToken.name == f"token{tag}"))).first()
@@ -177,6 +183,8 @@ def _fixture() -> dict[str, object]:
             log = (await s.exec(select(RequestLog).where(RequestLog.model_requested == f"{name}/alpha"))).first()
             pending = (await s.exec(select(PendingSignup))).first()
             invite = (await s.exec(select(InviteCode))).first()
+            blacklist = (await s.exec(select(UserBlacklist).where(
+                UserBlacklist.user_id == owner_id, UserBlacklist.server_id == server.id))).first()
             return {"server": server.id, "doomed": doomed_row.id, "server_name": name,
                     "engine_url": ENGINE_URL, "model": models["alpha"].id,
                     "copy_src": models["beta"].id, "gamma_name": "gamma",
@@ -188,7 +196,8 @@ def _fixture() -> dict[str, object]:
                     "page_token": page_token.id, "page_profile": page_profile.id,
                     "page_profile_name": f"ppool{tag}",
                     "pending": pending.id, "invite": invite.code, "setting_key": "queue_wait_timeout_s",
-                    "stranger": stranger_id, "owner": owner_id, "tag": tag}
+                    "stranger": stranger_id, "owner": owner_id, "tag": tag,
+                    "blacklist_entry": blacklist.id}
 
     return asyncio.run(_go())
 
@@ -210,6 +219,9 @@ WATCHED: dict[str, tuple[str, ...]] = {
     "page_token": (None,),
     "page_profile": ("name", "strategy", "deleted_at"),
     "page_model": ("params_json", "cost_in_per_mtok", "cost_out_per_mtok", "capabilities_json"),
+    # #691's routing blacklist: a stranger's refused delete must leave the row untouched, so its
+    # presence and user_id are watched (None comparison catches a vanished row).
+    "blacklist_entry": (None,),
 }
 
 
@@ -228,7 +240,8 @@ def _read(ids: dict) -> dict:
                          "page_doomed": Server, "key": ClientKey, "page_key": ClientKey,
                          "token": AdminApiToken, "page_token": AdminApiToken,
                          "profile": VirtualProfile, "page_profile": VirtualProfile,
-                         "model": ServerModel, "page_model": ServerModel}[key]
+                         "model": ServerModel, "page_model": ServerModel,
+                         "blacklist_entry": UserBlacklist}[key]
                 rows[key] = await s.get(model, row_id) if row_id is not None else None
             rows["edits"] = list((await s.exec(
                 select(ServerEdit).where(ServerEdit.server_id == ids["server"]))).all())
