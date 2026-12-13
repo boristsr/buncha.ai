@@ -90,6 +90,11 @@
           {% for m in available_models %}
             <option value="{{ m }}">{{ m }}</option>
           {% endfor %}
+          {% if show_unavailable and unavailable_models %}
+            {% for m in unavailable_models %}
+              <option value="{{ m }}" class="model-unavailable">{{ m }} ({% trans %}unavailable{% endtrans %})</option>
+            {% endfor %}
+          {% endif %}
         </select>
         <input type="text" class="model-add-custom" placeholder="{% trans %}or type a model id{% endtrans %}"
                aria-label="{% trans %}Type a model id to add{% endtrans %}">
@@ -97,6 +102,13 @@
         {% if available_models %}
           <small class="muted model-match-count" data-model-match-count hidden
                  aria-live="polite"></small>
+        {% endif %}
+        {% if unavailable_models %}
+          <label class="model-toggle">
+            <input type="checkbox" data-show-unavailable
+                   {% if show_unavailable %}checked{% endif %}>
+            {% trans %}Show unavailable models{% endtrans %}
+          </label>
         {% endif %}
       </div>
       {% if not available_models %}
@@ -197,16 +209,28 @@
               </ol>
               <textarea name="entries" class="pool-data" hidden>{{ entries[p.id] | join('\n') }}</textarea>
               <small class="hint">{% trans trimmed %}Pool order decides the first choice only for the best and custom strategies. any and fastest re-rank the pool: both prefer a warm model, then free slots for any and live tokens per second for fastest. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.{% endtrans %}</small>
-              <div class="model-picker">
+              <div class="model-picker" data-model-picker>
                 <select class="model-add" aria-label="{% trans %}Add a known model to the pool{% endtrans %}">
                   <option value="">{% trans %}Add a known model…{% endtrans %}</option>
                   {% for m in available_models %}
                     <option value="{{ m }}">{{ m }}</option>
                   {% endfor %}
+                  {% if show_unavailable and unavailable_models %}
+                    {% for m in unavailable_models %}
+                      <option value="{{ m }}" class="model-unavailable">{{ m }} ({% trans %}unavailable{% endtrans %})</option>
+                    {% endfor %}
+                  {% endif %}
                 </select>
                 <input type="text" class="model-add-custom" placeholder="{% trans %}or type a model id{% endtrans %}"
                        aria-label="{% trans %}Type a model id to add{% endtrans %}">
                 <button type="button" class="btn-add-model">{% trans %}Add to pool{% endtrans %}</button>
+                {% if unavailable_models %}
+                  <label class="model-toggle">
+                    <input type="checkbox" data-show-unavailable
+                           {% if show_unavailable %}checked{% endif %}>
+                    {% trans %}Show unavailable models{% endtrans %}
+                  </label>
+                {% endif %}
               </div>
             </div>
             <label>{% trans %}Share scope{% endtrans %} 

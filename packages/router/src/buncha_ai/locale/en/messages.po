@@ -8947,6 +8947,10 @@ msgid "Add a known model…"
 msgstr "Add a known model…"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
+msgid "unavailable"
+msgstr "unavailable"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
 msgid "or type a model id"
 msgstr "or type a model id"
 
@@ -8957,6 +8961,10 @@ msgstr "Type a model id to add"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Add to pool"
 msgstr "Add to pool"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Show unavailable models"
+msgstr "Show unavailable models"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "No models discovered on your servers yet — type an id above."

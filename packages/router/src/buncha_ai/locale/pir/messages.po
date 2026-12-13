@@ -8917,6 +8917,10 @@ msgid "Add a known model…"
 msgstr "Toss a known model…"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
+msgid "unavailable"
+msgstr "lost to the depths"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
 msgid "or type a model id"
 msgstr "or scrawl a model id, matey"
 
@@ -8927,6 +8931,10 @@ msgstr "Scrawl a model id to add it, matey"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Add to pool"
 msgstr "Add to the pool"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Show unavailable models"
+msgstr "Show hulls lost to the depths"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "No models discovered on your servers yet — type an id above."

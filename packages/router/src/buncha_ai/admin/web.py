@@ -4671,6 +4671,7 @@ async def _entry_availability(
 async def virtual_page(
     request: Request,
     share_q: str = Query(""),
+    show_unavailable: bool = Query(False),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -4724,15 +4725,24 @@ async def virtual_page(
     servers = await authorized_servers(db, principal)
     server_names = {s.id: s.name for s in servers}
     available_models: list[str] = []
+    unavailable_models: list[str] = []
     if servers:
         server_by_id = {s.id: s for s in servers}
         rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
         # #99: models blocked by a server's availability mode are not offered as pool candidates.
+        # #817: always populate unavailable_models so the template can render the toggle;
+        # only show them in the picker when show_unavailable is set.
         available_models = sorted({
             public_id(server_names[sm.server_id], sm.model_id)
             for sm in rows
             if sm.server_id in server_names
             and model_is_available(server_by_id[sm.server_id], sm.model_id)
+        })
+        unavailable_models = sorted({
+            public_id(server_names[sm.server_id], sm.model_id)
+            for sm in rows
+            if sm.server_id in server_names
+            and not model_is_available(server_by_id[sm.server_id], sm.model_id)
         })
     # Per-model offline highlight (#36): classify every pool entry against what a request would hit.
     all_entries = [m for pool in entries.values() for m in pool]
@@ -4744,7 +4754,8 @@ async def virtual_page(
         share_remaining=share_remaining, share_more=share_more, share_q=share_q,
         create_candidates=create_candidates, create_more=create_more,
         create_remaining=create_remaining, owner_names=owner_names,
-        available_models=available_models, entry_status=entry_status,
+        available_models=available_models, unavailable_models=unavailable_models,
+        show_unavailable=show_unavailable, entry_status=entry_status,
     )
 
 

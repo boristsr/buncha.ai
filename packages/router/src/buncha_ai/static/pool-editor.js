@@ -326,6 +326,27 @@
     });
   }
 
+  // #817: toggle to show/hide unavailable models in the picker.
+  // The unavailable models are rendered with class="model-unavailable" and a "(unavailable)" suffix.
+  // When the toggle is off, those options are hidden; when on, they're shown.
+  function wireUnavailableToggle(pool) {
+    var toggle = pool.querySelector('[data-show-unavailable]');
+    var sel = pool.querySelector('select.model-add');
+    if (!toggle || !sel) return;
+
+    function updateVisibility() {
+      var show = toggle.checked;
+      var unavailableOptions = sel.querySelectorAll('option.model-unavailable');
+      Array.prototype.forEach.call(unavailableOptions, function (opt) {
+        opt.hidden = !show;
+      });
+    }
+
+    toggle.addEventListener('change', updateVisibility);
+    // Initialize on load
+    updateVisibility();
+  }
+
   document.querySelectorAll('.pool').forEach(function (pool) {
     var list = pool.querySelector('[data-pool-list]');
     if (list) {
@@ -359,6 +380,7 @@
       });
     }
     wireModelSearch(pool);
+    wireUnavailableToggle(pool);
     syncPool(pool);
   });
 })();
