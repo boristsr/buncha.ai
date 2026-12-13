@@ -79,6 +79,9 @@ OWNER_ONLY = (
 WINDOWED = (
     "requests", "served", "errors", "unsupported", "error_rate", "prompt_tokens",
     "completion_tokens",
+    # #752: whose chain reads failed here is a statement about the machine's traffic like every other
+    # windowed count, so it is withheld with them — `*`, never a 0 claiming nobody asked.
+    "relay_failures",
     "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
     # #216: the sample counts behind each rate are an aggregate of the owner's traffic too, so
@@ -328,9 +331,10 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_or_model():
     assert cells[3] == "not shown to you"            # nor which model it is batching
     # #230: the withheld windowed cells read `*`, not the em dash that means "nothing in the window
     # to measure". One glyph carrying both statements was the complaint this closes. #489 merged the
-    # two failure columns, so the withheld run is eight cells wide and still runs to the row's last
-    # column: a grantee neither loses a windowed figure nor gains one.
-    assert cells[4:12] == ["*"] * 8
+    # two failure columns and #752 added the route-level one beside them, so the withheld run is nine
+    # cells wide and still runs to the row's last column: a grantee neither loses a windowed figure
+    # nor gains one.
+    assert cells[4:13] == ["*"] * 9
     assert "—" not in "".join(cells)                 # nothing on this row is left reading two ways
     assert SECRET_MODEL not in html
     # #489 reversed #206's clause about the name: a grantee may know whose machine they route to.
@@ -389,9 +393,10 @@ def test_analytics_page_hides_the_per_server_numbers_of_a_foreign_server():
     with TestClient(app) as c:
         _login_viewer(c, info, "grant")
         html = c.get("/analytics?window=24").text
-    # #230: withheld, and never a dash. #489 merged the two failure columns, so the run of withheld
-    # cells is eight wide; it still reaches the row's last column, which is the point.
-    assert _stats_row(html, info["sid"])[4:12] == ["*"] * 8
+    # #230: withheld, and never a dash. #489 merged the two failure columns and #752 added the
+    # route-level column; the run of withheld cells is nine wide, and it still reaches the row's last
+    # column, which is the point.
+    assert _stats_row(html, info["sid"])[4:13] == ["*"] * 9
 
     with TestClient(app) as c:
         _login_viewer(c, info, "peer")

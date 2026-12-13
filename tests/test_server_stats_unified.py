@@ -45,9 +45,11 @@ LATENCY_CELL = "250 / 500 / 5,500"
 TOKENS_CELL = "3,000 / 300"
 
 # Column order of the shared table, so a test can quote a cell by position. #489 merged the two
-# failure columns into one cell printed `faults / gaps`, which is why this list is twelve long.
+# failure columns into one cell printed `faults / gaps`, and #752 added the route-level count as its
+# own column beside that cell — which is why this list is thirteen long.
 COLS = (
     "Server", "Status", "Active / Queued", "Serving", "Requests", "Errors / Unsupported",
+    "Failed chain reads",
     "In / Out tok", "Queue / TTFT / Latency avg", "Tok/s avg", "TTFT / Latency (ms)",
     "Tok/s (live)", "Pin · Warm",
 )
@@ -84,6 +86,8 @@ def _seed(tag: str) -> dict:
         rate stay at zero while the second number in its `Errors / Unsupported` cell says the engine
         has no such route.
     Refusal — `server_id IS NULL` (#133): the router's admission decision, nobody's load.
+    Relay refusal — also null-server, but `relay_server_id` names A: the machine a chain read was
+    about (#752), which is the fact A's row can now carry without it becoming an attempt.
     """
     admin_id = _ensure_admin()
     names = {k: f"stat-{k}-{tag}" for k in ("a", "b", "c", "d")}
@@ -136,6 +140,14 @@ def _seed(tag: str) -> dict:
             session.add(RequestLog(
                 ts=now, model_requested=names["a"], user_id=admin_id, server_id=None,
                 status=503, error_class="queue_full",
+            ))
+            # #752: the Responses-API state door's shape — a chain read about A that never reached A,
+            # so the row is null-server (#133) and names A only on `relay_server_id`. A's fault count
+            # and rate must not move; its new column must say one.
+            session.add(RequestLog(
+                ts=now, model_requested="/v1/responses/{response_id}", model_resolved=names["a"],
+                user_id=admin_id, server_id=None, relay_server_id=ids["a"],
+                status=502, error_class="upstream_error",
             ))
             await session.commit()
             return ids
@@ -354,6 +366,60 @@ def test_a_route_gap_is_the_servers_second_number_not_its_fault_count():
     assert (routing["requests"], routing["errors"], routing["error_rate"]) == (2, 0, 0.0)
     assert routing["unsupported"] == 1
     assert (usage["count"], usage["errors"], usage["unsupported"]) == (2, 0, 1)
+
+
+def test_a_chain_read_that_never_routed_is_the_machines_column_and_not_its_rate():
+    """#752 option 3: the per-server view grows a column for route-level failures; #133's rate does not move.
+
+    Server A carries one relay refusal — `server_id IS NULL`, `relay_server_id = A`, the shape the
+    Responses-API state door writes when the router cannot reach the engine that owns a chain. The
+    ruling's premise is that these two facts can disagree, so the test's point is the pair: the new
+    column says one, and the attempt-shaped figures say as though nothing happened. Option 2's
+    attempt-shaped row would have made A read `5 / 2 40 %` and was rejected for exactly that.
+
+    Also checked: the column's own prose, because a number printed beside a fault count is the
+    confusion this design has to defuse, and a 0 on a quiet server is a measured window rather than
+    the em dash that means nothing was measured.
+    """
+    info = _seed(uuid.uuid4().hex[:8])
+
+    # The reader behind the column counts the population it names and nothing else. Read before the
+    # pages are rendered: this is the same event loop the seed used, and a page render starts its own.
+    async def _read() -> tuple[dict, list[dict]]:
+        factory = get_session_factory()
+        async with factory() as session:
+            since = utcnow() - timedelta(hours=24)
+            counts = await analytics.relay_failures_by_server(session, since=since)
+            rows = await analytics.server_rollup(session, since=since, user_id=None, is_admin=True)
+        return counts, rows
+
+    counts, rows = asyncio.run(_read())
+    # One for this test's A. The map is the whole test database, so this names its own entry rather
+    # than claiming the window held nothing else.
+    assert counts[info["a"]] == 1, counts
+    by_id = {r["id"]: r for r in rows}
+    assert by_id[info["a"]]["relay_failures"] == 1
+    # …and the attempt-shaped half is exactly what it was without that row.
+    assert (by_id[info["a"]]["requests"], by_id[info["a"]]["errors"],
+            by_id[info["a"]]["error_rate"]) == (4, 1, 0.25)
+    assert by_id[info["b"]]["relay_failures"] == 0
+
+    pages = _pages(info)
+    for name, html in pages.items():
+        cells = _row(html, info["a"])
+        assert cells[COLS.index("Failed chain reads")] == "1", name
+        assert cells[COLS.index("Requests")] == "4", name
+        assert cells[COLS.index("Errors / Unsupported")] == "1 / 0 25.0%", name
+        # A server whose chains were never read here reports the measured zero, not a dash.
+        assert _row(html, info["b"])[COLS.index("Failed chain reads")] == "0", name
+        # The header says which column this is not in, in as many words.
+        head = _stats_head(html)
+        assert "not in the Errors column beside it" in head, name
+        assert "that pair counts what this machine answered" in head, name
+    # The legend carries the same separation, for a reader who never hovers a header.
+    legend = pages["dashboard"][pages["dashboard"].index("</table>"):]
+    assert "<strong>Failed chain reads</strong> is a third thing" in legend
+    assert "never in the percentage" in legend
 
 
 # --------------------------------------------------------------------------- filters + hooks

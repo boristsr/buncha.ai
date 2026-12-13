@@ -554,9 +554,12 @@ its own body carries the conversation; see the last bullet below (#355).
   mid-conversation appears in the Analytics outage windows and errors-by-class table instead of failing
   every follow-up read in silence. `null server_id` is not an oversight: per-server views exclude
   refusal rows on purpose, so the failure of a route that never routed anything cannot move a machine's
-  error rate; the machine is named in the `relay_transport_failure` log line instead (§7's
-  `upstream_error` entry). Two refusals at this door write no row, and that is a boundary rather than an
-  omission: the 404 `response_not_found` is an answer about an id the caller does not have, not the
+  error rate. The machine is named twice over instead — in the `relay_transport_failure` log line
+  (§7's `upstream_error` entry) and, since #752's ruling, on the row's own `relay_server_id`: the
+  per-server **Failed chain reads** column counts that column, so the machine reports a route-level
+  failure without it becoming an attempt and moving the rate that measures what it answered
+  (`docs/routing.md` §10, `docs/admin-api.md` §4.4f). Two refusals at this door write no row, and
+  that is a boundary rather than an omission: the 404 `response_not_found` is an answer about an id the caller does not have, not the
   router failing at a chain it holds — the same rule as `model_not_found`, and this is the one refusal
   here a caller can produce without limit by asking for ids at random — and the 413 `request_too_large`
   is the request-side ceiling, which records nothing on any door (§7).

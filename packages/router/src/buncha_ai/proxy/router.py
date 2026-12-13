@@ -1336,8 +1336,15 @@ def _record_refusal(
 def _record_sticky_refusal(
     principal: KeyPrincipal, label: str, *, status: int, error_class: str, start: float,
     resolved_model: str | None = None, state: ResponseState | None = None,
+    server: Server | None = None,
 ) -> None:
     """One RequestLog row for a refusal the Responses-API state door makes about a chain it holds (#670).
+
+    `server` is the machine the chain named, when the door had resolved one. It goes on the row as
+    `relay_server_id` and **not** as `server_id` (#752): the row stays the null-server refusal shape
+    #133 asks for, while the machine gains a route-level fact it can report. Every caller here knows
+    which machine it was talking about — that is what a chain is — so a refusal that names no machine
+    at all is leaving an operator with a class count and no place to look.
 
     `GET`/`DELETE /v1/responses/{id}` and `POST …/cancel` (§6.8) had exactly one row-writing
     statement — the `enqueue_log` in `_relay`'s `finally`, which runs only once an engine has
@@ -1365,9 +1372,9 @@ def _record_sticky_refusal(
       them, "a refusal was the router's admission decision, not the server's fault". So the class
       word the ticket worried about cannot charge a machine's error rate here whatever it is: this
       door asked a machine nothing in the routing sense, and no row of this helper says it did. What
-      the machine *is* named by is #650's `relay_transport_failure` line, which carries the server
-      and the transport's own words; making the failure visible on that machine's own row would need
-      a ruled channel, which is the question left open on #670.
+      the machine *is* named by is #650's `relay_transport_failure` line, and — since the channel the
+      ruling asked for exists — `relay_server_id`, which is #752's per-server column: a route-level
+      fact that reports on the machine without entering the rate that measures its answers.
     * **`error_class` is the refusal's own `code`.** The dispatch door's three refusal sites all
       write `exc.code or "server_error"`, and #432's ruling for `upstream_timeout` states why in
       general: "the code is the same word the ledger writes in `error_class`, so the client, the
@@ -1388,6 +1395,10 @@ def _record_sticky_refusal(
     enqueue_log({
         "ts": utcnow(),  # stamped at the refusal, like every other refusal (#155, #133)
         "key_id": principal.key_id, "user_id": principal.user_id, "server_id": None,  # #133
+        # The machine the chain named, on a column of its own: #752's ruling that a route-level failure
+        # belongs on the machine's row without becoming a per-server attempt. NULL when no machine was
+        # resolved, which is "this refusal was not about one" rather than a guess (#66).
+        "relay_server_id": server.id if server is not None else None,
         "auth_source": _logged_auth_source(principal),  # #208: keyless traffic is named, not blank
         "model_requested": label, "model_resolved": resolved_model, "virtual_profile": None,
         "status": status, "error_class": error_class,
@@ -2619,7 +2630,9 @@ def _record_body_refusal(request: Request, principal: KeyPrincipal, *, start: fl
 
     The shape is the dispatch door's refusal shape and follows the same rulings as
     `_record_sticky_refusal`: `server_id` stays NULL because nothing was routed, so per-server views
-    exclude the row while every fleet window and the errors-by-class table include it (#133); `status`
+    exclude the row while every fleet window and the errors-by-class table include it (#133), and
+    `relay_server_id` stays NULL with it because this refusal was not about a machine either — that
+    column names the target a chain resolved, and a body refused unread never reached one (#752); `status`
     is the caller's answer, 413, not the ledger's `0` for "nothing came back"; `error_class` is the
     refusal's own `code`, which is the word the client's envelope already carries (#432's rule);
     `auth_source` names keyless traffic rather than leaving it blank (#208), which matters here because
@@ -4939,7 +4952,7 @@ async def _response_target(db: AsyncSession, principal: KeyPrincipal, response_i
         # response from it. 503 stays honest: reactivating the owner brings the server back.
         _record_sticky_refusal(principal, label, status=503,
                                error_class="sticky_target_unavailable", start=start,
-                               resolved_model=state.model, state=state)
+                               resolved_model=state.model, state=state, server=server)
         raise OpenAIAPIError(
             503, "The server that produced this response is currently unavailable",
             "server_error", code="sticky_target_unavailable",
@@ -4984,7 +4997,7 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         # §10's admission-answer class and the dispatch door writes it the same way.
         _record_sticky_refusal(principal, label, status=answer.status,
                                error_class=answer.code or "server_error", start=start,
-                               resolved_model=resolved_model, state=state)
+                               resolved_model=resolved_model, state=state, server=server)
         raise answer from exc
     try:
         resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
@@ -5007,13 +5020,16 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
             "relay_transport_failure", server_id=server.id, server=server.name,
             model=resolved_model, method=method, route=label, error=repr(exc))
         # …and now a row too (#670), so the failure reaches the ledger as well as the log. The row
-        # names no machine, deliberately: #133 keeps refusals out of per-server statistics, which is
-        # what the fault-rate question on #670 is about. The class is this refusal's own code, the
+        # names no machine in `server_id`, deliberately: #133 keeps refusals out of per-server
+        # statistics, which is what the fault-rate question on #670 is about. What it does name is the
+        # machine in `relay_server_id` (#752) — the same fact this line carries, in the place an
+        # operator reads rather than the place they shell out for, and the two agree because they are
+        # written from one reading of one failure. The class is this refusal's own code, the
         # rule #432 states in general and the dispatch door's refusal sites follow.
         answer = _transport_failure_error(exc)
         _record_sticky_refusal(principal, label, status=answer.status,
                                error_class=answer.code or "server_error", start=start,
-                               resolved_model=resolved_model, state=state)
+                               resolved_model=resolved_model, state=state, server=server)
         raise answer from exc
     try:
         status = resp.status_code

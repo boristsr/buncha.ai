@@ -1026,8 +1026,9 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   machine could *begin* right now, per model — the same answer the dispatcher reads and a `backlog_alt_startable`
   row was priced against, so it is the load question one step earlier), `ewma_ttfb_ms`,
   `ewma_latency_ms`, `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`,
-  `errors`, `unsupported`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec). `owned`
-  on the row says which case applies.
+  `errors`, `unsupported`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec, and
+  `relay_failures`, #752's route-level count — whose chain reads failed here is part of how someone
+  else's engine is being used). `owned` on the row says which case applies.
   `null` rather than `0` because an unknown load must not read as an idle engine.
   `connect_mode` joined that list under #194: whether the router reaches an engine directly or
   through a tunnel agent says how the machine is wired up, and routing does not need it. The
@@ -2346,6 +2347,24 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   row, `disable_label`/`disable_note` being `null` while the server is enabled. See §4.4f for the
   rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
+- **Failed chain reads** (#752, ruled 2026-12-13 option 3): the third per-server failure figure, and
+  deliberately not a slice of the two above. The Responses-API state door (`GET`/`DELETE
+  /v1/responses/{id}`, `POST …/cancel`, `docs/api.md` §6.8) answers for a chain that already exists on
+  one named machine; when the router cannot reach that machine the row it writes is a null-server
+  refusal (#133) — correctly, because the route never routed — and the machine gained nothing. So the
+  window where an engine passes every probe and still fails every chain read (a reachable wrong port,
+  a response store that is gone, a tunnel agent whose upstream is dead) grew the fleet's census while
+  every per-server row stayed clean. `relay_failures` on the per-server rollup counts those rows from
+  the row's `relay_server_id` (`analytics.relay_failures_by_server`), and the shared per-server table
+  renders it as its own column beside `Errors / Unsupported` on the Dashboard, Servers and Analytics
+  pages, with the header saying in as many words that it is neither of those counts nor the percentage
+  under them. It is a **rollup field, not one of the two attempt-shaped readers**: `/servers` and
+  `/routing/servers` group rows whose `server_id` is set, so a machine whose only traffic in the window
+  is chain-read failures would be absent from them, while the rollup starts from the servers the viewer
+  can access and reports the count, `0` when the window found none. #650's
+  `relay_transport_failure` line keeps naming the machine and route in stdout, from the same reading of
+  the same failure. Withheld from a viewer who does not own the server, like every windowed
+  field (#206).
 - **A fixed period instead of a look-back** (#351): every windowed route above also takes `from` and
   `to`, absolute bounds written as UTC instants — `2026-11-05T13:00`, `2026-11-05T13:00:00+00:00`, or a
   bare `2026-11-05` for that day from midnight. A stamp carrying no offset is read as UTC, because that

@@ -1694,6 +1694,40 @@ async def routing_by_server(
     return out[:limit]
 
 
+async def relay_failures_by_server(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+) -> dict[int, int]:
+    """Route-level refusals each machine was the subject of (#752), keyed by server id.
+
+    These are the Responses-API state door's refusals (§6.8): the chain named this machine, the route
+    exists only for that machine, and it did not answer. They are not attempts, so `routing_by_server`
+    cannot see them — that reader filters on `server_id IS NOT NULL`, and #133's rule is that a
+    machine's rate counts what it answered. This reads `relay_server_id`, the column #752 added for
+    exactly this population, so a machine can report the fact while its rate keeps meaning one thing.
+
+    It matters because the two instruments can disagree: probes pass, the warm gate is happy, and a
+    reachable wrong port or an engine whose response store is gone still fails every chain read. In
+    that hour the fleet's census grows and every per-server view stays clean, so option 1's "the log
+    line names it" left an operator reading "nothing is wrong with your machines" about the same hour
+    as "a fifth of your chain reads failed".
+
+    Scope is `_window`'s usual arm — a viewer sees their own requests plus everything that landed on a
+    server they own, an admin sees everything — and a machine with none of these is **absent from the
+    map**, not present with a zero: `server_rollup` writes the zero for every row it renders, so the
+    page says "this window found none" rather than losing a server the table already shows.
+    """
+    conds = _window([], since, user_id, until)
+    conds.append(RequestLog.relay_server_id.is_not(None))
+    rows = (
+        await db.exec(
+            select(RequestLog.relay_server_id, func.count())
+            .where(*conds)
+            .group_by(RequestLog.relay_server_id)
+        )
+    ).all()
+    return {int(server_id): int(count) for server_id, count in rows}
+
+
 async def routing_by_model(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
     limit: int = 20,
@@ -2957,6 +2991,10 @@ PER_SERVER_STATS: tuple[str, ...] = (
     "swaps_in_window", "swap_refusals", "swap_holds",
     # windowed counts
     "requests", "errors", "unsupported", "error_rate", "prompt_tokens", "completion_tokens",
+    # #752: route-level refusals this machine was the subject of, counted from `relay_server_id`
+    # rather than `server_id`. Beside `errors` and never inside it — see that field's own tooltip and
+    # `relay_failures_by_server` for why a chain read that never routed is a separate fact.
+    "relay_failures",
     # windowed averages over served dispatches
     "avg_ttft_ms", "avg_latency_ms", "avg_queue_wait_ms", "pin_hit_rate", "warm_ready_rate",
     # windowed average tokens/sec, gated on a minimum sample count (speed_report, #86). The
@@ -2987,7 +3025,7 @@ PER_SERVER_STATS: tuple[str, ...] = (
 # dashes everywhere rather than a partial, differently-measured picture of someone else's engine.
 WINDOWED_SERVER_FIELDS: tuple[str, ...] = (
     "requests", "served", "errors", "unsupported", "error_rate", "prompt_tokens",
-    "completion_tokens",
+    "completion_tokens", "relay_failures",
     "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
     "speed_decode_samples", "speed_output_samples",
@@ -3013,7 +3051,9 @@ async def server_rollup(
     A server with no traffic in the window still gets a row with zeroes and Nones: silence is a
     fact about a server, and dropping the row would make the fleet table disagree with the
     Servers page. Out-of-queue refusals stay out of a server's numbers (#133) — they were the
-    router's admission decision, not this engine's work.
+    router's admission decision, not this engine's work. The one route-level fact that does reach a
+    row is `relay_failures` (#752), counted from `relay_server_id` on a separate reader so #133's rate
+    keeps answering "what did this machine answer".
     """
     servers = await server_status(db, user_id=user_id, is_admin=is_admin)
     scope = None if is_admin else user_id
@@ -3027,6 +3067,9 @@ async def server_rollup(
             db, since=since, until=until, user_id=scope, min_samples=min_samples, limit=None
         ))["servers"]
     }
+    # #752: the route-level half, read from the column #133's readers deliberately ignore. A machine
+    # with none of these is absent from the map, so the row writes the 0 rather than dropping it.
+    relay = await relay_failures_by_server(db, since=since, until=until, user_id=scope)
     out: list[dict] = []
     for s in servers:
         r = routing.get(s["id"], {})
@@ -3038,6 +3081,10 @@ async def server_rollup(
             "errors": r.get("errors", 0),
             # #234: beside `errors`, and withheld with the rest of the windowed set (#206).
             "unsupported": r.get("unsupported", 0),
+            # #752: beside the fault count, never inside it or under the rate. The machine is named by
+            # a refusal row that is null-server on purpose, so this is the only place a chain read that
+            # never routed reaches the machine's own row.
+            "relay_failures": relay.get(s["id"], 0),
             "error_rate": r.get("error_rate"),
             "prompt_tokens": r.get("prompt_tokens", 0),
             "completion_tokens": r.get("completion_tokens", 0),

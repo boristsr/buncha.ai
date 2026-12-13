@@ -222,6 +222,10 @@ msgid "Pin · Warm"
 msgstr "固定 · 预热"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+msgid "Failed chain reads"
+msgstr "失败的链式读取"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
 "Prompt and completion tokens served in %(bounds)s. A zero means no engine "
@@ -272,6 +276,24 @@ msgid ""
 msgstr ""
 "固定命中率 —— 在已有固定的已服务请求中，有多少返回到了同一台服务器（首次请求没有可命中的对象） · 预热就绪率 —— "
 "在记录了模型状态的已服务请求中，有多少找到了已加载的模型。"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
+#, python-brace-format
+msgid ""
+"Refusals about this machine on a route that never routed: a chain read on "
+"the Responses API (`GET` or `DELETE /v1/responses/{id}`, or `POST "
+"…/cancel`) the router could not carry to the engine that produced the "
+"chain. These rows are not attempts, so they are not in the Errors column "
+"beside it and not in the percentage under it — that pair counts what this "
+"machine answered, and a read that never reached it answered nothing. The "
+"column exists because the two can disagree: an engine can pass every probe "
+"and still fail this path, on a reachable wrong port, a response store that "
+"is gone, or a tunnel agent whose upstream is dead."
+msgstr ""
+"在从未路由的路径上关于此机器的拒绝：指路由器无法将 Responses API（`GET` 或 `DELETE "
+"/v1/responses/{id}`，或 `POST "
+"…/cancel`）上的链式读取传递给生成该链的引擎。这些行不是尝试，因此它们不在旁边的「错误」列中，也不在下方的百分比中 —— "
+"这两项组合统计的是此机器作出的回答，而从未到达它的读取则不代表作出了任何回答。设置该列是因为两者可能不一致：即使引擎通过了所有探测，仍可能因端口错误、响应存储已失效或上游已死掉的代理而导致此路径失败。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -530,10 +552,13 @@ msgstr "不向你展示：他人引擎当前正在进行批处理的模型，以
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid ""
-"Five figures this row does not show at tablet width: tokens, the windowed "
-"timing average, the two live-estimate columns and the pin and warm rates. "
-"The same values the desktop columns hold, with the same definitions."
-msgstr "在平板电脑宽度下，此行不显示以下五个数值：令牌数、按窗口计时的平均值、两个实时估算列以及固定和预热速率。其数值与桌面版列所持有的值相同，定义也一致。"
+"Six figures this row does not show at tablet width: the chain reads that "
+"failed here, tokens, the windowed timing average, the two live-estimate "
+"columns and the pin and warm rates. The same values the desktop columns "
+"hold, with the same definitions."
+msgstr ""
+"此行在平板宽度下不显示的 6 "
+"个数值：此处失败的链式读取、令牌数、按窗口计算的平均时间、两个实时估计列，以及固定率和预热率。其数值与桌面端列的内容及定义完全一致。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid "More figures for this server"
@@ -614,6 +639,7 @@ msgstr ""
 "你正在路由到哪台机器是你的权限，但其负载情况则不然。破折号表示仅指另一项 —— 窗口内无测量数据，或无加载内容 —— 因此这两项陈述不能混为一谈。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+#, python-brace-format
 msgid ""
 "<strong>Errors / Unsupported</strong> is one cell holding two counts: the "
 "faults that are the engine's or the router's fault (an engine's own 4xx or "
@@ -622,21 +648,32 @@ msgid ""
 " as a pair and never added, and the percentage under them is faults over "
 "requests alone — so a chat-only host asked for speech moves the second "
 "number only, and the figure routing is judged by stays a statement about "
-"failures. Both counts sit inside the Requests column. At tablet width "
-"(641–1100 px) five of these columns are hidden and every row gains a "
-"<strong>More figures</strong> control holding them — tokens, the timing "
-"average, the two live columns and the pin and warm rates — each with the "
-"definition the header above it carries. The numbers are the same there, "
-"only the reading order differs; the phone band shows all twelve columns in "
-"a table that scrolls."
+"failures. Both counts sit inside the Requests column. <strong>Failed chain "
+"reads</strong> is a third thing and sits beside that cell, not inside it: "
+"refusals about this machine on the Responses API routes that read a chain's"
+" stored state (`GET` or `DELETE /v1/responses/{id}`, or `POST …/cancel`) "
+"when the router could not carry the read to the engine that produced it. "
+"Those reads never reached an engine, so they are in neither count above and"
+" never in the percentage — they are the machine's route-level failure, "
+"which is how a host that passes every probe can still be losing someone's "
+"conversation. At tablet width (641–1100 px) six of these columns are hidden"
+" and every row gains a <strong>More figures</strong> control holding them —"
+" the failed chain reads, tokens, the timing average, the two live columns "
+"and the pin and warm rates — each with the definition the header above it "
+"carries. The numbers are the same there, only the reading order differs; "
+"the phone band shows all thirteen columns in a table that scrolls."
 msgstr ""
-"「<strong>错误 / 不支持</strong>」是一个包含两项计数的单元格：属于引擎或代理故障的次数（引擎自身的 4xx 或 "
-"5xx、引擎未响应的传输失败、预热探测失败），以及引擎响应为「没有此类路由」的尝试次数。这两项数值成对打印，但不会进行累加，其下方的百分比仅表示故障占请求的比例"
+"<strong>「错误 / 不支持」</strong> 是一个包含两个计数项的单元格：引擎或路由产生的故障（引擎自身的 4xx 或 "
+"5xx、未响应的传输故障、失败的预热探测），以及引擎回答「无此路由」的尝试次数。它们以成对形式显示且不进行求和，下方的百分比仅表示故障数占请求数的比例"
 " —— "
-"因此，若仅对仅限聊天的宿主发起语音请求，只会变动第二个数字，而用于衡量路由情况的数值则始终是关于失败的陈述。两项计数均位于「请求」列中。在平板电脑宽度（641–1100"
-" px）下，其中 5 列会被隐藏，每行会新增一个包含这些列的 <strong>更多数据</strong>控制项 —— "
-"包括令牌、时间平均值、两个实时列以及固定和预热率 —— "
-"每项均遵循其上方标题定义的含义。那里的数字与此处相同，仅阅读顺序不同；手机端则在可滚动的表格中显示全部 12 列。"
+"因此，一个仅限聊天的宿主被请求进行语音处理时，只会改变第二个数字，而用于判断路由情况的数值始终是关于失败的陈述。这两个计数都位于「请求」列中。<strong>「失败的链式读取」</strong>"
+" 是第三种情况，它位于该单元格旁边而非其中：当路由无法将读取请求转发至生成该链的引擎时，Responses API "
+"路由中针对此机器关于读取链存储状态（`GET` 或 `DELETE /v1/responses/{id}`，或 `POST "
+"…/cancel`）的拒绝。这些读取从未到达引擎，因此不属于上述任何一种计数，也不计入百分比 —— "
+"它们是机器路由层级的失败，这解释了为什么一个通过了所有探测的宿主仍可能丢失某人的会话。在平板宽度（641–1100 px）下，其中 6 "
+"列会被隐藏，每行会增加一个包含这些列的 <strong>更多数据</strong> 控制项 —— "
+"包括失败的链式读取、令牌数、时间平均值、两个实时列以及固定率和预热率 —— "
+"每项均带有其上方表头所定义的含义。那里的数字是相同的，只是阅读顺序不同；手机端则在可滚动的表格中显示全部 13 列。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/base.html

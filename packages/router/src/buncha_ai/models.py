@@ -756,6 +756,20 @@ class RequestLog(SQLModel, table=True):
     # "nobody had a key" (#66's absent-is-not-a-value discipline, applied to an identity).
     auth_source: str | None = None
     server_id: int | None = Field(default=None, foreign_key="server.id")
+    # Which machine a *route-level* refusal was about (#752, ruled 2026-12-13). Set only on the
+    # Responses-API state door's refusals (`GET`/`DELETE /v1/responses/{id}`, `POST …/cancel`), where
+    # the chain names the machine and the failure is that the router could not reach it: the row is
+    # then `server_id = NULL` **and** `relay_server_id = <that machine>`.
+    #
+    # This column exists so a machine can report a fact that is not an attempt. #133 keeps per-server
+    # error rates to "rows this machine answered", and #670's refusal rows are not answers — so the
+    # rate stays correct and the failure was invisible per-machine, named only by #650's
+    # `relay_transport_failure` log line. The probes can pass while this path fails (a reachable wrong
+    # port, an engine whose response store is gone, a tunnel agent with a dead upstream), and the
+    # ruling's premise is that an operator should see that window on the machine's own row. It is
+    # never read by `analytics._failed` or `routing_by_server`: adding a machine to this column moves
+    # no error rate, which is exactly why option 2's attempt-shaped row was rejected over it.
+    relay_server_id: int | None = Field(default=None, foreign_key="server.id")
     model_requested: str
     model_resolved: str | None = None
     virtual_profile: str | None = None

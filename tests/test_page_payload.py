@@ -106,7 +106,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 200 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 208 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and Regenerate name rolls another. Both are the copy this ticket asked for; nothing else
@@ -159,8 +159,17 @@ REVIEW_BUDGETS: dict[str, int] = {
     # button instead, which is what `keys.html` does for its one copy icon, measured 203,631 bytes:
     # this page puts two of these buttons on **every server card**, so the sprite is what keeps an
     # accessibility fix from costing 5 KB of repeated markup. Nothing was shortened to fit.
-    # 200 KB = 204,800 leaves ~4.8 KB: the register form's suggested name is drawn afresh per run, so
-    # this page drifts a handful of bytes and the headroom is quoted loosely.
+    # 200 KB was 204,800 and left ~4.8 KB: the register form's suggested name is drawn afresh per run,
+    # so this page drifts a handful of bytes and the headroom is quoted loosely.
+    #
+    # #752 adds the per-server table's **Failed chain reads** column — one `<th>` with its definition,
+    # one cell per row, and the figure again inside each row's tablet expansion, which quotes the same
+    # help macro the header does (#219's write-it-once rule, so the definition is paid for once per
+    # row): 199,746 bytes before it, 205,655 after (+5,909 on this fixture's six cards). The legend
+    # grows by the sentence saying the new column is a third thing and never part of the pair beside
+    # it, which is the distinction the ruling exists to make visible. Nothing was shortened to fit: a
+    # column whose whole job is to be noticed cannot be priced by hiding what it means.
+    # 208 KB = 212,992 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 262 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
