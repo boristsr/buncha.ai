@@ -265,7 +265,12 @@ def test_snapshot_reports_the_state_the_digest_line_is_built_from():
     assert snap["max_convs"] == conv_mod._MAX_CONVS
     assert snap["max_nodes"] == conv_mod._MAX_NODES
     assert set(snap) == {"convs", "nodes", "max_convs", "max_nodes", "lookups",
-                         "convs_expired", "convs_capped", "nodes_expired", "nodes_capped"}
+                         "convs_expired", "convs_capped", "nodes_expired", "nodes_capped",
+                         "convs_held", "convs_held_over_cap", "recalls", "convs_recalled",
+                         "hold_wired"}
+    # A registry nobody wired to the residency planner reports that, not a zero: "nothing is claimed"
+    # and "nobody was ever asked" are different readings of the same eviction count (#66, #629).
+    assert snap["hold_wired"] == 0 and snap["convs_held"] == 0
 
 
 def test_clear_resets_the_eviction_counters():

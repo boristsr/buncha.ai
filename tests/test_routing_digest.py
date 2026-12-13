@@ -619,7 +619,9 @@ def test_digest_reports_the_registry_separately_from_the_window_it_sits_in():
     """
     registry = {"convs": 1204, "nodes": 90_112, "max_convs": 2048, "max_nodes": 131_072,
                 "lookups": 61_002, "convs_expired": 412, "convs_capped": 0,
-                "nodes_expired": 8_312, "nodes_capped": 0}
+                "nodes_expired": 8_312, "nodes_capped": 0,
+                "convs_held": 0, "convs_held_over_cap": 0, "recalls": 0, "convs_recalled": 0,
+                "hold_wired": 1}
     kept = digest_text(_digest(), period="in the last 24 hours", switches={}, registry=registry)
 
     lines = [line for line in kept.splitlines()
@@ -652,6 +654,40 @@ def test_digest_reports_the_registry_separately_from_the_window_it_sits_in():
     # to add, and a caller without process state must not fabricate one from an empty dict.
     assert "identity registry" not in digest_text(_digest(), period="in the last 24 hours",
                                                   switches={})
+
+
+def test_digest_prints_what_the_ceilings_are_not_allowed_to_forget():
+    """#629: sparing a claimed conversation, and resuming a taken one, are both invisible in the ledger.
+
+    The eviction counters above say how often an identity disappeared. They cannot say that a ceiling
+    refused to take a conversation a residency claim is defending — which is the fleet paying less
+    re-prefill and reading as nothing happening at all — nor how many chains came back at their own turn
+    rather than restarting at turn 1, which is the fleet paying less and also reading as nothing. Both
+    are therefore printed beside the counters, and a ceiling that was never asked who to spare prints
+    that rather than a zero (#66).
+    """
+    registry = {"convs": 1204, "nodes": 90_112, "max_convs": 2048, "max_nodes": 131_072,
+                "lookups": 61_002, "convs_expired": 412, "convs_capped": 17,
+                "nodes_expired": 8_312, "nodes_capped": 0,
+                "convs_held": 31, "convs_held_over_cap": 3, "recalls": 26, "convs_recalled": 9,
+                "hold_wired": 1}
+    kept = digest_text(_digest(), period="in the last 24 hours", switches={}, registry=registry)
+    assert "residency spares" in kept
+    assert "31 conversations the ceilings cannot take, 3 past the ceiling" in kept
+    assert "9 chains resumed after a ceiling eviction (26 still recallable)" in kept
+
+    # Nothing claimed and nothing recalled: no line, because a router with residency off has neither,
+    # and printing "0 conversations the ceilings cannot take" would read as a verdict about the fleet.
+    quiet = digest_text(_digest(), period="in the last 24 hours", switches={},
+                        registry={**registry, "convs_held": 0, "convs_held_over_cap": 0,
+                                  "recalls": 0, "convs_recalled": 0})
+    assert "residency spares" not in quiet
+
+    # Wired-but-idle is still a reading; unwired is a different one.
+    unwired = digest_text(_digest(), period="in the last 24 hours", switches={},
+                          registry={**registry, "convs_held": 0, "convs_held_over_cap": 0,
+                                    "recalls": 4, "convs_recalled": 0, "hold_wired": 0})
+    assert "not wired conversations the ceilings cannot take" in unwired
 
 
 def test_digest_txt_reports_the_live_registry_not_a_synthetic_one():

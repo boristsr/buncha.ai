@@ -1155,7 +1155,7 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `auth_source` | `key` or `anonymous` (#208) — a keyless row is *known* to have had no credential, unlike a row an older router wrote. |
 | `key_priority`, `request_priority` | §9. |
 | `cached_tokens` | #159 — the re-prefill economics everything else here is measured against. |
-| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. Since #514 they carry the **resolved** identity: what the message chain said, unless the caller named a `previous_response_id` whose recorded conversation says otherwise. NULL on the speech and image routes even when such a body carries `messages`: those endpoints are exempt from conversation identity (#690), so their rows say "no conversation" rather than naming a chat nobody continues. |
+| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. Since #514 they carry the **resolved** identity: what the message chain said, unless the caller named a `previous_response_id` whose recorded conversation says otherwise. NULL on the speech and image routes even when such a body carries `messages`: those endpoints are exempt from conversation identity (#690), so their rows say "no conversation" rather than naming a chat nobody continues. Since #629 a chain that reproduces an identity the registry's ceiling had taken carries **that** identity again — same id, turn continuing where it left off — so `conv_turn_no` on such a row is no longer the turn-1 reading that made #442's row contradict its own `conv_prefix_blocks`; it also stops that chain being treated as a stranger on the machine its own conversation is resident on, because residency compares this row's `conversation_id` against the resident's. A mutation and a sibling fork still open a new identity (#165 §2), and a caller-named parent that disagrees with a resumed identity reads `diverged` below rather than filling a gap that #629 closed. |
 | `conv_parent_verdict` | #514 (#476's ruling that a supplied parent is evidence, not only a route): what the `previous_response_id` the caller supplied contributed to the identity above — `confirmed` (it matches what the chain inferred), `resolved` (the body carried `input`, not `messages`, so the identity came from the parent), `diverged` (the caller named a parent and a chain the router itself recognised said otherwise; the inferred identity stands and the row records the disagreement), `unseen` (a parent this caller has no usable record of — unknown, expired, or another key's, which #141 makes unusable). NULL means no parent was named, which is not "the parent agreed". Records only: no pin, lease, hold or candidate reads it, and `routing/sticky.py`'s hard route is decided without it. |
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
 | `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by`, `residency_wait_bound`, `residency_pair_waiters` | #439 Phase 3's acting half, written only where a hold could have been made — `conv_residency_enabled` (`false`) on **and** this request's server flagged `residency_enabled` (`false`). Since #531 the question is asked of the server that **serves**: a request the fleet award moved onto a residency box is asked again there, so a moved row is no longer NULL-by-never-asked, and `residency_wait_ms` on such a row is the **sum** of the two holds it paid while `residency_declined_by` / `residency_wait_bound` / `residency_pair_waiters` describe the machine that answered last, which is the machine that dispatched. The wait is what this caller actually waited **before** a slot was taken (0 when residency was consulted and the arrival went straight through) — spent, not the figure the planner first proposed, since #441 re-asks in slices and a pair that frees early releases the caller then. The saved figure is the re-prefill the hold was buying, and `residency_declined_by` names the rule that refused a hold that was considered — and since #465 each one says whose conversation it measured: `resident-below-floor` (the **resident's** chain is
@@ -1308,11 +1308,12 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Six rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the three
+guard verdict and a ticket all name the same rule (#474). Seven rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the four
 newest of them are #690's ruling of 2026-12-13 on which endpoints conversation residency reaches, #712's
-of the same day on what a virtual model may not do to a private key, and #630's of the same day on what
-may leave admission answering from a cached read-set. The five objectives at the end of
+of the same day on what a virtual model may not do to a private key, #630's of the same day on what may
+leave admission answering from a cached read-set, and #629's of the same day on what the conversation
+registry is allowed to forget. The five objectives at the end of
 this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -1554,6 +1555,29 @@ this section are the tie-breakers those rules trade between.
   keeps its read-set until it runs such a write or restarts. That is weaker than the ≤60 s lookup TTL the
   key and parked-owner caches accept (#168 gap 4), and closing it is the maintainer's decision, not this
   module's — it is recorded on #630.
+* **A conversation under a live residency claim is not evictable, and a taken identity may be resumed
+  (#629, ruled by the maintainer 2026-12-13).** The conversation registry's two shrinkage rules — the
+  `conv_ttl_s` idle window and its defensive ceiling — spare whatever the residency planner is still
+  defending, because a claim that protects an identity nobody remembers protects nothing: the holder's
+  next turn resumes cold, which is the exact waste the claim exists to prevent (it follows from #624's
+  ruling that a claim is a thing that ends, not a status). The spare is a stay, not a TTL extension —
+  the sweep after the claim lapses drops the conversation on the same idle rule — and the surplus past
+  the ceiling is bounded by the claims themselves, since the planner holds at most one per
+  machine-and-model pair. What the ceiling does take leaves a record of that chain's id, its turn, and
+  the deepest hash it ended at, so the chain's next turn continues that identity rather than opening a
+  new one at **turn 1 beside deep known prefix** — #442's self-contradictory row, and the reason a
+  residency gate read a warm chain as having no standing. The resume key is that deepest hash and not
+  the deepest shared block, which is what holds the ruling's edges: a mid-chain mutation and a sibling
+  fork do not reproduce it, so #165 §2's rule that a rewritten history re-identifies as a new
+  conversation stands untouched, and a record belongs to the owner that made it, so one caller's row
+  cannot name another's conversation (#141). An identity that **expired** leaves no record, because the
+  idle window is the instrument deciding its engine cache went with it: #442's two endings stay two
+  behaviours, not two spellings of one. The claim is the planner's own hold rule answered over every
+  pair — inside `conv_ttl_s`, at or above `conv_residency_floor_chars`, inside the horizon — not a second
+  definition of it, and `routing_digest` prints what the ceilings cannot forget beside what they took.
+  The ceiling **numbers** are deliberately untouched: #442 item 1's `at the cap` counters are read on the
+  deployed build before any number moves, so this rule decides what happens when a number is bad rather
+  than moving one.
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
 minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between
@@ -1823,7 +1847,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `last_used_model_ttl_s` | `300` | §3 — boot-only; the profile's resident-model preference (#82) |
 | `conv_telemetry_enabled` | `true` | §10 — #165 Phase 1's instrument |
 | `conv_block_chars` | `4096` | §10 — the prefix block size the instrument counts |
-| `conv_ttl_s` | `1800` | §10 — how long a conversation identity lives |
+| `conv_ttl_s` | `1800` | §10 — how long a conversation identity lives, and §11 — since #629 not while a residency claim is defending it |
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
 | `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
 | `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |

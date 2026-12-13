@@ -66,6 +66,12 @@ IDLESS_POLICIES = (
     # ruling's list, and the two windows a concurrent write leaves) with
     # `tests/test_admission_cache_agreement.py` on the other half — a cached answer must equal a fresh one.
     "* **Admission's cached read-set is invalidated by writes and never by a clock (#630, ruled by the",
+    # #629's ruling of 2026-12-13: what the conversation registry may forget is a rule about which
+    # identities exist at all, not about how a queue orders candidates, so there is no queue behaviour to
+    # prove. Its proof is `tests/test_conversation_eviction_holds.py` — the spare under the idle window and
+    # the ceiling, the resume that keeps #165 §2's rule intact, and the planner's own answer to "what is
+    # claimed" — with the digest line guarded in `tests/test_routing_digest.py`.
+    "* **A conversation under a live residency claim is not evictable, and a taken identity may be resumed",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).
@@ -346,14 +352,14 @@ def test_every_principle_is_short_and_names_the_case_it_settles() -> None:
 
 
 def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
-    """`docs/routing.md` §11 is 24 decisions, and #474's finding was that 17 of them had no name at all.
+    """`docs/routing.md` §11 is 25 decisions, and #474's finding was that 17 of them had no name at all.
 
     An unnamed decision cannot be cited from a red test, a guard verdict or a ticket, which is how a rule
     gets reversed by accident: the change is reviewed as code because nothing pointed at it as a decision.
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Six bullets are exempt because they rule on which machines and which requests a mechanism is ever
+    Seven bullets are exempt because they rule on which machines and which requests a mechanism is ever
     reached by, rather than on the order a queue hands out slots, so there is no queue behaviour to prove —
     the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.

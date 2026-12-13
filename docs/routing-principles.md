@@ -311,7 +311,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Six decisions that shape what the router records, stores, and defends, rather than the queue order a
+Seven decisions that shape what the router records, stores, and defends, rather than the queue order a
 `SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
 none: they are guarded by their own implementation tests.
 
@@ -334,3 +334,7 @@ none: they are guarded by their own implementation tests.
   eligibility may answer invalidates the cached read-set before the next request is admitted, routing
   settings are ruled out of that read-set rather than assumed out, and the multi-worker bound is left as a
   decision instead of being invented in code. — #630
+- **A warm claim outranks the instrument's memory**: the conversation registry spares a conversation a
+  residency claim is defending from both its idle window and its ceiling, and a chain whose identity a
+  ceiling took resumes at its own turn rather than restarting at turn 1 — while a mutation, a fork, and an
+  identity that expired are still new. — #629

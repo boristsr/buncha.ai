@@ -59,7 +59,7 @@ from dataclasses import dataclass
 
 from ..config import Settings, get_settings
 from ..logging_config import get_logger
-from .conversation import ConvIdentity
+from .conversation import ConvIdentity, conversation_registry
 
 log = get_logger("residency")
 
@@ -741,6 +741,39 @@ class ResidencyPlanner:
         resident = self._live_resident(server_id, model, now if now is not None else time.monotonic())
         return resident.conv_id if resident is not None else None
 
+    def live_conv_ids(self, *, now: float | None = None) -> set[str]:
+        """Which conversations hold a live residency claim right now (#629).
+
+        The conversation identity registry asks this before it forgets anything. A claim is only
+        meaningful while the identity underneath it exists: an evicted holder's next turn resumes cold,
+        which is the exact waste the claim was raised to prevent, so the registry spares whatever this
+        answers — its idle window and its defensive ceiling both.
+
+        The answer is one rule shared with `protection_left_ms`, for every pair at once: a resident is
+        claimed while its cache is still being defended — inside `conv_ttl_s` of its last activity, at
+        or above `conv_residency_floor_chars`, and inside its horizon. Below the floor no hold is ever
+        raised (§3), and past the horizon fair interleaving has resumed, so neither is a claim and
+        neither is spared.
+
+        **Non-mutating**, unlike `_live_resident`: this is a read handed to another module's eviction,
+        and it must not pop the idle pairs `_evict` owns. It walks every pair, so it is called on the
+        sweep cadence and at a drop, never once per request. `now` follows the other residency reads:
+        a test passing a synthetic clock must not have its claim judged by the wall clock, and the
+        registry passes nothing.
+        """
+        settings = get_settings()
+        now = time.monotonic() if now is None else now
+        claimed: set[str] = set()
+        for pair in self._pairs.values():
+            resident = pair.resident
+            if resident is None or resident.chain_chars < settings.conv_residency_floor_chars:
+                continue
+            idle = now - _ref(resident)
+            if idle > settings.conv_ttl_s or idle * 1000.0 >= _horizon_ms(resident, settings):
+                continue
+            claimed.add(resident.conv_id)
+        return claimed
+
     def protection_left_ms(self, server_id: int, model: str, *,
                            now: float | None = None) -> float | None:
         """How much of this pair's residency window is still running, or None if there is none.
@@ -1229,3 +1262,11 @@ def _last_active(pair: _Pair) -> float:
 
 
 residency_planner = ResidencyPlanner()
+
+# #629: a conversation this planner is still defending must not be forgotten underneath the claim.
+# The registry is handed a reader rather than importing this module, so the dependency stays one-way —
+# the identity instrument never learns what a horizon or a floor is, it only agrees not to drop what
+# somebody else is protecting. Wiring lives here for the same reason: importing the planner from
+# `conversation.py` would be a cycle, and a registry with no reader behaves exactly as it did before
+# #629, which is what a router running with residency telemetry off wants.
+conversation_registry.set_hold_source(residency_planner.live_conv_ids)

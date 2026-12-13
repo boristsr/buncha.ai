@@ -241,6 +241,12 @@ def _registry_lines(registry: dict[str, Any]) -> list[str]:
 
     `0 at the cap` is printed rather than omitted. It is the measurement that closes a whole class of
     explanation for the churn above, and a silent line would read as "not recorded" (#66).
+
+    `residency spares` is #629's half of the same block: what the registry is not allowed to forget
+    because a residency claim is defending it, and how many chains came back at their own turn instead
+    of restarting at turn 1. The line is omitted while nothing is claimed and nothing has been recalled,
+    since a router running with residency telemetry off has neither to report; inside it, a ceiling that
+    was never asked who to spare prints `not wired` rather than a zero that would read as "no claims".
     """
     if not registry["lookups"]:
         # Never asked is not the same measurement as asked and kept (#66). A router running with the
@@ -258,6 +264,17 @@ def _registry_lines(registry: dict[str, Any]) -> list[str]:
         f"                                   nodes:         {_count(registry['nodes_expired'])}"
         f" expired, {_count(registry['nodes_capped'])} at the cap",
     ]
+    # #629 moved the ceiling rule: a conversation under a live residency claim cannot be evicted, and a
+    # chain whose identity the ceiling did take can resume at its own turn instead of restarting at 1.
+    # Both are invisible in the ledger, and both decide whether the line above is a fleet problem, so
+    # the state is printed with it: what cannot be forgotten now, and what the second rule brought back.
+    if registry["convs_held"] or registry["convs_recalled"] or registry["recalls"]:
+        held = _count(registry["convs_held"]) if registry["hold_wired"] else "not wired"
+        over = f", {registry['convs_held_over_cap']} past the ceiling" if registry["convs_held_over_cap"] else ""
+        lines.append(
+            f"      residency spares      {held} conversations the ceilings cannot take{over},"
+            f" {_count(registry['convs_recalled'])} chains resumed after a ceiling eviction"
+            f" ({_count(registry['recalls'])} still recallable)")
     if registry["convs_capped"] or registry["nodes_capped"]:
         lines.append("      ^ warm chains the ceiling took: this churn is the fleet's, not the caller's")
     else:
