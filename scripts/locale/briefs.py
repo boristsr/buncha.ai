@@ -331,11 +331,12 @@ ZH_HANS = Brief(
     # translates the quantity word and keeps only the unit — 平均 Tok/s — which needs no exemption from a
     # rule against handing the English back. If a header ever has to stay whole, it joins this list by id.
     unit_headers=frozenset(),
-    # The ids whose answer *is* the Latin name: the two API shapes the router speaks, and a duration format
-    # with no word in it. A Chinese page that renames `Anthropic Messages` names a protocol the router does
-    # not speak. Everything else — including `API key`, `Engine URL` and every header beside these — is
-    # translated, with the identifier kept inside it.
-    name_ids=frozenset({"OpenAI /v1", "Anthropic Messages", "%(seconds)ss"}),
+    # The ids whose answer *is* the Latin name: the two API shapes the router speaks, a duration format with
+    # no word in it, and the bare `ID` column header the ecosystem prints as a name (#561's ruling, comment
+    # 23256 — 阿里云百炼 writes 请求 ID and DeepSeek keeps `Request ID`). A Chinese page that renames
+    # `Anthropic Messages` names a protocol the router does not speak. Everything else — including `API key`,
+    # `Engine URL` and every header beside these — is translated, with the identifier kept inside it.
+    name_ids=frozenset({"OpenAI /v1", "Anthropic Messages", "%(seconds)ss", "ID"}),
     # `docs/terminology.md` is this locale's vocabulary: the model is given it, and the judge enforces it.
     terminology_locale=i18n.ZH_HANS_LOCALE,
     examples=(

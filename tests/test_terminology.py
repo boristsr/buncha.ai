@@ -78,6 +78,12 @@ def _brief_reading(guide):
         language=guide.label,
         voice=f"{guide.label}, the register of a console an operator reads under pressure.",
         keep_terms=frozenset(guide.latin),
+        # #561: an entry whose answer *is* the source is a name the guide keeps whole, and the judge's
+        # identical-answer rule accepts it only for an id the brief declares. The shipped `zh-Hans`
+        # brief carries that list by hand — `test_the_brief_declares_every_name_the_guide_rules_whole`
+        # pins the two together — so the fixture derives it and a new whole-name row is legal here the
+        # moment it is ruled.
+        name_ids=frozenset(row.msgid for row in guide.entries if row.msgid == row.target),
         terminology_locale=guide.locale,
     )
 
@@ -424,6 +430,19 @@ def test_a_banned_word_stays_available_for_the_word_it_is_right_for() -> None:
                             "隐藏或禁用这台服务器，而不删除它。") == ()
 
 
+# A placeholder slot: `<model>` the way a template escapes it (`&lt;model&gt;`), or a `<code>` literal.
+# The copy inside is data the answer reproduces byte for byte — the address a client types, the flag the
+# form accepts — not vocabulary the guide rules, so a row that keeps the slot does not keep the word
+# inside it. Bare `<strong>` and friends are not slots: their contents are the copy, which is why
+# `author._PROTECTED` protects those tags and leaves the words between them the model's to flavour.
+_SLOT = re.compile(r"&lt;.*?&gt;|<code[^>]*>.*?</code>")
+
+
+def _outside_slots(text: str) -> str:
+    """The copy with every placeholder slot's contents removed."""
+    return _SLOT.sub(" ", text)
+
+
 def test_a_word_that_is_two_things_is_ruled_on_every_id_that_uses_it() -> None:
     """A word the guide both keeps and translates cannot be left to the word rule.
 
@@ -442,10 +461,16 @@ def test_a_word_that_is_two_things_is_ruled_on_every_id_that_uses_it() -> None:
             key = _bare(row.english)
             if len(key) < 3:
                 continue
-            answers = [one.target for one in guide.entries if key.lower() in one.msgid.lower()]
+            # The split is about the word *as vocabulary*. #561's Public-id prefix row answers a msgid
+            # whose `<model>` the template escapes as `&lt;model&gt;`, and its target reproduces the span
+            # byte for byte — the address a client types has to stay ASCII — so reading that span as
+            # "keeping the word model" would split a word the guide translates everywhere else and demand
+            # a row for every id that quotes the slot. The slot is data on both sides; see `_SLOT`.
+            answers = [one.target for one in guide.entries
+                       if key.lower() in _outside_slots(one.msgid).lower()]
             answers += [row.target]
-            keeps = [one for one in answers if key.lower() in one.lower()]
-            translates = [one for one in answers if key.lower() not in one.lower()]
+            keeps = [one for one in answers if key.lower() in _outside_slots(one).lower()]
+            translates = [one for one in answers if key.lower() not in _outside_slots(one).lower()]
             if not keeps or not translates:
                 continue  # one answer for the word everywhere: the word rule is enough
             for one in ids:
@@ -457,6 +482,101 @@ def test_a_word_that_is_two_things_is_ruled_on_every_id_that_uses_it() -> None:
         "a split word reached a name the guide does not rule — add the id to *Ruled entries* with its "
         "answer, or the author will be held to a keep rule that is wrong for half of them:\n  "
         + "\n  ".join(sorted(missing))
+    )
+
+
+def test_the_id_word_row_is_one_ruling_for_both_spellings() -> None:
+    """#561: `id` gets a word row of its own, in the family-row shape, because the prose verdict is one
+    verdict for the word — 编号 for a serial number, 标识符 for an identifier — and the number does not
+    split it.
+
+    It cannot be two rows: the guide rules its map one-to-one, and two rows answering the same word
+    with the same pair of targets is the contradiction the inverse-map guard refuses. It cannot be a
+    *Kept Latin* row either: `id` is not kept locale-wide — it is kept per id, in the name-shaped
+    headers — which is the `token` shape (#533 decision 3) and what the test below pins. The two-things
+    guard cannot carry this ruling: its key is shorter than its threshold, so nothing but this test and
+    `test_every_name_shaped_id_has_its_own_row` notices the split.
+    """
+    zh = _guides()["zh-Hans"]
+    rows = [row for row in zh.terms if {"id", "ids"} & set(_alts(row.english))]
+    assert len(rows) == 1, (
+        f"zh-Hans: {len(rows)} word rows claim `id` or `ids`; the ruling is one row for both spellings "
+        "(the `cluster / fleet` shape), because a prose id gets one verdict class whichever number it is"
+    )
+    assert set(_alts(rows[0].english)) == {"id", "ids"}, (
+        "the `id` row must rule both spellings — a row for `id` alone leaves `ids` to the per-id rows, "
+        "and the plural prose ids have no word rule to read"
+    )
+
+
+def test_every_name_shaped_id_has_its_own_row() -> None:
+    """#561's enforcement: `id` is ruled per id, the shape #533 ruled for `token`, and no existing guard
+    reaches it — the two-things guard skips a key shorter than three letters, so without this test a
+    name-shaped id the guide does not rule is decided per batch by a word rule that is wrong for half
+    of them.
+
+    The filter is the two-things guard's own: a name is a short id that does not end in sentence
+    punctuation, carrying a word that starts with `id` in any inflection. That is why the label
+    `Identity` and the state `Not idle` carry rows too — the guard's shape of "uses the word", applied
+    to the word #561 ruled, and the catalog's answers to both are already in the committed zh-Hans
+    file. A sentence is exempt: #561 sends the sentence's `id` to 编号/标识符 through the word row, and
+    the long tooltip ids carry their verdict in the sentence itself.
+    """
+    ids = _corpus_ids()
+    missing: list[str] = []
+    for code, guide in _guides().items():
+        ruled = {row.msgid for row in guide.entries}
+        for one in ids:
+            if one in ruled or one.rstrip().endswith((".", "?", "!")) or len(one) >= 60:
+                continue
+            if re.search(r"\bid[a-z]*\b", one, re.I):
+                missing.append(f"{code}: {one!r} carries an `id` word the guide does not rule per id")
+    assert not missing, (
+        "an id-shaped name reached the corpus without a row — #561 rules `id` per id, so give it to "
+        "*Ruled entries* with its answer:\n  " + "\n  ".join(sorted(missing))
+    )
+
+
+def test_a_bare_host_name_is_an_address_and_no_dotted_token_is() -> None:
+    """#561's question 2: `localhost` in prose is an address-shaped fact, so the *figure or instant*
+    license covers it — the two servers.html ids that say an engine "on your LAN or on localhost is
+    never warned about" keep the name, and without an alternative here both the judge's stray-Latin
+    check and the page scanner read it as undeclared copy.
+
+    The license is for host names as addresses, not a general permission for any Latin word, so the
+    alternative is the name the corpus writes and not a shape for every dotted token: `Buncha.AI` is
+    the product name the *Kept Latin* table rules, and `e.g` is an abbreviation — a pattern that
+    matched them would be the general permission the ruling refuses, and would take the product name
+    away from the table that rules it.
+    """
+    pattern = page_gaps.SHAPE_PATTERNS["figure or instant"]
+    assert pattern.search("an engine on your LAN or on localhost is never warned about"), (
+        "`localhost` in prose is not covered by the address shape, so the judge refuses the two "
+        "servers.html ids that keep it (#561 ruling, question 2)"
+    )
+    assert not pattern.search("Buncha.AI sits in front of every engine you run"), (
+        "the address shape swallowed the product name — the license is for host names as addresses, "
+        "not for any dotted token"
+    )
+    assert not pattern.search("see e.g. the docs for the flag")
+
+
+def test_the_brief_declares_every_name_the_guide_rules_whole() -> None:
+    """An answer identical to its source is legal only where the brief declares the id a name.
+
+    #561 rules the bare `ID` column header keeps `ID` — the ecosystem prints it as a name — and the
+    judge's identical-answer rule refuses any id the brief has not declared, so the guide's row and
+    the brief's `name_ids` are one ruling seen from two sides. A row added to the guide without
+    joining the list is a ruling the author pass cannot write, and nothing else notices: the
+    guide-copy test reads a fixture brief that derives the list from the guide itself.
+    """
+    zh = _guides()["zh-Hans"]
+    names = {row.msgid for row in zh.entries if row.msgid == row.target}
+    brief = briefs.brief_for(i18n.ZH_HANS_LOCALE)
+    undeclared = sorted(names - set(brief.name_ids))
+    assert not undeclared, (
+        f"zh-Hans: {', '.join(undeclared)} rule an answer identical to the source but are not in the "
+        "brief's `name_ids`, so the judge refuses the guide's own ruling"
     )
 
 

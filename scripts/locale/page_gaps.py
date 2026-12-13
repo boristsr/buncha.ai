@@ -128,6 +128,12 @@ SHAPE_PATTERNS: dict[str, re.Pattern[str]] = {
         r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?[0-9:.+\-]*\s+UTC\b"
         r"|\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}[0-9:.+\-Z]*"
         r"|\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b"
+        # A bare host name standing in for an address (#561's question 2): `localhost` in prose is an
+        # address-shaped fact, so the servers.html ids that say an engine "on your LAN or on localhost
+        # is never warned about" keep the name. The license is for host names as addresses, not a general
+        # permission for any Latin word: `Buncha.AI` is a product name the *Kept Latin* table rules, and a
+        # dotted-token shape would match it, `e.g` and numerals too — copy the tables own.
+        r"|\blocalhost\b"
         r"|\d+(?:[.,]\d+)*%?(?:/\d+)?(?:\s?[A-Za-z]{1,3}(?:/[A-Za-z]{1,3})?(?![A-Za-z]))?\b"
         # A figure the page prints **through** a placeholder — `in the last %(hours)s h` renders as
         # `in the last 24 h`, which the alternative above licenses — is the same printed figure, so its unit
