@@ -1,0 +1,400 @@
+"""Trusted proxies (#443): who may name the client address, and which entry of a chain does.
+
+The ruling this file checks (comment 23288 on #443) has three parts, and each has its own guard here:
+
+* `X-Forwarded-For` is read **only** when the TCP peer is an address the operator listed;
+* a listed peer's chain is read **from the right**, so the entry a client typed is never the answer;
+* there is **no hop-count knob** — nothing in this module can be told "trust the last N entries".
+
+The old `trust_forwarded_for` switch is retired rather than folded: a bool cannot name a proxy, so
+there is no successor value for a stored `true` to become, and the boot line says that out loud
+instead of letting the request log quietly start naming one address again.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+from fastapi.testclient import TestClient
+from sqlmodel import SQLModel, select
+from structlog.testing import capture_logs
+
+from behind_proxy import behind_proxy
+from buncha_ai.auth.keys import clear_key_cache
+from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
+from buncha_ai.config import get_settings
+from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ClientKey, Setting, User
+from buncha_ai.net import client_ip, parse_allowlist
+from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import (
+    POSTURE_SETTINGS,
+    RETIRED_SETTING_NAMES,
+    RETIRED_TRUST_FORWARDED,
+    RUNTIME_SETTINGS,
+    load_runtime_settings,
+    posture_loosening,
+)
+
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
+NEW_KEY = "trusted-proxy-key"
+
+
+# --------------------------------------------------------------------------- the unit rule
+class _Peer:
+    def __init__(self, host: str | None) -> None:
+        self.host = host
+
+
+class _Request:
+    """The two attributes `client_ip` reads off a Request or a WebSocket handshake."""
+
+    def __init__(self, peer: str | None, forwarded: str | None = None) -> None:
+        self.client = _Peer(peer) if peer is not None else None
+        self.headers = {"x-forwarded-for": forwarded} if forwarded is not None else {}
+
+
+LOCAL = ["127.0.0.1/32"]
+PROXY = ["127.0.0.1/32", "10.0.0.1/32"]
+
+
+def test_an_unlisted_peer_has_its_forwarded_header_ignored() -> None:
+    """The default is empty, and empty means the header is not read at all (#443's first rule)."""
+    spoofed = _Request("203.0.113.7", "8.8.8.8")
+    assert client_ip(spoofed, trusted_proxies=[]) == "203.0.113.7"
+    # Listing a *different* proxy does not make this one's header worth anything either.
+    assert client_ip(spoofed, trusted_proxies=["198.51.100.4/32"]) == "203.0.113.7"
+
+
+def test_a_listed_peers_chain_is_read_from_the_right() -> None:
+    """The entry a client typed sits leftmost; the one the proxy saw sits rightmost (#443)."""
+    # One proxy listed. Caddy appended the address it accepted this from — `10.0.0.1` — and whatever
+    # the caller typed sits to its left. The answer is the append, never the invention.
+    assert client_ip(_Request("127.0.0.1", "8.8.8.8, 10.0.0.1"), trusted_proxies=LOCAL) == "10.0.0.1"
+    # Two hops, both listed: the walk passes the inner proxy and stops on the caller it saw.
+    assert (
+        client_ip(_Request("127.0.0.1", "198.51.100.9, 10.0.0.1"), trusted_proxies=PROXY)
+        == "198.51.100.9"
+    )
+    # The forged leftmost entry never wins, however many of them a caller writes.
+    assert (
+        client_ip(_Request("127.0.0.1", "8.8.8.8, 9.9.9.9, 198.51.100.9"), trusted_proxies=PROXY)
+        == "198.51.100.9"
+    )
+    # And an entry that is not even a proxy but sits rightmost is the answer: the walk stops at the
+    # first address it cannot name, which is exactly the one the innermost proxy wrote.
+    assert client_ip(_Request("127.0.0.1", "10.0.0.1, 198.51.100.9"), trusted_proxies=PROXY) == (
+        "198.51.100.9"
+    )
+
+
+def test_a_chain_of_only_listed_addresses_reports_the_peer() -> None:
+    """When every entry is a proxy this router believes, there is no caller to name but the peer."""
+    assert client_ip(_Request("127.0.0.1", "10.0.0.1, 127.0.0.1"), trusted_proxies=PROXY) == "127.0.0.1"
+    # And a chain that is absent or empty is the same answer, not a crash and not an empty string.
+    assert client_ip(_Request("127.0.0.1"), trusted_proxies=PROXY) == "127.0.0.1"
+    assert client_ip(_Request("127.0.0.1", ""), trusted_proxies=PROXY) == "127.0.0.1"
+
+
+def test_an_entry_that_is_not_an_address_is_skipped_not_returned() -> None:
+    """`X-Forwarded-For: unknown` must not become the key an address-based control hashes.
+
+    A non-address entry is skipped and the walk continues, because the controls downstream take an
+    address: a string they cannot parse is a bucket every such caller shares and an allow-list entry
+    that matches nothing.
+    """
+    assert client_ip(_Request("127.0.0.1", "198.51.100.9, unknown"), trusted_proxies=PROXY) == "198.51.100.9"
+    assert client_ip(_Request("127.0.0.1", "unknown"), trusted_proxies=PROXY) == "127.0.0.1"
+
+
+def test_an_ipv4_mapped_entry_is_decided_by_the_ipv4_list() -> None:
+    """A proxy may write `::ffff:a.b.c.d`; a v4 list still covers it (#349's measured behaviour)."""
+    assert client_ip(_Request("127.0.0.1", "::ffff:198.51.100.9"), trusted_proxies=PROXY) == (
+        "::ffff:198.51.100.9"
+    )
+    # Listed as a v4 range, the mapped spelling is one of us and the walk moves left.
+    assert client_ip(_Request("127.0.0.1", "198.51.100.9, ::ffff:10.0.0.1"), trusted_proxies=PROXY) == (
+        "198.51.100.9"
+    )
+
+
+def test_no_knob_exists_for_trusting_a_number_of_hops() -> None:
+    """#443 ruled the hop-count shape out: a count fails open the day a CDN is added."""
+    import inspect
+
+    from buncha_ai import net
+
+    signature = inspect.signature(net.client_ip)
+    assert set(signature.parameters) == {"request", "trusted_proxies"}, (
+        "client_ip grew a second trust knob; #443 admits only the peer-address test"
+    )
+    assert not [name for name in signature.parameters if "hop" in name or "depth" in name]
+
+
+# --------------------------------------------------------------------------- the settings surface
+def test_the_new_key_is_a_validated_address_list_and_the_old_one_is_gone() -> None:
+    assert RUNTIME_SETTINGS["trusted_proxy_cidrs"][0] is list
+    assert POSTURE_SETTINGS["trusted_proxy_cidrs"] == [], "empty is the hardened value (#443)"
+    assert "trust_forwarded_for" not in RUNTIME_SETTINGS, "the switch is retired, not kept alongside"
+    assert RETIRED_TRUST_FORWARDED == "trust_forwarded_for"
+    assert RETIRED_TRUST_FORWARDED in RETIRED_SETTING_NAMES
+
+
+def test_a_typo_is_refused_at_the_write_rather_than_matching_nothing() -> None:
+    """Same validation as the client IP allow list, for the same reason: a silent typo is a lockout."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        bad = c.put("/admin/api/v1/settings", json={"trusted_proxy_cidrs": ["not-an-ip"]})
+        assert bad.status_code == 422
+        good = c.put("/admin/api/v1/settings", json={"trusted_proxy_cidrs": ["127.0.0.1", "10.0.0.0/8"]})
+        assert good.status_code == 200
+        assert good.json()["overrides"]["trusted_proxy_cidrs"] == ["127.0.0.1/32", "10.0.0.0/8"]
+        assert get_settings().trusted_proxy_cidrs == ["127.0.0.1/32", "10.0.0.0/8"]
+    _clear_setting("trusted_proxy_cidrs")
+
+
+def test_the_retired_name_is_unknown_to_every_write() -> None:
+    """No field, no control, no write: exactly the shape #720's reference promises."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        refused = c.put("/admin/api/v1/settings", json={"trust_forwarded_for": True})
+        assert refused.status_code == 422
+        assert "Unknown setting" in refused.text
+        page = c.get("/settings")
+        assert page.status_code == 200
+        assert 'name="trust_forwarded_for"' not in page.text
+        assert 'name="trusted_proxy_cidrs"' in page.text
+
+
+def test_a_stored_row_on_the_retired_name_is_said_at_boot_and_dropped() -> None:
+    """The one courtesy a deployment gets: the boot line names what changed and what to do."""
+    _store_setting(RETIRED_TRUST_FORWARDED, "true")
+    try:
+        with capture_logs() as logs:
+            applied = asyncio.run(load_runtime_settings())
+        assert RETIRED_TRUST_FORWARDED not in applied, "a retired name must not reach a live field"
+        assert not hasattr(get_settings(), RETIRED_TRUST_FORWARDED)
+        lines = [e for e in logs if e.get("event") == "setting_retired"
+                 and e.get("key") == RETIRED_TRUST_FORWARDED]
+        assert lines, [e.get("event") for e in logs]
+        assert "trusted_proxy_cidrs" in lines[0]["note"]
+    finally:
+        _clear_setting(RETIRED_TRUST_FORWARDED)
+
+
+# --------------------------------------------------------------------------- posture (#279 + #443)
+def test_adding_a_proxy_is_loosening_and_clearing_one_is_not() -> None:
+    """The direction rule for a list: containment, not a value.
+
+    A document that names a peer this router did not believe is the move #279 exists to refuse,
+    because that address is what the allow list and the sign-in caps then key on. One that repeats
+    or shrinks the list hardens, and must stay importable so a document remains usable as a
+    hardening tool.
+    """
+    settings = get_settings()
+    original = list(settings.trusted_proxy_cidrs)
+    try:
+        settings.trusted_proxy_cidrs = ["127.0.0.1/32"]
+        assert posture_loosening("trusted_proxy_cidrs", ["10.0.0.1/32"]) == (
+            ["127.0.0.1/32"],
+            ["10.0.0.1/32"],
+        )
+        assert posture_loosening("trusted_proxy_cidrs", ["127.0.0.1/32", "10.0.0.1/32"]) == (
+            ["127.0.0.1/32"],
+            ["127.0.0.1/32", "10.0.0.1/32"],
+        )
+        assert posture_loosening("trusted_proxy_cidrs", []) is None
+        assert posture_loosening("trusted_proxy_cidrs", ["127.0.0.1/32"]) is None
+        assert posture_loosening("trusted_proxy_cidrs", "nonsense") is None, (
+            "a value the write itself refuses is reported by that write, not by this rule"
+        )
+    finally:
+        settings.trusted_proxy_cidrs = original
+
+
+def test_a_document_cannot_add_a_proxy_without_the_acknowledgement() -> None:
+    """The whole point of #279, applied to a list: the permission rides on the call, not the file."""
+    _ensure_admin()
+    settings = get_settings()
+    original = list(settings.trusted_proxy_cidrs)
+    try:
+        settings.trusted_proxy_cidrs = []
+        with TestClient(app) as c:
+            _login(c)
+            doc = {"version": 2, "settings": {"trusted_proxy_cidrs": ["198.51.100.7/32"]}}
+
+            refused = c.post("/admin/api/v1/config?format=json", json=doc)
+            assert refused.status_code == 200, refused.text
+            assert refused.json()["posture_skipped"] == 1, refused.json()
+            assert get_settings().trusted_proxy_cidrs == []
+
+            forced = c.post("/admin/api/v1/config?format=json&acknowledge_posture=true", json=doc)
+            assert forced.status_code == 200, forced.text
+            assert forced.json()["posture_changed"] == {"trusted_proxy_cidrs": [[], ["198.51.100.7/32"]]}
+            assert get_settings().trusted_proxy_cidrs == ["198.51.100.7/32"]
+
+            # Clearing it is tightening, so the same document with an empty list needs no flag.
+            hardened = c.post(
+                "/admin/api/v1/config?format=json",
+                json={"version": 2, "settings": {"trusted_proxy_cidrs": []}},
+            )
+            assert hardened.json()["posture_skipped"] == 0, hardened.json()
+            assert get_settings().trusted_proxy_cidrs == []
+    finally:
+        settings.trusted_proxy_cidrs = original
+        _clear_setting("trusted_proxy_cidrs")  # the acknowledged write stored a row; leave no residue
+
+
+# --------------------------------------------------------------------------- the door, end to end
+def test_the_v1_allow_list_decides_on_the_address_a_listed_proxy_named() -> None:
+    """The whole chain a real caller walks: proxy listed, chain right-to-left, allow list applied."""
+    key = _ensure_admin_and_key()
+    clear_key_cache()
+    settings = get_settings()
+    original = (list(settings.ip_allowlist), list(settings.trusted_proxy_cidrs))
+    try:
+        body = {"model": "any-model", "messages": [{"role": "user", "content": "hi"}]}
+        auth = {"Authorization": f"Bearer {key}"}
+        with TestClient(behind_proxy(app, "203.0.113.9")) as c:
+            # Set after startup: the lifespan applies stored rows, and an earlier test in this file
+            # leaves a `trusted_proxy_cidrs` row behind on purpose.
+            settings.ip_allowlist = parse_allowlist("10.0.0.0/8")
+            settings.trusted_proxy_cidrs = ["203.0.113.9/32"]
+            # The proxy named an address inside the allow list: admitted as far as routing.
+            allowed = c.post(
+                "/v1/chat/completions", json=body, headers={**auth, "X-Forwarded-For": "10.5.5.5"}
+            )
+            assert allowed.status_code == 404, allowed.text
+            assert allowed.json()["error"]["code"] == "model_not_found"
+
+            # A caller that adds its own leftmost entry gets the address the proxy saw, not its own.
+            spoofed = c.post(
+                "/v1/chat/completions", json=body,
+                headers={**auth, "X-Forwarded-For": "8.8.8.8, 10.5.5.5"},
+            )
+            assert spoofed.status_code == 404, "a forged leftmost entry must not decide the caller"
+
+            # And one the proxy names outside the range is refused on that address.
+            denied = c.post(
+                "/v1/chat/completions", json=body, headers={**auth, "X-Forwarded-For": "9.9.9.9"}
+            )
+            assert denied.status_code == 403
+            assert denied.json()["error"]["code"] == "ip_not_allowed"
+    finally:
+        settings.ip_allowlist, settings.trusted_proxy_cidrs = original
+        clear_key_cache()
+
+
+def test_an_unlisted_peer_cannot_choose_the_address_the_allow_list_checks() -> None:
+    """The same request, from a peer nobody listed: the header is inert, so the peer is refused."""
+    key = _ensure_admin_and_key()
+    clear_key_cache()
+    settings = get_settings()
+    original = (list(settings.ip_allowlist), list(settings.trusted_proxy_cidrs))
+    try:
+        settings.ip_allowlist = parse_allowlist("10.0.0.0/8")
+        settings.trusted_proxy_cidrs = ["203.0.113.9/32"]
+        body = {"model": "any-model", "messages": [{"role": "user", "content": "hi"}]}
+        with TestClient(behind_proxy(app, "198.51.100.2")) as c:
+            resp = c.post(
+                "/v1/chat/completions", json=body,
+                headers={"Authorization": f"Bearer {key}", "X-Forwarded-For": "10.5.5.5"},
+            )
+            assert resp.status_code == 403
+            assert resp.json()["error"]["code"] == "ip_not_allowed", (
+                "an unlisted peer's header was read, which is the bug #443 closes"
+            )
+    finally:
+        settings.ip_allowlist, settings.trusted_proxy_cidrs = original
+        clear_key_cache()
+
+
+# --------------------------------------------------------------------------- fixtures
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    csrf = client.cookies.get("lr_csrf")
+    response = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303, response.text
+
+
+def _ensure_admin() -> None:
+    """Create the schema and the bootstrap admin the pages sign in as."""
+
+    async def work() -> None:
+        async with get_engine().begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        async with get_session_factory()() as session:
+            existing = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if existing is None:
+                session.add(
+                    User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True)
+                )
+                await session.commit()
+
+    asyncio.run(work())
+
+
+def _ensure_admin_and_key() -> str:
+    """Return a live client key owned by the admin, re-pointing an existing row when there is one."""
+    _ensure_admin()
+
+    async def work() -> str:
+        async with get_session_factory()() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert admin is not None
+            raw = generate_client_key()
+            existing = (await session.exec(select(ClientKey).where(ClientKey.name == NEW_KEY))).first()
+            if existing is not None:
+                existing.key_hash = hash_token(raw)
+                existing.key_prefix = key_prefix(raw)
+                existing.revoked_at = None
+                session.add(existing)
+                await session.commit()
+                return raw
+            session.add(
+                ClientKey(
+                    user_id=admin.id,
+                    name=NEW_KEY,
+                    key_hash=hash_token(raw),
+                    key_prefix=key_prefix(raw),
+                )
+            )
+            await session.commit()
+            return raw
+
+    return asyncio.run(work())
+
+
+def _store_setting(key: str, value: str) -> None:
+    """Write a stored settings row the way the runtime stores one: `value_json` holds the JSON."""
+
+    async def work() -> None:
+        async with get_session_factory()() as session:
+            row = (await session.exec(select(Setting).where(Setting.key == key))).first()
+            if row is None:
+                row = Setting(key=key, value_json=value)
+            else:
+                row.value_json = value
+            session.add(row)
+            await session.commit()
+
+    asyncio.run(work())
+
+
+def _clear_setting(key: str) -> None:
+    async def work() -> None:
+        async with get_session_factory()() as session:
+            row = (await session.exec(select(Setting).where(Setting.key == key))).first()
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
+
+    asyncio.run(work())

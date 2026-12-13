@@ -137,14 +137,18 @@ over.
 
 Coolify terminates TLS with its own Traefik, so the router's TCP peer is Traefik and every request row,
 dashboard address, allow-list decision and per-address sign-in cap is keyed on that one address. Traefik
-writes `X-Forwarded-For` on its own, so the fix is one switch on the Settings page — Security posture,
-**"Trust X-Forwarded-For"** (`trust_forwarded_for`) — and after it the request log names the real caller.
+writes `X-Forwarded-For` on its own, so the fix is one setting on the Settings page — Security posture,
+**"Trusted proxies"** (`trusted_proxy_cidrs`) — naming Traefik, after which the request log names the real
+caller (#443).
 
-Turn it on only while the container's port is unreachable except through Traefik: a client that reaches
-the port directly is not behind the proxy, and its own `X-Forwarded-For` becomes the address every
-address-based control believes. #443 is still open on which entry of a forwarded chain should be
-believed, so that deployment shape is the protection, not the header. Full text, including the nginx
-case: [`deployment.md` § The client address your front proxy hides](deployment.md).
+Under Coolify that address is Traefik's address on the Docker network the two containers share: `docker
+inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' coolify-proxy` prints it, and the
+network's own range (e.g. `172.18.0.0/16`) is the wider of the two answers. Seeding
+`BUNCHA_AI_TRUSTED_PROXY_CIDRS` on the service's Environment Variables page sets the same field before
+boot. A client that reaches the container's port directly is not believed: an unlisted peer keeps its TCP
+address whatever it puts in the header, which is what #443 changed from the old switch, and the chain is
+read from the right so a client's own entry is never the one returned. Full text, including Caddy and
+nginx: [`deployment.md` § The client address your front proxy hides](deployment.md).
 
 ## 4. Environment variables
 

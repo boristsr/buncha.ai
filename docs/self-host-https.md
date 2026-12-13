@@ -126,12 +126,13 @@ connect one agent from another machine: a tunnel agent dials `wss://router.examp
 
 ### Who the request log says called (#680)
 
-The profile's nginx writes `X-Forwarded-For`, but the router believes it only when `trust_forwarded_for`
-is on (Settings → Security posture, "Trust X-Forwarded-For"), because believing it means a client that
-reaches the container's port without nginx can choose the address the sign-in caps and the allow list
-key on. With the switch off, every row in the request log names nginx's address; with it on, and the port
-reachable only through nginx, the rows name your callers. The chain-entry caveat (#443) and the
-verification command are in
+The profile's nginx writes `X-Forwarded-For`, but the router reads that header only from a peer it has
+been told to trust, so out of the box every row names nginx's address. Fill nginx's own address into
+`trusted_proxy_cidrs` (Settings → Security posture, **"Trusted proxies"**, `127.0.0.1/32` when nginx is on
+this host) and the rows name your callers. Naming a peer is the loosening direction, because the address
+that header yields is what the sign-in caps and the client IP allow list then key on — which is why the
+list starts empty and why a config document that adds an entry needs an acknowledgement (#279, #443).
+What a forwarded chain is worth once a proxy is listed, and the two-request check, are in
 [`deployment.md` § The client address your front proxy hides](deployment.md).
 
 ## 5. Sizes worth knowing about

@@ -181,9 +181,9 @@ Two things in that table are the opposite of what you would expect:
   wildcard, not a typo.
 * **A peer address is never the IPv4-mapped form.** Because each family is its own socket, a v4 caller
   on a dual-stack bind is logged as `127.0.0.1`, not `::ffff:127.0.0.1`. `net.py` still matches that
-  mapped shape, because `trust_forwarded_for` can bring it in from a front proxy: measured with
-  `trust_forwarded_for` on and the allow list on `["127.0.0.1/32"]`, a forwarded `::ffff:127.0.0.1`
-  was admitted and a forwarded `::ffff:8.8.8.8` refused.
+  mapped shape, because a trusted proxy's `X-Forwarded-For` can bring it in (#443): measured with the
+  proxy listed and the allow list on `["127.0.0.1/32"]`, a forwarded `::ffff:127.0.0.1` was admitted and
+  a forwarded `::ffff:8.8.8.8` refused.
 
 **The default is the empty bind: IPv6 answers out of the box (#365).** It shipped as `0.0.0.0`, which
 answered IPv4 only, and the case for widening it was weighed on 2026-11-07 and decided by the
@@ -526,7 +526,7 @@ serve files only under a prefix you chose.
 being found by a scanner first: each blank answer is a finding, and the run's `server:` / `via:` tally names
 which component wrote each response. See `scripts/loadtest/README.md` § Security probe.
 
-### The client address your front proxy hides (#680)
+### The client address your front proxy hides (#680, #443)
 
 The router records the peer it accepted the connection from, and behind a front proxy that peer is the
 proxy. One address decides all of it, because every address-based thing reads the same resolved value
@@ -536,32 +536,89 @@ unauthenticated rate limiter, and the realtime (#100) upgrade. So the first thin
 after putting a proxy in front is that the request log names one address for every caller — which is the
 report #680 came from, and not a fault: it is what an untrusted header looks like.
 
-`trust_forwarded_for` — Settings → Security posture, **"Trust X-Forwarded-For"**, off by default — moves
-the read to the **leftmost** `X-Forwarded-For` entry. Off is the default because that header is something
-a client can write, and the address it yields is what the caps and the allow list then key on. Two
-conditions both have to hold before turning it on:
+`trusted_proxy_cidrs` — Settings → Security posture, **"Trusted proxies"**, empty by default — is the
+list of front proxies whose `X-Forwarded-For` this router will read. Two rules decide the address, and
+both are needed:
 
-- **your proxy writes the header.** Caddy's `reverse_proxy` and Traefik do it without being told. nginx
-  has to be, and the shipped `tls` profile already is:
-  `deploy/nginx/templates/buncha-ai.conf.template` sends `proxy_set_header X-Forwarded-For
-  $proxy_add_x_forwarded_for;` beside `X-Real-IP`. The router reads the forwarded header, not
-  `X-Real-IP`.
-- **nothing else can reach the container's port.** `docker-compose.yml` publishes `:8000`, so a client
-  that goes to the port directly is not behind your proxy, and whatever it puts in `X-Forwarded-For` is
-  believed — including the address a sign-in cap or an allow-list refusal is then aimed at. Note what
-  `$proxy_add_x_forwarded_for` does: it **appends** the real peer to whatever the client sent, so a
-  forged entry stays leftmost and appending does not clean it. Choosing which entry of a chain to
-  believe is #443's open question; until that lands, the safety here is the deployment shape — publish
-  the port only to the proxy, or bind the router to a network the proxy alone can reach.
+- **The peer has to be on the list.** A connection from any other address has the header ignored
+  entirely, and its address is the TCP peer — which a caller cannot forge. An empty list therefore
+  trusts no header at all, which is why empty is the default: a router reachable directly must not
+  believe anything its callers type.
+- **The chain is then read from the right.** Proxies *append* what they see, so the entry your own
+  proxy accepted the connection from is the rightmost one, and anything a client typed sits to its
+  left. Walking right-to-left and returning the first address that is not itself a listed proxy is
+  what makes a forged leftmost entry unreachable. This is also what `$proxy_add_x_forwarded_for`
+  leaves behind: it appends the real peer to whatever the client sent, so the client's invention is
+  still there, and the only safe read is the one that starts at the end. There is deliberately no
+  "trust the last N hops" knob — a count is wrong the moment somebody adds a CDN, and it fails open.
 
-Measured on the live instance on 2026-12-13 with the switch on: the last 500 request rows carry **four
-distinct client addresses** — three hosts on one LAN/Tailscale subnet and one public address — while the
-responses carry `via: 1.1 Caddy`. Real callers are visible once it is on, and are not before.
+Entries are one address or CIDR range per line, the same shape as the client IP allow list, and the
+same write-time validation: a typo is refused rather than silently matching nothing.
 
-To check your own deployment, send one request through the proxy and read what the router kept:
-`GET /admin/api/v1/analytics/requests?limit=1` returns `client_ip`, and the request log's Client IP
-column shows the same value. Every row from different networks naming one address means the header is
-not arriving; every row naming your proxy's own address means the switch is off.
+**A worked Caddy example.** Caddy's `reverse_proxy` writes `X-Forwarded-For` without being told to, so
+the whole configuration is the one line that names Caddy to the router:
+
+```caddyfile
+# Caddyfile
+router.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+```bash
+# The router, on the same machine: Caddy is the only peer worth believing.
+# The value is a JSON list, exactly as `BUNCHA_AI_IP_ALLOWLIST` takes one; the Settings page
+# asks for the same entries one per line and stores the same normalized list.
+BUNCHA_AI_TRUSTED_PROXY_CIDRS='["127.0.0.1/32"]'
+```
+
+Caddy in another container is the same edit with Caddy's own address instead of loopback — inside a
+compose network that is its container address, which `docker inspect -f
+'{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' caddy` prints; a range like the network's
+`172.18.0.0/16` works too and is the wider of the two. Two proxies in a row (a CDN in front of Caddy)
+means listing both, because the walk stops at the first address it cannot name: unlisted Caddy in front
+of a listed CDN yields Caddy's address, not the caller's.
+
+**What listing an entry buys, and what it costs.** Every address-based control now keys on the value
+the header supplied, so a range that strangers sit inside is a range where they can choose the address
+your sign-in cap, allow list and request log use. List the proxy, not the planet: `127.0.0.1/32` or one
+container address, not `0.0.0.0/0`. The list is security posture (#279, #443) for that reason, which is
+also why a config document that *adds* an entry is refused by `POST /admin/api/v1/config` without an
+acknowledgement, while one that clears it applies.
+
+**Check it in two requests.** Send one call through the proxy, then read what the router kept:
+
+```bash
+curl -sS https://router.example.com/v1/models -H "Authorization: Bearer $LR_KEY" -o /dev/null
+curl -sS -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$BASE/admin/api/v1/analytics/requests?limit=1" | jq '.items[0].client_ip'
+```
+
+Then send a forged chain through the same proxy and confirm it changed nothing:
+
+```bash
+curl -sS https://router.example.com/v1/models -H "Authorization: Bearer $LR_KEY" \
+  -H 'X-Forwarded-For: 8.8.8.8, 1.2.3.4' -o /dev/null
+```
+
+The row that call logs still names your real address. If instead it reads `8.8.8.8`, the entry being
+believed is one the client wrote, and the entry to fix is on this page. Every row from different
+networks naming one address means the proxy is not listed, or the header never arrived — Caddy and
+Traefik write it, nginx has to be told, and the shipped `tls` profile already is:
+`deploy/nginx/templates/buncha-ai.conf.template` sends `proxy_set_header X-Forwarded-For
+$proxy_add_x_forwarded_for;` beside `X-Real-IP`. The router reads the forwarded header, not
+`X-Real-IP`.
+
+One deployment shape still matters even with the list correctly filled in: `docker-compose.yml`
+publishes `:8000`, so a client that reaches the port directly is not behind your proxy. It is no longer
+believed — that is what #443 changed — but it is still a second path to the engine tier, and the
+cleaner deployment publishes the port only to the proxy, or binds the router to a network the proxy
+alone can reach.
+
+Measured on the live instance on 2026-12-13 with the front proxy listed: the last 500 request rows carry
+**four distinct client addresses** — three hosts on one LAN/Tailscale subnet and one public address —
+while the responses carry `via: 1.1 Caddy`. Real callers are visible once the proxy is named, and are
+not before.
 
 ### Optional standalone TLS (`tls` profile)
 

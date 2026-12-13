@@ -28,8 +28,9 @@ Three controls, all on by default (a guard that ships `off` protects nobody):
    is validated, refunded when a submission succeeds, and answered `429` with `Retry-After`
    otherwise. Keyed by address rather than username because no identity exists yet.
 
-Both caps read the client address through `net.client_ip`, so both follow the existing trust rule:
-`X-Forwarded-For` is believed only when `trust_forwarded_for` is on. An address the router cannot
+Both caps read the client address through `net.client_ip`, so both follow the same trust rule
+(#443): `X-Forwarded-For` is read only when the connection came from an address the operator listed
+in `trusted_proxy_cidrs`, and then from the right of the chain. An address the router cannot
 work out shares one bucket rather than getting a free one.
 
 A username crossing the threshold emits `login_storm` on the notification bus — once per username

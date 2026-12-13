@@ -220,7 +220,7 @@ async def require_client_key(
 
     settings = get_settings()
     # Resolved once and reused by the allow list, both address buckets and the RequestLog row.
-    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+    ip = client_ip(request, trusted_proxies=settings.trusted_proxy_cidrs)
 
     principal = cached_client_key(raw)
     if principal is None:

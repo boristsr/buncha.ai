@@ -135,8 +135,10 @@ replacement and revoke the old row.
   cannot authenticate. Revoking what the account holds stays allowed.
 - Before any routing work the client address is checked against `ip_allowlist` — an empty list
   allows everything, a configured list **fails closed** on an unknown address — and
-  `trust_forwarded_for` is off by default, so `X-Forwarded-For` is not believed unless you set it
-  (`auth/keys.py:92-107`). The optional per-key token bucket `rate_limit_per_key_per_min` is off by
+  `X-Forwarded-For` is read only when the connection came from a proxy listed in
+  `trusted_proxy_cidrs`, empty by default, so an unlisted caller's header is ignored and its real peer
+  is what the list is checked against (#443;
+  `auth/keys.py:92-107`). The optional per-key token bucket `rate_limit_per_key_per_min` is off by
   default.
 
 ### No credential at all: the anonymous principal (`allow_anonymous_access`, #208)

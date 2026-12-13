@@ -761,8 +761,9 @@ async def login_submit(
     username = str(form.get("username") or "").strip()
     password = str(form.get("password") or "")
     settings = get_settings()
-    # Same trust-configurable address resolution as /v1's allow list and rate caps (#212).
-    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+    # Same address resolution as /v1's allow list and rate caps (#212): the header is read only
+    # when this connection came from a proxy the operator listed (#443).
+    ip = client_ip(request, trusted_proxies=settings.trusted_proxy_cidrs)
 
     retry_after = charge_login_address(ip)
     if retry_after is not None:
@@ -951,9 +952,10 @@ async def signup_submit(
     allow_public = settings.allow_public_signup
     auto_approve = settings.signup_auto_approve
 
-    # Same trust-configurable address resolution as the login guard and /v1's caps (#212): a forged
-    # `X-Forwarded-For` buys no fresh bucket unless the operator has chosen to trust it.
-    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+    # Same address resolution as the login guard and /v1's caps (#212): a forged
+    # `X-Forwarded-For` buys no fresh bucket, because the header is read only when this connection
+    # came from a proxy the operator listed (#443).
+    ip = client_ip(request, trusted_proxies=settings.trusted_proxy_cidrs)
     retry_after = charge_signup_address(ip)
     if retry_after is not None:
         # Only the username is redisplayed: the answer is about the address, not about what was
@@ -5695,6 +5697,18 @@ def _named_keys(keys: list[str]) -> str:
     return f"{', '.join(keys[:_FLASH_NAMES_KEYS])} and {len(keys) - _FLASH_NAMES_KEYS} more"
 
 
+def _posture_display(value: Any) -> str:
+    """How a posture value prints on the page: a list as its entries, or as `empty`; a bool as `true`/`false`.
+
+    #443 made one of the three posture keys a list of addresses. `str([])` would print `[]`, which
+    reads like a rendering bug rather than "this router believes no proxy", and `bool([])` reads as
+    `false`, which reads like a switch that is off when the list is simply empty.
+    """
+    if isinstance(value, list):
+        return "empty" if not value else ", ".join(str(entry) for entry in value)
+    return "true" if value else "false"
+
+
 @router.get("/settings")
 async def settings_page(
     request: Request,
@@ -5743,9 +5757,15 @@ async def settings_page(
     account = [_field(k) for k in settings_catalog.ACCOUNT_HELP]
     # #279: the posture card's controls carry the value this router treats as protected, read from
     # `POSTURE_SETTINGS` rather than restated here, so the page cannot drift from the rule the config
-    # importer applies. `at_risk` is the same comparison the refusal makes, shown as a chip.
+    # importer applies. `at_risk` is the same comparison the refusal makes, shown as a chip. #443
+    # widened this to a list-valued key, so the comparison is no longer `bool(...) !=`: an empty list
+    # is falsy, and `bool([]) != []` would have tagged every hardened deployment "protection off".
+    # `default_text` and `hardened_text` are the same two values as the page prints them — a list as
+    # its entries or as `empty`, a bool as `true`/`false` — rather than Python's spellings.
     posture = [{**_field(k), "hardened": POSTURE_SETTINGS[k],
-                "at_risk": bool(getattr(settings, k)) != POSTURE_SETTINGS[k]}
+                "at_risk": getattr(settings, k) != POSTURE_SETTINGS[k],
+                "default_text": _posture_display(defaults_map.get(k)),
+                "hardened_text": _posture_display(POSTURE_SETTINGS[k])}
                for k in settings_catalog.POSTURE_HELP]
     # #205: one card per routing group. #251 splits each group at its advanced keys: what is left
     # keeps its card on the default page, and the demoted keys are collected into the Advanced card

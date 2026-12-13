@@ -858,9 +858,10 @@ usernames, where the per-username delay would never engage. A **successful** sig
 token, so an office behind one NAT or one proxy exit is never punished; only failures cost. Excess is
 answered `429` with `Retry-After`.
 
-Both halves read the address through `net.client_ip`, so they follow the existing trust rule:
-`X-Forwarded-For` is believed only when `trust_forwarded_for` is on, and a forged header buys no fresh
-bucket. An address the router cannot work out shares one bucket rather than getting a free one. State
+Both halves read the address through `net.client_ip`, so they follow the same trust rule (#443):
+`X-Forwarded-For` is read only when the connection came from an address in `trusted_proxy_cidrs`, and
+then from the right end of the chain, so a forged header buys no fresh bucket. An address the router
+cannot work out shares one bucket rather than getting a free one. State
 is process-local and bounded (LRU cap plus idle pruning), so a run across many usernames or addresses
 cannot grow the guard itself.
 
@@ -942,8 +943,9 @@ only refusals cost. A mistyped form is a refusal and does cost, which is why the
 **A wait, never a lockout** (#244's rule): the bucket refills continuously, so a real applicant is delayed
 by at most one token's refill rather than refused for the session, and nothing about the address is
 remembered once its buckets are pruned as idle. The address is resolved through `net.client_ip`, so a
-forged `X-Forwarded-For` buys no fresh bucket unless `trust_forwarded_for` is on, and an address the
-router cannot read shares one bucket instead of getting a free one. Store state is process-local, so the
+forged `X-Forwarded-For` buys no fresh bucket unless the connection came from a proxy in
+`trusted_proxy_cidrs` (#443), and an address the router cannot read shares one bucket instead of
+getting a free one. Store state is process-local, so the
 single-process note above covers this cap too.
 
 **A refused address is reported, without what it submitted.** Past the cap the router logs
@@ -1279,8 +1281,9 @@ The authenticated bucket is opt-in because one source address is often a whole o
 NAT or one proxy exit, and everyone there shares the bucket. While it is off, an address using
 many keys is limited by each key's own bucket and nothing else.
 
-Both address buckets key on what `client_ip()` resolves, so they follow the existing trust rule:
-`X-Forwarded-For` is believed only when `trust_forwarded_for` is on. Their state is bounded — an
+Both address buckets key on what `client_ip()` resolves, so they follow the same trust rule (#443):
+`X-Forwarded-For` is read only when the connection came from an address in `trusted_proxy_cidrs`, and
+then from the right end of the chain. Their state is bounded — an
 LRU cap plus pruning of buckets idle beyond one refill window — so the limiter cannot itself
 become a memory-exhaustion surface. Rejections are logged (`ip_rate_limited`) but not written to
 the request ledger: auth-surface refusals never reach the router's refusal-row path, which needs
@@ -1409,12 +1412,19 @@ gets a `403` with the OpenAI error envelope and code `ip_not_allowed`. Matching 
 once a list is configured, a request whose address cannot be determined is rejected rather than
 waved through.
 
-`trust_forwarded_for` decides where the client address is read from:
+`trusted_proxy_cidrs` decides when a forwarded header counts as the client address at all (#443):
 
-* `false` (default) — the direct TCP peer (`request.client`), which a client cannot forge.
-* `true` — the leftmost `X-Forwarded-For` entry, the correct choice when the router sits
-  behind a reverse proxy. Leave it `false` when the router is reachable directly, because a
-  client can forge that header.
+* **empty** (default) — the direct TCP peer (`request.client`), which a client cannot forge. No
+  `X-Forwarded-For` is read, so a router reachable directly needs nothing set here.
+* **a list of addresses or CIDR ranges** — a connection from one of them has its chain read from the
+  **right**: the first entry that is not itself a listed proxy is the client address. Everything else
+  keeps the TCP peer. Behind a proxy you list the proxy, because an entry is what makes its header
+  worth more than the peer, and the address it yields is what this allow list and the sign-in and
+  sign-up caps then key on.
+
+There is deliberately no "trust the last N hops" knob: a count is wrong the moment somebody adds a CDN,
+and it fails open. The worked Caddy example, the Docker-address detail and the two-request check are in
+[`deployment.md` § The client address your front proxy hides](deployment.md).
 
 Entries belong to one family each. `["::1/128"]` admits a caller on the IPv6 loopback and refuses the
 one on `127.0.0.1`; `["127.0.0.1/32"]` admits that one and refuses the v6 caller (both measured on a
@@ -1429,9 +1439,9 @@ list lock an operator out of the very page used to fix it. Restrict admin reacha
 network / proxy layer if you need it.
 
 ```bash
-# Boot-time default (a JSON list); or edit it live on the Settings page.
+# Boot-time defaults (JSON lists); or edit them live on the Settings page.
 BUNCHA_AI_IP_ALLOWLIST='["203.0.113.0/24", "198.51.100.7"]'
-BUNCHA_AI_TRUST_FORWARDED_FOR=true
+BUNCHA_AI_TRUSTED_PROXY_CIDRS='["127.0.0.1/32"]'   # only when a proxy on this host fronts the router
 ```
 
 ---
@@ -1580,9 +1590,10 @@ For a hostile-admin or multi-tenant deployment:
 7. Leave the failed-sign-in guard on (`BUNCHA_AI_LOGIN_FAIL_THRESHOLD`, `_WINDOW_S`,
    `_BACKOFF_MAX_S`, `_IP_LIMIT_PER_MIN`, #244) and read the Users page's **Failed sign-ins** panel
    after any restart or deploy — it is where a run against the panel shows up.
-8. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
-   `trust_forwarded_for=true` when behind a reverse proxy — believing a header the caller controls is
-   the lax direction, so doing it through a config document needs the acknowledgement in item 12).
+8. Configure `ip_allowlist` to restrict `/v1` to known client ranges, and when a reverse proxy fronts
+   the router name that proxy in `trusted_proxy_cidrs` so the address-based controls read the caller
+   instead of the proxy (#443). Naming a peer is the lax direction — it decides whose forwarded chain
+   this router believes — so doing it through a config document needs the acknowledgement in item 12.
 9. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
 10. Probe the live deployment for a served env file with the load tool's security mode —
    `uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl` — which
@@ -1598,7 +1609,7 @@ For a hostile-admin or multi-tenant deployment:
     bind. Without the first the process refuses to start, which is the point: its tools mint tunnel
     tokens.
 12. Do not let a config document decide this box's posture (#279). `GET /config` exports
-    `cookie_secure`, `allow_private_engine_urls` and `trust_forwarded_for` with the rest of the
+    `cookie_secure`, `allow_private_engine_urls` and `trusted_proxy_cidrs` with the rest of the
     runtime settings, so replaying someone's export onto a hardened instance would take its
     protections off in a call that answers 200. A row that moves one of those three the **lax** way is
     refused — skipped, counted as `posture_skipped`, logged as `config_posture_skipped` naming both
@@ -1747,7 +1758,7 @@ setting therefore cannot be added to the code and quietly missed here, or left h
 | `bootstrap_admin_password` | `unset` | boot | The first admin account's password. Unset, one is generated at first boot and printed once to the console — never into the structured logs. Seed it instead for a headless deploy. | §3 |
 | `bootstrap_print_password` | `true` | boot | Whether that generated password is printed. Suppressing it leaves the account seeded but its password known only to whoever can reset it. | §3 |
 | `cookie_secure` | `false` | live | Whether session/CSRF cookies carry the `Secure` flag. `true` is correct for a TLS-served panel — and the router sends no HSTS itself (#444). | §10 |
-| `trust_forwarded_for` | `false` | live | Whether `X-Forwarded-For`'s leftmost entry is believed as the client address. Believing a header the caller controls is the lax direction, so a config document may not loosen it unacknowledged (#279). | §4, §7 |
+| `trusted_proxy_cidrs` | `[]` | live | Which front proxies may name the client address: a connection from one of them has `X-Forwarded-For` read from the right, and any other connection keeps its unforgeable TCP peer (#443). Empty believes no forwarded header at all, which is the hardened value; adding an entry is the lax direction, so a config document may not do it unacknowledged (#279). | §4, §7 |
 | `allow_private_engine_urls` | `true` | live | Whether a direct-mode engine URL may aim at a private or loopback address. Turning it off is a **revocation**: stored servers that aim there leave routing at once and cannot be re-enabled by hand while it is off. On by purpose, and what keeps that safe is registration below (#451). | §6 |
 | `ip_allowlist` | `[]` | live | Which source addresses may call `/v1` at all. Empty means every address, which is the ordinary deployment and not a hardening choice. | §8 |
 | `allow_public_signup` | `true` | live | Whether anyone may create an account. Off leaves accounts to an administrator. Beside `allow_private_engine_urls` on, it is also what lets a stranger ask the router what answers inside the private network, and the Settings page says so on the card while both are open (#451). | §4, §6 |

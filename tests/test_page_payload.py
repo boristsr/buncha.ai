@@ -172,7 +172,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 208 KB = 212,992 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 263 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    "/settings": 264 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    # #443 raised it 263 → 264 KB: the third posture key stopped being a switch. `trusted_proxy_cidrs`
+    # renders a textarea instead of a checkbox, and its help has to say the two rules the ruling ruled —
+    # the peer must be listed, and the chain is then read from the right — plus what an empty list means
+    # and what one entry costs, because the ruling's second condition was that the setting be
+    # explainable in one glance. Measured on this fixture: 269,963 bytes with the list, against
+    # 269,312 under the switch it replaced (+651). Three other cards also now name
+    # `trusted_proxy_cidrs` where they used to name the switch. Nothing was shortened to fit; 264 KB =
+    # 270,336 leaves ~370 bytes, so this stays the tightest budget here.
     # #642's fixup raised it 260 → 261 KB: that commit wrote its per-key queue-depth sentence into this
     # page's generated table by hand instead of the catalogue, so the document said the refusal carries no
     # `Retry-After` and names which depth spoke while the Settings page said neither. Restoring the

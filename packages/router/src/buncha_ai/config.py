@@ -279,10 +279,14 @@ class Settings(BaseSettings):
     # address gets 403. The admin panel is deliberately NOT gated so a bad list cannot
     # lock an operator out of the page that fixes it.
     ip_allowlist: list[str] = []
-    # Set True when served behind a reverse proxy so the client address is read from the
-    # leftmost X-Forwarded-For entry instead of the direct TCP peer. Leave False when the
-    # router is reachable directly, because a client can forge that header.
-    trust_forwarded_for: bool = False
+    # Which front proxies this router believes (#443). `X-Forwarded-For` is read only when the
+    # TCP peer that accepted the connection is one of these addresses, and then the chain is
+    # read from the right: the entry a client typed is never the answer. Empty (the default)
+    # trusts no header at all, so the client address is the direct peer — which a client cannot
+    # forge. Every address-based control reads the one resolved value: the `/v1` IP allow list,
+    # the sign-in and sign-up caps, the unauthenticated limiter, and the request log's address.
+    # Entries are the same shape as `ip_allowlist`: an address or a CIDR range.
+    trusted_proxy_cidrs: list[str] = []
 
     # CORS allowed origins (#118): the knob the #117 review left open. Empty (the default)
     # mounts no CORS middleware at all — the deny-all posture docs/api.md §9 documents: no
@@ -337,7 +341,7 @@ class Settings(BaseSettings):
     # an attacker must not be able to lock the real operator out of the panel. An admin can clear a
     # username from the Users page. `login_ip_limit_per_min` is a coarse per-address cap on top,
     # generous by default so a shared office exit behind one NAT is never punished. Both read the
-    # client address through `net.client_ip`, so both follow `trust_forwarded_for`. Their state is
+    # client address through `net.client_ip`, so both follow `trusted_proxy_cidrs` (#443). Their state is
     # process-local, so a multi-worker deployment multiplies the attempt budget — see
     # `docs/deployment.md`, which keeps the service at one replica.
     login_fail_threshold: int = 3
@@ -617,7 +621,7 @@ class Settings(BaseSettings):
     # triggers; a request whose key turns out valid is refunded. On by default — a guard that
     # ships off protects nobody. The authenticated one is opt-in: one address is often a whole
     # office behind one NAT or proxy exit, so capping credentialed traffic by address is an
-    # explicit operator choice. Address resolution follows `trust_forwarded_for`.
+    # explicit operator choice. Address resolution follows `trusted_proxy_cidrs` (#443).
     rate_limit_per_ip_unauth_per_min: int = 60
     rate_limit_per_ip_per_min: int = 0
     # Realtime session bounds (#270). A realtime socket is not a request: an idle one asks for

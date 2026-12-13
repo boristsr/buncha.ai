@@ -12,6 +12,11 @@ both, the way it would list two networks.
 
 Matching fails closed: once a list is configured, a request whose address cannot be
 determined is rejected rather than waved through.
+
+`client_ip` decides what "the client address" is (#443, ruling of 2026-12-13). A caller may write
+``X-Forwarded-For``, so a header is believed only when the connection came from a proxy the
+operator listed in `trusted_proxy_cidrs`, and then the chain is read from the right — the entry
+the proxy saw, not the entry the client typed. An empty list is the default and trusts nothing.
 """
 from __future__ import annotations
 
@@ -60,14 +65,31 @@ def _matchable(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> tuple:
     This is not the router's own listener talking. Each family is a separate socket there — an
     empty ``host`` binds two and ``::`` binds one that asyncio keeps ``IPV6_V6ONLY`` — so a TCP
     peer is plain ``127.0.0.1`` or plain ``::1`` and never the mapped form (#349, measured: a v4
-    caller on a dual-stack bind is logged as ``127.0.0.1``). What does hand this shape over is
-    ``trust_forwarded_for``: a front proxy's ``X-Forwarded-For`` can say
-    ``::ffff:a.b.c.d``, and a v4 allow list has to keep matching it (measured on a live instance
-    against ``127.0.0.1/32``: that address admitted, ``::ffff:8.8.8.8`` refused).
+    caller on a dual-stack bind is logged as ``127.0.0.1``). What does hand this shape over is a
+    trusted proxy's ``X-Forwarded-For`` (#443): a front proxy can say ``::ffff:a.b.c.d``, and a v4
+    allow list has to keep matching it (measured on a live instance against ``127.0.0.1/32``: that
+    address admitted, ``::ffff:8.8.8.8`` refused).
     """
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         return (addr.ipv4_mapped, addr)
     return (addr,)
+
+
+def _in_networks(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, entries: list[str]) -> bool:
+    """Whether the address falls inside any entry. Empty entries match nothing.
+
+    `ip_in_allowlist` has the opposite empty rule — an empty allow list is "allow every client" —
+    and keeping the two apart is the whole difference between "no proxy is trusted" and "every
+    peer is one" (#443).
+    """
+    for candidate in _matchable(addr):
+        for entry in entries:
+            try:
+                if candidate in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except (ValueError, TypeError):
+                continue
+    return False
 
 
 def ip_in_allowlist(ip: str | None, allowlist: list[str]) -> bool:
@@ -83,31 +105,38 @@ def ip_in_allowlist(ip: str | None, allowlist: list[str]) -> bool:
         addr = ipaddress.ip_address(ip.strip())
     except ValueError:
         return False
-    for candidate in _matchable(addr):
-        for entry in allowlist:
-            try:
-                if candidate in ipaddress.ip_network(entry, strict=False):
-                    return True
-            except (ValueError, TypeError):
-                continue
-    return False
+    return _in_networks(addr, allowlist)
 
 
-def client_ip(request: Request | WebSocket, *, trust_forwarded_for: bool) -> str | None:
-    """Resolve the client address for allow-list checks and request logging.
+def client_ip(request: Request | WebSocket, *, trusted_proxies: list[str]) -> str | None:
+    """Resolve the client address for allow-list checks and request logging (#443).
 
     Accepts an HTTP request or a WebSocket handshake (both expose ``headers`` and
     ``client``); the realtime path (#100) resolves the peer at the upgrade.
 
-    With ``trust_forwarded_for`` set, the leftmost ``X-Forwarded-For`` entry is used —
-    the standard layout behind one or more reverse proxies. Otherwise the direct TCP peer
-    is used, which a client cannot forge. Returns ``None`` when no address is available.
+    ``X-Forwarded-For`` is believed **only when the TCP peer is a proxy the operator listed**, and
+    then the chain is read **from the right**: the first entry that is not itself one of those
+    proxies is the answer. Reading from the right is what makes a forged leftmost entry impossible,
+    because a front proxy appends its own peer to whatever arrived — so the entry the client typed
+    sits leftmost, and the entry the proxy saw sits rightmost. An empty list (the default) reads the
+    direct peer, which a client cannot forge.
+
+    Entries the router cannot parse as an address are skipped rather than returned: a caller who
+    writes ``X-Forwarded-For: unknown`` gets the peer it is really connected from, not a string the
+    address-based controls would key on nothing. When every entry is a listed proxy — a chain that
+    only hops between them — the peer is the answer too.
     """
-    if trust_forwarded_for:
-        for part in request.headers.get("x-forwarded-for", "").split(","):
-            candidate = part.strip()
-            if candidate:
-                return candidate
-    if request.client is not None and request.client.host:
-        return request.client.host
-    return None
+    peer = request.client.host if request.client is not None and request.client.host else None
+    if not trusted_proxies or peer is None or not ip_in_allowlist(peer, trusted_proxies):
+        return peer
+    for part in reversed(request.headers.get("x-forwarded-for", "").split(",")):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        try:
+            addr = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        if not _in_networks(addr, trusted_proxies):
+            return candidate
+    return peer

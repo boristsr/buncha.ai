@@ -3,9 +3,11 @@
 `GET /config` exports the runtime settings this router runs with, so replaying one box's export onto
 another box used to take its protections off inside a call that answers 200. Three keys are posture
 rather than tuning — whether cookies carry `Secure`, whether a direct-mode engine may aim at a private
-address, whether `X-Forwarded-For` is believed — and the direction matters: `cookie_secure` is safer
-on, the other two are safer off, which is why the hardened value is stated per key instead of as one
-"false is safer" rule.
+address, which front proxies may name the client address with `X-Forwarded-For` (#443) — and the
+direction matters: `cookie_secure` is safer on, the other two are safer closed, which is why the
+hardened value is stated per key instead of as one "false is safer" rule. Since #443 the third key is a
+list rather than a switch, so "closed" there is an empty list and "open" is any entry this router did
+not already name — which is why this file states the lax value per key too.
 
 What this suite pins is the shape of the refusal and the shape of the exception to it:
 
@@ -28,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -61,8 +64,17 @@ REPO = Path(__file__).resolve().parents[1]
 # pairs because the direction is what the rule is about, and reading it out of `POSTURE_SETTINGS` in
 # every test would make the test and the code say the same thing without proving anything.
 LAX_ON = "allow_private_engine_urls"   # on: an engine may aim at a private address
-LAX_ON2 = "trust_forwarded_for"        # on: a header the caller controls is believed
+LAX_ON2 = "trusted_proxy_cidrs"        # named: a proxy's forwarded chain is believed (#443)
 LAX_OFF = "cookie_secure"              # off: cookies cross plain HTTP
+
+# What "open" looks like per key. Two of the three are switches; the third became a list when #443
+# retired `trust_forwarded_for`, so the lax direction is stated here rather than derived as
+# `not hardened` — which is exactly the assumption this file must not make about every posture key.
+LAX_VALUE: dict[str, Any] = {
+    LAX_ON: True,
+    LAX_ON2: ["203.0.113.7/32"],
+    LAX_OFF: False,
+}
 
 
 @pytest.fixture
@@ -131,14 +143,17 @@ def test_the_posture_registry_names_exactly_the_three_keys_the_ticket_names():
     for key in POSTURE_SETTINGS:
         # Posture only means anything for a key an import can actually write.
         assert key in RUNTIME_SETTINGS, key
-        assert RUNTIME_SETTINGS[key][0] is bool, key
+        # And the registry's type is the value's own type: two keys are switches and, since #443, one
+        # is a list. A consumer that reads `RUNTIME_SETTINGS[key][0]` as always-bool is the bug this
+        # line exists to catch.
+        assert RUNTIME_SETTINGS[key][0] is type(POSTURE_SETTINGS[key]), key
 
 
 def test_the_hardened_value_is_stated_per_key_because_the_directions_differ():
-    """`cookie_secure` is safer on; the other two are safer off — one blanket rule would be wrong."""
+    """`cookie_secure` is safer on; the other two are safer closed — one blanket rule would be wrong."""
     assert POSTURE_SETTINGS["cookie_secure"] is True
     assert POSTURE_SETTINGS[LAX_ON] is False
-    assert POSTURE_SETTINGS[LAX_ON2] is False
+    assert POSTURE_SETTINGS[LAX_ON2] == [], "#443: an empty list believes no forwarded chain"
     # The hardened value of each key is the value a hardened deployment's docs tell you to set.
     docs = (REPO / "docs" / "security.md").read_text(encoding="utf-8")
     assert "BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false" in docs
@@ -161,20 +176,33 @@ def test_loosening_is_read_as_a_direction_not_as_a_value():
     assert posture_loosening("server_name", "renamed") is None
     assert posture_loosening("queue_global_depth", False) is None
     for key, hardened in POSTURE_SETTINGS.items():
-        current = bool(getattr(get_settings(), key))
+        lax = LAX_VALUE[key]
+        live = getattr(get_settings(), key)
+        current = list(live) if isinstance(hardened, list) else bool(live)
         # A value that already matches this router is not a move — that is what makes a re-import a
         # no-op rather than a refusal.
         assert posture_loosening(key, current) is None
         # A move to the hardened value is tightening, never refused.
-        if hardened is not current:
+        if hardened != current:
             assert posture_loosening(key, hardened) is None
         # A move away from it is the refusal, reported as the pair it moved between.
-        lax = not hardened
-        if lax is not current:
+        if lax != current:
             assert posture_loosening(key, lax) == (current, lax), key
-        # A document that spells the bool as a string is judged the same way as one that does not.
-        if lax is not current:
+        # A document that spells a switch as a string is judged the same way as one that does not.
+        # Only the bool keys have a string spelling: a list is a list in YAML and in JSON alike.
+        if isinstance(hardened, bool) and lax != current:
             assert posture_loosening(key, str(lax).lower()) == (current, lax), key
+    # A list that names a subset of what this box already names narrows who may name a client
+    # address, so it is hardening even though it is neither empty nor the current value (#443).
+    try:
+        get_settings().trusted_proxy_cidrs = ["127.0.0.1/32", "10.0.0.1/32"]
+        assert posture_loosening(LAX_ON2, ["127.0.0.1/32"]) is None
+        assert posture_loosening(LAX_ON2, ["198.51.100.7/32"]) == (
+            ["127.0.0.1/32", "10.0.0.1/32"],
+            ["198.51.100.7/32"],
+        )
+    finally:
+        get_settings().trusted_proxy_cidrs = list(POSTURE_SETTINGS[LAX_ON2])
     # An un-coercible value is the write's own error to report, not this rule's.
     assert posture_loosening(LAX_OFF, {"not": "a bool"}) is None
 
@@ -240,18 +268,19 @@ def test_every_laxing_row_is_refused_by_name_and_none_of_the_protections_moves()
     _clean_settings()
     try:
         asyncio.run(set_runtime_setting(LAX_ON, False))
-        assert get_settings().trust_forwarded_for is False  # the shipped default is already hardened
+        assert get_settings().trusted_proxy_cidrs == []  # the shipped default is already hardened
         with TestClient(app) as c:
             _login(c)
             with capture_logs() as logs:
                 result = _import(c, {"settings": {
-                    LAX_ON: True, LAX_ON2: True, "server_name": "still-applied",
+                    LAX_ON: True, LAX_ON2: list(LAX_VALUE[LAX_ON2]),
+                    "server_name": "still-applied",
                 }})
 
             assert result["posture_skipped"] == 2
             assert result["settings"] == 1
             assert get_settings().allow_private_engine_urls is False
-            assert get_settings().trust_forwarded_for is False
+            assert get_settings().trusted_proxy_cidrs == []
             assert get_settings().server_name == "still-applied"
             assert sorted(e["key"] for e in logs
                           if e["event"] == "config_posture_skipped") == sorted([LAX_ON, LAX_ON2])
@@ -267,13 +296,13 @@ def test_a_hardening_document_needs_no_acknowledgement():
     try:
         with TestClient(app) as c:
             _login(c)
-            result = _import(c, {"settings": {LAX_OFF: True, LAX_ON: False, LAX_ON2: False}})
+            result = _import(c, {"settings": {LAX_OFF: True, LAX_ON: False, LAX_ON2: []}})
             assert result["posture_skipped"] == 0
             assert result["posture_applied"] == 0, "a tightening is not a posture move, just a write"
             assert result["settings"] == 3
             assert get_settings().cookie_secure is True
             assert get_settings().allow_private_engine_urls is False
-            assert get_settings().trust_forwarded_for is False
+            assert get_settings().trusted_proxy_cidrs == []
     finally:
         _clean_settings()
 
@@ -308,7 +337,7 @@ def test_reimporting_the_same_document_changes_nothing():
     _ensure_admin()
     _clean_settings()
     try:
-        doc = {"settings": {LAX_ON: False, LAX_ON2: False, "server_name": "twice"}}
+        doc = {"settings": {LAX_ON: False, LAX_ON2: [], "server_name": "twice"}}
         with TestClient(app) as c:
             _login(c)
             first = _import(c, doc)
@@ -316,7 +345,7 @@ def test_reimporting_the_same_document_changes_nothing():
             second = _import(c, doc)
             assert second["posture_skipped"] == 0 and second["posture_applied"] == 0
             assert get_settings().allow_private_engine_urls is False
-            assert get_settings().trust_forwarded_for is False
+            assert get_settings().trusted_proxy_cidrs == []
     finally:
         _clean_settings()
 
@@ -381,7 +410,8 @@ def test_a_forced_move_is_announced_on_the_notification_bus_with_its_actor(notif
         asyncio.run(set_runtime_setting(LAX_ON, False))
         with TestClient(app) as c:
             _login(c)
-            result = _import(c, {"settings": {LAX_ON: True, LAX_ON2: True}}, acknowledge=True)
+            result = _import(c, {"settings": {LAX_ON: True, LAX_ON2: list(LAX_VALUE[LAX_ON2])}},
+                             acknowledge=True)
         assert result["posture_applied"] == 2
         notify_bus.drain()
         events = [e for e in notify_bus.events if isinstance(e, ConfigPostureChanged)]
@@ -389,8 +419,13 @@ def test_a_forced_move_is_announced_on_the_notification_bus_with_its_actor(notif
         payload = events[0].payload()
         assert payload["acknowledged"] is True
         assert payload["actor_name"] == ADMIN_USER
-        assert {(c["key"], c["from"], c["to"]) for c in payload["changes"]} == {
-            (LAX_ON, False, True), (LAX_ON2, False, True)}
+        # Not a set of tuples: #443 made one posture value a list, which is unhashable, and the
+        # notification has to carry the real list rather than a truthiness of it — an operator
+        # reading this alert needs to see which proxy was added.
+        assert sorted(payload["changes"], key=lambda c: str(c["key"])) == [
+            {"key": LAX_ON, "from": False, "to": True},
+            {"key": LAX_ON2, "from": [], "to": ["203.0.113.7/32"]},
+        ]
         headline = events[0].headline()
         assert ADMIN_USER in headline and LAX_ON in headline
         assert events[0].event_name == "config_posture_changed"
@@ -433,9 +468,10 @@ def test_the_operators_own_write_paths_still_take_either_direction():
     try:
         with TestClient(app) as c:
             _login(c)
-            r = c.put("/admin/api/v1/settings", json={LAX_ON2: True, LAX_OFF: False})
+            r = c.put("/admin/api/v1/settings",
+                      json={LAX_ON2: list(LAX_VALUE[LAX_ON2]), LAX_OFF: False})
             assert r.status_code == 200, r.text
-            assert get_settings().trust_forwarded_for is True
+            assert get_settings().trusted_proxy_cidrs == LAX_VALUE[LAX_ON2]
             assert get_settings().cookie_secure is False
             saved = c.post("/settings", data={"csrf_token": c.cookies.get("lr_csrf"),
                                               LAX_ON: "true"}, follow_redirects=False)

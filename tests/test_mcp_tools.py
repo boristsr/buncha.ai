@@ -1463,7 +1463,7 @@ async def test_import_config_posts_the_document_and_adds_the_acknowledgement_onl
         return httpx.Response(200, json={"settings": 1, "posture_skipped": 1,
                                          "posture_applied": 0})
 
-    doc = {"version": 2, "settings": {"trust_forwarded_for": True}}
+    doc = {"version": 2, "settings": {"trusted_proxy_cidrs": ["198.51.100.7/32"]}}
     rc = _recording_client(handler)
     try:
         first = await rc.import_config(doc)
@@ -1523,7 +1523,7 @@ async def test_a_document_and_a_format_that_do_not_match_are_refused_before_the_
 async def test_a_refused_posture_row_reaches_the_agent_as_a_counter():
     """End to end, through the real route: the tool result says what was refused (#279).
 
-    `trust_forwarded_for` is hardened at `false` here, so proposing `true` is the laxing move an
+    `trusted_proxy_cidrs` is hardened at empty (#443), so naming a proxy is the laxing move an
     import must refuse. Asserting it through `RouterClient` is the point — a tool that returned only
     "200 OK" would leave an agent re-importing the same document twice to "fix" a row that was never
     going to apply.
@@ -1536,24 +1536,29 @@ async def test_a_refused_posture_row_reaches_the_agent_as_a_counter():
             replay = await rc.import_config(doc)
             assert replay["posture_skipped"] == 0 and replay["servers_created"] == 0
 
-            doc["settings"]["trust_forwarded_for"] = True
+            doc["settings"]["trusted_proxy_cidrs"] = ["198.51.100.7/32"]
             refused = await rc.import_config(doc)
             assert refused["posture_skipped"] == 1, refused
             assert refused["posture_applied"] == 0
             assert refused["posture_changed"] == {}
-            assert (await rc.export_config())["settings"].get("trust_forwarded_for") is None, (
+            assert (await rc.export_config())["settings"].get("trusted_proxy_cidrs") is None, (
                 "the refused row must not have been written"
             )
 
             forced = await rc.import_config(doc, acknowledge_posture=True)
             assert forced["posture_applied"] == 1 and forced["posture_skipped"] == 0
-            assert forced["posture_changed"] == {"trust_forwarded_for": [False, True]}
-            assert (await rc.export_config())["settings"]["trust_forwarded_for"] is True
+            assert forced["posture_changed"] == {
+                "trusted_proxy_cidrs": [[], ["198.51.100.7/32"]]
+            }, forced["posture_changed"]
+            assert (await rc.export_config())["settings"]["trusted_proxy_cidrs"] == [
+                "198.51.100.7/32"
+            ]
         finally:
             # Back to the hardened value — a tightening, so it needs no acknowledgement. Leaving
-            # `trust_forwarded_for` on would make every later request in this process read its
-            # client address from a header nobody sent.
-            await rc.import_config({"settings": {"trust_forwarded_for": False}})
+            # a proxy named would make every later request in this process read its client address
+            # from a header nobody sent, and #277's revocation shape means a named peer is also a
+            # peer whose word the address-based controls take.
+            await rc.import_config({"settings": {"trusted_proxy_cidrs": []}})
 
 
 # --------------------------------------------------------------------------- restore (#320)

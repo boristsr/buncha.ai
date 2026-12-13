@@ -676,13 +676,14 @@ async def import_config(
 
     **The document carries security posture (#279).** `GET /config` exports the runtime settings this
     router runs with, including `cookie_secure`, `allow_private_engine_urls` and
-    `trust_forwarded_for`, so an export is a statement about the box it came from and importing one
+    `trusted_proxy_cidrs`, so an export is a statement about the box it came from and importing one
     onto a hardened box would take its protections off in a call that answers 200. Such a laxing move
     is therefore **refused**: the row is skipped, counted as `posture_skipped`, and logged as
     `config_posture_skipped` naming the key, its current value and the value proposed — while the
     rest of the document applies, as every other refusal here does. Tightening a key
-    (`cookie_secure=true`, the other two `false`) is never refused, and a key whose value already
-    matches is a no-op. To apply a loosening deliberately, acknowledge it **on the call** —
+    (`cookie_secure=true`, `allow_private_engine_urls=false`, `trusted_proxy_cidrs` empty or shorter
+    than this box's list — #443) is never refused, and a key whose value already matches is a no-op.
+    To apply a loosening deliberately, acknowledge it **on the call** —
     `?acknowledge_posture=true`, beside `format` — not inside the document, so the permission never
     travels with the artifact it loosens. The forced path applies the rows, returns
     `posture_applied` and `posture_changed` (each key with its old and new value), logs
@@ -705,7 +706,7 @@ async def import_config(
     own, and nothing else. It is a query parameter rather than a document field, as `format` and
     `acknowledge_posture` are, so the permission never travels inside the artifact it loosens. It does
     **not** imply `acknowledge_posture`: a restore is not a licence to take `cookie_secure`,
-    `allow_private_engine_urls` or `trust_forwarded_for` off their protected value, and an operator who
+    `allow_private_engine_urls` or `trusted_proxy_cidrs` off their protected value, and an operator who
     means both says both. It writes no secret an export never carried — no engine URL, no engine key, no
     tunnel token minted or cleared on an update, no client key — and it still refuses a widening share
     scope (#141), an unknown server, and a model no engine has advertised onto a server yet.

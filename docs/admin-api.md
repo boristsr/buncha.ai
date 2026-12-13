@@ -2092,13 +2092,16 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   warm-handoff gate (`warm_*`, #103/#180/#181, and the model-swap cooldown `model_swap_cooldown_*`,
   #333), failover
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
-  (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
+  (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trusted_proxy_cidrs`,
   `allow_private_engine_urls`, `cookie_secure`, `allow_anonymous_access` — security-relevant and
   deliberately editable without a restart; keyless access is refused while the keyless address cap is
-  0, #208). Three of them — `trust_forwarded_for`, `allow_private_engine_urls`, `cookie_secure` — are
+  0, #208). Three of them — `trusted_proxy_cidrs`, `allow_private_engine_urls`, `cookie_secure` — are
   **security posture**: either direction is accepted on this route and on the Settings page, because
   there the operator is deciding about this router, while `POST /config` refuses a document that would
-  loosen them unless the call acknowledges it (#279, §6).
+  loosen them unless the call acknowledges it (#279, §6). "Loosen" is per key: `false` for
+  `cookie_secure`, `true` for `allow_private_engine_urls`, and **an entry this router did not already
+  name** for `trusted_proxy_cidrs` (#443) — a document that clears or shortens that list is tightening
+  it and applies without an acknowledgement.
   `allow_private_engine_urls` is also a **revocation switch** (#277): writing `false` here re-reads
   every stored `direct` server and takes out of routing each one whose `engine_url` resolves to a
   private or loopback address — logged, notified, and badged `guard off` on its card — and none of
@@ -3160,7 +3163,7 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     since #697 than it did before: a negative cap means *no ceiling*, where it used to be clamped
     to 1, so a minus typed into `data/config.yaml` would have opened a machine its owner capped.
   - **three settings rows are security posture, not tuning** (#279): `cookie_secure`,
-    `allow_private_engine_urls` and `trust_forwarded_for` are refused when a document would move them
+    `allow_private_engine_urls` and `trusted_proxy_cidrs` are refused when a document would move them
     the lax way, unless the call acknowledges it. That refusal is the only case where an import
     declines a row it could legally write, so it is spelled out below.
   - **an import may not raise anything on a server you do not own** (#243), and it can never write a
@@ -3432,7 +3435,7 @@ foreign row (§6a). It lifts exactly two rules, for servers the caller does not 
 gate and `PRICE_RULE`. Everything else still refuses:
 
 - **`acknowledge_posture` is not implied** (#279). Restoring a config is not a licence to take
-  `cookie_secure`, `allow_private_engine_urls` or `trust_forwarded_for` off their protected value; an
+  `cookie_secure`, `allow_private_engine_urls` or `trusted_proxy_cidrs` off their protected value; an
   operator who means both says both, and a restore that also loosens a protection is two decisions.
 - **No secret is restored**, because an export never carried one: no engine URL re-point, no engine key,
   no client key, and **no tunnel token minted or cleared on an update** — the create-only rule above

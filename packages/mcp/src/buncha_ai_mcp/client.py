@@ -577,7 +577,7 @@ class RouterClient:
         is sent verbatim and the route decides by `format`, exactly as a `curl -d "$DOC"` call does.
         `acknowledge_posture` rides as a query parameter and is **omitted when false**, so the
         default call cannot loosen `cookie_secure`, `allow_private_engine_urls` or
-        `trust_forwarded_for` (#279): the permission belongs on the call, never in the document.
+        `trusted_proxy_cidrs` (#279, #443): the permission belongs on the call, never in the document.
         The returned per-section counters are where a refused posture row shows up
         (`posture_skipped`), alongside `settings`, `servers_created`/`servers_updated`,
         `profiles_*`, `costs_*` and `capabilities_*`. A settings row this router refused is reported

@@ -70,7 +70,10 @@ Token-bucket rate limits are counted where the credential is authenticated: per 
 credentials (`rate_limit_per_ip_unauth_per_min`, `60` — charged *before* the database lookup a bad
 credential triggers, #290's shape), and optionally per address after authentication
 (`rate_limit_per_ip_per_min`, off). A capped caller gets `429` + `Retry-After`. Counts are per router
-process.
+process. "Source address" is the one value `net.client_ip` resolves: the TCP peer, unless that peer is a
+proxy listed in `trusted_proxy_cidrs`, in which case the forwarded chain is read from the right (#443) —
+so an operator who names no proxy is counting the proxy's address for every caller behind it, and a
+caller who forges the header is still charged to its own peer.
 
 The wire decides the door: `/v1/chat/completions`, `/v1/completions`, `/v1/responses`,
 `/v1/messages` (including `/v1/messages/count_tokens`), `/v1/embeddings`, images, audio, realtime. A

@@ -34,6 +34,7 @@ import copy
 import json
 import logging
 import math
+import os
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -266,7 +267,9 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "cookie_secure": (bool, None, None),
     # Client IP allow list (§11): a list of addresses / CIDR ranges. Empty = allow all.
     "ip_allowlist": (list, None, None),
-    "trust_forwarded_for": (bool, None, None),
+    # Which front proxies may rewrite the client address (#443): a peer outside this list gets the
+    # header ignored. Same entry shape as `ip_allowlist`; empty is the hardened value.
+    "trusted_proxy_cidrs": (list, None, None),
     # Failed-sign-in guard (#244): read per attempt, so an operator can tighten the threshold
     # during an incident and loosen it again without a restart. 0 on the cap or the delay turns
     # that half of the guard off.
@@ -583,20 +586,30 @@ def validate_public_url(value: Any) -> str:
 # `RUNTIME_SETTINGS` cannot say that — it types and bounds a value, and every value here is a legal
 # bool — so the direction rule lives beside the registry instead of inside it.
 #
-# The hardened value is stated per key because these three do not share a safe direction:
-# `cookie_secure` is safer on (cookies stop crossing plain HTTP) while `allow_private_engine_urls`
-# and `trust_forwarded_for` are safer off (an engine outside the private tier, and a client address
-# read from a header the caller controls, are both things a router should not do by default).
-POSTURE_SETTINGS: dict[str, bool] = {
+# The hardened value is stated per key because these keys do not share a safe direction:
+# `cookie_secure` is safer on (cookies stop crossing plain HTTP) while `allow_private_engine_urls` is
+# safer off (an engine outside the private tier is something a router should not dial by default) and
+# `trusted_proxy_cidrs` is safer **empty** (#443: a peer nobody listed has its `X-Forwarded-For`
+# ignored, so the client address stays the TCP peer a caller cannot forge).
+POSTURE_SETTINGS: dict[str, Any] = {
     "cookie_secure": True,
     # Off is the hardened value: with it on, the SSRF guard (#277) lets a direct-mode server point
     # at a private or loopback address, which is what this router exists for — but it also lets an
     # imported entry aim an engine at an internal host nothing else would have added.
     "allow_private_engine_urls": False,
-    # Off is the hardened value: with it on, `X-Forwarded-For` is believed, and that address is what
-    # the client IP allow list and the sign-in/sign-up caps are keyed on (§11, `net.py`).
-    "trust_forwarded_for": False,
+    # Empty is the hardened value (#443, ruling of 2026-12-13). Each entry names one peer whose
+    # forwarded chain this router will believe, and that address is what the client IP allow list and
+    # the sign-in/sign-up caps are keyed on (§11, `net.py`), so a document that **adds** an entry is
+    # the laxing move this rule exists to refuse.
+    "trusted_proxy_cidrs": [],
 }
+
+
+def posture_text(value: Any) -> str:
+    """How a posture value reads in a refusal sentence or on the page: a list as its entries, or as `empty`."""
+    if isinstance(value, list):
+        return ", ".join(str(entry) for entry in value) if value else "empty"
+    return str(value)
 
 # One sentence for every refusal, so the import's log line, its counters and the docs cannot drift
 # apart — the #243 pattern in `admin/server_authority.py`, where a scripted caller must learn its
@@ -611,7 +624,7 @@ POSTURE_RULE = (
 )
 
 
-def posture_loosening(key: str, value: Any) -> tuple[bool, bool] | None:
+def posture_loosening(key: str, value: Any) -> tuple[Any, Any] | None:
     """The (current, proposed) pair when writing ``value`` would loosen this router's posture.
 
     None means "nothing to refuse": a key that is not posture, a value that already equals what this
@@ -624,27 +637,44 @@ def posture_loosening(key: str, value: Any) -> tuple[bool, bool] | None:
     ``"false"`` and one that says ``false`` are judged the same way. A value that cannot be coerced
     returns None: the write's own bounds or type error says more about the caller's mistake than
     this rule would, and the importer already reports it as `config_setting_skipped`.
+
+    For an **address list** (#443's trusted proxies) the rule is about direction rather than a
+    value: a document that adds a peer this router did not believe is loosening, and one that drops
+    or repeats the list is not. A boolean key has two states, so "neither current nor hardened" is
+    the lax one; a list has many, and only containment says which way it moves.
     """
     hardened = POSTURE_SETTINGS.get(key)
     if hardened is None:
         return None
     try:
-        proposed = bool(_coerce(key, value))
+        proposed = _coerce(key, value)
     except (KeyError, ValueError, TypeError):
         return None
-    current = bool(getattr(get_settings(), key, False))
+    current = getattr(get_settings(), key, hardened)
     if proposed in (current, hardened):
         return None
+    if isinstance(hardened, list) and set(proposed) <= set(current):
+        return None  # naming fewer proxies than this box already names is hardening
     return (current, proposed)
 
 
-def posture_refusal(key: str, current: bool, proposed: bool) -> str:
+def posture_refusal(key: str, current: Any, proposed: Any) -> str:
     """The refusal sentence for one laxing move: the key, both values, why, and how to force it."""
     hardened = POSTURE_SETTINGS[key]
-    return (
-        f"{key} is {current} here and the document proposes {proposed} (#279). "
-        f"{POSTURE_RULE} The hardened value for {key} is {hardened}."
+    sentence = (
+        f"{key} is {posture_text(current)} here and the document proposes "
+        f"{posture_text(proposed)} (#279). {POSTURE_RULE} The hardened value for {key} is "
+        f"{posture_text(hardened)}"
     )
+    if isinstance(hardened, list):
+        # An empty list says nothing on its own about why it is the safe value, and #443's whole
+        # point is what a listed peer gets to decide afterwards.
+        sentence += (" — an empty list believes no forwarded chain. Every entry names a peer whose "
+                     "`X-Forwarded-For` this router then reads, and that address is what the client "
+                     "IP allow list and the sign-in and sign-up caps key on.")
+    else:
+        sentence += "."
+    return sentence
 
 
 def env_var_name(key: str) -> str:
@@ -776,7 +806,8 @@ def _coerce_bool(key: str, value: Any) -> bool:
     build, all of these answered `200` with the switch moved: `cookie_secure: "banana"` and
     `cookie_secure: ""` took the secure-cookie flag **off**, `allow_private_engine_urls: 2` and
     `1e25` put loopback engines **back in rotation**, `allow_anonymous_access: [1]` opened the keyless
-    tier, `trust_forwarded_for: -1` let a client name its own address. `PUT /settings`'s own docstring
+    tier, `trust_forwarded_for: -1` let a client name its own address (#443 has since retired that
+    key, but this measurement was taken on the build that had it). `PUT /settings`'s own docstring
     promises `Invalid value for <key>` for a value of the wrong type, so the door said one thing and
     did another on the settings that decide what a stranger may reach.
 
@@ -807,7 +838,9 @@ def _coerce(key: str, value: Any) -> Any:
     if typ is bool:
         return _coerce_bool(key, value)
     if typ is list:
-        if key == "ip_allowlist":  # IP allow list: normalize/validate entries to CIDR strings (§11)
+        if key in ("ip_allowlist", "trusted_proxy_cidrs"):
+            # Both are address lists (§11, #443): normalize/validate entries to CIDR strings, so a
+            # typo is refused at the write rather than silently matching nothing forever.
             return parse_allowlist(value)
         # Generic name list (#110 notify_disabled_providers): accepts a JSON list or a
         # comma/space-separated string from the Settings form; blank entries drop out.
@@ -1050,8 +1083,16 @@ RETIRED_QUEUE_FACTOR = "queue_per_server_factor"
 # award switch and the per-machine cap above, the stored row is read at boot and said out loud rather than
 # silently dropped, then the name stops being writable.
 RETIRED_SLICE_REPLIES = "conv_residency_slice_replies"
+
+# #443 retired `trust_forwarded_for` on 2026-12-13: believing `X-Forwarded-For` is no longer a switch,
+# it is a list of the proxies whose chain the router will read. A bool cannot name a proxy, so there is
+# no successor value to fold `true` into — the honest boot line says what replaced it, and the operator
+# who had it on learns to put their front proxy's address in `trusted_proxy_cidrs` rather than finding
+# out from a request log that names one address for every caller again.
+RETIRED_TRUST_FORWARDED = "trust_forwarded_for"
 RETIRED_SETTING_NAMES = frozenset(
-    {RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR, RETIRED_SLICE_REPLIES})
+    {RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR, RETIRED_SLICE_REPLIES,
+     RETIRED_TRUST_FORWARDED})
 
 
 def validate_log_level(value: Any) -> str:
@@ -1108,6 +1149,7 @@ async def load_runtime_settings() -> dict[str, Any]:
     switch = overrides.pop(RETIRED_QUEUE_SWITCH, None)
     factor = overrides.pop(RETIRED_QUEUE_FACTOR, None)
     slice_replies = overrides.pop(RETIRED_SLICE_REPLIES, None)
+    forwarded = overrides.pop(RETIRED_TRUST_FORWARDED, None)
     settings = get_settings()
     applied: dict[str, Any] = {}
     for key, value in overrides.items():
@@ -1141,6 +1183,25 @@ async def load_runtime_settings() -> dict[str, Any]:
                  note="the reply half of the residency slice is retired — #664: a run yields at "
                       "conv_residency_window_s AND conv_residency_slice_floor_replies replies, so no "
                       "reply count ends a run early, and this row is dropped")
+    if forwarded is not None:
+        # The same shape again, and the one retirement here that changes what a request log says: a
+        # deployment that had the switch on was reading real caller addresses out of
+        # `X-Forwarded-For`, and after this boot it reads the TCP peer again until its operator names
+        # the proxy. Saying so at startup is the difference between "the log broke" and "the rule moved".
+        log.info("setting_retired", key=RETIRED_TRUST_FORWARDED, value=forwarded,
+                 source="stored setting",
+                 note="believing X-Forwarded-For is retired — #443: the header is read only when the "
+                      "connection came from an address listed in trusted_proxy_cidrs, and then from the "
+                      "right of the chain; name your front proxy there, and this row is dropped")
+    elif os.environ.get(env_var_name(RETIRED_TRUST_FORWARDED)):
+        # The other door onto the same name. `Settings` has no field for it any more, so the variable
+        # is inert — and an inert variable that used to do something is exactly what a boot line is for.
+        log.info("setting_retired", key=RETIRED_TRUST_FORWARDED,
+                 value=os.environ[env_var_name(RETIRED_TRUST_FORWARDED)],
+                 source="environment variable",
+                 note="this variable no longer configures anything — #443 replaced it with "
+                      "trusted_proxy_cidrs (or BUNCHA_AI_TRUSTED_PROXY_CIDRS), which lists the proxies "
+                      "whose forwarded chain this router believes")
     if retired is not None and QUIET_NAME_LIVE not in applied:
         # Only when the live name has no row of its own: an operator who has already saved the new knob
         # has answered the question, and the retired row must not answer it again underneath them.

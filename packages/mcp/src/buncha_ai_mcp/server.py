@@ -810,7 +810,7 @@ def build_server(client: RouterClient) -> MCPServer:
         defaults it to 1.
 
         `acknowledge_posture` is how a security-posture loosening gets through (#279). The document
-        carries `cookie_secure`, `allow_private_engine_urls` and `trust_forwarded_for`, so importing
+        carries `cookie_secure`, `allow_private_engine_urls` and `trusted_proxy_cidrs`, so importing
         one onto a hardened box would take its protections off in a call that answers 200; such a
         move is therefore refused — the row is skipped, counted as **`posture_skipped`**, and logged
         — while the rest of the document applies. `posture_skipped: 1` means this, and it stays 1 if

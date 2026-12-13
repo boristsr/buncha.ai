@@ -1061,7 +1061,7 @@ async def _apply_settings(
     document is an artifact an operator exports from one box and imports onto another, so a
     protection being switched off must not ride inside the file that switches it off: without the
     acknowledgement on this call, a row that would move `cookie_secure`, `allow_private_engine_urls`
-    or `trust_forwarded_for` the lax way is counted as `posture_skipped`, logged as
+    or `trusted_proxy_cidrs` the lax way is counted as `posture_skipped`, logged as
     `config_posture_skipped`, and left alone while every other row still applies — the same
     field-by-field shape #243's reduce-only rule uses on servers below. Forcing it applies the row
     and records the move with its old and new values, which `apply_config` then logs and notifies.
@@ -1144,10 +1144,13 @@ async def _apply_settings(
                 before, _proposed = move
                 result["posture_applied"] += 1
                 # The value the write actually stored, not the document's: `_coerce` decides what
-                # "on", "1" and true all mean, and the announce has to say what really changed.
-                result["posture_changed"][key] = (before, bool(applied))
+                # "on", "1" and true all mean, and the announce has to say what really changed. It is
+                # reported as it was stored rather than as a truth value, because #443 made the third
+                # posture key a list — `bool()` on it would announce "True" where the operator needs
+                # to read which proxy was added.
+                result["posture_changed"][key] = (before, applied)
                 log.warning(
-                    "config_posture_changed", key=key, current=before, proposed=bool(applied),
+                    "config_posture_changed", key=key, current=before, proposed=applied,
                     acknowledged=True,
                 )
     for report in guard_reports:
@@ -1899,7 +1902,7 @@ async def apply_config(
 
     `acknowledge_posture` (#279) is the caller's own statement that it means a loosening: without
     it a settings row that would take `cookie_secure`, `allow_private_engine_urls` or
-    `trust_forwarded_for` off its hardened value is refused, counted as `posture_skipped`, and
+    `trusted_proxy_cidrs` off its hardened value is refused, counted as `posture_skipped`, and
     reported by name, while everything else in the document still applies. With it, the move lands
     and is announced three ways — `posture_changed` in the response with each key's old and new
     value, a `config_posture_changed` warning line, and a `config_posture_changed` event on the
