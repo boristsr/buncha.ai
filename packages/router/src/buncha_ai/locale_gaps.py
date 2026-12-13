@@ -136,7 +136,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 20_960,
+        Gap("setting help prose", ("button.tip",), 21_060,
             "the 115 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -152,7 +152,10 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "during the window — the cost the ruling accepted, which an operator tuning the number cannot "
             "be left to discover from the routing source. Measured 20,956 after #690: residency "
             "enforcement's help now names the endpoints it is never asked of, because a speech or "
-            "image request answers once and has no next turn to keep warm for."),
+            "image request answers once and has no next turn to keep warm for. Measured 21,054 after "
+            "#629: `conv_ttl_s`'s help now says the residency hold spares a conversation from this "
+            "idle window as well as the registry's ceiling, which is the ruling's cost an operator "
+            "tuning the number has to be told about rather than infer."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
