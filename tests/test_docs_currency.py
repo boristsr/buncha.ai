@@ -1120,3 +1120,71 @@ def test_the_path_form_guard_fails_on_a_quoted_path_invocation() -> None:
         "    python -m scripts.queue_guard --window 1h\n"
         "    uv run python -m scripts.thrash_report\n"
     ) == []
+
+
+# --------------------------------------------------------------------------- build-audit recipes (#605)
+COOLIFY_GUIDE = REPO / "docs" / "deploy-coolify.md"
+BUILD_AUDIT_GUIDES = (DEPLOYMENT, COOLIFY_GUIDE)
+BUILD_ROUTE = "/admin/api/v1/build"
+
+
+def test_the_build_question_has_an_answer_the_deployment_guides_actually_offer() -> None:
+    """#605: the build-identity route the recipes name has to exist, and both guides have to name it.
+
+    Both guides used to answer "which build is serving" with `docker image inspect`, and the deployment
+    this project documents is a Coolify container nobody has a shell in — so the audit step of the
+    rollback procedure was unreadable at exactly the moment it mattered (#464 measured the two hours that
+    cost). `GET /admin/api/v1/build` is the answer that works from a laptop. A guide that still names the
+    image-metadata read and no longer names that route has quietly removed the recipe it was written to
+    give, which is why the route name is asserted per guide rather than once across the docs.
+    """
+    served = served_operations(ADMIN_PREFIX)
+    assert ("GET", shape(BUILD_ROUTE)) in served, (
+        "both deployment guides point at this route for the build question; if it is gone they need a "
+        "new subject, and the guides are the place that gets decided"
+    )
+    for guide in BUILD_AUDIT_GUIDES:
+        text = guide.read_text(encoding="utf-8")
+        assert BUILD_ROUTE in text, (
+            f"{guide.name} names no build read that works without a shell on the host"
+        )
+
+
+def test_the_build_recipes_in_the_deployment_guides_name_routes_that_exist() -> None:
+    """A procedure's inline route has to resolve, too — the admin-guide guards only read `admin-api.md`.
+
+    These two guides quote admin routes inside procedures (the config export, the registry read, the
+    build read) where a typo is discovered mid-deploy, in the one procedure that is time-critical. A
+    recipe naming a route the app does not offer is worse than the shell command it replaced, because it
+    fails with a `404` and no hint that the guide was wrong.
+    """
+    served = served_operations(ADMIN_PREFIX)
+    for guide in BUILD_AUDIT_GUIDES:
+        invented = sorted(named_operations(guide.read_text(encoding="utf-8"), ADMIN_PREFIX) - served)
+        assert not invented, f"{guide.name} names admin routes the app does not offer: {invented}"
+
+
+def test_the_coolify_recipe_asks_the_router_before_it_reaches_for_a_shell() -> None:
+    """Order *is* the recipe on this path: the shell read is a cross-check nobody here can run.
+
+    Asserting position rather than presence is deliberate. The failure this prevents is a future edit
+    that keeps the route's name somewhere in the file while putting `docker image inspect` back first —
+    which is precisely how the recipe became unusable in the first place.
+    """
+    text = COOLIFY_GUIDE.read_text(encoding="utf-8")
+    assert text.index(BUILD_ROUTE) < text.index("docker image inspect"), (
+        "the Coolify guide now names a host-side shell read before the read that works on a host with "
+        "no shell — the ordering mistake #605 was filed for"
+    )
+
+
+def test_the_build_recipe_guard_fails_on_a_recipe_that_lost_its_route() -> None:
+    """The guard is shown able to fail, like every other currency check in this file."""
+    text = COOLIFY_GUIDE.read_text(encoding="utf-8")
+    assert BUILD_ROUTE in text, "the fixture lost its subject"
+    stripped = text.replace(BUILD_ROUTE, "/admin/api/v1/build-removed-by-this-fixture")
+    assert BUILD_ROUTE not in stripped.replace("build-removed-by-this-fixture", "")
+    invented = named_operations(stripped, ADMIN_PREFIX) - served_operations(ADMIN_PREFIX)
+    assert ("GET", shape("/admin/api/v1/build-removed-by-this-fixture")) in invented, (
+        "the matcher would not report a renamed build route, so the guard above would pass a broken recipe"
+    )

@@ -1092,7 +1092,7 @@ and a deploy that reads as a bad image rather than as a schema step you skipped.
 | The database | the online backup in §8, run against the running container — or `python -m scripts.backup_sqlite` from a host that can read the volume, which verifies the copy instead of trusting it (#604) | it is the only way back from a stamp you did not mean, and it is safe to take while traffic flows |
 | The configuration | `GET /admin/api/v1/config` saved to a file | the differential restore (§8) needs it, and it is the cheap diff that shows what the rollback changed |
 | `BUNCHA_AI_SESSION_SECRET`, `BUNCHA_AI_ENGINE_SECRET` (and `_PREVIOUS` if set) | Coolify → the service's Environment Variables | they are **not in the volume**. A rollback that recreates the resource, or moves host, without them makes every stored upstream key unreadable (§8) |
-| Which build is running now | `docker image inspect` for `org.opencontainers.image.revision` | so that "back" has a starting point to be compared against afterwards |
+| Which build is running now | `GET /admin/api/v1/build` with an admin token (#464) — `docker image inspect` for `org.opencontainers.image.revision` where you have a shell on the host | so that "back" has a starting point to be compared against afterwards. The HTTP read is the one that works when the platform gives you no shell, which is the case on this deployment path |
 
 ```bash
 # the database, online, from inside the running container (§8)
@@ -1104,7 +1104,9 @@ Coolify has no compose file on the host to run `docker compose exec` against; Co
 the resource's own containers page, so `docker exec <that container> …` is the same command.
 
 **2. Read the revision, before you change anything.** This is the one answer you cannot reconstruct
-afterwards:
+afterwards. `GET /admin/api/v1/build`'s `db_revision` is the same value (#464), and it needs no shell —
+the query below is the version of the read for a host you can exec into, or for a container that will
+not answer HTTP:
 
 ```bash
 docker compose exec buncha python -c \
@@ -1131,8 +1133,10 @@ successful login, which is a refused pull, not a credential problem (§5).
 
 **5. Read the outcome, in the logs and not only in the UI.** Expect one `schema_ahead_of_code` warning naming
 the extra columns, and no `SchemaSkewError`. Then `/healthz`, the dashboard, a server detail page, and one
-proxied request per engine. The Settings page shows fewer fields than it did — that is the older build's own
-knob set, not a lost configuration.
+proxied request per engine. Then `GET /admin/api/v1/build` (#464): its `commit_display` is the commit that is
+serving now, so the rollback is confirmed as a build and not only as a page that loads, and its `db_revision`
+is the revision you stamped in step 3 rather than the one the newer build stamped forward. The Settings page
+shows fewer fields than it did — that is the older build's own knob set, not a lost configuration.
 
 **What the older build does with state the newer build wrote:**
 
@@ -1175,9 +1179,10 @@ Which brings one caveat that would otherwise bite, because it is the exact judge
 support. The stamp is the **built commit's** time, and the commit Actions built on `dev-prevstable` was made the
 day the branch was cut — so `prevstable-2026-11-29-…Z` is Nov-24 code, and it sorts *newer* than a
 `dev-2026-11-26-…Z` that really is newer code. The stamp orders builds, not what is in them. For a rollback,
-name the `<sha>` tag, and settle "what is actually in this image" with
-`docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'`, which answers
-the commit whose tree the venv was built from.
+name the `<sha>` tag, and settle "what is actually in this image" against the commit — `GET
+/admin/api/v1/build` for the build that is serving, `docker image inspect --format '{{index .Config.Labels
+"org.opencontainers.image.revision"}}'` for one that is not, which is the only read of the two that works on
+an image nobody has started (#464). Either answers the commit whose tree the venv was built from.
 
 **A rollback taken before that family exists has a better handle, and it is the tag of the build already
 running.** The live instance's container reads `org.opencontainers.image.revision = 4dd15d8`, and the run that

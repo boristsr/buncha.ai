@@ -364,15 +364,33 @@ curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admi
 The same rule applies to a key you mint for the check: mint it, name it, and revoke it when the deploy is
 signed off, so the next deploy's census is not compared against a key nobody can account for.
 
-Which build the *container* is, independent of what it claims about itself, is Coolify's image field plus the
-digest — and note what that field cannot say when you pointed the box at `:dev`: it shows the tag you typed,
-which never changes, while the tag itself moves. A `:dev` box therefore answers `0.1.1` at `/openapi.json`
-whatever commit it is running, because that string comes from the tree and every dev build since the `0.1.1`
-release carries it. The answer is in the image metadata instead. `docker image inspect` on the Coolify host
-shows `org.opencontainers.image.revision` (the commit it was built from), `org.opencontainers.image.version`
-(`dev-<sha>` on a branch build), `org.opencontainers.image.created` (when it was built) and a link to the
-Actions run that produced it. The registry names the same build under the branch's own family: `dev-<sha>` and
-`dev-<UTC stamp>` for `devnext`, `prevstable-<sha>` and `prevstable-<UTC stamp>` for `dev-prevstable`.
+Which build the *container* is has one answer that needs no shell on anything: **`GET
+/admin/api/v1/build`** with an admin token (#464). It names the commit, the tag the image was published
+under, the Actions run that built it, the build time, and the Alembic revision the database is stamped
+at, and its `source` field says whether the answer was written by the image build (`baked`) — the only
+kind worth checking a deploy against. Read it once at the start of a deploy and quote `image_version`
+in the change note, because Coolify's own image field cannot tell you this: when you pointed the box at
+`:dev` it shows the tag you typed, which never changes, while the tag itself moves. A `:dev` box
+therefore answers `0.1.1` at `/openapi.json` whatever commit it is running, because that string comes
+from the tree and every dev build since the `0.1.1` release carries it. The revision is not on that
+surface, or on `/healthz`, on purpose: an anonymous caller is not owed a version (#464 rules the build
+string admin-only), which is exactly why this authenticated read is the recipe here.
+
+```bash
+curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admin/api/v1/build \
+  | python3 -c "import json,sys; d = json.load(sys.stdin); \
+print(d['source'], d['commit_display'], d['image_version'], 'schema', d['db_revision'])"
+```
+
+Two other reads agree with it, and neither replaces it. `docker image inspect` on the host that pulled
+the image shows `org.opencontainers.image.revision` (the commit it was built from),
+`org.opencontainers.image.version` (`dev-<sha>` on a branch build), `org.opencontainers.image.created`
+(when it was built) and a link to the Actions run that produced it — the same values read from the image
+rather than from the process, which is the half to reach for when the process will not answer or is
+crash-looping and so never serves that route. This deployment path does not give you a shell by
+default, which is the reason the recipe leads with the HTTP read. And the registry names the same build
+under the branch's own family: `dev-<sha>` and `dev-<UTC stamp>` for `devnext`, `prevstable-<sha>` and
+`prevstable-<UTC stamp>` for `dev-prevstable`.
 
 ## 8. Redeploying
 
