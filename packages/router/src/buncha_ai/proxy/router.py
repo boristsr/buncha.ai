@@ -1083,7 +1083,7 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
 # rather than costing a refusal its explanation.
 _TERMINAL_REFUSAL_REASONS = {
     "queue_timeout": QUEUE_TIMEOUT,      # 504: the wait ran out (docs/routing.md §6)
-    "server_offline": SERVER_OFFLINE,    # the machine died while this request waited on it
+    "server_offline": SERVER_OFFLINE,    # the machine died, or was switched off (#406), mid-wait
     "client_cancelled": CANCELLED,       # #169/#322: nobody is left to answer, and nobody caused it
 }
 
@@ -3968,8 +3968,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # (499, #169) is terminal for
             # this request. The refusal *is* the answer, so it gets its own null-server row
             # (#133) — including the queue wait the refusal ended, which no success row
-            # would have shown. `server_offline` means a server died while this request
-            # waited on it; the refusal class says so, the null `server_id` keeps it out of
+            # would have shown. `server_offline` means the machine this request waited on
+            # died or was switched off (#406) mid-wait; the refusal class says so, the null
+            # `server_id` keeps it out of
             # that server's failure statistics, which count engine attempts, not admissions.
             # #341: the wait that ended names the machine it waited on and the reason it stopped —
             # backlog timeout, the server dying mid-wait, or the caller hanging up (#169). The row's

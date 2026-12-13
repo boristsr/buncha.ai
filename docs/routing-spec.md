@@ -59,12 +59,17 @@ freed. An empty `allowed` records no rule, so #66 keeps that waiter bound to the
 (`realtime.py` and every hand-built waiter pass none). The grant travels: `QueueEntry.granted_by` names
 the machine that handed the slot out, `Slot(granted=…)` releases on that scheduler and `Slot.server_id`
 names the capacity held, the proxy re-homes the request to the granting candidate and rebuilds `resolved`
-and the forward body for it, and `_unpark` decrements the parking machine's `queued` so `queue_full()` and
+and the forward body for it, and `_release_parked` decrements the parking machine's `queued` when it ends a
+waiter outright, as `_unpark` does when it frees the depth for an award, so `queue_full()` and
 #362's `Retry-After` keep counting what is actually held. Capability stays out of the order key and in the
 predicate's `where` half (#98's gate, #103's probe window, #400's quiet period). Built 2026-11-27 (#497),
 on #393's queue, #397's projection and #494's ladder order. A machine dying mid-wait is still terminal
 (`fail_parked` → `server_offline`) and #333's swap guard is still not consulted at the dispatch — both
-spelled out in `routing.md` §12.
+spelled out in `routing.md` §12. What takes a machine out of rotation uses this queue rather than a
+machine-local one: `ServerScheduler.not_serving` (`closed` or #406's reversible `out_of_service`) stops the
+dispatch, and `SchedulerRegistry.cut_server` / `release_unreachable` share `_release_parked`, which keeps a
+waiter another machine can still award and ends the rest with `server_offline` — a machine that is out of
+service is not counted as somebody's elsewhere.
 **Proves it.** Simulated, all green: `tests/test_design_queue_shape.py`
 `test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers` (the award goes to the
 best-placed waiter whoever parked where), `test_a_machine_the_waiters_rule_excludes_is_never_awarded_its_slot`

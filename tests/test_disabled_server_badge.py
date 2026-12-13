@@ -11,9 +11,9 @@ rotation reads routable on two pages, and the operator has to open a third to fi
 These tests pin the four halves of the fix: the flag and the badge's two words travel in
 `analytics.server_status` (and so through `server_rollup`), the shared component renders the badge with
 its own poll hook, the payload keeps it through the refresh, and the legend says what it means. What
-they do *not* change is the disable semantics themselves — drains rather than cuts (#124), the agent
-stays connected (#245), an admin may stop a server but never enable one (#194), a guard-stopped row
-cannot be enabled by hand (#277, #289).
+they do *not* change is the disable semantics themselves — #406 reversed what the switch does to
+queued work, while the agent stays connected (#245), an admin may stop a server but never enable one
+(#194), and a guard-stopped row cannot be enabled by hand (#277, #289).
 """
 from __future__ import annotations
 
@@ -238,10 +238,13 @@ def test_a_disabled_engine_carries_both_badges_on_the_dashboard():
     badge = _badge(body, parked)
     assert badge["label"] == "disabled"
     assert badge["hidden"] is False
-    # The tooltip is the Servers page's sentence, not a new one: what out-of-rotation does (drains,
-    # #114/#124) and who can end it (#194).
+    # The tooltip is the Servers page's sentence, not a new one: what out-of-rotation does (#406 cuts
+    # the queue rather than draining it) and who can end it (#194).
     assert "disabled by its owner" in badge["title"]
-    assert "drains it rather than cutting it off" in badge["title"]
+    assert "only the request already running finishes on its own" in badge["title"]
+    assert "drains" not in badge["title"], (
+        "#124's word survived in a tooltip whose sentence the change was supposed to replace"
+    )
     # An enabled server says nothing: the hook exists so the poll can speak, and the reader sees no
     # badge. An empty label is not a second badge reading as a state.
     assert _status_cell(body, running) == "online"
@@ -373,7 +376,7 @@ def test_the_enabled_row_renders_the_hook_the_poll_needs():
     assert f'id="live-status-{sid}"' in body  # the status hook, unchanged (#115, #120)
     assert 'src="/static/dashboard.js"' in body
     # The script carries no copy of a disable sentence.
-    assert "drains it rather than cutting it off" not in c.get("/static/dashboard.js").text
+    assert "finishes on its own" not in c.get("/static/dashboard.js").text
 
 
 # --------------------------------------------------------------------------- #206

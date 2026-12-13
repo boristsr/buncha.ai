@@ -200,8 +200,10 @@ replacement and revoke the old row.
   `revoke` (invalidates the current token, creates none) or delete.
 - The handshake checks only that the server is not tombstoned — it does not check `enabled` or the
   owner's account state. **That is the decision, not a gap** (#245): disabling is a routing switch, not
-  a connection cut. A disabled server's agent stays connected, keeps reporting the engine's health,
-  and keeps refreshing its model rows, so its status still reads `online` while disabled and
+  a connection cut. The switch does reach the queue — #406 releases the callers parked on the machine,
+  it does not drain them — but not the socket. A disabled server's agent stays connected, keeps
+  reporting the engine's health, and keeps refreshing its model rows, so its status still reads `online`
+  while disabled and
   re-enabling needs no agent restart and no forced re-probe. What says it is parked is a **second
   badge** beside that status, on every page that lists the server: `disabled` for the owner's switch,
   `guard off` for #277's revocation switch, `address off` for #289's address guard, with a tooltip

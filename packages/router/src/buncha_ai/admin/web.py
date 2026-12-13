@@ -120,6 +120,7 @@ from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_eng
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
+from ..routing.cut import return_to_service, take_out_of_service
 from ..schemas.admin import (
     InviteCreate,
     KeyCreate,
@@ -1258,15 +1259,15 @@ def _reauthentication_note(tokens: int, keys: int) -> str:
 
 # #294: what an account is told before it erases itself, and what the panel's copy repeats. One
 # constant so the page, the confirmation and the flash after the act cannot tell three different
-# stories about an irreversible thing. The drain sentence is the tombstone's real behaviour, not
-# #124's disable semantics: tombstoning is a disappearance event, so a tunnel server's running and
-# queued work ends with the socket (#168 gap 1), while a direct server's in-flight request is not
-# cancelled by anything here and completes. Saying "everything drains" would promise a graceful
-# finish the tunnel path does not have.
+# stories about an irreversible thing. What it says is the tombstone's real behaviour, which #406 brought
+# closer to the switch's without merging them: a disable releases queued work and lets one request
+# finish, while tombstoning is a disappearance event, so a tunnel server's running **and** queued work
+# ends with its socket (#168 gap 1) and only a direct server's in-flight request is left unruffled.
+# Saying "everything drains" would promise a graceful finish the tunnel path does not have.
 SELF_DELETE_CONSEQUENCE = (
     "Your keys are revoked, your servers and virtual profiles are tombstoned, and request history is "
     "kept. A request already running on a direct server finishes; work still running or queued on a "
-    "tunnel server ends when its agent disconnects (#124). This cannot be undone, and an "
+    "tunnel server ends when its agent disconnects. This cannot be undone, and an "
     "administrator cannot restore the account."
 )
 
@@ -3573,6 +3574,14 @@ async def servers_set_enabled(
         cleared_on_enable(server)  # #277: an owner's own enable ends the guard's claim on the row
     db.add(server)
     await db.commit()
+    # #406: the panel's switch is the same switch as REST's, so it cuts the same way — a real 1→0 ends
+    # the machine's hold on its waiters and its residency, and leaves the request in flight untouched.
+    if not want_enabled and was_enabled:
+        take_out_of_service(
+            server.id,
+            reason="panel switch" if server.owner_id == user.id else "administrator (#194)")
+    elif want_enabled and not was_enabled:
+        return_to_service(server.id)
     # #328: an enable is a save like any other, so it re-asks the engine the same questions
     # *Refresh models* does. A row that sat disabled got no fresh answer while it was off — its
     # models, context lengths and route verdicts are all as old as the switch — and putting it back

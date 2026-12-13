@@ -444,6 +444,25 @@ Queue bounds and drain order:
   served (chat vs embeddings), because those engines reload per alternation. The bound is
   `family_affinity_max_wait_s` (`30`): once the best-ranked cross-family waiter has waited that long,
   plain global order wins again, so a family can be preferred and never monopolised.
+* **A machine that stops serving releases the callers parked on it (#406).** Two events reach the same
+  line, and they are the only two: the health cycle finding an engine that will not answer, and a person
+  taking a machine out of rotation. `ServerScheduler.not_serving` is the predicate both are read through —
+  `closed` (the machine is gone: a tunnel socket closed, a revoke) or `out_of_service` (a machine is live
+  and must not be used: the operator switch, an administrator's disable, #277's private-address guard,
+  #289's address guard). A machine behind it dispatches nothing at all, **including the slot its own
+  in-flight request frees when it finishes** — which is the reversal that matters, because #124 had ruled
+  the opposite and a disabled engine kept handing its freed capacity to its own queue. What the switch
+  protects is one request deep: the caller already on the machine keeps its slot, its stream is not
+  cancelled, and it is not refused on the way out.
+  `SchedulerRegistry._release_parked` then decides the waiters, with the same #497 distinction as always:
+  a waiter whose `allowed` set still names a live machine stays in the fleet's line and is awarded there
+  (a machine that is out of service does **not** count as somebody's elsewhere), and a waiter whose last
+  allowed machine this is stops waiting at the instant of the event with `503 server_offline` rather than
+  paying `queue_wait_timeout_s` for an answer the router already gave. `out_of_service` is reversible and
+  `closed` is not: an enable clears the flag and re-admits nothing, because each released waiter was
+  answered when the switch moved. `fail_server`, the tunnel-close path, keeps failing **every** waiter it
+  held — gone is a harder event than switched off, and re-routing a mid-wait caller is still §12's open
+  half.
 * **A model mid-warm-up grants nothing** (#103): even a free slot is refused while a probe is running
   for that model, because a real request landing in the swap window is refused by the engine.
 * **A stateless request pays no residency hold (#690).** The speech and image routes — image
@@ -536,6 +555,7 @@ connections is queue depth, not this timeout.
 | Queue at the cap, **and another candidate exists** | nothing — the walk moves to the next server | #314: a full queue is a hop, not an answer. Nothing was spent (no slot, no wait), so the caller never hears it unless *every* candidate was full. Since #609 the served row names the machine it hopped past (`queue_full_skipped_ids`), so the hop is countable from the ledger instead of only from the router's log. |
 | Queue at the cap on **every** candidate | `503 queue_full` + `Retry-After` **when the fleet bound spoke**, none when only the per-key bound did | One null-server refusal row (#133) with `queue_wait_ms` 0 and `queue_bound` naming which rule answered (#642). The hint is #362's drain estimate — waiters ahead × that server's recent mean served time, clamped to `[1, queue_wait_timeout_s]`. A server that has served nothing yet answers the floor of `1`, which is not guessed (#66). Since #642 a walk that met only #342's per-credential bound publishes **no hint at all**: the caller is not behind a drain, and #338's clients obey hints, so a number here trained them to wait on a clock that was never blocking them. |
 | Waited `queue_wait_timeout_s` (`600`) and lost | `504 queue_timeout`, **terminal** | The row carries the wait that ended. `queue_timeout` is not retried on another server: that caller has already paid the wait on the machine it chose, and queueing elsewhere would double a wait the client may no longer have. It becomes re-dispatchable only when #315 moves the queue. |
+| The server was **switched off** while waiting | `503 server_offline`, terminal, for the waiters with no other live machine; the others stay in the line and are awarded elsewhere | #406's cut: a disable releases the callers parked on that machine at the instant of the switch, by the same rule and with the same refusal as a machine that stopped answering — see the bullet in §6 and §12 |
 | The server died while waiting | `503 server_offline`, terminal | Only the tunnel path noticed a machine dying until #406: the health loop's `degraded` flip now ends the waits of the parked callers with no other live machine in their `allowed` set, while a waiter that has a live alternative keeps waiting for #497's award. |
 | The client hung up **while queued** | `499 client_cancelled` | #169: the waiter is cancelled out of the queue immediately, so queue capacity and warm-up effort go to callers still present. No engine attempt, no pin or last-used side effect. |
 
@@ -1601,13 +1621,16 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   `allowed` set holds another machine that was idle at that moment. #386's ruling is about *slots freeing*,
   not about machines dying, and re-routing a waiter mid-wait is a separate act with its own ledger question
   (#133's null-server row, #341's admission note), which `test_refusal_log.py` and `test_admission_note.py`
-  pin as it stands. The first half of #406 has since narrowed what that
-   costs: a server whose status flips to `degraded` or `offline` — where the health loop's rule (§11) and
-   the other status writers meet — now releases the parked callers whose `allowed` set holds **no other
-   live machine** (and any that recorded no rule at all, which #66 says is not a promise that somewhere
-   else can serve them), instead of letting each pay `queue_wait_timeout_s` for an answer the router
-   already knows (`SchedulerRegistry.release_unreachable`). A waiter with a live alternative keeps waiting
-   for #497's award, so the mid-wait re-route, and its ledger question, is still the open half.
+  pin as it stands. #406 has since narrowed what that
+   costs, in two halves: a server whose status flips to `degraded` or `offline` — where the health loop's
+   rule (§11) and the other status writers meet — releases the parked callers whose `allowed` set holds
+   **no other live machine** (and any that recorded no rule at all, which #66 says is not a promise that
+   somewhere else can serve them) instead of letting each pay `queue_wait_timeout_s` for an answer the
+   router already knows (`SchedulerRegistry.release_unreachable`), and since the maintainer's ruling of
+   2026-12-13 the same release runs on a **disable**, which now also stops the machine dispatching its own
+   freed slots and ends its conversation residency (§6's bullet, reversing #124's drain). A waiter with a
+   live alternative keeps waiting for #497's award in both cases, so the mid-wait re-route of a waiter
+   whose machine has *died*, and its ledger question, is still the open half.
    **And the grant's re-home does not re-ask #333's swap guard**: §11's SPEC-M3 note is
   unchanged by #497 — a fleet award can hand a machine a waiter for a model it does not hold, committing a
   swap the candidate walk would have declined. #400's quiet period *is* enforced at the dispatch, and

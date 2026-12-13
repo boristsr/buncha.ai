@@ -281,17 +281,20 @@ a copy of personal data with no end date is the thing this table must not become
 
 ### Disabling is a routing control, not an access revocation (#245)
 
-`enabled = False` — set per server (#33) — removes routing eligibility and drains in-flight and queued
-work (#124). It does **not** revoke anything: the server's tunnel agent keeps its connection, keeps
+`enabled = False` — set per server (#33) — removes routing eligibility and **cuts** what was already
+heading here (#406, reversing #124): parked callers are released (awarded another server where one can
+serve them, ended with `503 server_offline` where none is) and the machine's conversation residency ends,
+while the one request already running keeps its slot and finishes untouched. It does **not** revoke
+anything: the server's tunnel agent keeps its connection, keeps
 reporting health, and keeps refreshing its model rows, so its status still reads online while disabled
 and re-enabling needs no agent restart or forced re-probe. Because the status stays put, the admin UI
 says the stop separately: a second badge beside it reads `disabled`, `guard off` (#277) or
 `address off` (#289), on the Servers card and on the Dashboard, Servers and Analytics stats tables
 (#348), and the dashboard's live poll refreshes it rather than painting the row back to online
 (#120). A scripted caller reads the same fact from `enabled` on the server row and the analytics rows.
-That is the adopted answer, deliberately
-consistent with the drain semantics: a server turned off for an hour should come back with an accurate
-model list.
+That is the adopted answer, deliberately consistent
+with the switch being about routing rather than about the socket: a server turned off for an hour should
+come back with an accurate model list, not a re-learn from scratch.
 
 A deactivated **account** is a different control, and since #292 it is not this one applied en masse:
 it used to cascade `enabled = False` onto every live server of the account (#142), which meant a
@@ -340,12 +343,14 @@ socket, and "deleted" would come to mean two things. What that cascade does:
   entries from the process-local key cache (`evict_user_keys`), so the keys stop on the worker that
   performed the erasure at once without discarding any other account's cached principal (#449); other
   workers of a multi-worker deployment stay bounded by the ≤60 s lookup TTL below.
-- **What happens to work in progress is the tombstone's semantics, not #124's drain.** Tombstoning is a
-  *disappearance* event: a tunnel server's running and queued requests end with its socket, because the
-  endpoint fails them on disconnect (`fail_all`, then `fail_server`). A direct server's in-flight request is
-  not cancelled by anything here and completes normally — the erasure removes the account's *ability to
-  start* work, not a request already on its way to an engine. The Profile page states this rather than
-  promising that everything drains.
+- **What happens to work in progress is the tombstone's semantics, and they are harsher than the
+  switch's.** Tombstoning is a *disappearance* event: a tunnel server's running **and** queued requests
+  end with its socket, because the endpoint fails them on disconnect (`fail_all`, then `fail_server`) —
+  including the queued ones another server could have served, which is precisely what #406's cut keeps
+  alive when a row is merely switched off. A direct server's in-flight request is not cancelled by
+  anything here and completes normally — the erasure removes the account's *ability to start* work, not a
+  request already on its way to an engine. The Profile page states this rather than promising a graceful
+  finish the tunnel path does not have.
 - **Nothing is purged.** There is no permanent-purge path in v1: the account row, its metrics and its
   request rows outlive it, because analytics history is not the account's identity. Request rows store
   usage as token counts, not prompts, so what erasure has to remove is identity and address, not traffic.

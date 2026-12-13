@@ -203,7 +203,8 @@
           {# #277, #289, #348: the badge saying this row is out of rotation, and which stop left it off —
              the three have different fixes, so the label names which one (#124's switch, #277's
              private-URL switch, #289's address guard) and the tooltip says what being stopped
-             does (it drains, it does not cut) and who can end it (#194). It is the shared macro
+             does (it releases the queue, it does not cut the connection: #406, #245) and who can end
+             it (#194). It is the shared macro
              the Dashboard and Analytics stats tables render too, so a card and a stats row about
              one engine cannot state two different things (#204), and the wording lives in
              `admin/engine_policy` beside the marker column that decides it — which is also where
@@ -362,12 +363,14 @@
             <form method="post" action="/servers/{{ s.id }}/enabled" class="inline server-quick">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="enabled" value="{{ 'false' if s.enabled else 'true' }}">
-              {# #124: the switch gates admission; it never aborts admitted work. Say it where
-                 an operator is about to click it. #245: say the connection half too, because the
-                 card reading online while disabled is otherwise indistinguishable from a bug. #}
+              {# #406: what the switch does to the three kinds of work — nothing new admitted, a
+                 released queue, one request that finishes — said where an operator is about to click
+                 it, because the ruling reversed the opposite promise. #245: say the connection half
+                 too, because the card reading online while disabled is otherwise indistinguishable
+                 from a bug. #}
               <button type="submit" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}"
                       class="switch {{ 'switch-on' if s.enabled }}"
-                      title="{{ _('Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what cuts them.') if s.enabled else (_('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target. Re-point the engine URL at the real address of the engine, then enable this server.') if s.disabled_by_guard == 'engine_address' else (_('Enable is refused while the private-engine URL switch is off: the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.') if s.disabled_by_guard else _('Enable: routable again; its pins and discovered models are unchanged.'))) }}">
+                      title="{{ _('Disable: no new requests are admitted. Anything still waiting for this server goes to another server that can serve it, or is refused where none can, and only the request already running finishes on its own. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what ends that.') if s.enabled else (_('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target. Re-point the engine URL at the real address of the engine, then enable this server.') if s.disabled_by_guard == 'engine_address' else (_('Enable is refused while the private-engine URL switch is off: the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.') if s.disabled_by_guard else _('Enable: routable again; its pins and discovered models are unchanged.'))) }}">
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
                 <span class="switch-state">{{ _('Enabled') if s.enabled else _('Disabled') }}</span>
               </button>

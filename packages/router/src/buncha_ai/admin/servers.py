@@ -54,6 +54,7 @@ from ..proxy.route_matrix import (
 )
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..routing import benchmark
+from ..routing.cut import return_to_service, take_out_of_service
 from ..schemas.admin import (
     BenchmarkOut,
     BenchmarkRequest,
@@ -757,6 +758,7 @@ async def update_server(
     # joins the field set (#328) whose change re-runs the probe in either direction.
     if payload.allow_nested_router is not None and payload.allow_nested_router != server.allow_nested_router:
         server.allow_nested_router = payload.allow_nested_router
+    enabled_flip = False
     if payload.enabled is not None:
         # Manual on/off toggle (#33), guarded on the flip rather than on the field, so an admin doing
         # a read-modify-write round trip of an already-enabled server (which echoes `enabled: true`
@@ -784,6 +786,7 @@ async def update_server(
             refusal = await enable_refusal(db, server)
             if refusal is not None:
                 raise HTTPException(status_code=409, detail=refusal)
+        enabled_flip = server.enabled != payload.enabled
         server.enabled = payload.enabled
         if payload.enabled:
             cleared_on_enable(server)
@@ -800,6 +803,17 @@ async def update_server(
     # read afterwards too — the same request may have just set or cleared the engine key.
     if url_verdict is not None:
         note_insecure_transport(server.name, url_verdict, carries_key=bool(server.engine_api_key_enc))
+
+    if enabled_flip:
+        # #406: the PATCH `enabled` field is the third surface of the same switch, so it cuts the same
+        # way. Done after the commit for the reason #284 states beside the line above — a later refusal
+        # in this handler must not leave an action recorded for an edit that never landed.
+        if server.enabled:
+            return_to_service(server_id)
+        else:
+            take_out_of_service(
+                server_id,
+                reason="operator switch" if server.owner_id == user.id else "administrator (#194)")
 
     if payload.share_user_ids is not None:
         await db.exec(delete(ServerUser).where(ServerUser.server_id == server_id))
@@ -943,8 +957,12 @@ def _enable_needs_owner(server: Server, user: User) -> None:
 
 
 async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bool) -> ServerOut:
-    """Flip the manual on/off switch (#33). Disabling gates routing via eligibility without
-    dropping the tunnel socket, so in-flight streams finish; re-enabling restores candidacy.
+    """Flip the manual on/off switch (#33), which **cuts** rather than drains (#406).
+
+    Disabling gates routing via eligibility, ends the machine's hold on its parked waiters, and ends its
+    conversation residency; the request already running keeps its slot and finishes untouched. It does not
+    drop the tunnel socket (#245), and re-enabling restores candidacy without re-admitting anything — the
+    waiters the cut released each got their answer at the instant of the switch.
     Only the owner may re-enable (#194 — an admin may disable a foreign server, never enable
     it), and enabling is refused while the server's owner account is inactive (#142's "no user,
     no server" kept as a guard after #292 removed the cascade write: whoever suspended an account
@@ -977,6 +995,16 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     db.add(server)
     await db.commit()
     await db.refresh(server)
+    # #406: the switch is now a cut, not a gate. A real 1→0 ends this machine's hold on everybody —
+    # its parked waiters are released and its conversation residency ends — while the request already
+    # running on it finishes untouched. A real 0→1 reverses the flag only: the waiters the cut released
+    # got their answer at the instant of the switch, so nothing is re-admitted here.
+    if not enabled and was_enabled:
+        take_out_of_service(
+            server.id,
+            reason="operator switch" if server.owner_id == user.id else "administrator (#194)")
+    elif enabled and not was_enabled:
+        return_to_service(server.id)
     # #328: an enable is a save, so it re-asks the engine the questions *Refresh models* asks. A row
     # that sat disabled got no fresh answer while it was off — its models, context lengths and route
     # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
@@ -1017,7 +1045,8 @@ async def enable_server(
     consent. Also refused 409 while the owner's account is inactive (#142: deactivation cascades to their
     servers, and reactivating the account does not re-enable them — each server comes back deliberately).
     Enabling makes the server a routing candidate again without touching its agent, its models or its
-    in-flight work. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
+    in-flight work, and without re-admitting anything: #406's cut released this machine's waiters, so the
+    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
     also re-probes it (#328), because a row that sat disabled got no fresh answer while it was off:
     the response therefore carries the answers this call just re-asked rather than the stale ones.
     """
@@ -1032,9 +1061,12 @@ async def disable_server(
 ) -> ServerOut:
     """Take the server out of routing — owner or administrator (#194), and it is not a connection cut.
 
-    Disabling flips the manual switch (#33) and gates eligibility: no new request is routed to the server,
-    while streams already running finish and a tunnel agent stays connected (#245 — the switch is about
-    routing, not about the socket; `revoke` is the one that severs it). An admin may disable a server they
+    Disabling flips the manual switch (#33), gates eligibility, and **cuts** what was already heading
+    here (#406, reversing #124): no new request is routed, callers parked in this machine's queue are
+    released — awarded another server where one can serve them, refused with `503 server_offline` where
+    none can — and its conversation residency ends. The one thing preserved is the request already
+    running: it keeps its slot and finishes without an error. A tunnel agent stays connected (#245 — the
+    switch is about routing, not about the socket; `revoke` is the one that severs it). An admin may disable a server they
     do not own and cannot re-enable it, and the change is recorded as a server edit so the owner can read
     who did it and when (#243 D). Repeated disables of an already-disabled server change and announce
     nothing. Owner-or-admin to reach the row at all, 410 on a tombstone.

@@ -61,8 +61,9 @@ holding one.
 The fleet has one queue of waiters, each carrying the machines it may run on, and a slot freed anywhere
 is awarded by the fleet-wide order — not to whoever parked on that machine.
 **Decides:** a request waiting behind a busy box may be served by an idle one; a per-machine queue is an
-assignment made too early, and if a machine goes offline its waiters return silently to the fleet queue.
-— #386 ruling 1, #393
+assignment made too early, and if a machine goes offline or is switched off (#406) its waiters return
+silently to the fleet queue — the ones with nowhere to return to are ended there and then.
+— #386 ruling 1, #393, #406
 
 ### SPEC-Q2 — Never park a request that can start now
 A request is queued only where no eligible candidate can begin it this instant; a full queue at one

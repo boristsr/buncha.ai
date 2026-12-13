@@ -386,6 +386,26 @@ class ResidencyPlanner:
         """Drop all shadow state (test isolation, and a cheap operator reset)."""
         self._pairs.clear()
 
+    def forget_server(self, server_id: int) -> int:
+        """End every residency claim on one machine (#406). Returns how many pairs were forgotten.
+
+        The maintainer ruled on 2026-12-13 that a disabled server's residency ends with the disable.
+        #570's owner-donor principle reads the other way here: a machine taken out of service is not
+        donating anything, so the claim it was making on its engine cache stops being worth anybody's
+        wait. Two things end with it. A caller standing for that pair stops being held — the re-ask
+        inside #439's hold finds nothing resident and proceeds — and a later request that reaches the
+        machine again is not made to wait out a horizon measured while it was switched off.
+
+        This is the queue's neighbour, not the engine's state: what is loaded in the engine is
+        `warmth`'s fact and stays there, and an enable re-asks the engine anyway (#328). Dropping the
+        claim cannot strand a conversation either — the planner is a shadow of who last ran, and the
+        next dispatch rewrites it.
+        """
+        doomed = [key for key in self._pairs if key[0] == server_id]
+        for key in doomed:
+            del self._pairs[key]
+        return len(doomed)
+
     def decide(self, server_id: int, model: str, conv: ConvIdentity | None,
                *, now: float | None = None) -> ShadowDecision:
         """Would dispatching `conv` here interrupt a conversation worth protecting?

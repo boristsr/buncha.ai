@@ -377,6 +377,17 @@ class ServerScheduler:
         self.active = 0
         self.queued = 0
         self.closed = False
+        # #406: **out of service** — the machine is alive and its running requests keep their slots, but
+        # it is not to be used. This is what a disable means now (the maintainer ruled it on 2026-12-13,
+        # reversing #124's "admission gate, not a cut"): queued work does not drain through a machine that
+        # has been switched off, it is released. `closed` cannot carry this, for two reasons. It is
+        # terminal — `fail_all` clears the admission tables with it, and a disabled machine's in-flight
+        # streams are still holding those slots and will release them later. And `SchedulerRegistry.get`
+        # sets `closed = False` for any server it is asked about, so a flag this reversible has to be its
+        # own, or the next `get()` would quietly undo a cut. Like the rest of the queue it is process-local:
+        # a restart starts every scheduler serving, which is safe because a disabled row is never a routing
+        # candidate and nothing in a restarted process is in flight on it.
+        self.out_of_service = False
         # The queue this machine selects its winners from. `SchedulerRegistry` injects the fleet's one
         # queue into every scheduler it builds, so all machines draw from the same population (#393).
         # A scheduler built without one gets its own: `ServerScheduler` is also constructed directly by
@@ -417,6 +428,43 @@ class ServerScheduler:
         # its next slot is being held. Beside #400's handle, not replacing it: one machine can be waiting on
         # a quiet period and on a held caller at the same instant.
         self._stand_wake: asyncio.TimerHandle | None = None
+
+    @property
+    def not_serving(self) -> bool:
+        """Nothing may be handed out by this machine: it is gone, or it has been taken out of service.
+
+        Two facts with one consequence, so the guards that used to ask `closed` ask this instead of
+        keeping a second list of places to remember. `closed` is the disappearance (#124's vocabulary:
+        tunnel socket closed, revoke, delete) and it ends the machine's admission state with it.
+        `out_of_service` is a person's switch (#406): reversible, and the requests already running here
+        keep their slots and finish without error. What both mean for the queue is identical — no grab,
+        no dispatch, no award, and no waiter may be told "somewhere else" when that somewhere is this
+        machine.
+        """
+        return self.closed or self.out_of_service
+
+    def take_out_of_service(self) -> None:
+        """Stop this machine handing out anything, without touching what it is already running (#406).
+
+        The disable's half of the ruling: "the server is not to be used. We just don't want to cause an
+        error on the currently processing request." So unlike `fail_all` this clears nothing —
+        `active`, `active_by_model`, `active_by_user`, `current_model` and `probing` stay exactly as the
+        in-flight streams left them, because each one still releases here. Both pending re-dispatches are
+        cancelled: a timer that fires on a machine that serves nothing would re-run a dispatcher that
+        returns immediately, and #400's and #473's wakes exist to fill a slot, which this machine no
+        longer has for anybody.
+        """
+        self.out_of_service = True
+        self.cancel_wake()
+
+    def return_to_service(self) -> None:
+        """An enable puts the machine back in rotation (#406) — the cut is reversible, `closed` is not.
+
+        Nothing is re-dispatched here: the waiters this machine held were released when it went out, and
+        an enable makes the row a routing candidate again, so the next arrival is what fills it. A
+        machine that was never cut is a no-op, which is why an enable can call this without knowing.
+        """
+        self.out_of_service = False
 
     @property
     def unlimited(self) -> bool:
@@ -545,7 +593,7 @@ class ServerScheduler:
         if self._stand_wake is not None:
             self._stand_wake.cancel()
             self._stand_wake = None
-        if self.closed or left <= 0:
+        if self.not_serving or left <= 0:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -719,7 +767,7 @@ class ServerScheduler:
         # cap of 0 says there is none. Everything else here (probe window, quiet period, the
         # single-model gate, the residency hold) is a fact about the engine, not about the count,
         # and stays in force.
-        if self.closed or (self.max_concurrent and self.active >= self.max_concurrent):
+        if self.not_serving or (self.max_concurrent and self.active >= self.max_concurrent):
             return False
         if model in self.probing:
             return False
@@ -765,9 +813,10 @@ class ServerScheduler:
         # A single-model deferral can queue while slots are free; if the server drained
         # (or was idle) between the failed grab and this enqueue, hand out immediately.
         # A normal enqueue only happens at `active == max_concurrent`, so this is a no-op
-        # there — and the guard keeps a closed scheduler from granting anything. A machine with
+        # there — and the guard keeps a scheduler that serves nothing from granting anything: a
+        # machine that has gone away, and one a person has switched off (#406). A machine with
         # no ceiling (#697) reaches here only from those deferrals, never from the count.
-        if not self.closed:
+        if not self.not_serving:
             self._dispatch_next()
 
     def release(self, model: str = "", user_id: int | None = None) -> None:
@@ -1133,7 +1182,10 @@ class ServerScheduler:
         return order
 
     def _dispatch_next(self) -> None:
-        if self.closed:
+        if self.not_serving:
+            # #406: a machine a person switched off hands out nothing — including the slot an in-flight
+            # request is about to free when it finishes. That dispatch was #124's drain; queued work does
+            # not drain through a machine that is not to be used (see `out_of_service`).
             return
         # #315: the shadow reads the fleet-wide alternative *before* this machine's heap is popped, so
         # the two picks are candidates for the same slot rather than today's winner and whatever is
@@ -1230,7 +1282,7 @@ class ServerScheduler:
         if self._wake is not None:
             self._wake.cancel()
             self._wake = None
-        if self.closed or left <= 0:
+        if self.not_serving or left <= 0:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -1594,7 +1646,7 @@ class SchedulerRegistry:
         on.
         """
         target = self._by_server.get(server_id)
-        if target is None or target.closed:
+        if target is None or target.not_serving:  # #406: a cut machine is not a slot anybody is owed
             return None
         best: QueueEntry | None = None
         eligible = 0
@@ -1639,6 +1691,41 @@ class SchedulerRegistry:
         if sched is not None:
             sched.fail_all(exc)
 
+    def cut_server(self, server_id: int, exc: BaseException) -> tuple[int, int]:
+        """#406: take a live machine out of service — a disable cuts, it does not drain.
+
+        The maintainer ruled this on 2026-12-13, reversing #124: *"Only the request in flight. Queued
+        requests do NOT continue going through to the server. The server is not to be used. We just don't
+        want to cause an error on the currently processing request."* Two halves, in this order:
+
+        1. `ServerScheduler.take_out_of_service` — the machine hands out nothing more, including the slot
+           an in-flight request frees when it finishes. That was #124's drain: a disabled machine kept
+           dispatching its parked waiters onto its own freed slots, so a switched-off engine stayed in use.
+        2. `_release_parked` — the waiters it was holding stop waiting. The same rule the health path uses,
+           for the same reason: after #497 a parked waiter is not bound to the machine it parked on, so a
+           waiter with a live alternative is served by that machine's award rather than refused here, and
+           only the waiter whose last allowed machine is this one gets the terminal `server_offline`
+           instead of ten more minutes of patience for a machine that will not be used.
+
+        Reversible, unlike `fail_server`: `return_to_service` puts it back. Neither half touches a request
+        already running on the machine — no slot is taken away, no stream is cancelled, no refusal is
+        written on its way out.
+        """
+        sched = self._by_server.get(server_id)
+        if sched is not None:
+            sched.take_out_of_service()
+        return self._release_parked(server_id, exc, fleet_wide=True)
+
+    def return_to_service(self, server_id: int) -> None:
+        """An enable puts the machine back in rotation (#406).
+
+        There is nothing to re-admit: a cut released its waiters, so the row becoming a routing candidate
+        again is what brings traffic, not a re-run of a queue. A machine with no scheduler was never cut.
+        """
+        sched = self._by_server.get(server_id)
+        if sched is not None:
+            sched.return_to_service()
+
     def release_unreachable(self, server_id: int, exc: BaseException) -> tuple[int, int]:
         """#406: a machine that can no longer answer lets go of the waiters it can never serve.
 
@@ -1664,19 +1751,40 @@ class SchedulerRegistry:
         Returns `(failed, kept)`. The counts are not decoration — "the fix ran" and "there was nobody to
         rescue" are the same line in a log without them, and #406's live read needs to tell them apart.
         """
-        sched = self._by_server.get(server_id)
+        return self._release_parked(server_id, exc)
 
+    def _release_parked(self, server_id: int, exc: BaseException,
+                        *, fleet_wide: bool = False) -> tuple[int, int]:
+        """End the waits on `server_id` that have nowhere else to go; leave the rest in the line.
+
+        The rule `release_unreachable` (the health path) and `cut_server` (the switch and the policy
+        guards, #406) share, because both are "this machine will not serve you" and neither is "this
+        machine never existed".
+
+        `fleet_wide` is the second half of that sentence for a cut. #497 moved the queue off the machine,
+        so a waiter can be parked on A while its allowed set promises B: when A goes away that waiter is
+        A's to release and B's to serve, but when **B** goes away the waiter parked on A is nobody's — A's
+        dispatch cannot grant it (it is not allowed on A any more, or A itself has since gone out of
+        service), and no pass over B's own waiters ever sees it. Left alone it pays `queue_wait_timeout_s`
+        for a fleet that has already told it nothing is coming, which is the waiting #406 ruled against.
+        The health path keeps the narrow scan because a machine that stops answering is a fact about one
+        engine, not a decision that a machine must not be used again.
+        """
         def _elsewhere(entry: QueueEntry) -> bool:
             for other_id in entry.allowed:
                 if other_id == server_id:
                     continue
                 other = self._by_server.get(other_id)
-                if other is not None and not other.closed:
+                if other is not None and not other.not_serving:  # #406: out of service is nowhere to go
                     return True
             return False
 
+        candidates = (self.wait_queue.waiting(None) if fleet_wide
+                      else self.wait_queue.waiting(server_id))
         failed = kept = 0
-        for entry in self.wait_queue.waiting(server_id):
+        for entry in candidates:
+            if entry.server_id != server_id and server_id not in entry.allowed:
+                continue  # a fleet scan still only touches waiters this machine was part of
             if _elsewhere(entry):
                 kept += 1
                 continue
@@ -1685,12 +1793,13 @@ class SchedulerRegistry:
             if not entry.future.done():
                 entry.future.set_exception(exc)
             self.wait_queue.discard(entry)
-            if sched is not None:
-                # `queued` counts the waiters this machine admitted (#497's `_unpark`), and this one is
-                # leaving without an award, so the depth it occupied has to go with it. Left behind, it
-                # would keep `queue_full()` and #362's `Retry-After` turning callers away from a line
-                # nothing is waiting in.
-                sched.queued = max(0, sched.queued - 1)
+            parked_on = self._by_server.get(entry.server_id)
+            if parked_on is not None:
+                # `queued` counts the waiters the machine it parked on admitted (#497's `_unpark`), and
+                # this one is leaving without an award, so the depth it occupied has to go with it. Left
+                # behind, it would keep `queue_full()` and #362's `Retry-After` turning callers away from
+                # a line nothing is waiting in.
+                parked_on.queued = max(0, parked_on.queued - 1)
             failed += 1
         return failed, kept
 

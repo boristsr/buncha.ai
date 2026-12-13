@@ -116,6 +116,14 @@ def test_every_ruled_word_is_a_word_the_corpus_says() -> None:
     A glossary grows by accretion: someone adds the word they were arguing about, and the judge that reads
     it starts holding the author to vocabulary the UI does not use. Requiring a corpus hit is the cheap
     rule that keeps the guide about this product.
+
+    The hit is the **lexeme**, not one spelling, because that is how the guide is applied: the author asks
+    whether a line names a row with `\b{word}[a-z]*` (`scripts/locale/terminology.py`), so *drain* rules the
+    sentence that says *queue until it drains*. A check pinned to the bare form would demand the guide hold
+    a row only for copy that spells the word exactly as its key does, and #406 is the case that shows the
+    two coming apart: the last UI sentence with a bare *drain* was the disable tooltip promising queued work
+    would drain, and that sentence had to go with the semantics it described, while the row licensing 排空
+    for it still rules the single-model tooltips that survive.
     """
     corpus = _corpus_text()
     missing = []
@@ -123,7 +131,7 @@ def test_every_ruled_word_is_a_word_the_corpus_says() -> None:
         for row in guide.terms:
             for alt in _alts(row.english):
                 bare = _bare(alt)
-                if not re.search(r"(?<![A-Za-z])" + re.escape(bare) + r"(?![A-Za-z])", corpus, re.I):
+                if not re.search(r"(?<![A-Za-z])" + re.escape(bare) + r"[a-z]*(?![A-Za-z])", corpus, re.I):
                     missing.append(f"{code}: {row.english!r} (looked up as {bare!r})")
     assert not missing, (
         "ruled terms the corpus never says — delete the row or add the copy that says it:\n  "

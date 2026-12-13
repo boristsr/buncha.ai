@@ -6,9 +6,11 @@ server whose agent is connected. The switch is exposed on the REST API (explicit
 endpoints plus the PATCH field), the SSR page (a toggle button and a "disabled" badge), and the
 eligibility layer that gates routing.
 
-#124 pinned what the switch means: disable is an admission gate, not a cut. Requests already in
-flight finish, and requests already queued keep their place and drain as slots free up; only a
-server actually going away (tunnel close, revoke, delete) fails queued waiters with 503.
+#124 pinned what the switch meant — an admission gate that drains — and #406 reversed it on
+2026-12-13: a disable **cuts**. No new work is admitted, callers parked in this machine's queue are
+released (awarded another server where one can serve them, `503 server_offline` where none can), and its
+conversation residency ends; the one request already running keeps its slot and finishes untouched.
+`tests/test_disable_cut.py` pins that semantics end to end; this file pins the switch itself.
 
 #142 extended the switch to the account lifecycle, and #292 re-shaped how: deactivating an account
 no longer writes `enabled = False` to every live server they own. "No user, no server" is kept as a
@@ -71,6 +73,7 @@ from buncha_ai.models import (
     User,
 )
 from buncha_ai.proxy.eligibility import authorized_servers
+from buncha_ai.routing.cut import take_out_of_service
 from buncha_ai.routing.scheduler import acquire_slot, scheduler_registry
 from buncha_ai.tunnel.registry import registry
 from buncha_ai_agent.client import connect_and_run
@@ -274,34 +277,44 @@ def test_disabled_server_is_not_a_routing_candidate():
     assert sid in _eligible_server_ids(owner)
 
 
-# --------------------------------------------------------------------------- drain semantics (#124)
-def test_disable_drains_in_flight_and_queued_work():
-    """The switch gates new admissions only — it never aborts admitted work.
+# --------------------------------------------------------------------- cut semantics (#406)
+def test_disable_stops_dispatching_the_slot_an_in_flight_request_frees():
+    """The switch does not abort admitted work, and it hands what that work frees to nobody.
 
-    The scheduler never reads `enabled`, and disable calls nothing that fails waiters, so a
-    waiter queued on a saturated server is still handed the slot when it frees even though the
-    server was disabled in between. The disappearance paths (tunnel close / revoke / delete →
-    `fail_all`) are the only cut (pinned in test_routing_units.py); new admissions are gated by
-    eligibility (pinned above).
+    This is #124's drain test inverted, and the two halves of its body are the ruling's two halves: the
+    request already running is protected (`held.release()` is a normal finish, not an error), and the
+    waiter queued behind it is not the drain's to serve any more. `scheduler.py` never reads `enabled` —
+    eligibility gates new admissions — so what makes this a cut is the flag the disable write sets on the
+    live scheduler (`ServerScheduler.out_of_service`, wired in `admin/servers.py`), which is why the case
+    drives the real enable/disable path rather than mutating the row as this test used to. The full
+    semantics, including where a released waiter goes, are pinned in `tests/test_disable_cut.py`.
     """
 
     async def _go() -> None:
         scheduler_registry.clear()
-        srv = Server(id=901, owner_id=1, name="drain-semantics", connect_mode=ConnectMode.direct,
+        srv = Server(id=901, owner_id=1, name="cut-semantics", connect_mode=ConnectMode.direct,
                      engine_url="http://engine.invalid/901", max_concurrent=1)
         sched = scheduler_registry.get(srv)
+        other = scheduler_registry.get(Server(id=902, owner_id=1, name="cut-semantics-elsewhere",
+                                              connect_mode=ConnectMode.direct,
+                                              engine_url="http://engine.invalid/902", max_concurrent=1))
+        other.active = 1  # live, but nothing to offer: so the kept waiter is not granted by accident
 
         held = await acquire_slot(srv, user_id=1, rank=4)  # the only slot: "in flight"
-        waiter = asyncio.create_task(acquire_slot(srv, user_id=1, rank=4))
+        waiter = asyncio.create_task(acquire_slot(srv, user_id=1, rank=4,
+                                                  allowed=frozenset({901, 902})))
         await asyncio.sleep(0.05)
         assert sched.queued == 1  # parked in the queue at disable time
 
-        srv.enabled = False  # the operator flips the switch mid-traffic
-        held.release()       # the in-flight holder is untouched; the freed slot hands on
+        take_out_of_service(srv.id, reason="operator switch")  # what a disable does to the queue
+        held.release()  # the in-flight holder finishes on its own; nothing cancelled it
+        sched._dispatch_next()  # the freed slot, offered — and refused
 
-        granted = await asyncio.wait_for(waiter, timeout=2)  # drain: dispatched despite disabled
-        assert sched.active == 1
-        granted.release()
+        assert waiter.done() is False, (
+            "a switched-off machine must not hand out the slot its in-flight request freed (#406)"
+        )
+        assert sched.active == 0
+        waiter.cancel()
         scheduler_registry.clear()
 
     asyncio.run(_go())

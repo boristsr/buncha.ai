@@ -52,7 +52,7 @@ NOT_SHARED = "not_shared"  # §6.5/#141/#208: this key is not granted that serve
 QUEUE_FULL = "queue_full"  # #314: the host was at its cap and its queue
 WARMING = "warming"  # #103: held out by the warm gate — loading, or its probe just failed
 QUEUE_TIMEOUT = "queue_timeout"  # 504: the wait on that host ran out
-SERVER_OFFLINE = "server_offline"  # that host died while this request waited on it
+SERVER_OFFLINE = "server_offline"  # that host died, or was switched off (#406), while this waited
 # `models.CLIENT_CANCELLED` is the same string for the row's `error_class` (#322); this one is the
 # reason beside it, named apart so a reader cannot confuse the class of a row with the rule that
 # produced a note.

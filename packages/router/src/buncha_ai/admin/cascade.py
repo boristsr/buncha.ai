@@ -53,7 +53,8 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
     analytics. Operational rows (discovered models, share grants, pins, sticky
     response-state) are dropped; stats (ServerMetrics, RequestLog) are preserved.
 
-    Tombstoning is a *disappearance* event (#124 vocabulary): the live tunnel socket
+    Tombstoning is a *disappearance* event (#406's vocabulary for the switch is a *cut*, and this is
+    the harder thing): the live tunnel socket
     is closed here too (#168 gap 1), shared by the user-delete and server-delete paths.
     The endpoint's disconnect cleanup (registry unregister, ``fail_all``, scheduler
     ``fail_server``, pin invalidation, offline badge) then does the rest — queued and

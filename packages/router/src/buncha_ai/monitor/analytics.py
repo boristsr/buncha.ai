@@ -1235,13 +1235,13 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "guard_reason": s.guard_reason,
             # The badge's own two words, worked out from the fields above by the same two functions
             # the templates call. Carrying them rather than letting `dashboard.js` keep a third copy
-            # of a sentence about #124's or #277's behaviour is #204's rule applied to the poll: the
+            # of a sentence about the switch's or #277's behaviour is #204's rule applied to the poll: the
             # Servers card, the stats table and the 5-second refresh cannot disagree about what a
             # stopped engine says. Both stay None while the server is enabled — there is nothing to
             # say, and a JS falsiness check is the whole of the poll's logic.
             "disable_label": None if s.enabled else disable_label(s.disabled_by_guard),
-            # Not the owner-only null-out list (#206): who stopped a server, and that it drains
-            # rather than cuts, is the one fact a grantee needs before sending a request to it.
+            # Not the owner-only null-out list (#206): who stopped a server, and what that does to a
+            # request sent there now, is the one fact a grantee needs before sending one.
             "disable_note": None if s.enabled else disable_note(
                 s.disabled_by_guard, s.guard_reason, s.owner_id == user_id
             ),

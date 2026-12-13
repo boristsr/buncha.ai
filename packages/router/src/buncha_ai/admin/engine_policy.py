@@ -70,6 +70,7 @@ from ..proxy.ssrf import (
     policy_violation,
     validate_engine_url,
 )
+from ..routing.cut import return_to_service, take_out_of_service
 
 # The one setting this module reacts to. Named here, not read from `settings_runtime`, so this
 # module stays a leaf: `settings_runtime` imports it (lazily) and must not import it back.
@@ -262,6 +263,14 @@ async def reconcile_engine_urls(*, actor_name: str = "the router") -> GuardRepor
             released=len(report.released),
             held=len(report.held),
         )
+    # #406: a guard that takes a row out of rotation is the same act as a person switching it off, so it
+    # cuts the same way — the ruled list of disable sites is the switch, an admin taking a foreign server
+    # out, and this quarantine. Done after the session closes: the row has landed, and a queue action for
+    # a write that did not commit would be the #284 mistake in a new place.
+    for row in report.stopped:
+        take_out_of_service(row.server_id, reason="private-engine guard (#277)")
+    for row in report.released:
+        return_to_service(row.server_id)
     return report
 
 
@@ -366,6 +375,11 @@ async def enforce_engine_addresses() -> AddressGuardReport:
         await db.commit()
 
     report = AddressGuardReport(switch_on=switch_on, checked=checked, stopped=stopped)
+    # #406: same as the switch pass above — a row this cycle stopped is a machine that is not to be
+    # used, so its waiters and its residency end now rather than waiting out a queue the router has
+    # decided cannot be served. Only stopped rows are touched: this pass never re-enables (#194).
+    for row in report.stopped:
+        take_out_of_service(row.server_id, reason="engine address check (#289)")
     if report.stopped:
         log.info(
             "engine_address_guard_reconciled",
@@ -431,7 +445,9 @@ def cleared_on_enable(server: Server) -> None:
 # Dashboard and Analytics could not say it. Putting the shared stats table on Dashboard, Servers and
 # Analytics (#204) made the omission a disagreement between pages about the same machine, which is
 # the class of bug #204 was filed to stop. The words live here so the card, the stats table and the
-# live poll (#120) cannot each keep their own copy of a sentence about #124's or #277's behaviour.
+# live poll (#120) cannot each keep their own copy of a sentence about the switch's or #277's
+# behaviour. The hand-disabled sentence states #406's rule — a disable cuts, it does not drain — because
+# it is the sentence an operator reads before deciding whether switching a machine off is safe.
 # They are plain strings, not markup: each caller renders them inside its own `<span>`, and the
 # payload hands them to `dashboard.js`, which sets them as text and an attribute rather than
 # parsing HTML. #537 made them message ids, resolved at render: they are a badge's wording, and a
@@ -484,13 +500,13 @@ def disable_note(disabled_by_guard: str | None, guard_reason: str | None,
         ) % {"reason": f" ({guard_reason})" if guard_reason else ""}
     # The separator is Python's, not the clause's: an id that began with a space invited a translation
     # whose first character was that space, and a model can drop it — which would print
-    # `…cutting it offOnly its owner…` on the page. What the locale supplies is its own sentence.
+    # `…finishes on its ownOnly its owner…` on the page. What the locale supplies is its own sentence.
     owner_note = "" if viewer_is_owner else " " + gettext(
         "Only its owner can put it back in rotation: an admin may take a server off the cluster,"
         " never enable it."
     )
     return gettext(
-        "disabled by its owner: nothing new is routed here, while requests already running or"
-        " already waiting in this server's queue finish on their own — disabling drains it rather"
-        " than cutting it off%(owner)s"
+        "disabled by its owner: nothing new is routed here, anything still waiting for this server"
+        " goes to another server that can serve it, or is refused where none can, and only the"
+        " request already running finishes on its own%(owner)s"
     ) % {"owner": owner_note}

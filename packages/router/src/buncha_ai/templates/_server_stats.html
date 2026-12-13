@@ -122,9 +122,9 @@
    returns only when its owner re-points the engine URL and enables it again, because nothing puts it
    back by itself; a hand-stopped one only when its owner switches it back — so the label names which
    of the three left the row off (#277, #289) instead of folding them into one `disabled`, and the
-   tooltip says what being out of rotation does (it drains, it does not cut: #114, #124) and who can
-   end it (#194). Both strings come from `admin/engine_policy`, the module that owns those markers,
-   for one reason: the live poll (#120) reads the same two values out of its payload, and a second
+   tooltip says what being out of rotation does (it releases the queue, it does not cut the
+   connection: #406, #245) and who can end it (#194). Both strings come from `admin/engine_policy`,
+   the module that owns those markers, for one reason: the live poll (#120) reads the same two values out of its payload, and a second
    copy of a sentence is exactly how two pages start reading one server two ways. The guard's reason
    is read from the row's own record rather than re-resolved, because #284's rule is that a render
    pays no DNS. `keep` renders the span for an enabled server too, hidden — the poll needs something
@@ -335,9 +335,10 @@
     {%+ trans trimmed %}A second badge on the Status column says an engine is out of rotation and who stopped it:
     <strong>disabled</strong> is its owner's switch, <strong>guard off</strong> the private-engine URL
     switch, <strong>address off</strong> the engine-address guard. Nothing new is routed
-    there while its running and queued work finishes on its own, and the health status
-    beside it still means only what it says — a disabled engine keeps reading <em>online</em>, because
-    disabling is not a connection cut.{% endtrans %}
+    there: anything still waiting for it goes to another server that can serve it, and only the
+    request already running finishes on its own. The health status beside it still means only what it
+    says — a disabled engine keeps reading <em>online</em>, because disabling is not a connection
+    cut.{% endtrans %}
     {% if period %}
       {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
       <strong>Tok/s (live)</strong> is the live exponentially weighted estimate over the last few requests that

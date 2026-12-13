@@ -238,7 +238,7 @@ def build_server(client: RouterClient) -> MCPServer:
 
     @mcp.tool()
     async def disable_server(server_id: int) -> dict[str, Any]:
-        """Take a server out of rotation without deleting it (in-flight streams finish).
+        """Take a server out of rotation without deleting it (queued callers are released).
 
         Allowed on a server you do not own (#194): stopping a foreign server protects the
         cluster. The owner is the only one who can put it back.
