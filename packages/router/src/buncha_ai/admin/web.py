@@ -2752,6 +2752,18 @@ async def _render_servers(
         for s in servers
     }
     shared = await _shared_users_map(db, servers)
+    # #626: what each live tunnel agent reported about its own build, read from the in-process registry
+    # rather than the database — it is a property of the connection that is up right now. A server whose
+    # tunnel is down, or whose agent predates the field, is simply absent from this map: the card says
+    # nothing, which beats showing the build that happened to be connected before the link dropped.
+    # Display-only on purpose. The value is written by the machine it describes, so it is telemetry about
+    # what that host claims, never evidence for a decision — `tests/test_agent_build_report.py` keeps it
+    # out of the routing and admission modules, and the card's tooltip says the same thing in one sentence.
+    agent_builds = {}
+    for s in servers:
+        reported = registry.agent_build(s.id)
+        if reported is not None:
+            agent_builds[s.id] = reported
     # #125: recent failed attempts per server, for the card mini-tables. The 24 h window is
     # fixed — a card answers "what did this server fail on recently?", independent of filters.
     server_errors = await analytics.recent_errors(
@@ -2856,6 +2868,8 @@ async def _render_servers(
         # #413: measured costs, in their own column beside the observed ones above.
         benchmark_facts=benchmark_facts,
         protocols_map=protocols_map,
+        # #626: what each live tunnel agent reported about its own build (the `agent …` tag).
+        agent_builds=agent_builds,
         # #197: the route matrix's read-only view (the badge row on the card).
         route_matrix_map=route_matrix_map,
         node_preference=NODE_PREFERENCE,

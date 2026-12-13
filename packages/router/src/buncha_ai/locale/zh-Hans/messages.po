@@ -5242,6 +5242,24 @@ msgid "key set"
 msgstr "密钥集"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"Reported by the agent container itself when its tunnel connected — build "
+"%(src)s, agent version %(ver)s. The host writes this about itself, so the "
+"router can show it but cannot prove it, and nothing in routing or admission"
+" uses it. When the tag cannot name a build, the image carries no build "
+"stamp: that is what an image built outside this project's own publish "
+"workflow looks like."
+msgstr ""
+"由代理容器在隧道连接时自行上报 —— 构建 %(src)s，代理版本"
+"%(ver)s。这是该主机对自己的描述，路由器可以显示但无法证实，路由与准入决策都不会使用它。标签说不出构建时，说明该镜像没有构建戳：未经本项目发布流程构建的镜像就是这种情况。"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "agent %(build)s"
+msgstr "代理 %(build)s"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "not measured"
 msgstr "未测量"
 

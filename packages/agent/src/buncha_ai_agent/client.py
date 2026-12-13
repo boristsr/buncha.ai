@@ -15,6 +15,9 @@ import httpx
 import websockets
 from structlog import get_logger
 
+from . import __version__
+from .buildinfo import agent_build
+
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 HOP_BY_HOP = {
@@ -103,9 +106,18 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
 
 
 async def connect_and_run(router_url: str, tunnel_token: str, engine_url: str,
-                          agent_version: str = "0.1.0") -> None:
-    """Connect, serve, and reconnect forever with capped exponential backoff."""
+                          agent_version: str | None = None) -> None:
+    """Connect, serve, and reconnect forever with capped exponential backoff.
+
+    `agent_version` defaults to this package's own version rather than a literal: the value exists to be
+    believed on someone else's screen, and a second copy of the number to keep in step is how it would
+    start lying (#626).
+    """
     log = get_logger("agent")
+    version = agent_version or __version__
+    # Read once: the stamp cannot change under a running process, and a host that reports `unknown`
+    # should keep reporting it for the life of this connection rather than only on the first hello.
+    build = agent_build()
     backoff = 1.0
     # The engine's Authorization header (if any) arrives with each request from the
     # router and is relayed by _proxy; the agent itself stores no engine key.
@@ -119,11 +131,16 @@ async def connect_and_run(router_url: str, tunnel_token: str, engine_url: str,
                     ping_interval=20,
                     ping_timeout=20,
                 ) as ws:
-                    log.info("connected", router_url=router_url, engine_url=engine_url)
+                    log.info("connected", router_url=router_url, engine_url=engine_url,
+                             agent_version=version, agent_build=build.as_log())
                     backoff = 1.0  # reset after a successful connect
+                    # `agent_build` is new (#626) and the hello frame is not version-gated: a router
+                    # older than this ignores the extra key, and an agent older than this sends no such
+                    # key, so both directions have to work with the field simply absent.
                     await ws.send(json.dumps({
                         "type": "hello", "v": PROTOCOL_VERSION,
-                        "agent_version": agent_version, "engine_url": engine_url,
+                        "agent_version": version, "engine_url": engine_url,
+                        "agent_build": build.as_frame(),
                     }))
                     await _serve(ws, engine, log)
             except asyncio.CancelledError:

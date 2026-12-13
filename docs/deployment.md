@@ -385,6 +385,10 @@ launch ignores them:
   below). Both published images bake it at `/app/build-info.json` and set nothing, so this name is only
   for a deployment that builds its own package and has to say where its stamp is. It is a path, not a
   setting: nothing about routing changes with it, and the Settings page does not show it.
+- `BUNCHA_AI_AGENT_BUILD_INFO` — the same, for the tunnel agent's stamp (§ *Build identity* below).
+  `Dockerfile.agent` bakes it at the same default path and `buncha_ai_agent/buildinfo.py` reads it; nothing
+  on the router consults this name, and the router's name above does not point at the agent's file. It is
+  likewise a path, and it changes nothing about routing.
 - The landing page's repository link is the source-level constant `REPO_URL` (`config.py:21`),
   deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
   source and a running instance cannot be talked into pointing somewhere else.
@@ -1224,9 +1228,10 @@ The identity is written **at build time**, which is what makes it a fact rather 
 - The publish job passes its own checkout SHA, the tag it is publishing, the run URL, and the build clock to
   the image build (`GIT_COMMIT`, `GIT_BRANCH`, `IMAGE_VERSION`, `IMAGE_REF`, `BUILD_URL`, `BUILD_TIME`,
   `GIT_DIRTY`).
-- `Dockerfile.router` bakes them into `/app/build-info.json`. A build that was given no `GIT_COMMIT` — a plain
-  local `docker build .` — bakes **nothing**, so the router does not report an identity with an empty commit
-  in it.
+- `Dockerfile.router` bakes them into `/app/build-info.json`, and `Dockerfile.agent` bakes the same values
+  at the same path in its own image (#626 — each container has its own `/app`, so one name is not an
+  ambiguity). A build that was given no `GIT_COMMIT` — a plain local `docker build .` — bakes **nothing**,
+  so neither process reports an identity with an empty commit in it.
 - `buncha_ai/buildinfo.py` reads that file, and `GET /admin/api/v1/build` serves it with `source: "baked"`.
 
 Two other sources, each honest about being weaker:
@@ -1260,6 +1265,17 @@ build was published: the tag the platform was told to pull is what was *asked* f
 serving. `image_digest` is `null` on a published image — a digest exists only after the push, and the stamp is
 written during the build — so compare the digest in your platform against `image_ref` when the question is
 "same tag, different bytes".
+
+**The tunnel agent's build is a different kind of fact (#626).** `Dockerfile.agent` bakes the same stamp,
+and the agent reads it at start and puts it in its `hello` frame, so the router's server card shows
+**`agent <build>`** for a connected server — the read that tells an operator which of their hosts restarted
+onto the new image and which has been running the same container for a week. That value is **telemetry, not
+attestation**: it was written by the machine it describes, and anyone running the container controls it.
+The distinction is what decides what may use it. The router's own stamp came from the builder, so it may
+settle a question; an agent's report may settle nothing, and no routing decision, admission refusal, or
+gate consults it — `tests/test_agent_build_report.py` fails the suite if a routing or admission module
+starts importing it. An agent whose image carries no stamp reports `unknown` on purpose, and a connection
+whose agent predates the field shows no tag at all rather than an empty one.
 
 ---
 

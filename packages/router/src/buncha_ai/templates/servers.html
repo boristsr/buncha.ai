@@ -311,6 +311,18 @@
           {% if owned %}
             <span class="muted">{{ s.connect_mode.value }} · {% if model_counts.get(s.id, 0) != live_models | length %}{% trans shown=model_counts.get(s.id, 0), total=live_models | length %}{{ shown }}/{{ total }} model(s){% endtrans %}{% else %}{% trans shown=model_counts.get(s.id, 0) %}{{ shown }} model(s){% endtrans %}{% endif %}</span>
             {% if s.engine_api_key_enc %}<span class="tag">{% trans %}key set{% endtrans %}</span>{% endif %}
+            {# #626: what the agent container on that machine says it is running, taken from its connect
+               frame. Owner and admin only, beside the connect mode it belongs with: a build string about
+               somebody else's host is host-side detail, the same class as the routes and capabilities
+               below it (#206's rule for a grantee). Two properties make this tag different from every
+               other value on the card, and the tooltip states the first out loud: it is **self-reported**
+               (the host wrote it, the router cannot verify it, and nothing routes on it — which is what
+               makes it safe to show at all), and it is absent rather than blank when no tunnel is up, so a
+               card can never display a build that stopped being connected an hour ago. #}
+            {% if agent_builds.get(s.id) %}
+              {% set ab = agent_builds[s.id] %}
+              <span class="tag tag-muted" title="{% trans src=ab.source, ver=ab.version or 'not reported' %}Reported by the agent container itself when its tunnel connected — build {{ src }}, agent version {{ ver }}. The host writes this about itself, so the router can show it but cannot prove it, and nothing in routing or admission uses it. When the tag cannot name a build, the image carries no build stamp: that is what an image built outside this project's own publish workflow looks like.{% endtrans %}">{% trans build=ab.display %}agent {{ build }}{% endtrans %}</span>
+            {% endif %}
             {# #197: which of the router's other routed surfaces this engine answers, beside the protocol
                tag above that says which wire it speaks. Owner and admin only: which routes a host mounts
                describes how somebody's engine is deployed, the same class of fact as the per-model

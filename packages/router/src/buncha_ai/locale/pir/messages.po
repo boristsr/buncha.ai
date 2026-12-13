@@ -6188,6 +6188,28 @@ msgid "key set"
 msgstr "yer key set"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"Reported by the agent container itself when its tunnel connected — build "
+"%(src)s, agent version %(ver)s. The host writes this about itself, so the "
+"router can show it but cannot prove it, and nothing in routing or admission"
+" uses it. When the tag cannot name a build, the image carries no build "
+"stamp: that is what an image built outside this project's own publish "
+"workflow looks like."
+msgstr ""
+"The agent container on that deck tells us what it be runnin' when its"
+"tunnel hails in — build %(src)s, agent version %(ver)s. That host writes"
+"this about its own self, so the router can show it but can't prove it,"
+"and nothin' in routin' or admittin' uses it. When the tag can't name a"
+"build, the image carries no build stamp: that be what an image built"
+"away from this project's own publish workflow looks like."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "agent %(build)s"
+msgstr "her agent be runnin' %(build)s"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "not measured"
 msgstr "no reckonin' done"
 

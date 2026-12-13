@@ -119,6 +119,10 @@ part of the behaviour: a host ruled out by an earlier rule never reaches a later
    order matters for the refusal: a parked owner's host
    produces `owner_disabled` (403, no `Retry-After`, only an administrator can change it), not a
    retryable `model_unavailable`. A model with at least one genuinely retryable host still answers 503.
+   The tunnel gate is the **connection** alone: what an agent reports about its own build never decides
+   anything here (#626) — the host writes that value about itself, so it is shown on the server card and
+   read by no routing or admission code, and a machine running a build nobody has seen routes exactly
+   like one running the newest. The guard is `tests/test_agent_build_report.py`.
 3. **A row for that model id exists** on the server.
 4. **Availability mode** (#99): `disabled` makes a server advertise nothing; allow-list and
    block-list filter ids. A blocked id is `404`, not `503`.
