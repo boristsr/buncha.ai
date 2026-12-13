@@ -128,6 +128,17 @@ class RouterClient:
         """`/config` for an admin token, `/config/account` for any other account's."""
         return ADMIN_CONFIG_PATH if await self.config_scope() else SCOPED_CONFIG_PATH
 
+    # ---- build identity (#464) ---------------------------------------------------------------
+    async def build_identity(self) -> dict[str, Any]:
+        """Which build the router is running — an **administrator's** route, refused to a normal token.
+
+        No parameters and no retry logic: it reads one baked file and one row. A 403 here is the answer to
+        a different question (the credential is not an admin's), and the caller's error path already says
+        that in the same shape as every other route.
+        """
+        data: dict[str, Any] = await self._call("GET", "/admin/api/v1/build")
+        return data
+
     # ---- server management ---------------------------------------------------------------
     async def list_servers(self, deleted: str = "active") -> list[dict[str, Any]]:
         data: list[dict[str, Any]] = await self._call("GET", "/admin/api/v1/servers", params={"deleted": deleted})

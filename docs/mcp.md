@@ -193,22 +193,25 @@ runbook for the full flow lives at
 | `delete_virtual_profile(profile_id)` | Tombstone a pool: `204`, no body, idempotent — and **the effect is immediate for other people**. `<owner>/<name>` stops resolving on the next request for its grantees and for everyone it was shared to under `share_scope: all`, not only for you, so deleting a shared pool is somebody else's client config breaking. Owner or administrator; a stranger's pool is `403`. A tombstone rather than a deletion (#168): `deleted_at` is stamped, the grant rows are wiped, the entries are kept so the pool reads recognisably in history, and the `(owner, name)` slot is released so the name can be created again. Re-deleting is `204` again where editing that id is `410`. If the intent was "stop using this pool" rather than "destroy it", `update_virtual_profile` with `entries: []` does that reversibly. |
 | `export_config(format="json")` | The whole declarative config in one call: runtime settings this router runs with, `servers`, `virtual_profiles`, `model_costs` (per server+model, #253) and `model_capabilities` — the sections a capability overlay can be written through, since nothing else in the tool surface carries them (prices and virtual pools gained tools of their own in #430, so neither needs a document apply any more). `format="yaml"` returns the same document as text. It is configuration, not a backup (#287): no tunnel tokens, engine keys, client keys, admin tokens, passwords, request history or discovered-model rows, and tombstoned servers and profiles are excluded so a round trip cannot resurrect something deleted (#229). The one runtime setting that is a **credential** (#325) is dropped rather than masked — `notify_gotify_token` never appears in a document, so a backup cannot leak it and re-importing cannot set it. **The credential sets the scope** (#336): an admin token is answered with the whole fleet and the runtime settings, any other account is routed to `GET /config/account` and receives only its own rows, flagged `scoped: true`, with no `settings` key — so read `scoped` before treating the document as a whole-fleet export. |
 | `import_config(document, format="json", acknowledge_posture=false, restore=false)` | Applies that document — additive, idempotent, never destructive: a missing entry is created, an existing one is updated on the fields the document names, everything else is left alone, and re-importing the same text is a no-op. `document` is the exported object, or YAML text with `format="yaml"`. The answer is per-section counters, and they are the thing to read: `servers_skipped` / `costs_skipped` / `capabilities_skipped` say what was refused, and `settings_rows_skipped` with `settings_rows_skipped_reasons` says which settings lines did not land and why (#782) — `settings` alone used to read the same whether nine lines were refused or the document held nine lines that already matched, which is reported separately as `settings_unchanged`. One refusal is whole-document rather than per-row: a document whose `settings` name `notify_gotify_token` (#325) answers `422` and applies nothing, because a credential is not something an import may place by skipping a line. Three behaviours to know (see `admin-api.md` §6): a tunnel token is minted **only when a server row is created**, never on an update; a profile created here belongs to the importing account and may narrow an existing pool's sharing but never widen it (#141); an import-created server defaults `max_concurrent` to 8, where `create_server` defaults it to 1. `acknowledge_posture` (#279) is the only way a **loosening** of `cookie_secure`, `allow_private_engine_urls` or `trusted_proxy_cidrs` gains an entry gets through: without it the row is skipped, counted as `posture_skipped`, logged, and the rest of the document still applies — so re-importing the same document does not force it, and the permission never travels inside the artifact it loosens. With it the answer reports `posture_applied` and `posture_changed` (old and new value per key). Tightening is never refused. `restore` (#286, exposed over MCP by #320) is the second permission that rides on the call rather than in the document, and it lifts #243's two owner-boundary rules and nothing else — the reduce-only gate, which otherwise stops an import raising `max_concurrent`, revealing a hidden model, opening the nested-router gate or setting a preferred node type on a server the importing account does not own, and the price reservation that keeps a foreign model's **price** its owner's alone — the fields that broke a fleet are the fields an ordinary import refuses, which is why a backup needs it. It is sent only when true, and the answer reports `restore_applied` and `restore_rows`, one entry per foreign row that moved; those are the numbers to relay to the human rather than summarising the call as "config applied", because each such row also writes itself into that server's edit history as `source=config_restore` (#285) and notifies its owner (#243). A restore lifts nothing else — an engine URL, a widened share scope (#141) and a minted or cleared tunnel token stay refused — and it is **not** a licence to loosen a protection: `acknowledge_posture` is a separate flag, so one call cannot both widen somebody else's server and turn off `cookie_secure`. **The credential picks the route** (#336): an admin token posts to `/admin/api/v1/config`, any other account to `/config/account`, which applies only that account's rows and reports `scoped: true` beside its refusals — `settings_skipped`/`settings_keys` for the settings section it will not touch, `foreign_rows_skipped`/`foreign_rows` naming another account's entries, and `restore_skipped` where a restore would otherwise cross the owner boundary. |
+| `get_build()` | Which build of the router is answering: `git_commit` / `git_commit_short` / `commit_display`, the `image_version` and `image_ref` it was published under, the Actions `build_url`, `built_at`, `dirty`, `db_revision`, and `source` saying which of the three sources answered (#464). **Administrator's credential only**, and that is the ruling rather than an oversight: the identity is deliberately absent from `/healthz` and from `/openapi.json`, because a public build string names the exact known-vulnerable build an unauthenticated caller is talking to. So a `403` here is not something to work around — it says this token is not an administrator's. Weigh the answer by `source`: `baked` is build-time truth the builder wrote, `runtime-git` is a checkout reading its own `HEAD`, `unknown` means nothing knew and every typed field is `null` while `commit_display` says the literal `unknown git`. `image_digest` is `null` on a published image (a digest exists only after the push). Quote `commit_display` or `image_version` to the human, not the tag the platform was told to pull: the tag is what was asked for, the stamp is what is serving. |
 
 ## The configure-a-live-server flow
 
-1. `create_server(name="gpu1", connect_mode="tunnel", max_concurrent=4)` → capture the
+1. `get_build()` when the task depends on shipped behaviour — it is the shortest answer to "is the
+   fix I deployed the one serving?", and the only one that does not need a shell on the host (#464).
+2. `create_server(name="gpu1", connect_mode="tunnel", max_concurrent=4)` → capture the
    shown-once `tunnel_token` and `docker_command`.
-2. Run that `docker_command` on the inference host (it starts the tunnel agent).
-3. Poll `get_server(id)` until **`routable: true`** (enabled + agent online + ≥1 model).
-4. `list_models()` → the exact ids inference clients send to `/v1` (e.g. `gpu1/llama-3`).
-5. `create_client_key(name="…")` → capture the shown-once `key`. This is the only call that ever
+3. Run that `docker_command` on the inference host (it starts the tunnel agent).
+4. Poll `get_server(id)` until **`routable: true`** (enabled + agent online + ≥1 model).
+5. `list_models()` → the exact ids inference clients send to `/v1` (e.g. `gpu1/llama-3`).
+6. `create_client_key(name="…")` → capture the shown-once `key`. This is the only call that ever
    returns it; `list_client_keys` gives you a prefix from here on.
-6. `client_key_snippets(id, base_url=…, model="gpu1/llama-3", include_models=true)` → the
+7. `client_key_snippets(id, base_url=…, model="gpu1/llama-3", include_models=true)` → the
    ready-to-paste client config, with the ids this key can actually address (#350) and its
    generation defaults where the shape carries them (#150). `base_url` is optional and pinned: it may
    only change the scheme or path of the host this router already prints, so leave it out and fix
    `public_url` if the base is wrong (#450).
-7. `revoke_client_key(id)` when the work is done — a key you minted for a test outlives the test
+8. `revoke_client_key(id)` when the work is done — a key you minted for a test outlives the test
    unless you retire it (#338).
 
 If the token is lost, `connect_instructions(id)` returns the command with a
@@ -217,7 +220,7 @@ one (that invalidates the previous token).
 
 ## Supporting REST endpoints
 
-Nine admin endpoint groups sit under the tools and are also usable directly by scripts:
+Ten admin endpoint groups sit under the tools and are also usable directly by scripts:
 
 - `GET /admin/api/v1/virtual`, `POST /admin/api/v1/virtual`, `GET /admin/api/v1/virtual/{profile_id}`,
   `PATCH /admin/api/v1/virtual/{profile_id}` and `DELETE /admin/api/v1/virtual/{profile_id}` (§6.5, #363)
@@ -257,6 +260,11 @@ Nine admin endpoint groups sit under the tools and are also usable directly by s
   concurrency capacity (#83): live, enabled servers offering the model × their `max_concurrent`,
   with the contributing servers listed. `404` when no live server offers the model.
 - `GET /admin/api/v1/servers/{id}/connect-instructions` — the non-destructive connect info.
+- `GET /admin/api/v1/build` — the build identity (#464), one route behind `get_build()`: no parameters,
+  no scope to get wrong, and **admin-only** because a version string is a target rather than a detail.
+  The anonymous surfaces stay silent by the same ruling, which is why this route is the only HTTP answer
+  to "which revision is serving". `db_revision` is the one field read per request rather than baked: an
+  image is one build and the database you pointed it at is another.
 - `GET` and `POST /admin/api/v1/config` — the whole-config document the last two tools wrap.
   The REST surface takes the same `?format=yaml`, plus `?acknowledge_posture=true` (#279) and
   `?restore=true` (#286); both are exposed as tool parameters since #320, sent only when the call

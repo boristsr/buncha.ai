@@ -373,7 +373,7 @@ connections keep working; only browsers are signed out, including the admin who 
 
 ### Names that look like settings but are not
 
-Three `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
+Four `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
 launch ignores them:
 
 - `BUNCHA_AI_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
@@ -381,6 +381,10 @@ launch ignores them:
   so `uv run buncha-ai` does not consult it at all — see §9 for why a bare restart must migrate by hand.
 - `BUNCHA_AI_DOMAIN` and `BUNCHA_AI_CERT_EMAIL` — inputs to the nginx and certbot templates in the
   `tls` compose profile (§3). No settings field reads them; outside that profile they do nothing.
+- `BUNCHA_AI_BUILD_INFO` — the path of the build-identity stamp this build wrote (§ *Build identity*
+  below). Both published images bake it at `/app/build-info.json` and set nothing, so this name is only
+  for a deployment that builds its own package and has to say where its stamp is. It is a path, not a
+  setting: nothing about routing changes with it, and the Settings page does not show it.
 - The landing page's repository link is the source-level constant `REPO_URL` (`config.py:21`),
   deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
   source and a running instance cannot be talked into pointing somewhere else.
@@ -819,14 +823,17 @@ A branch build deliberately does not take `latest`. If `latest` moved on every b
 `latest`" would stop meaning "this router is on a release" — and that string is the only one an operator can
 be handed without a qualification attached to it.
 
-What `:dev` does **not** buy is a version number *in the running app*. The version stamped into the package is
+What `:dev` does **not** buy is a version number *in the running app*'s public surface. The version stamped into the package is
 whatever the tree carried when the build ran, so a `:dev` image of a tree whose last release was `0.1.1` answers
-`0.1.1` at `/openapi.json` while running newer code. The image's own metadata does say what it is: a branch
-build sets `org.opencontainers.image.version` to `dev-<sha>`, carries `org.opencontainers.image.revision` with
+`0.1.1` at `/openapi.json` while running newer code. That is deliberate (§ *Build identity* below: the product
+version is a coarse release number, not a revision, and the revision is not for an anonymous caller). The
+revision is in the image twice over now. The image's own metadata carries it — a branch build sets
+`org.opencontainers.image.version` to `dev-<sha>`, carries `org.opencontainers.image.revision` with
 the commit, `org.opencontainers.image.created` with the build time, and a link to the Actions run that produced
 it — so `docker image inspect` on the host that pulled it names the commit, the dev version and the build log.
-The number `/openapi.json` answers with is still the one in the tree; closing that half means injecting the
-version at build time, which is a change to the package rather than to the workflow.
+And the container itself knows, because the same build baked it into a file the app reads: **`GET
+/admin/api/v1/build`** names the commit from an administrator's credential, which is the half `docker image
+inspect` could not reach — a Coolify deployment has no shell to run it in (#464).
 
 The published tags are `vX.Y.Z`, `vX.Y` and `latest` from the release after #423, and **`v`-less before it**.
 That is worth knowing before you name a tag, because it has already cost a deploy: `v0.1.0` and `v0.1.1` were
@@ -1191,12 +1198,71 @@ created so that a rollback *could* be named had never published the name. That i
 Actions expression that "evaluates to an empty string" instead of erroring, and the reason the guard checks the
 tags the metadata step actually produced rather than trusting the template.
 
+### Build identity (#464)
+
+Three surfaces answer "which build is this", and only one of them is allowed to be specific:
+
+| Surface | What it says | Why |
+|---|---|---|
+| `GET /healthz`, `GET /readyz` | `{"status":"ok"}` / `{"status":"ready"}` — nothing else | an unauthenticated caller learns the router is up and nothing about what is running |
+| `/openapi.json` → `info.version` | the **product** release number (`0.1.1`) | coarse on purpose: it is a schema version, not a revision, and it does not become one |
+| `GET /admin/api/v1/build` | the commit, the image tag it was built from, the Actions run, the build time, and the database's Alembic revision | admin credential required |
+
+The split is a ruling, not an accident: a public build string names the exact known-vulnerable build an
+attacker is talking to before they hold any credential, while an operator auditing a deployment needs the
+revision from outside the host. So the specific answer moved behind an admin credential rather than onto the
+probe everyone can reach. `docs/admin-api.md` § *Build identity* documents the fields; this section is about
+where the values come from, because that determines what they are worth.
+
+The identity is written **at build time**, which is what makes it a fact rather than a claim:
+
+- The publish job passes its own checkout SHA, the tag it is publishing, the run URL, and the build clock to
+  the image build (`GIT_COMMIT`, `GIT_BRANCH`, `IMAGE_VERSION`, `IMAGE_REF`, `BUILD_URL`, `BUILD_TIME`,
+  `GIT_DIRTY`).
+- `Dockerfile.router` bakes them into `/app/build-info.json`. A build that was given no `GIT_COMMIT` — a plain
+  local `docker build .` — bakes **nothing**, so the router does not report an identity with an empty commit
+  in it.
+- `buncha_ai/buildinfo.py` reads that file, and `GET /admin/api/v1/build` serves it with `source: "baked"`.
+
+Two other sources, each honest about being weaker:
+
+- **`source: "runtime-git"`** — running the repository directly (`uv run buncha-ai`). There is no build step,
+  so the commit is read out of the checkout's own `HEAD`, following a linked worktree's `gitdir:` pointer
+  because an agent working in a worktree is asking about the same repository. What a checkout cannot know at
+  runtime is whether the tree had uncommitted edits, so `dirty` is `null` there rather than `false`.
+- **`source: "unknown"`** — nothing baked, no checkout. The endpoint answers with `null` in every typed field
+  and the literal **`unknown git`** in `commit_display`, the string a panel or a Change Request line prints.
+  An honest "we do not know" is the required answer; guessing a value from the product version, or reporting
+  the previous build's digest, would be worse than saying nothing. #255 and #296 rule the same way about
+  `single_model_inferred` and `nested_router`.
+
+To stamp a package this project did not build, write the JSON where the router will find it and point
+`BUNCHA_AI_BUILD_INFO` at it (default `/app/build-info.json`):
+
+```bash
+printf '{"git_commit":"%s","git_branch":"%s","built_at":"%s","dirty":false}\n' \
+  "$(git rev-parse HEAD)" "$(git rev-parse --abbrev-ref HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  > /var/lib/buncha-ai/build-info.json
+```
+
+Unknown keys in that file are ignored and a file that does not parse is discarded with a
+`build_info_malformed` log line — a half-read stamp would be a fabricated one. Whatever arrives, `source`
+says which of the three it was, so a reader can weigh it: `baked` is what the builder wrote, `runtime-git`
+is what a tree says about itself, `unknown` is nobody knowing.
+
+A Change Request's "version the box answers now" line quotes `commit_display`, or `image_version` when the
+build was published: the tag the platform was told to pull is what was *asked* for, and the stamp is what is
+serving. `image_digest` is `null` on a published image — a digest exists only after the push, and the stamp is
+written during the build — so compare the digest in your platform against `image_ref` when the question is
+"same tag, different bytes".
+
 ---
 
 ## 7. Health, readiness, and graceful shutdown
 
 - `GET /healthz` — liveness: `200` whenever the process is up (stays `200` while draining).
-  Used by the Docker `HEALTHCHECK` and Coolify health checks.
+  Used by the Docker `HEALTHCHECK` and Coolify health checks. It carries **no** build or version
+  information, deliberately — § *Build identity* above is where that rule is stated.
 - `GET /readyz` — readiness: `503` once shutdown has begun, so front proxies stop sending
   new traffic while the app drains.
 - On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the background loops started at

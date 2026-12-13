@@ -159,6 +159,9 @@ MUST_BE_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     ("POST", "/admin/api/v1/pins/clear"),
     ("GET", "/admin/api/v1/analytics/history"),  # #716: fleet-wide day sums, nothing to scope a non-admin by
     ("POST", "/admin/api/v1/database/compact"),  # #716: rewrites the whole database file
+    # #464: which build is answering. Admin-only is the ruling, not the convenience — a public build
+    # string names the known-vulnerable build an unauthenticated caller is talking to.
+    ("GET", "/admin/api/v1/build"),
     ("PATCH", "/admin/api/v1/keys/{key_id}"),  # another account's key (#141: narrows, never widens)
 )
 

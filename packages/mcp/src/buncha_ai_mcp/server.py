@@ -853,6 +853,29 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.import_config(document, format, acknowledge_posture, restore)
 
+    @mcp.tool()
+    async def get_build() -> dict[str, Any]:
+        """Which build of the router is answering — commit, image tag, build time, schema revision (#464).
+
+        **Administrator's credential only.** The route exists because nothing else on the HTTP surface said
+        which revision was serving — `/openapi.json` reports the coarse product version and `/healthz` says
+        `{"status":"ok"}` — and the identity is kept off those anonymous surfaces deliberately, so an
+        attacker without a credential cannot pick an exploit for the exact build they are talking to. A `403`
+        here is not a bug to work around: it means this token is not an administrator's.
+
+        Call it first when a task depends on shipped behaviour ("is the fix I deployed the one serving?"),
+        and quote `commit_display` or `image_version` back to the human rather than the tag the platform was
+        told to pull — the tag is what was asked for, the stamp is what is running.
+
+        Read `source` before weighing the answer: `baked` is build-time truth the builder wrote, `runtime-git`
+        is a checkout reading its own `HEAD`, and `unknown` means nothing knew, in which case every typed
+        field is `null` and `commit_display` is the literal `unknown git`. Fields are `null` for the same
+        reason: a source run has no image, and `image_digest` is never knowable from inside a container.
+        `db_revision` is where the **database** is stamped, which can disagree with the image — an image is
+        one build and the database you pointed it at is another.
+        """
+        return await client.build_identity()
+
     return mcp
 
 

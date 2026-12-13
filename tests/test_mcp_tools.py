@@ -117,6 +117,8 @@ async def test_mcp_server_exposes_expected_tools():
         "update_virtual_profile", "delete_virtual_profile",
         # #297: the config document is what makes a capability overlay or a price reachable at all.
         "export_config", "import_config",
+        # #464: which build is answering — one tool, one admin-only route, nothing to parameterise.
+        "get_build",
     }
     assert required <= names, f"missing tools: {required - names}"
 

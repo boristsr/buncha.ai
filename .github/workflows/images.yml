@@ -379,6 +379,54 @@ jobs:
           print(f"{prefix}tags: " + ", ".join(sorted(names)))
           PY
 
+      # What the image will say about itself (#464). This job is the only place that knows all three
+      # facts at once — the commit it checked out, the tag it is publishing, and the URL of the run —
+      # and the image cannot ask for them later: the container has no `.git`, and a Coolify deployment
+      # has no shell to `docker image inspect` from. So they are computed here and passed to the build,
+      # which bakes them into `/app/build-info.json` for `GET /admin/api/v1/build`.
+      #
+      # The version string is the **tag**, not the package version, and the tag is spelled exactly as
+      # the metadata steps spell it: `<family>-<short sha>` on a branch (the tag that never moves, so
+      # it names this build after the moving one has moved) and the release tag on a tag build. A
+      # reader who sees `dev-1234567` from the endpoint can paste it straight into a `docker pull`.
+      #
+      # `build_time` is the wall clock and that is deliberate — `built_at` answers "when was this image
+      # made", a different question from the commit-date tag above, and the two being equal would hide
+      # a rebuild. The legs of the matrix may differ by seconds; neither claim is made untrue by that.
+      #
+      # No `image_digest`: the digest is only known after the push, and the file is written during the
+      # build. The endpoint's `image_digest` is `null` on a published image rather than a value copied
+      # from a previous build, which would be a lie about a real artefact.
+      - name: What the image will say about itself
+        id: bake
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          FAMILY_PREFIX: ${{ steps.family.outputs.prefix }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+        run: |
+          set -eu
+          # A tag build has no branch, and that has to be decided *here* rather than with an inline
+          # `${{ github.ref_type == 'tag' && '' || github.ref_name }}`: GitHub folds an empty string to
+          # false, so that expression hands a tag build its own tag name in the `branch` field. The
+          # endpoint would then report a release tag as though it were a branch — a wrong answer, which
+          # is the one thing this file is not allowed to bake.
+          if [ "$REF_TYPE" = "tag" ]; then
+            version="$REF_NAME"
+            branch=""
+          else
+            version="${FAMILY_PREFIX}${SHA:0:7}"
+            branch="$REF_NAME"
+          fi
+          {
+            echo "image_version=$version"
+            echo "image_ref=$IMAGE:$version"
+            echo "git_branch=$branch"
+            echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+          echo "this image will report ${branch:+on $branch as }$version"
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -388,6 +436,26 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ github.ref_type == 'tag' && steps.meta-release.outputs.tags || steps.meta-dev.outputs.tags }}
           labels: ${{ github.ref_type == 'tag' && steps.meta-release.outputs.labels || steps.meta-dev.outputs.labels }}
+          # The build identity from the step above (#464). Both Dockerfiles take the same names; the
+          # agent image starts consuming them in the same ticket family as its own change. An ARG a
+          # Dockerfile does not declare is an empty string in the image, and an empty `GIT_COMMIT`
+          # makes the bake step write nothing — so a forgotten `ARG` degrades to `unknown git`, which
+          # is visible on the endpoint rather than being a wrong answer. `tests/test_build_identity.py`
+          # checks these names against the `ARG` lines in both Dockerfiles, because "silently not
+          # passed" is the failure mode this repository keeps meeting.
+          #
+          # `GIT_DIRTY=false` is a fact rather than a default here: this job's checkout is a runner's
+          # clone of one SHA and no step between the checkout and the build edits the tree, so the bytes
+          # baked are the commit's bytes. A local `docker build .` passes nothing and gets `null` — the
+          # builder that did not check does not get to claim clean.
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            GIT_BRANCH=${{ steps.bake.outputs.git_branch }}
+            IMAGE_VERSION=${{ steps.bake.outputs.image_version }}
+            IMAGE_REF=${{ steps.bake.outputs.image_ref }}
+            BUILD_URL=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            BUILD_TIME=${{ steps.bake.outputs.build_time }}
+            GIT_DIRTY=false
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
           # Attestation manifests add a second manifest to the image index. GHCR stores them fine, and

@@ -829,6 +829,35 @@ class PinsCleared(BaseModel):
     deleted_rows: int
 
 
+# --------------------------------------------------------------------------- build identity (#464)
+class BuildInfo(BaseModel):
+    """Which build is answering — for an administrator only, because a version string is a target.
+
+    Every field except `product_version`, `source` and `commit_display` is optional **because the
+    builder may not have known it**, not because the answer is unimportant: a source run has no image,
+    and an image built outside the publish job has no tag. `None` is that honest gap. `commit_display`
+    is the one field that is always a string, and it says `unknown git` where a sha is not known — the
+    shape a card or a Change Request line renders without inventing a value (#464's stated default).
+
+    `built_at` is text rather than a timestamp on purpose: it is what the builder wrote, and a stamp in
+    an unexpected hand-written format should display rather than fail the route.
+    """
+
+    product_version: str  # the release number, coarse on purpose — it is not the revision
+    source: str  # "baked" | "runtime-git" | "unknown" — which source this answer came from
+    git_commit: str | None
+    git_commit_short: str | None
+    git_branch: str | None  # legitimately absent: a publish checkout is detached
+    image_version: str | None  # the tag the builder published, e.g. `dev-<sha>`
+    image_ref: str | None  # full `registry/repo:tag` as the builder named it
+    image_digest: str | None  # only where the builder knew it; a digest is not knowable in-container
+    build_url: str | None  # the Actions run that produced this image
+    built_at: str | None
+    dirty: bool | None  # None = nothing checked it (a checkout cannot tell at runtime), not "clean"
+    db_revision: str | None  # the Alembic revision the database is stamped at
+    commit_display: str
+
+
 # --------------------------------------------------------------------------- users (§10.1)
 class UserCreate(BaseModel):
     # #237 put the two minimums in single constants; #246 moved the *check* into one shared

@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import buildinfo
 from ..auth.account_state import account_may_route
 from ..auth.deps import require_active_account, require_admin, require_user
 from ..auth.session_epoch import bump_session_epoch, current_epoch
@@ -27,6 +28,7 @@ from ..monitor.retention import compact_database, optimise_database, truncate_wa
 from ..routing.displacement import pin_writes_held
 from ..routing.pins import pin_table
 from ..schemas.admin import (
+    BuildInfo,
     DatabaseCompactOut,
     EngineKeyReencrypt,
     EngineKeyStatus,
@@ -90,6 +92,33 @@ async def me(user: User = Depends(require_user)) -> MeOut:
     bearer token also stamps that token's `last_used_at`.
     """
     return MeOut(id=user.id, username=user.username, email=user.email, is_admin=user.is_admin)
+
+
+# --------------------------------------------------------------------------- build identity (#464)
+@router.get("/build", response_model=BuildInfo)
+async def build_info(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> BuildInfo:
+    """Which build of this router is answering — commit, image tag, schema revision.
+
+    The question this exists to answer without forensics: *is the fix I deployed the one serving?* Before
+    it the only answers were a release number that had not moved in weeks (`/openapi.json` says `0.1.1`
+    for every build, because the product version is not the revision) and, on the host,
+    `docker image inspect` for an OCI label — which a Coolify deployment with no shell cannot reach.
+
+    **Administrators only**, and that audience is a decision rather than an oversight: an unauthenticated
+    build string names the exact known-vulnerable build an attacker is talking to before they hold any
+    credential, so `/healthz` says `{"status":"ok"}` and nothing else and this route is where the fact
+    lives for the caller who has earned it. `source` names where the answer came from — `baked` (the
+    image build wrote it, so it may be trusted enough to check a deploy against), `runtime-git` (a
+    checkout read its own `HEAD`), or `unknown` (nothing knew, and `commit_display` says the literal
+    `unknown git` rather than guessing).
+
+    Reads no application rows: `db_revision` is the one query, and a router that refused to boot on skew
+    never serves this at all, which is itself the answer to "which build did that box run".
+    """
+    return BuildInfo(**await buildinfo.as_dict(db))
 
 
 # --------------------------------------------------------------------------- admin API tokens

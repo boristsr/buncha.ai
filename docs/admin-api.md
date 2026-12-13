@@ -1505,6 +1505,8 @@ answers `restore_skipped` — see §6a)
 
 **Who you are** — `GET /admin/api/v1/me`
 
+**Which build is answering** (admin only, #464) — `GET /admin/api/v1/build`
+
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once). `privacy_mode` is a routing envelope rather than a label: a key on
@@ -2310,6 +2312,65 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
     ordered by the ranking instead — and costs it nothing else.
 - `scripts/loadtest/README.md` carries the measurement-side rule this pair serves: a routing A/B
   needs one client key per arm, or a clear between arms, or arms further apart than `pin_ttl_s`.
+
+### Build identity (`/build`) — admin only (#464)
+
+`GET /admin/api/v1/build` answers the question every other surface leaves open: **which build of this
+router is answering**. It exists because the question used to be unanswerable from outside the host.
+`/openapi.json` reports the product version, which sits at `0.1.1` across weeks of pushes because a
+release number is not a revision; `/healthz` answers `{"status":"ok"}`; and the one place the revision
+did live was an OCI label readable by `docker image inspect` — on the host, which a Coolify container
+does not give anyone. Dating a deploy meant reading the request ledger sideways, looking for a field only
+one build could write: two hours measured on 2026-12-04, for a fact the builder had known all along.
+
+**Administrators only, and that audience is the decision.** An unauthenticated build string tells an
+attacker which known-vulnerable build they are talking to before they hold a credential, so the fact
+stays behind an admin credential and the anonymous surface keeps saying nothing. `/healthz` stays
+`{"status":"ok"}` and `/openapi.json` stays coarse: neither is a build identity, and neither is going to
+become one. The same reasoning keeps a build string out of refusal bodies: #312's refusals name what a
+caller needs in order to retry, never whose machine state refused them, and a version number is the same
+category of fact — true of the service rather than of the request.
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/build"
+```
+
+```json
+{"product_version": "0.1.1", "source": "baked", "git_commit": "0c9c4ea1f2b3…", "git_commit_short": "0c9c4ea",
+ "git_branch": "devnext", "image_version": "dev-0c9c4ea", "image_ref": "ghcr.io/…/buncha-ai:dev-0c9c4ea",
+ "image_digest": null, "build_url": "https://github.com/…/actions/runs/49031012677",
+ "built_at": "2026-12-13T21:04:11Z", "dirty": false, "db_revision": "f3b6d8a2c4e1",
+ "commit_display": "0c9c4ea"}
+```
+
+- `source` names where the answer came from, because the three sources are not equally strong:
+  `baked` (the image build wrote a stamp — build-time truth, sound enough to check a deploy against),
+  `runtime-git` (a checkout read its own `HEAD`, so this is the tree someone is running, worktrees
+  included), `unknown` (nothing knew). This stamp is build-time truth written by the builder, which is
+  what makes it sound to check an administrator's own deploy against. A tunnel agent's reported build
+  is the opposite kind of fact — self-reported by the host — and is display-only: `docs/routing.md`
+  keeps routing's inputs free of it, and nothing in admission may key on it (#626).
+- `commit_display` is the only field that is always a string, and when nothing knows the commit it is
+  the literal `unknown git`. That is an honest gap, not a value: every typed field is `null` in the same
+  answer, so a script cannot mistake the display string for a sha. The same rule the router applies to
+  `single_model_inferred` and `nested_router` — unknown is a state, never a guess.
+- `image_digest` is `null` on a published image and not a bug: a digest only exists after the push, and
+  the stamp is written during the build. Copying a previous build's digest into a new image would be a
+  lie about a real artefact. Compare the digest in your platform instead, against `image_ref`.
+- `dirty` is `true`/`false` when the builder knew (the publish job checks out a clean tree, so its
+  images say `false`), and `null` when nothing checked — a source run cannot tell at runtime whether
+  the tree has uncommitted edits, and answering `false` there would be an invention.
+- `db_revision` is the Alembic revision the **database** is stamped at, read per request rather than
+  cached: it is the other half of "is this the build I meant", because the same image can be pointed at
+  a schema it refuses. A router that refuses to boot on schema skew never answers this route at all,
+  which is itself the answer.
+- `built_at` is text, exactly as the builder wrote it (UTC ISO-8601 from the publish job), so a
+  hand-written stamp in another format still displays instead of failing the route.
+
+Where the stamp comes from, and how to write your own: `docs/deployment.md` § *Build identity*.
+A Change Request's "version the box answers now" line quotes `commit_display` (or `image_version`) from
+this route, not the tag the platform was told to pull — a tag is what was asked for, the stamp is what
+is serving.
 
 ### Analytics (`/analytics`)
 

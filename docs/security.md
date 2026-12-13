@@ -676,6 +676,35 @@ fails if an `{id}` route exists that the sweep does not drive, or if the sweep d
 gone or has become admin-only. That is the completeness rule, so a new handler cannot arrive without
 its ownership check being tested.
 
+### A build string is an operator-only fact (#464)
+
+Which commit a router was built from is a **specific** fact about a running service, and a specific fact is
+what a targeted exploit is selected with. So the identity of the build is served to an administrator and
+kept off every anonymous surface — the maintainer's ruling on 2026-12-13: *I want the router version on
+admin only endpoint. I don't want it too obvious to an attack what version is running.*
+
+What that rule holds in place, and what the tests keep in place:
+
+- `GET /admin/api/v1/build` (admin-only) is the only route that names the commit, the image tag, the Actions
+  run, or the build time. `GET /healthz` and `GET /readyz` answer a status word and nothing else, and
+  `/openapi.json` keeps the coarse product version, which is a schema version rather than a revision.
+- A build string stays out of error bodies. §9's envelope and #312's refusal text name what a caller needs
+  to retry with, never which build refused them: the same reasoning that keeps a refusal from naming another
+  tenant's machine state covers a version number, because both are facts about the service rather than about
+  the request.
+- The identity is **written by the builder**, not claimed at runtime: the publish job passes its own checkout
+  SHA and tag to the image build, which bakes them into a file the app reads. That is what makes it worth
+  checking a deploy against. A value a process guesses at startup — from a product version, or from a
+  previous build's digest — is not an identity, so the absence is reported instead: `source: "unknown"` with
+  the literal `unknown git` in the display field.
+- Because the disclosure is deliberate, `tests/test_build_identity.py` asserts the anonymous silence as well
+  as the authenticated answer. A future change that puts a version or a sha on `/healthz` — reasonable-
+  looking, and the obvious thing to reach for when a deployment is hard to identify — has to delete an
+  assertion that says why not first.
+
+`docs/deployment.md` § *Build identity* is the operator's version of the same page: the three
+surfaces, what each may say, and how to stamp a build this project did not publish.
+
 ### What suspending an account stops, and what it does not (#292)
 
 An administrator deactivating somebody's account (`PATCH /admin/api/v1/users/{id}` with
