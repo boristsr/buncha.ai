@@ -16,7 +16,7 @@ granted by a claim is not an extension of the idle window. The planner's answer 
 the same rule a hold is raised on, so sparing follows the mechanism rather than a second definition of
 it.
 
-Design record: #629's ruling (comment 23190), #624's claim ruling (comment 22882), #442's measurement,
+Design record: #629's ruling (comment 23074), #624's claim ruling (comment 22882), #442's measurement,
 #165 §2's identity rules.
 """
 from __future__ import annotations
