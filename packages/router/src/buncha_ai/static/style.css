@@ -504,7 +504,7 @@ a.active { color: var(--accent); font-weight: 700; }
    hover and on keyboard focus, with no underline (there is no text here to underline). */
 a.bar-col { text-decoration: none; }
 a.bar-col:hover, a.bar-col:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.bar-ok { width: 100%; background: var(--success); border-radius: 2px 2px 0 0; }
+.bar-ok { width: 100%; background: var(--accent); border-radius: 2px 2px 0 0; }
 .bar-err { width: 100%; background: var(--error); border-radius: 2px 2px 0 0; }
 /* #234: route gaps get their own band (amber, above the faults) rather than a share of the red one. */
 .bar-gap { width: 100%; background: var(--warn); border-radius: 2px 2px 0 0; }
@@ -1160,12 +1160,10 @@ main.wide .table-scroll > table.data { width: auto; min-width: 100%; }
    still bounds the graph if the column ever grows. */
 main.wide .graph svg { max-height: 300px; }
 .graph-legend { margin-top: 0.35rem; font-size: 0.82rem; }
-/* #818: the served slice is `var(--success)`, the same variable Analytics' `.bar-ok` paints, because
+/* #818: the served slice is `var(--accent)`, the same variable Analytics' `.bar-ok` paints, because
    these two charts draw the same three quantities and an operator who reads both should not have to
-   re-learn the legend. It was `var(--accent)` — the UI's blue, reserved elsewhere for links and the
-   latency axis — so the tallest band on the dashboard changed colour between pages and the dashboard's
-   own legend never named it. Faults and route gaps already agreed (#234) and are unchanged. */
-.graph-count { fill: var(--success); }
+   re-learn the legend. Maintainer preferred the dashboard's blue over Analytics' green. */
+.graph-count { fill: var(--accent); }
 .graph-error { fill: var(--error); }
 /* #234: an engine's "no such route" answer, drawn in the degraded amber rather than the fault red,
    stacked above the fault slice. Its own colour is the point: a chat-only host asked for speech must
