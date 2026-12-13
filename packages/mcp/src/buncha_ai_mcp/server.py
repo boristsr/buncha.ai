@@ -446,7 +446,12 @@ def build_server(client: RouterClient) -> MCPServer:
         blob is free-form, so an engine extra the router has never heard of is accepted, and discovery
         never touches the column: a default survives health checks and forced re-probes.
 
-        Four things to get right, because the route is strict in places and permissive in others:
+        Five things to get right, because the route is strict in places and permissive in others:
+
+        * **`model` is a concrete model, never a virtual profile's name (#701).** Defaults live on the model's
+          row and a profile is a pointer that carries none: a request naming a profile is filled from the
+          defaults of the model that answers it. Set them per model, and expect one profile to serve with
+          different values when its entries differ.
 
         * **The blob replaces; it does not merge.** Call `get_model_params` first and send the whole set
           you want. `params: {}` clears every default (it stores an empty object, which is what the

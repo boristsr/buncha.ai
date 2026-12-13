@@ -1587,6 +1587,14 @@ answers `restore_skipped` — see §6a)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
 - `GET /virtual`, `PATCH /virtual/{id}`, `DELETE /virtual/{id}`. `entries` are ordered concrete
   model ids (bare or `server/model`).
+- **A profile carries no generation defaults (#701).** A pool chooses which models may answer the name, not
+  how they generate: a request through a profile is filled from the defaults stored on the row of the model
+  that answers it, each field injected only where the request left it **unset**, exactly as it would be on a
+  direct request to that model. So one profile name can legitimately be served with different sampling values,
+  because its entries are different models with different rows. Nothing here stores a default against a
+  profile name and nothing falls back to one — per-profile overrides were ruled a feature to design on their
+  own, not a gap to paper over. Where the values live and who may write them: *Model generation params*
+  (`/model-params`) below.
 - **Tombstone semantics (#168 gap 2):** `DELETE` tombstones the profile (`204`, idempotent on
   re-delete) instead of removing the row; tombstoned profiles are hidden from `GET` (404) and
   immutable (`410` on `PATCH`), resolve for nobody in routing, and release their `(owner, name)`
@@ -1691,6 +1699,12 @@ answers `restore_skipped` — see §6a)
   and an apply that copies an already-identical blob records nothing, so a round-trip echo cannot fill
   an owner's history. The owner's own saves record nothing. Prices, by contrast, are owner-only to
   write (#243's strict answer) — see *Model prices*.
+- **A virtual model resolves to a row before these defaults are read (#701).** A profile is a pointer with
+  no defaults of its own, so a request that names one is filled from the stored defaults of the model that
+  answers it — the same values that apply when that model is called directly, with the caller's own fields
+  still winning. This is a rule about *where defaults live*, not a new precedence: no surface stores a
+  generation default against a profile name, which is what keeps the ruled-but-deferred idea of per-profile
+  overrides an additive change instead of a re-decision about who owns a model's defaults.
 - Discovery never rewrites the column, so defaults survive re-discovery (the cost-column precedent).
   The browser surface is the **Params** page, reached from the sidebar or each server card's
   "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =
