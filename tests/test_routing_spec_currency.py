@@ -51,6 +51,10 @@ IDLESS_POLICIES = (
     # like the two above it is guarded by its own implementation tests (`tests/test_audio_engines.py`)
     # and catalogued in the principles file under "Also binding".
     "* A model row is either the engine's own claim or the router's, and says which (#523, ruled by the",
+    # #712's ruling of 2026-12-13: what a virtual model may not do to a private key is a rule about
+    # which machines a caller may ever reach, so it has no queue behaviour to prove either. Its proof
+    # is `tests/test_private_key_virtual_model.py`.
+    "* A virtual model does not widen a key's privacy envelope (#712, ruled by the maintainer",
     # #690's ruling of 2026-12-13: exempting the stateless single-shot endpoints from conversation
     # residency is a rule about which requests the mechanism is ever asked of, not about how a queue
     # orders them, so it has no queue behaviour to prove. Its proof is
@@ -343,8 +347,9 @@ def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Four bullets are exempt because they shape what the router *records* rather than what it dispatches, so
-    there is no queue behaviour to prove — the principles file catalogues them the same way, under "Also
+    Five bullets are exempt because they rule on which machines and which requests a mechanism is ever
+    reached by, rather than on the order a queue hands out slots, so there is no queue behaviour to prove —
+    the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.
     """
     routing = _text(ROUTING)

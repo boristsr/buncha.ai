@@ -311,7 +311,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Four decisions that shape what the router records, stores, and defends, rather than the queue order a
+Five decisions that shape what the router records, stores, and defends, rather than the queue order a
 `SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
 none: they are guarded by their own implementation tests.
 
@@ -320,6 +320,9 @@ none: they are guarded by their own implementation tests.
 - **The engine-address guard is a standing check on the health cadence**, not a save-time-only one: a
   stored hostname that resolves somewhere the policy forbids disables the server under its own guard
   cause until a person re-enables it, and a lookup failure is an outage, not a violation. — #289, #331
+- **A virtual model never widens a key's privacy envelope**: a private key resolves a pool's entries
+  against its own servers only and is refused when none of them serves a listed model, so naming a pool
+  is not a route to another account's hardware. — #712
 - **Conversation residency does not reach the stateless single-shot endpoints**: a speech or image request
   answers once and forgets, so it carries no conversation identity and no residency hold is ever asked of
   it, and the exemption is reopened only by evidence that such an engine keeps per-session state. — #690

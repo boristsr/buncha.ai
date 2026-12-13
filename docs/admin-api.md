@@ -1506,7 +1506,10 @@ answers `restore_skipped` — see §6a)
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
-  full `sk-lr-…` secret, shown once). `priority: "anonymous"` is a `422`, not a stored value:
+  full `sk-lr-…` secret, shown once). `privacy_mode` is a routing envelope rather than a label: a key on
+  it resolves **every** request against its owner's own servers only, and a virtual profile's entries do
+  not widen it — a pool whose members live elsewhere answers `404 model_not_found` to such a key, naming
+  the restriction (#712). `priority: "anonymous"` is a `422`, not a stored value:
   `anonymous` is #208's keyless queue tier, so minting it onto a key would hand that key the queue
   position its credential exists to avoid. Nothing else in the model or the UI can produce it either.
   On the **Keys** page the value renders in a `<pre>` block with a **Copy key** button beside it

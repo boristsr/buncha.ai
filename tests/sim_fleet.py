@@ -602,11 +602,16 @@ class ServerSpec:
 
 @dataclass
 class KeySpec:
-    """A client key. `label` is what a test sends traffic with; `priority` is the entitlement."""
+    """A client key. `label` is what a test sends traffic with; `priority` is the entitlement.
+
+    `privacy_mode` is #141's confinement: a key on it never dispatches outside its owner's servers,
+    whatever a shared virtual model lists (#712).
+    """
 
     label: str
     user: str = "admin"
     priority: KeyPriority = KeyPriority.medium
+    privacy_mode: bool = False
 
 
 # --------------------------------------------------------------------------- the fleet
@@ -888,7 +893,8 @@ async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSp
             assert await _wait_models(server_ids[spec.name]), f"{spec.name}: no models discovered"
 
         router = await start(router_app, router_port)
-        key_strings = {spec.label: await _create_key(users[spec.user], spec.priority, spec.label)
+        key_strings = {spec.label: await _create_key(users[spec.user], spec.priority, spec.label,
+                                                     spec.privacy_mode)
                        for spec in keys}
         yield SimFleet(uid=uid, port=router_port, keys=key_strings, users=users,
                        admin_id=users["admin"], engines=engine_handles, server_ids=server_ids,
@@ -930,13 +936,14 @@ async def create_user(name: str) -> int:
         return int(user.id)
 
 
-async def _create_key(user_id: int, priority: KeyPriority, name: str) -> str:
+async def _create_key(user_id: int, priority: KeyPriority, name: str,
+                      privacy_mode: bool = False) -> str:
     raw = generate_client_key()
     factory = get_session_factory()
     async with factory() as session:
         session.add(ClientKey(
             user_id=user_id, name=name, key_hash=hash_token(raw),
-            key_prefix="sk-lr-sim", priority=priority, privacy_mode=False,
+            key_prefix="sk-lr-sim", priority=priority, privacy_mode=privacy_mode,
         ))
         await session.commit()
     return raw

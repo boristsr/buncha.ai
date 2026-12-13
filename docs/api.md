@@ -252,6 +252,12 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   `last_used_model_ttl_s`, default 300s) when that model is still offered by the server — falling back
   to normal pool order when the signal is absent, aged out, or not part of the server's offering. This
   reduces failed/unload surprises without overriding the profile's strategy across servers.
+- **A virtual profile never widens a private key (#712).** A pool chooses *which models* a request is
+  asked for, never *which machines* are allowed to answer: the entries are resolved inside the caller's
+  authorization envelope, so a key with `privacy_mode` sees only its own servers serving them and gets
+  the 404 below when none of them does. The router does not quietly route a private key onto the
+  hardware an entry names. Wanting another account's machines has two honest answers — a credential
+  minted without the privacy flag, or an explicit share — and naming a pool is not a third.
 - Ids the router cannot resolve at all are a 404 with `code: "model_not_found"`. A **private key**
   (#141) hears the restriction in the same sentence — "this key is restricted to its owner's servers,
   and none of them serves it" — because that is the caller's own fact and the only lever they have

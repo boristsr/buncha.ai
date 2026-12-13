@@ -104,7 +104,11 @@ stepping over an owner's curated pool order to avoid an unreachable machine is a
 part of the behaviour: a host ruled out by an earlier rule never reaches a later one.
 
 1. **Authorization** (§6.5, #141, #208): share scope and privacy mode decide which servers a key may
-   use at all.
+   use at all. The list this rule produces is the envelope every later step selects from, including
+   the expansion of a virtual profile: a pool's entries choose *which models* are asked for inside the
+   envelope, never which machines join it, so a private key naming a pool of somebody else's models is
+   refused rather than routed (#712, §11). #691's blacklist, when it lands, filters inside the same
+   envelope rather than widening or replacing it.
 2. **Liveness**, in this order: **owner parked** (#292 — a deactivated or tombstoned account's servers
    serve nothing, whatever the row looks like), then **manually disabled** (#33), then the tunnel
    connection **and** the degraded mark (#121, #556: the mark disqualifies a tunnel server too, because
@@ -1285,10 +1289,11 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Four rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the two
-newest of them are #523's ruling of 2026-11-29 on what may become a model row, and #690's of
-2026-12-13 on which endpoints conversation residency reaches. The five objectives at the end of
+guard verdict and a ticket all name the same rule (#474). Five rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the three
+newest of them are #523's ruling of 2026-11-29 on what may become a model row, #690's of 2026-12-13 on
+which endpoints conversation residency reaches, and #712's of the same day on what a virtual model may
+not do to a private key. The five objectives at the end of
 this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -1470,6 +1475,15 @@ this section are the tie-breakers those rules trade between.
   violation. The boundary it leaves in place: the switch governs what may be saved, a hard address
   guarantee means storing a literal IP, and a tunnel server's agent dials its own `ENGINE_URL` with no
   guard at all (#331, parked by that answer).
+* A virtual model does not widen a key's privacy envelope (#712, ruled by the maintainer
+  2026-12-13). Privacy is a property of the caller, and a model list is not a place to renegotiate it:
+  a private key resolves a pool's entries against **its own** servers, and when none of them serves a
+  listed model the request is refused with the restriction named rather than routed onto another
+  account's hardware. Pointing at a pool is therefore not a way to reach somebody else's machines.
+  The ways that are, are named so the rule is not a dead end: mint the credential without the privacy
+  flag, or be shared to explicitly — and #748 is what will make switching the flag off an explicit,
+  warned edit rather than a recreate. #691's blacklist composes inside this envelope: private key
+  first, then the blacklist, then what the model lists.
 * Conversation residency does not reach the stateless single-shot endpoints (#690, ruled by the
   maintainer 2026-12-13). Speech and image requests answer one request and forget it, so they carry no
   conversation identity and therefore ask no residency question: the hold that keeps a machine warm for
