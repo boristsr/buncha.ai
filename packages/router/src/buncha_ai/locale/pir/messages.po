@@ -2697,6 +2697,18 @@ msgstr "Driftin'"
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
+"The client asked for a virtual model profile, not an engine's model id. The"
+" colour and the mark keep the row recognisable in monochrome and to a "
+"colour-blind reader; the name after the arrow is the real model that served"
+" this request."
+msgstr ""
+"The landlubber sought a phantom model profile, not the engine's true mark. "
+"The hue and the sigil keep the row clear for them with one eye or no "
+"colour; the name past the arrow be the true vessel that answered the call."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
 "The router ran this on its own initiative: a pre-warm has no account behind"
 " it, because no account asked for it. It is not another user's traffic, and"
 " masking it would name a stranger who never connected."

@@ -3256,6 +3256,12 @@ def _request_row(
         # claim about who made it.
         "router_work": router_work,
         "model": log.model_requested, "model_resolved": log.model_resolved,
+        # #760: the profile this row asked for, when it asked for one — the fact the request log
+        # and the dashboard mark the model cell with (colour + glyph) and resolve inline after
+        # it. Not an identity and not masked: on a virtual row `model` already carries this
+        # same string, so exposing it widens nothing a viewer may see (#206 never masks the
+        # model columns). Null on every real-model row and on rows written before the column.
+        "virtual_profile": log.virtual_profile,
         "server_id": log.server_id, "server_name": server_name,
         # #471: the two facts the ownership ladder is made of, so a remote reader can measure SPEC-P1
         # and SPEC-F2 instead of reporting `nodata`. Both tiers are the router's **own admission

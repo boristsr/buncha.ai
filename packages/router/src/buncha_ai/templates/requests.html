@@ -185,7 +185,12 @@
               {% endif %}
             </td>
             <td>{% if r.router_work %}<span class="muted" title="{{ _('The router ran this on its own initiative: a pre-warm has no account behind it, because no account asked for it. It is not another user\'s traffic, and masking it would name a stranger who never connected.') }}">{% trans %}router work{% endtrans %}</span>{% elif r.anonymous %}<span class="muted" title="{{ _('Nobody\'s account ran this: the request carried no credential, so there is no identity to withhold and none to show.') }}">{% trans %}anonymous{% endtrans %}</span>{% elif r.masked %}<span class="muted" title="{{ _('Another account ran this on your server: you see the load it caused, not who they are.') }}">{{ r.username }}</span>{% else %}{{ r.username or '—' }}{% endif %}</td>
-            <td>{{ r.model }}</td>
+            {# #760: a virtual model is marked by its class (the stylesheet carries the colour and
+               the glyph), and the inline resolution follows where it was resolved — which real
+               model served this is the actionable fact in a list view. A refused row that never
+               resolved keeps the mark alone; the detail page's asked-for/served pairing carries
+               the rest. #}
+            <td>{% if r.virtual_profile %}<span class="virtual-model" title="{{ _('The client asked for a virtual model profile, not an engine\'s model id. The colour and the mark keep the row recognisable in monochrome and to a colour-blind reader; the name after the arrow is the real model that served this request.') }}">{{ r.model }}</span>{% if r.model_resolved and r.model_resolved != r.model %} <span class="muted">→ {{ r.model_resolved }}</span>{% endif %}{% else %}{{ r.model }}{% endif %}</td>
             <td>{% if r.server_name or r.server_id is not none %}{{ r.server_name or '' }} <span class="muted">#{{ r.server_id }}</span>{% else %}—{% endif %}</td>
             <td class="{{ 'badge-err' if r.status >= 400 else 'badge-ok' }}">{{ r.status }}</td>
             {# #125: why the attempt failed (transport_error rows show status 0 here) #}

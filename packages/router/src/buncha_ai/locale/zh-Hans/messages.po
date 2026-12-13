@@ -2275,6 +2275,15 @@ msgstr "流式输出"
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
+"The client asked for a virtual model profile, not an engine's model id. The"
+" colour and the mark keep the row recognisable in monochrome and to a "
+"colour-blind reader; the name after the arrow is the real model that served"
+" this request."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
 "The router ran this on its own initiative: a pre-warm has no account behind"
 " it, because no account asked for it. It is not another user's traffic, and"
 " masking it would name a stranger who never connected."
