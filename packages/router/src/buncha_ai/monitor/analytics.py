@@ -3763,8 +3763,11 @@ async def leaderboard_users(
     Sitting outside #206's withholding is ruled behaviour, not an oversight: the maintainer decided on
     #645 (2026-12-10) that the boards stay fleet-wide and named, with this opt-out as the consent
     mechanism and visibility as the default. `docs/security.md` §4 carries the scope and its limits —
-    every other rule #206 set is still enforced here and elsewhere. The open half is that the board
-    never says opted-out rows are missing from what it presents as the fleet, which #651 tracks.
+    every other rule #206 set is still enforced here and elsewhere. The accuracy half #645 left open is
+    settled by #651 (ruled 2026-12-13): the page labels itself for the accounts it ranks instead of
+    claiming the fleet, and it says nothing about the rows that are not here. A line or a count of
+    opted-out accounts would itself be information about the accounts the opt-out exists to hide, so the
+    exclusion is silent and this reader is where it happens — the page cannot undo it by rendering more.
     """
     hidden = await _leaderboard_hidden_user_ids(db)
     conds = _leaderboard_conds([], since, until, hidden, owner_column=RequestLog.user_id, model=model)

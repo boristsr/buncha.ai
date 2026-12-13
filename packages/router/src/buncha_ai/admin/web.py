@@ -2082,13 +2082,15 @@ async def leaderboard_page(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Who used the most of the fleet, ranked on one selectable metric.
+    """Who used the most, ranked on one selectable metric, over the accounts that did not opt out.
 
     The page is admin-wide by construction: a board that showed only the viewer's own corner would
     not rank anything, and the figures it prints are counts and token totals — the same numbers the
     Analytics page already prints for an admin, on a page that exists to answer "who", not "how".
     A non-admin sees the same board, because withholding the ranking from them would mean telling
     them which accounts are above and below their own, and the board answers the question either way.
+    The population is the ranked accounts, not the fleet: #651 (ruled 2026-12-13) decided the page says
+    that on its own heading and nothing more, so no reader is told that hiding happens.
 
     Two things are deliberately *not* parameterised here. The opt-out is not a query parameter: an
     account's visibility is a fact about the account, read from its row, and a board that let a
@@ -2124,10 +2126,10 @@ async def leaderboard_page(
         board = "users"
     board_label, reader = boards[board]
     # `?model=` narrows every board to one model's traffic, the same narrow question the model board
-    # answers for the whole fleet. Blank means fleet-wide, which is what the page opens on. There is
-    # no control that sets it — it is reached from a model's own row elsewhere in the app — but once
-    # it is in the query the page says so and every link on it carries it, so a narrowed board cannot
-    # be clicked back to a wider one by accident.
+    # answers for the whole ranked population. Blank means un-narrowed, which is what the page opens on.
+    # There is no control that sets it — it is reached from a model's own row elsewhere in the app — but
+    # once it is in the query the page says so and every link on it carries it, so a narrowed board
+    # cannot be clicked back to a wider one by accident.
     narrowed = model.strip() or None
     rows = await reader(db, since=since, until=until, metric=metric, limit=50, model=narrowed)
     # Which metric the reader asked for, and whether the page had to fall back. `metric_asked` is
@@ -2135,8 +2137,8 @@ async def leaderboard_page(
     metric_asked = (request.query_params.get("metric") or "").strip()
     # `?model=` survives every in-page link, the same way the period does through `_bounds_query`:
     # a board reached narrowed stays narrowed when the reader clicks a window, a board or a metric,
-    # or the first of those clicks would answer a wider question than the one they asked. Empty when
-    # the board is fleet-wide, so no link carries a dangling `&model=`.
+    # or the first of those clicks would answer a wider question than the one they asked. Empty when the
+    # board is un-narrowed, so no link carries a dangling `&model=`.
     model_query = f"&amp;model={quote(narrowed, safe='')}" if narrowed else ""
     return render(
         request, "leaderboard.html", user=user, window=window, metric=metric,

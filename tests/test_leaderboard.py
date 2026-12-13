@@ -1,11 +1,13 @@
 """The leaderboard: four boards ranked on one selectable metric, and the per-account opt-out that
 hides a user row, its servers and its keys from all of them together.
 
-Two things these tests are about, and one they are not about. They are about (a) the opt-out
-reaching every board through the account that owns the row being ranked, and (b) the metric actually
-changing the ranking rather than only the column that is highlighted. They are not about the
-aggregation arithmetic — that is `test_analytics_usage.py`'s subject, and the leaderboard reads the
-same `RequestLog` columns those tests pin down.
+Three things these tests are about, and one they are not about. They are about (a) the opt-out
+reaching every board through the account that owns the row being ranked, (b) the metric actually
+changing the ranking rather than only the column that is highlighted, and (c) what the page *says*
+about the rows that are not there (#651): the heading names the ranked accounts, and nothing on the
+page hints that hiding happens. They are not about the aggregation arithmetic — that is
+`test_analytics_usage.py`'s subject, and the leaderboard reads the same `RequestLog` columns those
+tests pin down.
 """
 from __future__ import annotations
 
@@ -452,7 +454,7 @@ def test_a_model_narrow_is_stated_and_carried_by_every_link():
     """`?model=` narrows the boards, says so on the page, and survives a click.
 
     Two halves, because each fails on its own. The page has to *name* the narrow — a board that
-    silently showed one model's traffic under the fleet-wide heading would be lying about its range —
+    silently showed one model's traffic under the un-narrowed heading would be lying about its range —
     and every link on the page has to carry it, or the first click on a window, board or metric would
     answer a wider question than the reader asked. The narrow is reached from a model's own row
     elsewhere, not typed here, so there is deliberately no control that sets it.
@@ -461,16 +463,42 @@ def test_a_model_narrow_is_stated_and_carried_by_every_link():
     with TestClient(app) as client:
         _login(client)
         fleet = client.get("/leaderboard")
-        assert "model=" not in fleet.text, "a fleet-wide board carries no dangling model param"
+        assert "model=" not in fleet.text, "an un-narrowed board carries no dangling model param"
 
         r = client.get(f"/leaderboard?model={info['model']}")
         assert r.status_code == 200, r.text
         assert info["model"] in r.text, "the narrow is named on the page"
-        assert "Show the whole fleet" in r.text, "and there is a way back off it"
+        assert "Show all models" in r.text, "and there is a way back off it"
         # Every filter link on the page keeps it: window chips, boards and metrics.
         for frag in ("window=1", "board=servers", "metric=requests"):
             link = next(h for h in re.findall(r'href="[^"]*"', r.text) if frag in h)
             assert f"model={info['model']}" in link, f"{frag} dropped the narrow: {link}"
+
+
+def test_page_names_the_population_it_ranks_and_says_nothing_about_hiding():
+    """#651 (ruled 2026-12-13): the heading says *ranked accounts*, and no reader is told hiding exists.
+
+    Two halves, and each fails on its own. The heading used to claim the fleet, which goes quietly
+    false the first time an account opts out, so the board is labelled for the accounts it really
+    ranks. The other half is what must *not* be here: the ruling rejected a neutral line saying
+    opted-out accounts are not ranked, and a count of them, because either one tells a reader that
+    hiding happens — information about the very accounts the opt-out exists to protect. The only
+    opt-out sentence this page may carry is the flash an opted-out account reads about itself (the
+    test below), and the control itself stays on Profile.
+    """
+    info = _seed()
+    _set_opt_out(info["ids"]["carol"], True)
+    with TestClient(app) as client:
+        _login_as(client, info["names"]["alice"])
+        r = client.get("/leaderboard")
+        assert r.status_code == 200, r.text
+        assert "Leaderboard of ranked accounts" in r.text, "the heading names the set it ranks"
+        assert "fleet" not in r.text.lower(), "and claims nothing about the whole fleet"
+        for hint in ("opt out", "opted out", "hidden from every board", "hide me"):
+            assert hint not in r.text.lower(), f"the page hints that hiding happens: {hint}"
+        body = r.text.split("<tbody>")[1].split("</tbody>")[0]
+        assert info["names"]["carol"] not in body, "the opted-out account is not ranked"
+        assert info["names"]["alice"] in body, "and a reader who stayed is still on the board"
 
 
 def test_page_tells_an_opted_out_account_it_is_off_the_board():

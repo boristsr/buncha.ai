@@ -14,13 +14,18 @@
      only, `analytics.html`'s window chips), so a bookmarked board and a clicked one arrive at the
      same URL. A GET form would have needed the period carried in a hidden input to survive a
      submit, which is the same information in a place a reader cannot see it.
-   - **The opt-out is stated on the page, not only on Profile.** An account that has opted out reads
-     its own absence here rather than wondering whether the board is broken, and an account that has
-     not is told the control exists before it goes looking for it. #}
+   - **The board is labelled for what it ranks (#651, ruled 2026-12-13).** The heading says *ranked
+     accounts*, not the fleet, because an account's opt-out removes its user row, its servers and its
+     keys from every board: a claim about the fleet goes quietly false the first time anyone opts out.
+     The scope is carried by the heading rather than by a footnote admitting the omission, and **nothing
+     on the page tells a reader that hiding happens** — a neutral line or a count would both be
+     information about the accounts the opt-out exists to protect, so the two hints the ruling rejected
+     are not here and must not come back. The one statement of the opt-out is the flash an opted-out
+     account reads about *itself*, which is that reader's own fact. #}
 {% block title %}{% trans %}Leaderboard{% endtrans %} — Buncha.AI{% endblock %}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-  <h1>{% trans %}Leaderboard{% endtrans %}</h1>
+  <h1>{% trans %}Leaderboard of ranked accounts{% endtrans %}</h1>
 
   {% if note %}
     {# A period the router could not honour is named rather than quietly replaced (#229), the same
@@ -89,13 +94,14 @@
 
   {# The model narrow, when one is in the query. Every filter on this page is a link, so the narrow
      has to be too: a board reached through `?model=` keeps it across the window, board and metric
-     links, or the first click would silently drop the reader back to the whole fleet. There is no
-     control that *sets* the narrow — it is reached from a model's own row elsewhere in the app, and
-     a text box here would be the one filter on the page a reader has to type into. #}
+     links, or the first click would silently drop the reader back to the un-narrowed board. There is
+     no control that *sets* the narrow — it is reached from a model's own row elsewhere in the app, and
+     a text box here would be the one filter on the page a reader has to type into. The link names the
+     filter it clears rather than claiming the fleet, which #651 ruled this page may not do. #}
   {% if narrowed_model %}
     <p class="muted">
       {% trans trimmed model=narrowed_model %}Narrowed to <strong>{{ model }}</strong>.{% endtrans %}
-      <a href="/leaderboard?{{ view_query }}&amp;board={{ board }}&amp;metric={{ metric }}">{% trans %}Show the whole fleet{% endtrans %}</a>
+      <a href="/leaderboard?{{ view_query }}&amp;board={{ board }}&amp;metric={{ metric }}">{% trans %}Show all models{% endtrans %}</a>
     </p>
   {% endif %}
 
@@ -137,8 +143,8 @@
     <p class="muted">{% trans %}Nothing was logged for this board over this range.{% endtrans %}</p>
   {% endif %}
 
-  <p class="hint">
-    {% trans trimmed %}An account that opts out on its <a href="/profile">Profile page</a> is hidden
-    from every board — its user row, its servers and its keys together.{% endtrans %}
-  </p>
+  {# Deliberately nothing here. #651 ruled that a line saying accounts can hide themselves is itself a
+     signal about the accounts that did, so this page ends without a footnote: the scope is in the
+     heading, the control is on Profile, and the only opt-out sentence on this page is the flash above
+     that speaks to the account it applies to. #}
 {% endblock %}

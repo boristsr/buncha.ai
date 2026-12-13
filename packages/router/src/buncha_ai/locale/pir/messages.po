@@ -933,16 +933,16 @@ msgstr "%(reqs)s asks, %(errs)s blunders, %(gaps)s lost paths"
 #: packages/router/src/buncha_ai/templates/analytics.html
 #, python-format
 msgid ""
-"Each bar covers one hour (blue = served, red = faults, amber = attempts an"
-" engine answered &#8220;no such route&#8221; to — a capability gap the "
+"Each bar covers one hour (blue = served, red = faults, amber = attempts an "
+"engine answered &#8220;no such route&#8221; to — a capability gap the "
 "router failed over, not a failure of that server)."
 msgid_plural ""
 "Each bar covers one %(count)s hours (blue = served, red = faults, amber = "
 "attempts an engine answered &#8220;no such route&#8221; to — a capability "
 "gap the router failed over, not a failure of that server)."
 msgstr[0] ""
-"Each bar covers one hour (blue = served, red = faults, amber = attempts an"
-" engine answered &#8220;no such route&#8221; to — a capability gap the "
+"Each bar covers one hour (blue = served, red = faults, amber = attempts an "
+"engine answered &#8220;no such route&#8221; to — a capability gap the "
 "router failed over, not a failure o' that hull)."
 msgstr[1] ""
 "Each bar covers %(count)s hours (blue = served, red = faults, amber = "
@@ -3363,6 +3363,10 @@ msgid "Analytics — usage by user, key, server, and model"
 msgstr "Analytics — usage by user, key, hull, and model"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Leaderboard of ranked accounts"
+msgstr "Ledger o' the top-ranked crews"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
 #, python-format
 msgid "Ranking <strong>%(when)s</strong>."
 msgstr "Yer standings by <strong>%(when)s</strong>"
@@ -3404,8 +3408,8 @@ msgid "Narrowed to <strong>%(model)s</strong>."
 msgstr "Tallyin' <strong>%(model)s</strong> alone."
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
-msgid "Show the whole fleet"
-msgstr "Show every hull"
+msgid "Show all models"
+msgstr "Reveal all hulls"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #, python-format
@@ -3443,14 +3447,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Nothing was logged for this board over this range."
 msgstr "Nothin' was ever logged for this tally in these waters."
-
-#: packages/router/src/buncha_ai/templates/leaderboard.html
-msgid ""
-"An account that opts out on its <a href=\"/profile\">Profile page</a> is "
-"hidden from every board — its user row, its servers and its keys together."
-msgstr ""
-"A crew that strikes itself off on its <a href=\"/profile\">Profile page</a>"
-" is hidden from every tally — its name, its hulls and its keys together"
 
 #: packages/router/src/buncha_ai/templates/login.html
 #: packages/router/src/buncha_ai/templates/signup.html
@@ -9296,4 +9292,19 @@ msgstr "· the owner be a ghost user"
 #~ "kept so a dead token's request rows"
 #~ " stay attributable to somebody."
 #~ msgstr ""
+
+#~ msgid "Show the whole fleet"
+#~ msgstr "Show every hull"
+
+#~ msgid ""
+#~ "An account that opts out on its "
+#~ "<a href=\"/profile\">Profile page</a> is hidden"
+#~ " from every board — its user row,"
+#~ " its servers and its keys together."
+#~ msgstr ""
+#~ "A crew that strikes itself off on"
+#~ " its <a href=\"/profile\">Profile page</a> is"
+#~ " hidden from every tally — its "
+#~ "name, its hulls and its keys "
+#~ "together"
 
