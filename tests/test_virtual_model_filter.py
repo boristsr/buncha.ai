@@ -97,7 +97,7 @@ def test_the_model_picker_hides_unavailable_models_by_default(client):
     assert available_model in page
     # The blocked model should be rendered but hidden by default (so JS can unhide it)
     assert f"{blocked_model} (unavailable)" in page
-    assert f'class="model-unavailable" hidden' in page
+    assert 'class="model-unavailable" hidden' in page
     # The toggle should be present
     assert "Show unavailable models" in page
 
