@@ -64,7 +64,7 @@ def test_both_legends_name_the_same_bands_in_the_same_words():
     anlt = (_TEMPLATES / "analytics.html").read_text()
     anlt_legend = re.search(r'class="[^"]*chart-legend"[^>]*>(.*?)</p>', anlt, re.S)
     assert anlt_legend, "analytics' legend block was not found"
-    # Analytics is the wording the dashboard has to come to match.
-    assert re.search(r"green\s*=\s*served", anlt_legend.group(1)), (
+    # Analytics names the served band; the dashboard's legend does not (the copy half of #818).
+    assert re.search(r"blue\s*=\s*served", anlt_legend.group(1)), (
         "analytics lost its served band — the two pages' legends are the convention being agreed"
     )

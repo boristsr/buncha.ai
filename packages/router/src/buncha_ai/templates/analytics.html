@@ -129,9 +129,9 @@
          The `{%+` markers are load-bearing: between two `{% trans %}` blocks on consecutive lines,
          `trim_blocks` eats the newline and `lstrip_blocks` the indent, so the two messages would butt
          together as `…(#234)).Peak: 12 req per hour` — one missing space, which the gate catches. #}
-      {%+ trans trimmed count=bucket_hours %}Each bar covers one hour (green = served, red = faults, amber = attempts an engine
+      {%+ trans trimmed count=bucket_hours %}Each bar covers one hour (blue = served, red = faults, amber = attempts an engine
       answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
-      of that server).{% pluralize %}Each bar covers one {{ count }} hours (green = served, red = faults, amber = attempts an engine
+      of that server).{% pluralize %}Each bar covers one {{ count }} hours (blue = served, red = faults, amber = attempts an engine
       answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
       of that server).{% endtrans %}
       {%+ trans trimmed count=bucket_hours, peak=max_count | nsep %}Peak: {{ peak }} req per hour.{% pluralize %}Peak: {{ peak }} req per {{ count }} hours.{% endtrans %}
