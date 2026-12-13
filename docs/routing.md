@@ -1155,6 +1155,13 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
   (`model_requested` says which: `/v1/responses` against `/v1/responses/{response_id}`).
 * **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt, #361 inside the warm gate's wait,
   #404 extended to every gate wait that spent wall time rather than only the failed probe).
+* **The router answering in an engine's place**: `router_estimate` (#617) — §9's heuristic token count,
+  written by `proxy/router.py::_record_estimate` when every candidate said it has no count route. It is
+  a completed `200` the caller received, with no server behind it and every token column NULL, so it is
+  neither a served request nor a fault: it carries the class for the same reason #334 gave a pre-warm
+  `prewarm_load` and #231 gave a lied-`200` `unsupported_error_body`, because a row that is a thing of its
+  own is how a report starts reading a served count wrong. It is **not** in `ROUTER_OWNED_CLASSES`: a
+  client made this request, was answered, and waited, so the row stays in the traffic aggregates.
 * **The router's own work**: `prewarm_load` (#334).
 
 Only one caller-side 4xx in this vocabulary reaches the ledger: **`request_too_large`** (#751). The rule
@@ -1171,9 +1178,12 @@ shape: it fires inside a session that is already logged, and a client can produc
 
 Analytics reads those groups as three exclusions, each for a different reason:
 
-* `_faults` — "is this machine failing?" — excludes **gap rows** (#234), **caller-gone rows** (#322), and
-  **engine-patience rows** (`upstream_timeout`, #432).
+* `_faults` — "is this machine failing?" — excludes **gap rows** (#234), **caller-gone rows** (#322),
+  **engine-patience rows** (`upstream_timeout`, #432), and **router-answer rows** (`router_estimate`,
+  #617: no machine did anything on that row, so it cannot be charged to one).
 * `_failed` — the error listing, refusal counts, the Requests page — keeps all three: they really happened.
+  The estimate row is kept here too, which is #617's accepted cost: the listing is the one place a caller's
+  answered request has to be visible, and the class is the wording that says what it is.
 * `ROUTER_OWNED_CLASSES` (`prewarm_load`) — excluded from **every** traffic aggregate, including
   `_failed`, because a pre-warm is not a request anyone made: counting it would report traffic no
   client caused and blame an engine for a load it was asked to do. `recent_requests` and
@@ -1193,10 +1203,16 @@ carries the whole attempt's wall time — put #432's 300-second wait in a machin
 it had been served. One exclusion is visible from the page: #231's `unsupported_error_body` is the gap row
 written with a real `200`, and it is no longer served. That engine did answer, with an error body the
 router read as "no such route"; the walk failed over and the caller never received that reply, so the row
-was being counted as both served and a route gap. A per-server row's three counts now partition its
-attempts: answered, its own faults, route gaps. Served is not the same as **got a slot**: an attempt that
-queued, entered, and then failed is slotted and not served, and the digest reports the slotted population
-as its wait histogram's `count − refused` rather than under a second name.
+was being counted as both served and a route gap. #617 is the second such row: §9's token-count estimate
+is written with a `200` and no server, and once it carried `router_estimate` it left `totals.served` and
+the `warm_ready_rate` and `pin_hit_rate` denominators with it, which is what makes the digest's fleet half
+and its per-machine half stop disagreeing by exactly the estimate count — the fleet could count a
+router-side answer as served and no machine's row ever could. A per-server row's three counts now
+partition its attempts: answered, its own faults, route gaps. Served is not the same as **got a slot**: an
+attempt that queued, entered, and then failed is slotted and not served, and the digest reports the slotted
+population as its wait histogram's `count − refused` rather than under a second name. That `refused` is the
+null-server predicate, not a verdict about the caller, so it also carries the estimate row — true for the
+arithmetic (an estimate never had a slot), questionable for the heading, and open on #831.
 
 That predicate is also what the thrash report throws away before it decides anything (#614's follow-up
 commit). A row no engine answered still sits on the (server, model) pair between two turns of another

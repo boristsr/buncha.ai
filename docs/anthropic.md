@@ -202,7 +202,10 @@ model (base in / cached in) cannot express — cache writes are billed as ordina
   bodies included.
 - The estimate response logs a normal completed RequestLog row with token columns `None`: a response-side
   estimate must not pollute usage/cost analytics (#66). It sits next to the engines' own gap attempt rows
-  (`unsupported_endpoint`, or #231's `unsupported_error_body`), and credits no server.
+  (`unsupported_endpoint`, or #231's `unsupported_error_body`), and credits no server. Since #617 the row
+  carries `error_class = router_estimate`, which is what keeps it out of *served*: it is a request that
+  happened — the caller was answered and waited — and an answer no engine gave, so it counts in the traffic
+  totals and in no served count, no latency mean, and no machine's error column.
 - Landscape: llama.cpp and vLLM serve the endpoint natively; Ollama 0.14 does not → estimate path; LM
   Studio answers the path without counting (#231) → also the estimate path.
 

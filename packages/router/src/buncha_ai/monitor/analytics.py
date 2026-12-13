@@ -27,6 +27,7 @@ from ..models import (
     CALLER_GONE_CLASSES,
     ENGINE_PATIENCE_CLASSES,
     NO_MACHINE_SERVER_ID,
+    ROUTER_ANSWER_CLASSES,
     ROUTER_OWNED_CLASSES,
     ClientKey,
     RequestDayStats,
@@ -395,11 +396,26 @@ _NOT_ROUTER_OWNED = or_(
 _NOT_ENGINE_PATIENCE = or_(
     RequestLog.error_class.is_(None), RequestLog.error_class.not_in(ENGINE_PATIENCE_CLASSES)
 )
+# #617: a sixth thing — the router answering in an engine's place. §9's token-count estimate is a
+# completed 200 with no server behind it, so it is neither a served request (it is out of `_SERVED_ROWS`
+# by carrying a class) nor a fault: no machine did anything. It stays in `_failed`, because a client was
+# answered on this path and the errors-by-class listing and the Requests page must be able to see and
+# name it, and it is out of the fault columns for #234's reason. It is *not* in `ROUTER_OWNED_CLASSES`:
+# a pre-warm has no client and no key and must not read as traffic, whereas this row really is a request
+# someone made, so the traffic aggregates keep counting it.
+_NOT_ROUTER_ANSWER = or_(
+    RequestLog.error_class.is_(None), RequestLog.error_class.not_in(ROUTER_ANSWER_CLASSES)
+)
 
 
 def _is_router_owned(error_class: str | None) -> bool:
     """Python-side twin of `_NOT_ROUTER_OWNED` (#334)."""
     return error_class in ROUTER_OWNED_CLASSES
+
+
+def _is_router_answer(error_class: str | None) -> bool:
+    """Python-side twin of `_NOT_ROUTER_ANSWER` (#617): the router answered, no engine did."""
+    return error_class in ROUTER_ANSWER_CLASSES
 
 
 def is_router_work_row(log: RequestLog) -> bool:
@@ -430,11 +446,11 @@ def _is_engine_patience(error_class: str | None) -> bool:
 
 
 def _is_fault(status: int, error_class: str | None) -> bool:
-    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows, #322's, #334's and
-    #432's wait-that-ran-out rows."""
+    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows, #322's, #334's,
+    #432's wait-that-ran-out rows and #617's router-answered rows."""
     return (status >= 400 or error_class is not None) and not (
         _is_gap(error_class) or _is_caller_gone(error_class) or _is_router_owned(error_class)
-        or _is_engine_patience(error_class)
+        or _is_engine_patience(error_class) or _is_router_answer(error_class)
     )
 
 
@@ -450,9 +466,10 @@ def _is_served(status: int, error_class: str | None) -> bool:
 
 
 def _faults(conds: list) -> list:
-    """Add the *fault* predicate (#234, #322, #334, #432): `_failed` minus the rows that say "no such
-    route", the rows that say "the caller hung up", the rows that say "the router asked itself", and
-    the rows that say "the router waited and the engine had not answered yet".
+    """Add the *fault* predicate (#234, #322, #334, #432, #617): `_failed` minus the rows that say "no
+    such route", the rows that say "the caller hung up", the rows that say "the router asked itself",
+    the rows that say "the router waited and the engine had not answered yet", and the rows that say
+    "the router answered in an engine's place".
     """
     conds.append(and_(
         or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
@@ -460,6 +477,7 @@ def _faults(conds: list) -> list:
         _NOT_CALLER_GONE,
         _NOT_ROUTER_OWNED,
         _NOT_ENGINE_PATIENCE,
+        _NOT_ROUTER_ANSWER,
     ))
     return conds
 
@@ -474,13 +492,19 @@ def _unsupported(conds: list) -> list:
 # query (`usage_by_*`, and the per-server table on the Servers page). Both live here so a grouped
 # aggregate cannot quietly use the old `status >= 400 or error_class IS NOT NULL` shape and put the
 # gap rows back into a server's fault count (#234), nor the abandoned attempts back after #322, nor
-# a wait that ran out back after #432.
+# a wait that ran out back after #432, nor a router-answered estimate back after #617.
+#
+# `_NOT_ROUTER_OWNED` is the one exclusion these two expressions do not carry, and that is not an
+# oversight: a pre-warm row is out of the traffic reads altogether (`_window` drops it), so there is
+# no row left here for the test to apply. #617's class is the opposite case — the row *is* traffic and
+# is deliberately kept by `_window` — so its exclusion has to be stated here, per predicate.
 _FAULT_FLAG = case(
     (and_(
         or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
         _NOT_GAP,
         _NOT_CALLER_GONE,
         _NOT_ENGINE_PATIENCE,
+        _NOT_ROUTER_ANSWER,
     ), 1),
     else_=0,
 )
@@ -2154,13 +2178,23 @@ def _bucket_flag(column: Any, lo: int | None, hi: int | None) -> ColumnElement[A
 # could then read as served *and* as a fault at once.
 _FAILED_ROWS = or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None))
 # The fault predicate as one expression, so a grouped reader cannot re-derive it: #234's gap rows,
-# #322's abandonments, #334's pre-warm rows and #432's wait-that-ran-out rows are all out, and a
-# digest column that left any of them in would disagree with `_faults` and `_FAULT_FLAG`.
+# #322's abandonments, #334's pre-warm rows, #432's wait-that-ran-out rows and #617's router-answered
+# rows are all out, and a digest column that left any of them in would disagree with `_faults` and
+# `_FAULT_FLAG`.
 _FAULT_ROWS = and_(
-    _FAILED_ROWS, _NOT_GAP, _NOT_CALLER_GONE, _NOT_ROUTER_OWNED, _NOT_ENGINE_PATIENCE
+    _FAILED_ROWS, _NOT_GAP, _NOT_CALLER_GONE, _NOT_ROUTER_OWNED, _NOT_ENGINE_PATIENCE,
+    _NOT_ROUTER_ANSWER,
 )
 # A refusal named no server (#133): the router answered before choosing one, so the row with a NULL
 # server_id is the admission decision, and its wait is the wait the caller was made to pay for it.
+#
+# Read off the server rather than the answer, which #617 leaves as an open question (#831): §9's
+# estimate row also names no server, and it is a 200 the caller won. So `refusals` counts it here,
+# which is right for this predicate's second job — `docs/routing.md` §10 defines the wait buckets'
+# `refused` as the null-server rows so `count - refused` is the slotted population #393 sizes its depth
+# bounds against, and an estimate never had a slot — and questionable for the first. Whichever way that
+# is ruled, the two readings are what this line holds, so they are named here rather than left for the
+# next reader to discover one at a time.
 _REFUSAL_ROWS = RequestLog.server_id.is_(None)
 # #322's callers who hung up, spelled as an expression. Under #393's wait ruling this becomes the
 # failure rate that matters: the router no longer ends a wait, the client does.

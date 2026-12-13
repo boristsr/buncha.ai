@@ -1021,7 +1021,10 @@ answers the estimate when nothing can count. The attempt row is logged at the en
 with `error_class = unsupported_error_body`, so the Requests page shows that the engine lied rather
 than that the router failed, and the row is not counted against the server's health verdict like any
 other route gap (§5) — nor in its `errors` column, which is faults; it lands in `unsupported`
-beside it (#234). No other route reads the shape: engine bodies ride byte-for-byte, error bodies
+beside it (#234). The estimate's own row is a `200` with every token column NULL (#66) and
+`error_class = router_estimate` (#617): a client made that request, was answered, and waited, so it is
+traffic, while no engine answered it, so it is in no served count, no latency mean, and no machine's error
+column. No other route reads the shape: engine bodies ride byte-for-byte, error bodies
 included. Design record: [`docs/anthropic.md`](anthropic.md) §9.
 
 **Errors.** Router-generated errors render in the envelope of the door they happened at. The

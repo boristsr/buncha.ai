@@ -64,6 +64,7 @@ from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     AUTH_SOURCE_KEY,
     CLIENT_CANCELLED,
+    ROUTER_ESTIMATE,
     UPSTREAM_TIMEOUT,
     KeyPriority,
     ModelStatus,
@@ -2689,17 +2690,28 @@ def _estimate_input_tokens(payload: dict) -> int:
 
 
 def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
-    """The estimate's RequestLog row (§9, #66): a plain completed 200 with every token column
+    """The estimate's RequestLog row (§9, #66): a completed 200 with every token column
     NULL — a router-side estimate must not pollute usage/cost analytics. The failed engine
     attempts each already left their own gap row behind: `unsupported_endpoint` for a real
-    404/405/406/501, or #231's `unsupported_error_body` for a 200 whose body was an error."""
+    404/405/406/501, or #231's `unsupported_error_body` for a 200 whose body was an error.
+
+    #617 gives this row `error_class = router_estimate`. It used to carry no class, which made it the
+    only row satisfying #614's definition of *served* (`status < 400` **and** no class) with no engine
+    behind it: the digest's `totals.served` and the denominators of `warm_ready_rate` and `pin_hit_rate`
+    counted a router-side answer as an engine's, so the fleet half of one report disagreed with its own
+    per-machine half by exactly the number of estimates — the shape #614 exists to erase. The class is
+    the repo's pattern for a row that is neither a success nor a fault (#334's `prewarm_load`, #231's
+    `unsupported_error_body`), and unlike #334's it stays in the traffic aggregates: a client made this
+    request, was answered, and waited, so this is a request that happened. It is out of the fault
+    columns only, and stays visible in the errors-by-class listing and on the Requests page under this
+    name. See `models.py` for the ruling and `monitor/analytics.py` for the predicates."""
     enqueue_log({
         "ts": utcnow(),
         "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": None,
         "auth_source": _logged_auth_source(ctx.principal),  # #208: keyless traffic is named, not blank
         "model_requested": ctx.requested, "model_resolved": resolved,
         "virtual_profile": ctx.virtual_profile,
-        "status": 200, "error_class": None, "latency_ms": latency_ms, "ttft_ms": None,
+        "status": 200, "error_class": ROUTER_ESTIMATE, "latency_ms": latency_ms, "ttft_ms": None,
         "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None,
         "key_priority": ctx.principal.priority,
         "request_priority": _logged_request_priority(ctx.principal, ctx.request_priority),

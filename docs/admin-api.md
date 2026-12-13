@@ -2925,7 +2925,12 @@ that is not on a page is a figure nobody has.
   (#334). **`served` means an engine answered** — `status < 400` with no `error_class` (#614; before that
   one rule it was spelled four ways, and two of them counted a `status 0` attempt whose engine never
   answered as served, so the same row read as served *and* as a fault; #231's `200`-whose-body-was-an-error
-  is out too, because that walk failed over and the caller never got that reply). The wait histogram covers
+  is out too, because that walk failed over and the caller never got that reply). §9's token-count estimate
+  is the one `200` the router writes for itself and it now says so — `error_class = router_estimate`
+  (#617) — so it is in this digest's request and wait counts and in none of its served figures, latency
+  means, or machine error columns; the row is still listed, because a caller really was answered. Whether
+  it should also sit under the digest's `refusals` heading, which is the null-server predicate rather than
+  a verdict about the caller, is open on #831. The wait histogram covers
   **every** waiting row and splits each bucket into the ones an engine answered and the ones the router
   refused without a server (#133): the ones the wait bought a **slot** for is `count − refused`, which is
   the split #393's increment 1 is sized against, and it includes the attempts that got in and then failed.

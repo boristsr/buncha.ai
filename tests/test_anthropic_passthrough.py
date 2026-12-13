@@ -34,8 +34,9 @@ wire, and a body missing a required field 400s before routing without the engine
 protocol filter, same warm gate — probing via the Messages generation route, since a count
 never loads a model — same queue and failover. Engines that serve it natively relay their
 answer verbatim; when every candidate answers endpoint-missing the router answers its
-documented heuristic estimate (``estimated: true``), logged as a plain 200 row with every
-token column NULL (#66) next to the engines' attempt rows. §8 usage mapping now runs through
+documented heuristic estimate (``estimated: true``), logged next to the engines' attempt rows
+as a 200 row with every token column NULL (#66) and ``error_class`` ``router_estimate`` (#617),
+which is what keeps it out of *served*. §8 usage mapping now runs through
 ``WireAdapter.usage``: cache-write tokens fold into prompt_tokens on both the stream scanner
 and the non-stream row.
 
@@ -83,7 +84,17 @@ from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.engine_keys import encrypt_engine_key
 from buncha_ai.main import app as router_app
-from buncha_ai.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User, VirtualProfile
+from buncha_ai.models import (
+    ROUTER_ESTIMATE,
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    RequestLog,
+    Server,
+    ServerModel,
+    User,
+    VirtualProfile,
+)
 from buncha_ai.proxy.errors import OpenAIAPIError
 from buncha_ai.proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI
 from buncha_ai.proxy.route_gaps import route_gaps
@@ -788,7 +799,8 @@ async def _run_live_routes() -> None:
         assert all((r.prompt_tokens, r.completion_tokens, r.cached_tokens) == (11, 7, 3)
                    for r in rows[:2])
         est = rows[-1]
-        assert est.server_id is None and est.error_class is None  # router-answered, no server credited
+        # Router-answered: no server credited, and #617's class so no reader calls it served.
+        assert est.server_id is None and est.error_class == ROUTER_ESTIMATE
         assert all(t is None for t in (est.prompt_tokens, est.completion_tokens, est.cached_tokens))
         alias_rows = await _rows("admin/apx-alias-claude")
         assert len(alias_rows) == 1 and alias_rows[0].status == 200
@@ -1061,7 +1073,7 @@ async def _run_count_estimate() -> None:
         assert [r.status for r in rows] == [404, 200]  # attempt row, then the estimate row
         assert rows[0].error_class == "unsupported_endpoint"
         est = rows[1]
-        assert est.error_class is None and est.server_id is None  # router-answered, not a server's
+        assert est.error_class == ROUTER_ESTIMATE and est.server_id is None  # #617: router-answered
         assert est.model_resolved == "apx-est-count"
         assert all(t is None for t in (est.prompt_tokens, est.completion_tokens, est.cached_tokens))
     finally:
@@ -1132,7 +1144,8 @@ async def _run_count_error_body_estimates() -> None:
         assert rows[0].status == 200  # the engine's own status is recorded, not a rewritten 404
         assert rows[0].prompt_tokens is None  # no tokens were consumed, either way
         est = rows[1]
-        assert est.error_class is None and est.server_id is None and est.prompt_tokens is None
+        assert est.error_class == ROUTER_ESTIMATE and est.server_id is None
+        assert est.prompt_tokens is None
         # The gap is remembered, so the second count never re-pays the lied-200 round trip.
         resp2 = await _dispatch(principal, _COUNT_TOKENS, body)
         assert resp2.status_code == 200 and json.loads(bytes(resp2.body))["estimated"] is True

@@ -686,6 +686,25 @@ UPSTREAM_TIMEOUT = "upstream_timeout"
 ENGINE_PATIENCE_CLASSES = frozenset({UPSTREAM_TIMEOUT})
 
 
+# The ledger's vocabulary for a row where **the router answered in an engine's place** (#617): §9's
+# heuristic token-count estimate, written when every candidate said it has no count route. It is the
+# one row the router writes with `status < 400`, no class and no engine behind it, which made it count
+# as *served* under #614's definition — so the digest's `totals.served`, `warm_ready_rate` and
+# `pin_hit_rate` denominators held a router-side answer, and the fleet half of a report disagreed with
+# its own per-machine half by exactly the estimate count. Giving it a class is the repo's existing
+# answer for a row that is neither a success nor a fault (#334's `prewarm_load`, #231's
+# `unsupported_error_body`), and it keeps #614's one spelling of *served* intact: `error_class IS NULL`
+# now means an engine answered, for every row in the ledger.
+#
+# Unlike #334's class it is **not** excluded from the traffic aggregates: a client really did make this
+# request, really was answered, and really waited, so excluding it would report a request that did not
+# happen. What it is out of is the fault columns, for #234's reason — an operator's error column answers
+# "is this machine failing?", and a router-side estimate answers nothing about a machine. It stays in
+# `_failed`, so the errors-by-class listing and the Requests page show the row and name it as what it is.
+ROUTER_ESTIMATE = "router_estimate"
+ROUTER_ANSWER_CLASSES = frozenset({ROUTER_ESTIMATE})
+
+
 class RequestLog(SQLModel, table=True):
     """One row per admitted or refused attempt: metadata about a request, never its text (#704).
 

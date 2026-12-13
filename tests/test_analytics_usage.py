@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import quote, urlencode
 
 from fastapi.testclient import TestClient
+from sqlalchemy import and_
 from sqlmodel import select
 
 from buncha_ai import models
@@ -20,6 +21,7 @@ from buncha_ai.main import app
 from buncha_ai.models import (
     CLIENT_CANCELLED,
     PREWARM_LOAD,
+    ROUTER_ESTIMATE,
     UPSTREAM_TIMEOUT,
     ClientKey,
     ConnectMode,
@@ -1309,3 +1311,147 @@ def test_the_word_served_means_one_thing_in_every_reader():
     # #334's demand reader: the router's own successful load must not earn its next load.
     used = _run(lambda db: analytics.most_used_models(db, since=since, limit=10_000))
     assert dict(used)[info["model"]] == 1, used
+
+
+# --------------------------------------------------------------------------- #617: the router answering
+def _seed_estimate_shape() -> dict:
+    """One account, one machine, two `200`s — only one of which an engine answered.
+
+    The served row is the witness's control: `200`, no class, the machine credited, 500 ms of real
+    round trip, `model_status` ready. The other row is §9's token-count estimate exactly as
+    `proxy/router.py::_record_estimate` writes it: `200`, no server, every token column NULL, and a
+    `latency_ms` of 5 ms because counting characters locally is what that time measures.
+
+    The timings are the fingerprint, as in #614's seeding: if the estimate reads as served, the speed
+    reader's mean for this model falls from 500 ms toward 252 ms on the strength of a request no engine
+    saw, and the per-model row reads `served 2` for one answer.
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner = f"estimate-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add(u)
+            await session.commit()
+            await session.refresh(u)
+            owner_id = u.id
+            assert owner_id is not None
+
+            srv = Server(owner_id=owner_id, name=f"estimate-{tag}", connect_mode=ConnectMode.tunnel,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            key = ClientKey(user_id=owner_id, name=f"estimate-key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-es")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+
+            model = f"estimate-{tag}"
+            session.add_all([
+                RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model, user_id=owner_id,
+                    key_id=key.id, server_id=srv.id, status=200, latency_ms=500, ttft_ms=120,
+                    error_class=None, queue_wait_ms=10, warm_gate_ms=0, prompt_tokens=100,
+                    completion_tokens=20, model_status="ready", auth_source="key",
+                ),
+                # Written exactly as `_record_estimate` writes it, down to the queue wait it carries
+                # from the attempts that failed before the estimate answered.
+                RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model, user_id=owner_id,
+                    key_id=key.id, server_id=None, status=200, latency_ms=5, ttft_ms=None,
+                    error_class=ROUTER_ESTIMATE, queue_wait_ms=12, warm_gate_ms=None,
+                    prompt_tokens=None, completion_tokens=None, cached_tokens=None,
+                    auth_source="key",
+                ),
+            ])
+            await session.commit()
+            info.update(server_id=srv.id, model=model, owner_id=owner_id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_a_router_estimate_row_is_not_served_and_not_a_fault():
+    """#617: §9's estimate gets `error_class = router_estimate`, so it stops being a served request.
+
+    Before the class it was the one row satisfying #614's `status < 400` **and** no class with no engine
+    behind it, which made the same report disagree with itself: the digest's fleet `served` counted a
+    router-side answer, and the per-machine half could not, by exactly the estimate count. The ruling is
+    the repo's pattern for a row that is neither a success nor a fault — #334's `prewarm_load`, #231's
+    `unsupported_error_body` — and this test is the fingerprint that the class does that job.
+
+    Two things it must *not* do, each asserted because the ticket's rejected options reached for them.
+    It is not `ROUTER_OWNED_CLASSES`: a pre-warm has no client, so #334 takes it out of every traffic
+    aggregate, whereas this row really is a request someone made and they were answered — so the row
+    stays in the traffic counts, in `_failed`, and in the errors-by-class listing (with the class naming
+    it a router estimate, not an error). And `served` is still `status < 400` **and** no class: option 1
+    would have written `server_id IS NOT NULL` into the predicate and quietly decided the same question
+    for every future router-answered success row.
+    """
+    info = _seed_estimate_shape()
+    since = utcnow() - timedelta(hours=1)
+    uid = info["owner_id"]
+
+    # The twins, then the SQL they must agree with.
+    assert analytics._is_served(200, ROUTER_ESTIMATE) is False, (
+        "the router answered this one, so no engine served it — which is the whole ruling")
+    assert analytics._is_fault(200, ROUTER_ESTIMATE) is False, (
+        "no machine did anything on this row, so it says nothing about whether one is failing (#234)")
+    assert analytics._is_router_answer(ROUTER_ESTIMATE) is True
+    assert analytics._is_router_owned(ROUTER_ESTIMATE) is False, (
+        "#334's exclusion removes a row no client made from the traffic counts; this row stays in them")
+    faults_sql = str(and_(*analytics._faults([])).compile(compile_kwargs={"literal_binds": True}))
+    assert ROUTER_ESTIMATE in faults_sql, "the SQL predicate must exclude the row its twin excludes"
+
+    per_model = _run(lambda db: analytics.routing_by_model(db, since=since, user_id=uid, limit=1000))
+    m = next(x for x in per_model if x["model"] == info["model"])
+    assert (m["requests"], m["served"], m["errors"]) == (2, 1, 0), (
+        "2/2/0 is the unclassified estimate: both 200s served, and a fault the router committed itself")
+    assert m["avg_latency_ms"] == 500.0, (
+        f"252.5 here is the estimate's 5 ms local character count averaged into a machine's "
+        f"served latency as an engine round trip: {m['avg_latency_ms']}")
+    # The rates the ruling named: both denominators are served rows, so the estimate is in neither.
+    assert m["warm_ready_rate"] == 1.0, m
+    assert m["pin_hit_rate"] is None, m
+
+    digest = _run(lambda db: analytics.routing_digest(db, since=since, user_id=uid,
+                                                     server_limit=100, model_limit=100))
+    totals = digest["totals"]
+    assert (totals["requests"], totals["served"], totals["failed"], totals["faults"]) == (2, 1, 1, 0), (
+        f"failed keeps the row (#617's accepted cost: it is listed and named), faults does not: {totals}")
+    dmodel = next(x for x in digest["per_model"] if x["model"] == info["model"])
+    assert (dmodel["requests"], dmodel["served"], dmodel["faults"]) == (2, 1, 0), dmodel
+    dserver = next(x for x in digest["per_server"] if x["server_id"] == info["server_id"])
+    assert (dserver["requests"], dserver["served"], dserver["faults"]) == (1, 1, 0), (
+        "the fleet half and the machine half now agree by nothing: that agreement was the finding")
+
+    # The estimate keeps its own bucket arithmetic honest rather than hidden: `refused` is this digest's
+    # word for "no server was involved", so `count - refused` is still the slotted population — one of
+    # these two rows entered a machine, the other never could have. Whether a 200 the caller won belongs
+    # under a heading that says Refusals is open on #831; these two assertions are the current reading,
+    # in both of the jobs one predicate does here.
+    buckets = digest["queue_wait"]["buckets"]
+    assert sum(b["count"] for b in buckets) == 2, buckets
+    assert sum(b["served"] for b in buckets) == 1, buckets
+    assert sum(b["count"] - b["refused"] for b in buckets) == 1, buckets
+    assert totals["refusals"] == 1, "#831: the row is a refusal by this predicate, and only by it"
+
+    # The speed reader buckets rows in Python over served rows, so it is the reader that would have
+    # rated a local character count as an engine's throughput.
+    speed = _run(lambda db: analytics.speed_report(db, since=since, user_id=uid, min_samples=1))
+    group = next(x for x in speed["models"] if x["model"] == info["model"])
+    assert group["samples"] == 1, "the estimate's 5 ms is not an engine round trip to rate"
+
+    # And the row is still listed: the errors-by-class view shows it, with the status the caller got.
+    classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
+    est = next(x for x in classes if x["error_class"] == ROUTER_ESTIMATE)
+    assert est["count"] == 1 and str(est["statuses"]) == "200", est
