@@ -120,7 +120,7 @@ class GuardReport:
             more = f" and {len(self.stopped) - len(shown)} more" if len(self.stopped) > len(shown) else ""
             return (
                 f"The private-engine URL guard took {len(self.stopped)} server(s) out of rotation: "
-                f"{', '.join(row.server_name for row in shown)}{more} (#277). Their engine URLs aim "
+                f"{', '.join(row.server_name for row in shown)}{more}. Their engine URLs aim "
                 "at a private or loopback address, which the switch you just turned off no longer "
                 "permits. Turning the switch back on puts exactly those servers back and nothing "
                 "else: servers you had switched off yourself stay off."
@@ -237,7 +237,7 @@ async def reconcile_engine_urls(*, actor_name: str = "the router") -> GuardRepor
                 # clears it — is the way back.
                 report.held.append(
                     GuardRow(server_id=server.id or 0, server_name=server.name,
-                             detail="the account that owns it is deactivated (#292)")
+                             detail="the account that owns it is deactivated")
                 )
                 continue
             server.enabled = True
@@ -417,12 +417,12 @@ async def enable_refusal(db: AsyncSession, server: Server) -> str | None:
     if verdict.tier == "blocked":
         return (
             f"Cannot enable this server: its engine URL {verdict.reason}, and that address is never a "
-            "legitimate engine target (#289). Re-point the engine URL at the engine's real address — "
+            "legitimate engine target. Re-point the engine URL at the engine's real address — "
             "the private-engine URL switch cannot put this row back."
         )
     return (
         f"Cannot enable this server: its engine URL {verdict.reason}, and the switch that permits "
-        "private or loopback engine URLs (allow_private_engine_urls) is off (#277). Turn that "
+        "private or loopback engine URLs (allow_private_engine_urls) is off. Turn that "
         "switch back on in Settings, or re-point the engine URL at an address outside the private "
         "tier."
     )

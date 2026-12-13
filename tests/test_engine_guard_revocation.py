@@ -560,7 +560,7 @@ def test_a_parked_owners_row_waits_for_the_owner_not_for_the_switch():
     _suspend(owner, False)
     back = _reconcile(actor_name=ADMIN_USER, on=True)
     assert back.released == [] and [row.server_name for row in back.held] == [username]
-    assert "#292" in back.held[0].detail and "'" not in back.held[0].detail
+    assert "deactivated" in back.held[0].detail and "'" not in back.held[0].detail
     assert "stayed out of rotation" in (back.notice() or "")
     assert _flags(sid) == (False, GUARD_PRIVATE_ENGINE_URLS), "the release restored a parked owner"
 
@@ -673,7 +673,7 @@ def test_no_enable_surface_puts_a_private_row_back_while_the_switch_is_off():
 
         denied = c.post(f"/admin/api/v1/servers/{sid}/enable")
         assert denied.status_code == 403 and "owner" in denied.json()["detail"].lower()
-        assert "#277" not in denied.json()["detail"]  # #194 first: enabling is not their call either way
+        assert "allow_private_engine_urls" not in denied.json()["detail"]  # #194 first: the owner rule, not the switch rule
         assert c.patch(f"/admin/api/v1/servers/{foreign}", json={"enabled": True}).status_code == 403
 
     with TestClient(app) as o:
@@ -681,14 +681,14 @@ def test_no_enable_surface_puts_a_private_row_back_while_the_switch_is_off():
         endpoint = o.post(f"/admin/api/v1/servers/{sid}/enable")
         assert endpoint.status_code == 409, endpoint.text
         detail = endpoint.json()["detail"]
-        assert "#277" in detail and "allow_private_engine_urls" in detail
+        assert "allow_private_engine_urls" in detail and "is off" in detail
         assert "re-point the engine URL" in detail
         assert o.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True}).status_code == 409
 
         toggled = o.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(o)},
                          follow_redirects=True)
         assert toggled.status_code == 200
-        assert "#277" in _flash(toggled.text)
+        assert "allow_private_engine_urls" in _flash(toggled.text)
         assert _flags(sid) == (False, GUARD_PRIVATE_ENGINE_URLS)
 
         # The row is still editable: the switch governs enabling, not managing the record.
@@ -859,7 +859,7 @@ def test_the_settings_page_says_what_the_guard_moved_and_says_it_once():
             # save can claim — the page posts every card, and the other 97 fields changed nothing.
             assert "Saved: updated allow_private_engine_urls" in flash
             assert "took 2 server(s) out of rotation" in flash
-            assert "#277" in flash
+            assert "private-engine URL guard" in flash
             assert f"g-flash1-{tag}" in flash and f"g-flash2-{tag}" in flash
             assert f"g-flash3-{tag}" not in flash, "a public row was reported as stopped"
             assert "'" not in flash, "an apostrophe reaches the browser as an entity"
@@ -926,11 +926,11 @@ def test_the_report_wording_keeps_its_three_answers_distinct():
     both = GuardReport(
         switch_on=True, actor_name="op",
         released=[GuardRow(1, "back1", "the switch permits private engine URLs again")],
-        held=[GuardRow(2, "held1", "the account that owns it is deactivated (#292)")],
+        held=[GuardRow(2, "held1", "the account that owns it is deactivated")],
     )
     notice = both.notice()
     assert "the guard put 1 server(s) back into rotation: back1" in notice
-    assert "1 stayed out of rotation (held1:" in notice and "#292)" in notice
+    assert "1 stayed out of rotation (held1:" in notice and "deactivated)" in notice
     assert "'" not in notice
 
     assert GuardReport(switch_on=True, actor_name="op").notice() is None

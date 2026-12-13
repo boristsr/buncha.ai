@@ -952,7 +952,7 @@ def _enable_needs_owner(server: Server, user: User) -> None:
             status_code=403,
             detail="Only the server's owner can enable it. An admin may disable or un-share a "
                    "server the router should not use, but re-enabling spends its owner's "
-                   "resources (#194).",
+                   "resources.",
         )
 
 
@@ -1021,7 +1021,7 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # A repeated disable of an already-disabled server changed nothing, so it announces nothing.
     if not enabled and was_enabled:
         await record_edit(
-            db, server, user, [], source=EDIT_SOURCE_REST, action="took it out of rotation (#194): only its owner can put it back"
+            db, server, user, [], source=EDIT_SOURCE_REST, action="took it out of rotation: only its owner can put it back"
         )
     return _to_out(
         server,
@@ -1123,7 +1123,7 @@ async def refresh_server(
         raise HTTPException(
             status_code=403,
             detail="The account that owns this server is deactivated, so the router does not probe "
-                   "its engine. An administrator has to reactivate the account first (#292).",
+                   "its engine. An administrator has to reactivate the account first.",
         )
     if not await discover_server(server_id, force_reprobe=True):
         raise HTTPException(status_code=502, detail="Engine unreachable; refresh failed")
@@ -1132,7 +1132,7 @@ async def refresh_server(
     # capabilities, tombstoned models, the observed protocol set — so it is recorded even though no
     # operator setting was edited.
     await record_edit(
-        db, server, user, [], source=EDIT_SOURCE_REST, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+        db, server, user, [], source=EDIT_SOURCE_REST, action="forced a model re-probe: the engine's answers rewrote its model rows"
     )
     return _to_out(
         server,
@@ -1196,7 +1196,7 @@ async def benchmark_server_model(
         raise HTTPException(
             status_code=403,
             detail="The account that owns this server is deactivated, so the router does not ask its "
-                   "engine anything. An administrator has to reactivate the account first (#292).",
+                   "engine anything. An administrator has to reactivate the account first.",
         )
     try:
         row = await benchmark.run_benchmark(db, server, body.model, user_id=user.id)
@@ -1243,5 +1243,5 @@ async def delete_server(
     # #243 D: deletion is an admin lever an owner cannot undo and cannot see coming, so it is the
     # most important foreign action to record. The row survives the tombstone (analytics keeps the
     # server), and `/edits` stays readable with `include_deleted`, so this is findable afterwards.
-    await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="deleted the server (tombstone, #168)")
+    await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="deleted the server (tombstone)")
     return Response(status_code=204)

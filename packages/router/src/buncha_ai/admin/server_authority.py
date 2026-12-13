@@ -93,18 +93,18 @@ OWNER_ONLY_FIELDS = "engine URL, engine API key"
 
 # One sentence, one wording, so the REST detail, the SSR flash and the import log cannot drift.
 _REDUCTION_RULE = (
-    "An administrator may only reduce a server they do not own (#243): lower its concurrency, "
+    "An administrator may only reduce a server they do not own: lower its concurrency, "
     "hide its models, make it less preferred, or disable it. Raising what the cluster asks of "
     "someone else's machine is its owner's decision."
 )
 
 _OWNER_ONLY_RULE = (
-    f"Only the server's owner may change its {OWNER_ONLY_FIELDS} (#243). An admin may stop the "
+    f"Only the server's owner may change its {OWNER_ONLY_FIELDS}. An admin may stop the "
     "server instead — disable, revoke its token, or delete it — without touching its credentials."
 )
 
 _TOKEN_RULE = (
-    "Only the server's owner may mint a fresh tunnel token (#243). It is the credential their own "
+    "Only the server's owner may mint a fresh tunnel token. It is the credential their own "
     "agent authenticates with, so an admin issuing a new one silently disconnects the owner's "
     "container and takes over their connection. To stop a server without taking it over, disable "
     "it or revoke its token — revocation invalidates the current token without producing a new one."
@@ -115,7 +115,7 @@ _TOKEN_RULE = (
 # reporting can see which models are unpriced. One sentence, so the REST refusal, the page's flash
 # and the config import's skip log cannot drift.
 PRICE_RULE = (
-    "Only the server's owner may price a model on it (#243). A price decides what a routed request is "
+    "Only the server's owner may price a model on it. A price decides what a routed request is "
     "charged and how a virtual strategy's cost tie-break ranks the row, so it belongs to the owner of "
     "that machine. An administrator may read every price and write the rows on servers they own; to "
     "stop a server without repricing it, disable it or take it out of rotation."
@@ -132,7 +132,7 @@ PRICE_RULE = (
 # and the guide cannot each invent their own explanation of why an administrator's write is allowed
 # and then announced.
 CAPABILITY_RULE = (
-    "A model's capability overlay may be written by its server's owner or by an administrator (#273). "
+    "A model's capability overlay may be written by its server's owner or by an administrator. "
     "A declared tag outranks the engine's own answer and a door's observation in routing precedence, so "
     "it changes what the cluster asks of that machine — which is why an administrator's write lands in "
     "the server's edit history and is announced to its owner instead of passing unnoticed. Rights stay "
@@ -145,11 +145,11 @@ CAPABILITY_RULE = (
 # ways — this is the documented door around #243's owner boundary, and a reader of any of those surfaces
 # has to get the same statement of what it lifts and what it still refuses.
 RESTORE_RULE = (
-    "A config import with ?restore=true re-applies a document across the owner boundary (#286): it "
+    "A config import with ?restore=true re-applies a document across the owner boundary: it "
     "raises a foreign server's concurrency, reveals hidden models, opens the nested-router gate, "
-    "prefers a node and writes prices that #243 otherwise reserves for the server's owner. It is a "
+    "prefers a node and writes prices the owner boundary otherwise reserves for the server's owner. It is a "
     "query parameter, never a document field, so the permission does not travel inside the artifact it "
-    "loosens. It does not imply ?acknowledge_posture=true (#279), does not re-point an engine URL or "
+    "loosens. It does not imply ?acknowledge_posture=true, does not re-point an engine URL or "
     "touch an engine key, mints no tunnel token on an update, and never widens sharing. Every foreign "
     "row it writes is recorded with source 'config_restore' and announced to the owner."
 )
@@ -321,9 +321,9 @@ def reduction_refusal(
         # for more work — it makes arriving callers wait for a conversation the router is protecting,
         # which spends the *owner's* other traffic. Switching it off is a reduction; switching it on
         # for somebody else's box is not an administrator's call to make.
-        widening.append("turning on conversation residency (#439) makes other callers wait longer")
+        widening.append("turning on conversation residency makes other callers wait longer")
     if allow_nested_router is not None and allow_nested_router and not server.allow_nested_router:
-        widening.append("opening the nested-router gate (#139) makes a refused engine routable")
+        widening.append("opening the nested-router gate makes a refused engine routable")
     if not widening:
         return None
     return f"{_REDUCTION_RULE} This edit: {'; '.join(widening)}."
@@ -612,7 +612,7 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
             "conversation)" if changes.residency_enabled else "conversation residency enforcement off"
         )
     if changes.allow_nested_router is not None and changes.allow_nested_router != before["allow_nested_router"]:
-        out.append(f"nested-router gate {'open' if changes.allow_nested_router else 'closed'} (#139)")
+        out.append(f"nested-router gate {'open' if changes.allow_nested_router else 'closed'}")
     if changes.model_access_mode is not None and changes.model_access_mode.value != before["model_access_mode"]:
         out.append(f"model availability {before['model_access_mode']} to {changes.model_access_mode.value}")
     if changes.model_selection is not None and sorted(map(str, changes.model_selection)) != sorted(
@@ -636,7 +636,7 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
             if ids:
                 out.append(f"{verb} {len(ids)} share grant{'s' if len(ids) != 1 else ''}")
     if changes.enabled is not None and changes.enabled != before["enabled"]:
-        out.append("took the server out of rotation (#194)" if not changes.enabled else "enabled it")
+        out.append("took the server out of rotation" if not changes.enabled else "enabled it")
     if changes.upstream_api_key is not None:
         out.append("engine API key " + ("cleared" if not changes.upstream_api_key else "replaced"))
     return out

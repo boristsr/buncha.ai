@@ -832,8 +832,8 @@ def test_digest_scope_is_the_listings_scope():
 # --------------------------------------------------------------------------- the plain text
 def _text() -> str:
     return digest_text(_digest(), period="in the last 24 hours",
-                       switches={"shared backlog #315": True, "pin displacement #352": False,
-                                 "eviction #344": True})
+                       switches={"shared backlog": True, "pin displacement": False,
+                                 "eviction": True})
 
 
 def test_digest_text_survives_a_terminal_a_phone_and_a_ticket():
@@ -862,7 +862,7 @@ def test_digest_text_distinguishes_a_quiet_fleet_from_a_switch_off():
     # rather than clean.
     empty = _run(lambda s: analytics.routing_digest(
         s, since=datetime.now(UTC) + timedelta(days=2), until=None, user_id=None))
-    quiet = digest_text(empty, period="in the last hour", switches={"eviction #344": False})
+    quiet = digest_text(empty, period="in the last hour", switches={"eviction": False})
     assert "No requests in this window" in quiet
     assert "not 'nothing happened'" in quiet
 
@@ -871,16 +871,16 @@ def test_digest_text_distinguishes_a_quiet_fleet_from_a_switch_off():
     blank = copy.deepcopy(_digest())
     blank["verdicts"]["evict"] = {"evaluated": 0, "verdicts": dict.fromkeys(blank["verdicts"]["evict"]["verdicts"], 0)}
     rendered = digest_text(blank, period="in the last 24 hours",
-                           switches={"shared backlog #315": True, "pin displacement #352": False,
-                                     "eviction #344": False})
+                           switches={"shared backlog": True, "pin displacement": False,
+                                     "eviction": False})
     assert "not measured (switch off, or nothing in the window matched)" in rendered
     # The two shadows that did judge report their evidence, so the blank one cannot be read as "the
     # fleet is clean" by a reader who only skimmed the section.
     assert "judged 2 rows" in rendered
     # Every switch is printed, including the ones that are on: which shadows this router is running with
     # is part of the measurement, not a footnote.
-    assert "pin displacement #352 off" in rendered and "shared backlog #315 on" in rendered
-    assert "eviction #344 off" in rendered
+    assert "pin displacement off" in rendered and "shared backlog on" in rendered
+    assert "eviction off" in rendered
 
 
 # --------------------------------------------------------------------------- one request

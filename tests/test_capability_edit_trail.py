@@ -223,8 +223,10 @@ def _import(client: TestClient, doc: dict) -> dict:
 
 # --------------------------------------------------------------------------- the rule sentence
 def test_the_rule_sentence_describes_a_right_rather_than_refusing_one():
-    """The 2026-10-31 answer needs wording of its own, beside `PRICE_RULE` and unlike it (#273)."""
-    assert "#273" in CAPABILITY_RULE
+    """The 2026-10-31 answer needs wording of its own, beside `PRICE_RULE` and unlike it (#273).
+
+    #496's sweep took the ticket number off the sentence, so the check is the wording itself.
+    """
     assert "owner or by an administrator" in CAPABILITY_RULE  # stated as a right, not a limit
     assert "edit history" in CAPABILITY_RULE and "announced" in CAPABILITY_RULE
     assert "restore" in CAPABILITY_RULE  # the case the maintainer named as the reason to keep it open

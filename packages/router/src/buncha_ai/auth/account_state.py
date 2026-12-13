@@ -35,7 +35,7 @@ from ..models import User
 # stops, and who can change it. Naming the pages it can still use is the difference between "you are
 # locked out" and "you can still look after your own machines".
 DISABLED_ACCOUNT_REFUSAL = (
-    "Your account is deactivated (#292). You can still edit, hide, disable, revoke and delete what "
+    "Your account is deactivated. You can still edit, hide, disable, revoke and delete what "
     "you own, but you cannot create servers, client keys, virtual profiles or admin API tokens, "
     "issue a new tunnel credential, or put a server back into rotation — and you cannot reactivate "
     "the account: an administrator has to do that."
@@ -46,7 +46,7 @@ DISABLED_ACCOUNT_REFUSAL = (
 # because the reader needs a different fact — not "what may I still do to my own machines" but
 # "this door is closed to you, and who can open it".
 DISABLED_ADMIN_REFUSAL = (
-    "Your account is deactivated (#292), so administrative authority is suspended with it: an "
+    "Your account is deactivated, so administrative authority is suspended with it: an "
     "active administrator has to reactivate the account before you can act on other accounts, "
     "servers or settings."
 )

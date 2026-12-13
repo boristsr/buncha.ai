@@ -1273,7 +1273,7 @@ SELF_DELETE_CONSEQUENCE = (
 
 LAST_ADMIN_SELF_REFUSAL = (
     "This is the only active admin account, so it cannot be deleted — the router would be left with "
-    "nobody who can administer it. Make another account an administrator first (#294)."
+    "nobody who can administer it. Make another account an administrator first."
 )
 
 
@@ -1314,7 +1314,7 @@ async def profile_delete(
     if confirm is None:
         return await _redirect(
             request, "/profile", category="error",
-            message="Tick the confirmation: deleting an account cannot be undone (#294).",
+            message="Tick the confirmation: deleting an account cannot be undone.",
         )
     if not await verify_password_async(user.password_hash, password):
         return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
@@ -2336,15 +2336,15 @@ async def request_detail_page(
 # The switches the verdict sections depend on, printed beside the numbers because "judged 0 rows" and
 # "this switch is off" are one figure and two different facts (#66).
 _DIGEST_SWITCHES = (
-    ("shared backlog #315", "backlog_shadow_enabled"),
-    ("pin displacement #352", "pin_flip_shadow_enabled"),
-    ("chain reconstructability #355", "chain_shadow_enabled"),
-    ("chain re-home #355", "chain_rehome_enabled"),
-    ("eviction #344", "model_evict_shadow_enabled"),
-    ("rotation lease #381", "lease_shadow_enabled"),
-    ("start now or wait #475", "warm_wait_shadow_enabled"),
-    ("residency #165", "conv_shadow_enabled"),
-    ("conversation telemetry #165", "conv_telemetry_enabled"),
+    ("shared backlog", "backlog_shadow_enabled"),
+    ("pin displacement", "pin_flip_shadow_enabled"),
+    ("chain reconstructability", "chain_shadow_enabled"),
+    ("chain re-home", "chain_rehome_enabled"),
+    ("eviction", "model_evict_shadow_enabled"),
+    ("rotation lease", "lease_shadow_enabled"),
+    ("start now or wait", "warm_wait_shadow_enabled"),
+    ("residency", "conv_shadow_enabled"),
+    ("conversation telemetry", "conv_telemetry_enabled"),
 )
 
 
@@ -3560,7 +3560,7 @@ async def servers_set_enabled(
         return await _redirect(
             request, "/servers", category="error",
             message="Only the owner can enable this server. You may disable it, but putting "
-                    "someone else's machine back into rotation is their decision (#194).",
+                    "someone else's machine back into rotation is their decision.",
         )
     if want_enabled and not await owner_account_active(db, server.owner_id):
         # #142's rule, kept after #292 removed the cascade write: whoever suspended an account must
@@ -3572,7 +3572,7 @@ async def servers_set_enabled(
             message="The account that owns this server is deactivated, so it cannot be enabled. An "
                     "administrator has to reactivate the account first; after that the servers its "
                     "owner had already enabled route again on their own, and this one needs its own "
-                    "switch (#194).",
+                    "switch.",
         )
     if want_enabled:
         # #277: the panel is the third enable surface, so the private-address switch is enforced
@@ -3613,7 +3613,7 @@ async def servers_set_enabled(
     # writes a row: a second disable announces nothing.
     if not want_enabled and was_enabled:
         await record_edit(
-            db, server, user, [], source=EDIT_SOURCE_WEB, action="took it out of rotation (#194): only its owner can put it back"
+            db, server, user, [], source=EDIT_SOURCE_WEB, action="took it out of rotation: only its owner can put it back"
         )
     return await _redirect(request, "/servers", category="success", message=f"Server {state}.")
 
@@ -3659,7 +3659,7 @@ async def servers_refresh(
             request, "/servers", category="error",
             message=f"Not refreshed: the account that owns {server.name} is deactivated, so the "
                     "router does not probe its engine. An administrator has to reactivate the "
-                    "account first (#292).",
+                    "account first.",
         )
     ok = await discover_server(server.id, force_reprobe=True)
     if ok:
@@ -3667,7 +3667,7 @@ async def servers_refresh(
         # tombstoned models, the observed protocol set), so an admin doing it on someone else's
         # engine is recorded even though no setting was edited.
         await record_edit(
-            db, server, user, [], source=EDIT_SOURCE_WEB, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+            db, server, user, [], source=EDIT_SOURCE_WEB, action="forced a model re-probe: the engine's answers rewrote its model rows"
         )
         return await _redirect(request, "/servers", category="success", message=f"Models refreshed for {server.name}.")
     return await _redirect(
@@ -3714,7 +3714,7 @@ async def servers_benchmark(
             request, "/servers", category="error",
             message=f"Not benchmarked: the account that owns {server.name} is deactivated, so the "
                     "router does not ask its engine anything. An administrator has to reactivate the "
-                    "account first (#292).",
+                    "account first.",
         )
     try:
         row = await benchmark.run_benchmark(db, server, model, user_id=user.id)
@@ -3730,7 +3730,7 @@ async def servers_benchmark(
             request, "/servers", category="success",
             message=f"Measured {model} on {server.name}: first answer {human_ms(row.first_answer_ms)}. "
                     f"It is in the Measured column on {server.name}'s card now — read it beside the "
-                    "Tok/s column, never merged with it: a benchmark runs with nothing waiting (#413).",
+                    "Tok/s column, never merged with it: a benchmark runs with nothing waiting.",
         )
     detail = f"the engine answered {row.status}" if row.status is not None else "the engine never answered"
     return await _redirect(
@@ -3757,7 +3757,7 @@ async def servers_delete(
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
     # #243 D: an admin deleting someone else's server is the least recoverable foreign action there is.
-    await record_edit(db, server, user, [], source=EDIT_SOURCE_WEB, action="deleted the server (tombstone, #168)")
+    await record_edit(db, server, user, [], source=EDIT_SOURCE_WEB, action="deleted the server (tombstone)")
     return await _redirect(request, "/servers", category="success", message="Server deleted.")
 
 
@@ -4409,7 +4409,7 @@ async def users_delete(
         return await _redirect(
             request, "/users", category="error",
             message="Your own account is deleted from your Profile page, where you have to re-enter "
-                    "your password (#294).",
+                    "your password.",
         )
     if target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User is already deleted.")
@@ -4449,7 +4449,7 @@ async def users_mint_token(
         return await _redirect(
             request, "/users", category="error",
             message=f"'{target.username}' is deactivated, so no token can be minted for it: its "
-                    "credential resolves but every create, mint and enable refuses (#292). "
+                    "credential resolves but every create, mint and enable refuses. "
                     "Reactivate the account first.",
         )
     token_name, name_refusal = _parse_token_name(name)
@@ -5103,13 +5103,13 @@ async def model_costs_update(
     if server is None or server.deleted_at is not None:
         return await _redirect(request, target, category="error",
                                message="That model belongs to a deleted server, so nothing can be "
-                                       "priced on it (#229).")
+                                       "priced on it.")
     if server.owner_id != user.id:
         return await _redirect(request, target, category="error", message=PRICE_RULE)
     if row.deleted_at is not None:
         return await _redirect(request, target, category="error",
                                message="That model is no longer advertised by its engine, so nothing "
-                                       "can be priced on it (#229).")
+                                       "can be priced on it.")
     # #203: "Clear" is an explicit affordance (`name=clear`), so an operator does not have to
     # blank three fields to unprice a model. The blank-means-unset contract is unchanged:
     # each individual field still clears by emptying it.
@@ -5496,13 +5496,13 @@ def _unrequestable_reasons(
     reasons: list[str] = []
     owner_active = server.owner_id not in inactive_owners
     if row.deleted_at is not None:
-        reasons.append("the engine no longer advertises it (#88)")
+        reasons.append("the engine no longer advertises it")
     if not owner_active:
-        reasons.append("its owner's account is deactivated, so nothing routes to it (#292)")
+        reasons.append("its owner's account is deactivated, so nothing routes to it")
     if server.id not in routable and owner_active:
         reasons.append(_PREVIEW_ACCESS_REASON if preview else "not shared with this account")
     if not server.enabled:
-        reasons.append("switched off by its operator (#33)")
+        reasons.append("switched off by its operator")
     elif not is_live(server, owner_active=owner_active):
         reasons.append("offline right now, so there is no route to it")
     if door not in parse_protocols(server.protocols_json):
@@ -5512,7 +5512,7 @@ def _unrequestable_reasons(
         other = "Anthropic Messages" if door == OPENAI else "OpenAI"
         reasons.append(f"reachable only over the {other} door; this server reports {spoken}")
     if not model_is_available(server, row.model_id):
-        reasons.append("hidden by the model access control on this server (#99)")
+        reasons.append("hidden by the model access control on this server")
     return reasons
 
 
