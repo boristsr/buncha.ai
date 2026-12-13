@@ -5790,6 +5790,13 @@ async def settings_page(
     # panel has to say so where the operator is looking at the field.
     saved_gotify_url = str(getattr(settings, "notify_gotify_url", "") or "")
     notify_gotify_problems = gotify_url_problems(saved_gotify_url) if saved_gotify_url else ()
+    # #451, ruled 2026-12-13 option 1: `allow_private_engine_urls` stays on by default, so the control that
+    # keeps a stranger off the operator's private network is registration itself. The warning is shown where
+    # the risk is created — public signup on, while the dial flag is on — and only there: with signup closed
+    # an account exists only because an operator issued an invite code or created it, so the chain the
+    # ticket measured has no stranger in it. Auto-approve decides how much of that control is left, which is
+    # why the card's warning says which of the two sentences applies rather than assuming one.
+    signup_dials_private_network = bool(settings.allow_public_signup and settings.allow_private_engine_urls)
     # #251: the notification tuning constants join the same collapsed card, under their own
     # sub-heading. First in the list, because the Notifications card sits above the routing groups
     # on the page, so the tier reads in the same top-down order as the default page.
@@ -5819,6 +5826,8 @@ async def settings_page(
         ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_setup=notify_setup,
         notify_gotify_problems=notify_gotify_problems,
+        signup_dials_private_network=signup_dials_private_network,
+        auto_approve_on=bool(getattr(settings, "signup_auto_approve", False)),
         ip_allowlist_field=_field("ip_allowlist"),
         allowlist=list(getattr(settings, "ip_allowlist", [])),
         engine_keys=engine_keys,

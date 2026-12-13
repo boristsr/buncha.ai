@@ -6510,6 +6510,36 @@ msgid "Account signup"
 msgstr "账号注册"
 
 #: packages/router/src/buncha_ai/templates/settings.html
+msgid "Opening signup opens this router's dialing as well."
+msgstr "注册也会同时开启此路由器的拨号。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Any active account may register a server, and this router dials private and"
+" loopback engine addresses by default, so an account you did not create can"
+" ask it to dial a machine inside your private network and read back what "
+"answered — which ports have something listening, and what the target says "
+"it serves."
+msgstr ""
+"任何有效账户都可以注册服务器，且此代理默认拨号私有和回环引擎地址，因此你未创建的账户可以要求它拨号你私有网络内的机器，并读取返回的信息 —— "
+"包括哪些端口有服务在监听，以及目标地址声明其提供的服务。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is on, so nothing stands between a visitor and that. Close "
+"public signup, turn auto-approve off so each new account waits for you on "
+"the Users page, or stop this router dialing private addresses on the "
+"Security posture card above."
+msgstr "自动批准已开启，因此访问者可以立即获得权限。若要限制访问，请关闭公开注册，或关闭自动批准，以便每个新账户都在「用户」页面等待你的处理；或者，请在上方「安全态势」卡片中停止此代理拨号私有地址。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is off, so every new account waits for you on the Users page —"
+" that approval is the control here, and turning auto-approve on removes the"
+" last human check."
+msgstr "自动批准已关闭，因此每个新账户都会在「用户」页面等待你的审核 —— 审核是这里的控制手段，开启自动批准则会移除最后一道人工检查。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Notifications"
 msgstr "通知"
 
@@ -7861,4 +7891,25 @@ msgstr "· 所有者已删除的用户"
 #~ " from every board — its user row,"
 #~ " its servers and its keys together."
 #~ msgstr "在 <a href=\"/profile\">档案页面</a>选择退出的账户会在所有看板中被隐藏 —— 包括其用户行、服务器和密钥。"
+
+#~ msgid ""
+#~ "<strong>Auto-approve is on</strong>, so "
+#~ "nothing stands between a visitor and "
+#~ "that. Close public signup, turn auto-"
+#~ "approve off so each new account "
+#~ "waits for you on the Users page, "
+#~ "or set <code>allow_private_engine_urls</code> to "
+#~ "false on the Security posture card "
+#~ "above."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Auto-approve is on, so nothing "
+#~ "stands between a visitor and that. "
+#~ "Close public signup, turn auto-approve "
+#~ "off so each new account waits for"
+#~ " you on the Users page, or set"
+#~ " <code>allow_private_engine_urls</code> to false on"
+#~ " the Security posture card above."
+#~ msgstr ""
 

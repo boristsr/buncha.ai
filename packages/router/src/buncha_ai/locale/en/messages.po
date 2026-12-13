@@ -7702,6 +7702,46 @@ msgid "Account signup"
 msgstr "Account signup"
 
 #: packages/router/src/buncha_ai/templates/settings.html
+msgid "Opening signup opens this router's dialing as well."
+msgstr "Opening signup opens this router's dialing as well."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Any active account may register a server, and this router dials private and"
+" loopback engine addresses by default, so an account you did not create can"
+" ask it to dial a machine inside your private network and read back what "
+"answered — which ports have something listening, and what the target says "
+"it serves."
+msgstr ""
+"Any active account may register a server, and this router dials private and"
+" loopback engine addresses by default, so an account you did not create can"
+" ask it to dial a machine inside your private network and read back what "
+"answered — which ports have something listening, and what the target says "
+"it serves."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is on, so nothing stands between a visitor and that. Close "
+"public signup, turn auto-approve off so each new account waits for you on "
+"the Users page, or stop this router dialing private addresses on the "
+"Security posture card above."
+msgstr ""
+"Auto-approve is on, so nothing stands between a visitor and that. Close "
+"public signup, turn auto-approve off so each new account waits for you on "
+"the Users page, or stop this router dialing private addresses on the "
+"Security posture card above."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is off, so every new account waits for you on the Users page —"
+" that approval is the control here, and turning auto-approve on removes the"
+" last human check."
+msgstr ""
+"Auto-approve is off, so every new account waits for you on the Users page —"
+" that approval is the control here, and turning auto-approve on removes the"
+" last human check."
+
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Notifications"
 msgstr "Notifications"
 

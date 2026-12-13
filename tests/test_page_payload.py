@@ -172,7 +172,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 208 KB = 212,992 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 262 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    "/settings": 263 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
     # #642's fixup raised it 260 → 261 KB: that commit wrote its per-key queue-depth sentence into this
     # page's generated table by hand instead of the catalogue, so the document said the refusal carries no
     # `Retry-After` and names which depth spoke while the Settings page said neither. Restoring the
@@ -180,6 +180,13 @@ REVIEW_BUDGETS: dict[str, int] = {
     # #643 raised it 261 → 262 KB: the pin-flip window's help now says the window holds the pin too, and
     # names the cost the maintainer's ruling accepted — inside the window the pin can name a machine the
     # client is not being served on, until `pin_ttl_s` ages it out. 262 KB = 268,288 leaves ~1 KB.
+    # #451 raised it 262 → 263 KB: the Account signup card now carries the warning the ruling asked for —
+    # public signup open while private engine addresses are dialable is the combination that gives an
+    # account you did not create a read on your private network, and the ruling's control is the operator
+    # knowing that at the moment they open signup. Measured in this fixture world by moving the switch:
+    # 267,553 bytes with signup closed (the warning absent) and 268,170 with it open (+617). That is 118
+    # bytes under the old ceiling, so the line moves rather than the sentence being shortened; 263 KB =
+    # 269,312 leaves ~1.1 KB and this stays the tightest budget here.
     # Commit 2 (69772bc) rewrote the five cooldown help strings to say that a refusal is attributed
     # from `admission_note` and what the cooldown report reads per machine: +253 words of prose, each
     # rendered twice per row (`title` and `data-tip`, #543), taking the page 261,865 → 265,189 bytes.

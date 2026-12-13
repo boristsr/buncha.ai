@@ -1146,7 +1146,43 @@ invite-codes — so loosening it is an admin action, recorded like any other set
 something a server owner can do. A rejected URL returns `422` on the REST API, flashes an error on
 the SSR page, and is skipped (with a warning) during config import.
 
+### What the `true` default assumes: who may register (#451, ruled 2026-12-13)
+
+The switch is on by default and stays on, for the deployment this product is written for: a home-lab box
+dialing its own engines should not need a flag set to reach its own LAN. What that leaves is a question
+about **accounts** rather than addresses — server create is open to any active account, not only to an
+admin — so an open registration beside a private-address dial gives an account the operator did not
+create a port-and-service oracle on the network the router sits in: register a `direct` server, let
+discovery ask it `/v1/models` and run the fingerprint battery, then read the health verdict and any
+advertised model ids back on that server's model list.
+
+The control under this ruling is **registration itself**, and it is the locked-down default on both
+halves: `allow_public_signup` is what lets a stranger submit an account, and `signup_auto_approve`
+(default off) decides whether that account is active the moment it is created or waits for an admin on
+the Users page. Invite codes pre-approve, but a code exists only because an operator issued one, so a
+deployment with public signup closed has no stranger in this chain.
+
 > Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false` if untrusted users can register servers.
+
+The product says this in the operator's face rather than only here. When public signup is on while this
+switch is on, the **Account signup** card on the Settings page carries a warning naming the combination,
+and it says which half of the control is left — that each new account waits for approval, or that
+auto-approve has removed that last human check. It sits on the card rather than only in the flash a save
+produces, because the flash is gone on the next page load while the setting stays open. Nothing is
+refused and no value is rewritten: opening registration is the operator's decision about their own box,
+and this is the product stating what that decision also opens.
+
+Two properties of the `true` default are documented rather than fixed:
+
+* **A URL is checked at save; the dial resolves again on its own.** A public hostname that rebinds to a
+  private address is dialable until the health cycle's re-check above catches it, and that re-check runs
+  every `health_check_interval_s`, not per request. Under this ruling that stays a known property of the
+  default on a deployment where registration is the control, rather than a build target: the warning is
+  what stands in front of it.
+* **Multi-tenant deployments are out of scope for the default.** An operator running accounts from
+  outside their own trust sets sets this flag to `false` (item 2 of §12's checklist), or keeps signup
+  closed and hands out invite codes. Either way the always-blocked tier is untouched: it refuses cloud
+  metadata addresses, multicast and the reserved bands regardless of the switch.
 
 **Plain HTTP to a public engine is badged, not refused (#284).** The guard's own address
 classification decides a second thing at save time: a `direct` row whose scheme is not `https` and
@@ -1527,7 +1563,10 @@ For a hostile-admin or multi-tenant deployment:
 
 1. Set a stable `BUNCHA_AI_SESSION_SECRET` **and** a separate `BUNCHA_AI_ENGINE_SECRET` (#247):
    two secrets, one job each, so a rotation of either is one incident with one remedy.
-2. Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false`.
+2. Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false`, **and** close public signup
+   (`BUNCHA_AI_ALLOW_PUBLIC_SIGNUP=false`) or keep `BUNCHA_AI_SIGNUP_AUTO_APPROVE` off (#451). Either
+   half is the control on its own — an account that cannot exist cannot register a server — and the
+   Settings page's **Account signup** card warns while both are open.
 3. Set `BUNCHA_AI_COOKIE_SECURE=true` and serve only over TLS — **and add
    `Strict-Transport-Security` at that TLS endpoint** (#444): the router does not send it, nothing here
    sends it by default, and without it a first visit or a typed `http://` still lands in the clear with
@@ -1709,10 +1748,10 @@ setting therefore cannot be added to the code and quietly missed here, or left h
 | `bootstrap_print_password` | `true` | boot | Whether that generated password is printed. Suppressing it leaves the account seeded but its password known only to whoever can reset it. | §3 |
 | `cookie_secure` | `false` | live | Whether session/CSRF cookies carry the `Secure` flag. `true` is correct for a TLS-served panel — and the router sends no HSTS itself (#444). | §10 |
 | `trust_forwarded_for` | `false` | live | Whether `X-Forwarded-For`'s leftmost entry is believed as the client address. Believing a header the caller controls is the lax direction, so a config document may not loosen it unacknowledged (#279). | §4, §7 |
-| `allow_private_engine_urls` | `true` | live | Whether a direct-mode engine URL may aim at a private or loopback address. Turning it off is a **revocation**: stored servers that aim there leave routing at once and cannot be re-enabled by hand while it is off. | §6 |
+| `allow_private_engine_urls` | `true` | live | Whether a direct-mode engine URL may aim at a private or loopback address. Turning it off is a **revocation**: stored servers that aim there leave routing at once and cannot be re-enabled by hand while it is off. On by purpose, and what keeps that safe is registration below (#451). | §6 |
 | `ip_allowlist` | `[]` | live | Which source addresses may call `/v1` at all. Empty means every address, which is the ordinary deployment and not a hardening choice. | §8 |
-| `allow_public_signup` | `true` | live | Whether anyone may create an account. Off leaves accounts to an administrator. | §4 |
-| `signup_auto_approve` | `false` | live | Whether a new account may sign in immediately or waits for approval. | §4 |
+| `allow_public_signup` | `true` | live | Whether anyone may create an account. Off leaves accounts to an administrator. Beside `allow_private_engine_urls` on, it is also what lets a stranger ask the router what answers inside the private network, and the Settings page says so on the card while both are open (#451). | §4, §6 |
+| `signup_auto_approve` | `false` | live | Whether a new account may sign in immediately or waits for approval. Off is the approval the private-address default leans on (#451), so turning it on removes the last human check on who may register a server. | §4, §6 |
 | `signup_ip_limit_per_min` | `6` | live | Sign-up submissions per minute from one address — the only identity a signup has. `0` turns it off. | §4 |
 | `login_fail_threshold` | `3` | live | Failed sign-ins against one username, inside the window below, that start slowing further attempts. A correct sign-in clears the count. | §4 |
 | `login_fail_window_s` | `900` | live | How far back failed sign-ins are counted, so a penalty ages out instead of becoming a lockout. | §4 |
