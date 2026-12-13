@@ -42,7 +42,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from scripts.locale import author, briefs
 from scripts.locale import extract as extract_mod
-from scripts.locale.sync import check_plural_forms, silently_english
+from scripts.locale import sync as sync_mod
+from scripts.locale.sync import check_plural_forms, silently_english, translation_loss
 from sqlmodel import select
 
 from buncha_ai import i18n
@@ -1246,6 +1247,204 @@ def test_sync_does_not_refuse_the_names_the_brief_told_the_author_to_keep():
     )
 
 
+# --- a merge may not take translation away -------------------------------------------------------
+
+
+@pytest.fixture
+def merge_tree(tmp_path, monkeypatch):
+    """A locale tree a merge can be pointed at, over a corpus this file controls.
+
+    The shipped catalogs are the wrong material for this guard: 1,200 entries of other people's work,
+    none of which can be shortened without editing the English first. Two ids and a hand-written catalog
+    make the run small enough to read, and the pipeline runs over them unchanged.
+    """
+    pot = Catalog()
+    pot.add("Servers", locations=[("probe.html", 1)])
+    pot.add("A conversation held the machine for %(seconds)s s.", locations=[("probe.html", 2)])
+    monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
+    monkeypatch.setattr(extract_mod, "extract", lambda: pot)
+    i18n.reset_catalog_cache()
+    return tmp_path
+
+
+def _seed_catalog(root: Path, locale: str, **entries: str) -> Path:
+    """Write one locale's catalog by hand, so a test knows exactly what the merge starts from."""
+    catalog = Catalog(locale=i18n.babel_tag(locale))
+    for msgid, msgstr in entries.items():
+        catalog.add(msgid, msgstr or None, locations=[("probe.html", 1)])
+    path = root / locale / i18n.CATALOG_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        write_po(handle, catalog)
+    return path
+
+
+def _catalog_with(entries: dict[str, str]) -> Catalog:
+    """A catalog from a `{msgid: msgstr}` map, for the guard's own tests where no file is involved."""
+    catalog = Catalog(locale=i18n.PSEUDO_LOCALE)
+    for msgid, msgstr in entries.items():
+        catalog.add(msgid, msgstr or None, locations=[("probe.html", 1)])
+    return catalog
+
+
+def _shrink_one(catalog: Catalog, *, reauthor: bool = False) -> int:
+    """Stand in for a machine filler: rewrite one entry with **less** of the sentence than it held.
+
+    #498 took the model out of `sync`, so nothing in today's pipeline shortens an entry by itself, which
+    is precisely why the guard cannot be tested by running the pipeline. What it has to be armed against
+    is the next filler — and the one that did the damage was exactly this shape: an entry rewritten from
+    the English, coming back well formed and two clauses shorter (#647).
+    """
+    entry = catalog.get("Servers")
+    assert entry is not None and entry.string, "the fixture stopped seeding the entry this rewrites"
+    entry.string = "Servers, matey"
+    return 1
+
+
+def _fuzz_one(catalog: Catalog, *, reauthor: bool = False) -> int:
+    """Stand in for the other shape #647 measured: the text stays, the `fuzzy` flag stops the page using it."""
+    entry = catalog.get("Servers")
+    assert entry is not None and entry.string, "the fixture stopped seeding the entry this flags"
+    entry.flags.add("fuzzy")
+    return 0
+
+
+def test_a_merge_that_shortens_a_translation_refuses_and_names_the_entry(merge_tree, monkeypatch):
+    """#647: the run that shortened two shipped sentences reported a healthy percentage. It may not again.
+
+    The ruling is that the run **refuses** rather than warns, because the alternative is a line inside a
+    report nobody reads at the moment they are not looking at the catalogs. It names the entries, because
+    the confirmation the flag asks for is a per-entry judgement: this sentence was meant to be shorter,
+    that one was four clauses of explanation someone had already paid for.
+
+    And it writes nothing at all — including for the locales that were fine. A run that stopped after
+    `en` would leave a tree where one catalog has the new ids and another still carries a sentence the
+    first one no longer translates.
+    """
+    seeded = {
+        locale: _seed_catalog(
+            merge_tree, locale,
+            Servers="Servers ahoy, matey, all hands",
+            **{"A conversation held the machine for %(seconds)s s.":
+               "A parley held the machine for %(seconds)s s, matey."},
+        ).read_bytes()
+        for locale in i18n.SUPPORTED_LOCALES
+    }
+    monkeypatch.setitem(sync_mod._FILLERS, i18n.PSEUDO_LOCALE, _shrink_one)
+
+    with pytest.raises(SystemExit) as refused:
+        sync_mod.sync(write=True, quiet=True)
+
+    said = str(refused.value)
+    assert "1 entry lost translation" in said, said
+    assert "Servers" in said, "the refusal has to name the entry, not just count it"
+    assert "--allow-loss" in said, "the refusal has to say how a person confirms it was meant"
+    for locale, before in seeded.items():
+        after = (merge_tree / locale / i18n.CATALOG_FILENAME).read_bytes()
+        assert after == before, f"{locale} was written by a run that refused"
+
+
+def test_a_confirmed_loss_writes_and_still_reports_what_it_took(merge_tree, monkeypatch, capsys):
+    """Confirming the re-authoring changes what the run does, not what it says.
+
+    The ruling wants the line visible in the confirmed case too: a person who approved a re-authoring is
+    the reader who wants to know what it did, and the loop is sync refuses → confirm → sync writes →
+    the line says what went.
+    """
+    path = _seed_catalog(
+        merge_tree, i18n.PSEUDO_LOCALE,
+        Servers="Servers ahoy, matey, all hands",
+        **{"A conversation held the machine for %(seconds)s s.":
+           "A parley held the machine for %(seconds)s s, matey."},
+    )
+    monkeypatch.setitem(sync_mod._FILLERS, i18n.PSEUDO_LOCALE, _shrink_one)
+
+    coverages = sync_mod.sync(write=True, quiet=False, allow_loss=True)
+
+    out = capsys.readouterr().out
+    assert "1 entry lost translation" in out, out
+    assert "--allow-loss" in out, "a confirmed loss has to say it was confirmed"
+    assert "Servers, matey" in path.read_text(), "the confirmed run was supposed to write"
+    assert coverages[i18n.PSEUDO_LOCALE].translated == 2
+
+
+def test_a_merge_that_stops_serving_a_translation_says_so_without_refusing(merge_tree, monkeypatch,
+                                                                          capsys):
+    """A `fuzzy` flag is Babel correctly refusing to vouch for a translation — so it is reported, not gated.
+
+    Refusing here would make every re-worded English sentence an error a person has to wave through, and
+    the flag would stop being information. It is reported at all because the flag is invisible in the
+    number it does not move: coverage counts the entry as untranslated and the page falls back to English,
+    while the terminal just printed a percentage. The second run asks whether the line measures what the
+    merge **did**, not what state the catalog happens to be in.
+    """
+    _seed_catalog(
+        merge_tree, i18n.PSEUDO_LOCALE,
+        Servers="Servers ahoy, matey, all hands",
+        **{"A conversation held the machine for %(seconds)s s.":
+           "A parley held the machine for %(seconds)s s, matey."},
+    )
+    monkeypatch.setitem(sync_mod._FILLERS, i18n.PSEUDO_LOCALE, _fuzz_one)
+
+    sync_mod.sync(write=True, quiet=False)
+    out = capsys.readouterr().out
+    assert "stops translating" in out and "Servers" in out, out
+
+    monkeypatch.delitem(sync_mod._FILLERS, i18n.PSEUDO_LOCALE)
+    sync_mod.sync(write=True, quiet=False)
+    assert "stops translating" not in capsys.readouterr().out, (
+        "the line counts entries that are already fuzzy, so a run is blamed for a flag it did not set"
+    )
+
+
+def test_the_loss_guard_reads_a_shorter_answer_and_not_the_six_lookalikes() -> None:
+    """The guard's own edges, where a naive "is the string shorter" would report a clean merge as damage.
+
+    An id the merge no longer carries is not loss: Babel moved it to the catalog's obsolete set with its
+    text, and `_check`'s drift report is where "the English stopped rendering" belongs. A blank answer
+    getting blanks back is not loss. A longer answer is not loss. And a plural pair counts **per form**,
+    because a catalog that empties the second form while keeping the first is a hole in a sentence.
+    """
+    before = _catalog_with({
+        "Kept": "Kept, matey",
+        "Shrank": "A long answer, matey",
+        "Emptied": "Was translated, matey",
+        "Gone": "Was translated, matey",
+        "Grew": "Short, matey",
+        "Same": "Same, matey",
+        "Blank": "",
+    })
+    after = _catalog_with({
+        "Kept": "Kept, matey",
+        "Shrank": "Shorter",
+        "Emptied": "",
+        "Grew": "A longer answer than before, matey",
+        "Same": "Same, matey",
+        "Blank": "",
+    })  # `Gone` is simply absent from `after`: the English stopped rendering.
+    assert [msgid for msgid, _ in translation_loss(before, after)] == ["Emptied", "Shrank"]
+
+    was = Catalog(locale=i18n.PSEUDO_LOCALE)
+    was.add(("one model", "%(n)s models"), ("one model, matey", "many models, matey"))
+    now = Catalog(locale=i18n.PSEUDO_LOCALE)
+    now.add(("one model", "%(n)s models"), ("one model, matey", ""))
+    assert translation_loss(was, now) == (("one model", "form 1 lost its translation"),)
+
+
+@pytest.mark.slow
+def test_the_shipped_catalogs_lose_nothing_to_a_merge(capsys) -> None:
+    """The guard reads clean on the real catalogs, so every future run's `loss` line means something.
+
+    A guard that always fires is a guard someone passes `--allow-loss` to without reading. This is the
+    same corpus-level check `test_a_sync_of_an_already_synced_tree_changes_no_bytes` makes about bytes,
+    aimed at the new rule, and it writes nothing.
+    """
+    sync_mod.sync(write=False, quiet=False)
+    out = capsys.readouterr().out
+    assert "loss " not in out, out
+    assert "stops translating" not in out, out
+
+
 def test_every_authored_catalog_says_who_authored_it():
     """The header is the file's answer to "may I hand-edit this?", so it has to name the real author.
 
@@ -1487,8 +1686,6 @@ def test_a_sync_of_an_already_synced_tree_changes_no_bytes(tmp_path, monkeypatch
     constant every branch agrees on, and neither the shipped catalogs nor a fresh extraction carries a
     line number in a reference.
     """
-    from scripts.locale import sync as sync_mod
-
     for locale in i18n.SUPPORTED_LOCALES:
         target = tmp_path / locale / i18n.CATALOG_FILENAME
         target.parent.mkdir(parents=True, exist_ok=True)

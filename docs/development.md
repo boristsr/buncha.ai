@@ -552,7 +552,7 @@ measured number rather than a claim.
 | `packages/router/src/buncha_ai/locale/` | One `messages.po` per language — committed, because a catalog is authored work. The `messages.pot` `sync` writes alongside them is a local build artifact: `*.pot` is ignored and it has never been tracked, and the English catalog is the committed corpus a reviewer diffs, holding every message id as both msgid and msgstr (#392) |
 | `babel.cfg` (repo root) | What extraction reads: the wrapped templates only |
 | `scripts/locale/extract.py` | The corpus walk: what the templates actually ask for |
-| `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations, and writes the header's `POT-Creation-Date` as a constant rather than a clock so two branches cannot conflict on it (#789) |
+| `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations, writes the header's `POT-Creation-Date` as a constant rather than a clock so two branches cannot conflict on it (#789), and **refuses to write at all** when the merge would replace a non-empty `msgstr` with a shorter or empty one — naming the entries, and reporting `N entries lost translation` even once a person has confirmed the re-authoring with `--allow-loss` (#647) |
 | `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
 | `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). Every entry it writes carries `# authored-by: scripts/locale/author.py`, the marker #565's provenance rules read to tell the tool's own entries from a person's. It writes the same header date `sync` writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
 | `scripts/locale/page_gaps.py` | The guard that reads the **served page** instead of the catalog: every Latin word on a rendered page, tagged with the *Kept shapes* rule that permits it, and the page's declared gaps checked against it (#546) |
@@ -570,6 +570,17 @@ uv run python -m scripts.locale.author --locale pir   # translate what is blank,
 a reviewable diff of *structure*. `--check` reports coverage and catalog drift without writing.
 `tests/test_ui_locale.py` holds both directions of agreement between the catalogs and the corpus, so a
 template string nobody was told about is a failing test rather than an untranslated hole.
+
+**A merge that would take translation away writes nothing (#647).** A run whose merge replaced a
+non-empty `msgstr` with a shorter or empty one used to finish with a percentage line and no more: two
+shipped sentences came back from it with clauses missing in both `pir` and `zh-Hans`. The guard is
+`translation_loss`, beside `silently_english` in `scripts/locale/sync.py`, and the run refuses rather
+than warns — the confirmation it wants is per entry ("this sentence was meant to be shorter", "that one
+was four clauses of explanation somebody had already paid for"), so it names them and stops. Say
+`--allow-loss` once that judgement has been made, and the run writes **and still prints**
+`N entries lost translation`: the line the refusal replaced is the line the confirmed run owes you. A
+newly `fuzzy` entry is reported the same way and never refused — that flag is Babel correctly saying the
+English moved, and the page falls back to English until someone confirms the form.
 
 **Adding a language is three edits, and no render change:** one entry in `i18n.SUPPORTED_LOCALES`, a
 `locale/<lang>/messages.po` (the sync creates the directory untranslated, so it starts at 0 % and rises
