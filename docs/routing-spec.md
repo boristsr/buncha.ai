@@ -83,8 +83,12 @@ taken, booking `idle_fill` on its own row, and the rival that won the turn it wo
 `secure_content/guard-24h-20261207T2345Z.json`): **gap** — 343 of 990 evaluated awards (34.7 %) read
 `idle_fill`, no `cross_server`, and **342 of the 343 name a model `resident` on the very machine being
 asked**: that is the residency population counted as under-used capacity, the opposite sign, and it is
-#606's number rather than #497's. The guard now reports both readings of such a window — pre-#497 history
-or pre-#606 residency — with the residency-wait split as the tie-breaker it can take on its own.
+#606's number rather than #497's. **#526 ruled what the guard says about such a window**: the summary states
+the share and what the rows carry (the residency-wait split, the only reading the rows themselves support),
+and the two readings — pre-#497 history or pre-#606 residency — belong to the hint that tells the operator to
+narrow the window, because only they know when they deployed. An unconditional "this window reaches back past
+#497" was measured firing on a 1-hour window written entirely by the #497 build, which turns a `gap` verdict
+into an excuse; the guard claims no boundary until #605 stamps a build on the row.
 **Earlier** (24 h to 2026-11-25 12:24 UTC, https://router.example): **gap** — 76 of 1,286
 evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. That is the number #497 closes, and it
 is pre-change: the live instance then ran a build from before #478. Every row also carried
