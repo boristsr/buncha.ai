@@ -389,6 +389,47 @@ def test_a_number_the_english_spelled_out_is_not_one_the_answer_invented():
     assert "spells out" in ask and "digits" in ask, "the check licences digits the ask never mentioned"
 
 
+def test_a_ruled_row_licenses_the_figures_it_states():
+    """#567: the table rules `Last hour` as `最近 1 小时` — a digit the English never wrote.
+
+    The ruling puts the number ruling in `docs/terminology.md` and extends the digit-run check only as the
+    table requires: a *Ruled entries* row states the figures of the id it rules, and the added-figure check
+    reads them from the row — the table as data, the way `keeps_for` reads the *Overrides* column. Without
+    the licence the guide's own copy would be refused by the judge it is fed to
+    (`tests/test_terminology.py`), and the hour the window names could not be written as the numeral the
+    ruling demands.
+
+    The licence is the row's, not the locale's, and it licenses that row's wording only: a digit the row
+    does not state is still an invention, and a spelling of the ruled numeral is still not the ruled
+    wording — which the whole-id check refuses.
+    """
+    assert author.check_pair("Last hour", "最近 1 小时", ZH, msgid="Last hour").ok
+
+    spelled = author.check_pair("Last hour", "最近一小时", ZH, msgid="Last hour")
+    assert not spelled.ok
+    assert any("rules this whole id" in one for one in spelled.reasons)
+
+    invented = author.check_pair("Last hour", "最近 2 小时", ZH, msgid="Last hour")
+    assert not invented.ok
+    assert any("numbers added: 2" in one for one in invented.reasons)
+
+
+def test_the_spelling_ruling_does_not_read_figures_back():
+    """#567 decision 3: no inverse numeral-reading table — the digit-run shape keeps #564's fix.
+
+    "A small count with no unit may be spelled" is a ruling about wording, and the check stays a digit-run
+    check: reading 两 back would be the per-locale machinery the ruling refused. So a figure the English
+    wrote in digits may still not be lost (decision 5: #564 stands), and a spelled small count passes only
+    where it carries no digits at all — an English figure stated in words.
+    """
+    dropped = author.check_pair("2 models", "两个模型", ZH, msgid="2 models")
+    assert not dropped.ok
+    assert any("numbers dropped: 2" in one for one in dropped.reasons)
+
+    assert author.check_pair("one model", "一个模型", ZH, msgid="one model").ok
+    assert author.check_pair("one model", "1 个模型", ZH, msgid="one model").ok
+
+
 def test_a_quoted_span_is_quoted_once():
     """A bracket wrapped around a span the English already quotes prints the name inside two quote marks.
 

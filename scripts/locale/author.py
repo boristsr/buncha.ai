@@ -794,6 +794,11 @@ def check_pair(
     # with no guide — Pirate, whose rulings are a flavour brief in `briefs.py` — is unchanged by any of it.
     guide = terminology.guide_for(brief.terminology_locale)
     keeps = brief.keep_terms if guide is None else guide.keeps_for(msgid, brief.keep_terms)
+    # The whole-id ruling for this entry, if the guide holds one (#567). Looked up once because two rules
+    # read it: the digit-run check below licenses the figures the row's target states, and the ruled-wording
+    # check further down refuses any answer that is not the row's target. A caller that names no id gets no
+    # row, the stricter reading.
+    row = guide.entry(msgid) if guide is not None and isinstance(msgid, str) else None
 
     if not translated.strip():
         hard.append("the answer is empty")
@@ -847,7 +852,17 @@ def check_pair(
     # The two directions are not symmetric, and the asymmetry is the language fact: a figure the English
     # wrote in digits must survive, and a digit the English never stated — in digits or in words — may not
     # appear. `spelled_figures` is the second half, which the digit reading could not see (#558).
-    added_figures = figures(translated) - figures(source) - spelled_figures(source)
+    #
+    # A *Ruled entries* row states the figures of the id it rules, and the added side yields to them
+    # (#567 decision 1+3): `Last hour` is ruled `最近 1 小时`, and the 1 is the window the label names —
+    # a digit the English never wrote, licensed by the table that rules the wording, read here as data the
+    # way `keeps_for` reads the *Overrides* column. The ruling goes in the table, not in the matcher, and
+    # no inverse numeral-reading table is built: the check still sees digit runs, and a spelled small count
+    # passes because it carries no digits, exactly as #564's fix intends. Only the added side needs the
+    # licence — an answer that is not the row's target is refused by the ruled-wording check below, so the
+    # lost side never meets a wording the table did not choose.
+    ruled_figures = figures(row.target) if row is not None else set()
+    added_figures = figures(translated) - figures(source) - spelled_figures(source) - ruled_figures
     if lost_figures:
         hard.append(f"numbers dropped: {', '.join(sorted(lost_figures))}")
     if added_figures:
@@ -961,7 +976,6 @@ def check_pair(
     # each: re-word the line, or write the wording the guide chose, or stop using a word the guide says is
     # wrong for *this* English word. Only a brief that names a guide is held to any of it.
     if guide is not None:
-        row = guide.entry(msgid) if isinstance(msgid, str) else None
         if row is not None and translated != row.target:
             soft.append(
                 f"docs/terminology.md rules this whole id as {row.target!r}, and that is the wording the "

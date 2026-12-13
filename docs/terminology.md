@@ -265,6 +265,25 @@ fields as gaps without adding one translated word.
 | `language tag or language name` | A BCP 47 tag (`zh-Hans`, the value a `?lang=` carries, #540) and a language's own name in the picker: a language's name is written in that language, which is why the control offers `English` beside 简体中文 instead of translating one into the other. |
 | `name the operator typed` | A server name, a key label, a username, a model id somebody invented: the operator's data rather than the product's copy, and a translation of it would mislabel the thing they named. Exempt only where a region's whole text is such a name — a table cell, a card heading, the topbar's link to the signed-in account — because the same letters inside a sentence are the page speaking, and #546 refuses that. |
 
+### How a figure or instant is written
+
+#567's ruling, and the number rulings here gain a second kind. The first kind is the shape above: a figure
+with its unit stays whole, and stays Latin. The second kind is what the *answer* writes for it: **a figure
+carrying a unit, a range, or a timestamp is a numeral** — `1 小时`, `24 小时总计 Tokens`, `最近 1 小时` —
+because that is the ecosystem's own habit, which is the guide's deciding test throughout: Chinese software
+writes figures-with-units as numerals. **A small count with no unit may be spelled** — `一个模型`,
+`两个模型`, and `一小时` where the English sentence itself says *one hour* in prose.
+
+The check keeps its digit-run shape and is extended only as this table requires (#567 decision 3): a
+spelled small count passes because it carries no digits, and no inverse numeral-reading table is built —
+reading 两 back would be the per-locale machinery the ruling refused. A figure the English wrote in digits
+still may not be lost, that half of the shape unchanged (#564 stands), so `2 models` answers `2 个模型`;
+the spelled form is for a figure the English stated in words (`one model` → `一个模型`) or for prose that
+mirrors it. The one extension the table does require: a *Ruled entries* row licenses the figures its target
+states, so a row may rule an implied digit the English never wrote — `Last hour` → `最近 1 小时`, the hour
+the window names. The row is the ruling; `scripts/locale/author.py` reads it as data, the way it reads the
+*Overrides* column.
+
 ### Never in the catalog
 
 Words the locale must not use at all, whatever the English says. `tests/test_terminology.py` checks the
@@ -319,6 +338,7 @@ row that shows why a slash there has to mean a slash.
 | `Tokens out` | 输出 Tokens | | the leaderboard's metric label; same unit sense as `Completion tokens`, so the same ruling applies |
 | `Time to first token` | 首个 Token 时间 | | [vllm-perf] glosses TTFT as 首 token 生成的时间 |
 | `Every windowed column below covers the last <strong>%(hours)s h</strong>.` | 下方所有窗口列的数据范围均为最近 <strong>%(hours)s h</strong>。 | | pilot-accepted shape; the `<strong>` span is markup, so it survives byte for byte |
+| `Last hour` | 最近 1 小时 | | #567 decision 1: an instant is the `figure or instant` class — a numeral; the digit is the window's own, and this row is where the table states it |
 | `No servers yet.` | 这里还没有服务器。 | | pilot-accepted shape |
 | `Errors / Unsupported` | 「错误 / 不支持」 | `unsupported` | one cell holding two counts; the column name is quoted, not read |
 | `Dashboard` | 概览 | | [aliyun-overview]; 仪表盘 is a chart page, 控制台 the whole admin UI |

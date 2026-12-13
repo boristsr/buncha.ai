@@ -754,7 +754,9 @@ this:
    merging them is the mistake that then refused `one waiter … and at twenty` for adding 1 and 20 (#564):
    a figure the English wrote in digits may not be lost, while the digits an answer may add are the ones the
    English stated — in digits *or in words*, because 127 of the 1,145 ids spell a count out (`one hour`,
-   `per thousand characters`) and every target language writes it as 1 小时. The word reading is not used on
+   `per thousand characters`) and every target language writes it as 1 小时 — or the ones a *Ruled entries*
+   row states for that id (#567: `Last hour` is ruled `最近 1 小时`, and the digit is the table's,
+   read as data the way the keep list is). The word reading is not used on
    the lost side: 三十五 is that language's own numeral, and demanding digits there would be the check
    choosing a register instead of protecting a measurement. 3 for `a few requests` is still an invention, and
    so is 24 on an `Errors` header. The keep terms are the brief's `keep_terms` plus the guide's
